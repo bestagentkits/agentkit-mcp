@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   BUILTIN_SKILL_FILES,
@@ -6,6 +6,7 @@ import {
   createStaticSkillProvider,
   type GatewayConfig,
   parseConfig,
+  withSkillxSkills,
 } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { parseNodeOptions, withoutEmptyValues } from './options.js';
@@ -22,22 +23,68 @@ export interface NodeGateway {
 
 /**
  * The same gateway the Worker serves, wired to Node: configuration from the environment through the
- * core `parseConfig`, the built-in skills, and `node:sqlite` as the gateway store. Throws on invalid
- * configuration; error messages never echo secret values.
+ * core `parseConfig`, the built-in skills plus any configured SkillX pins, and `node:sqlite` as the
+ * gateway store. Throws on invalid configuration; error messages never echo secret values.
  */
 export async function createNodeGateway(env: Record<string, string | undefined>): Promise<NodeGateway> {
-  const vars = withoutEmptyValues(env);
+  const vars = withKeyringFile(withoutEmptyValues(env));
   const config = parseConfig(vars, { version: VERSION });
   const { databasePath } = parseNodeOptions(vars);
-  const skills = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
-  if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
+  // A long-lived process keeps background SkillX refreshes alive on its own; no onRefresh needed.
+  const skills = withSkillxSkills(await createStaticSkillProvider(BUILTIN_SKILL_FILES), config.skillx);
+  if (databasePath !== ':memory:') prepareDatabaseFile(databasePath);
   const db = openNodeSqlite(databasePath);
-  let app: NodeGateway['app'];
   try {
-    app = createGatewayApp({ config, skills, db });
+    if (databasePath !== ':memory:') restrictSidecarFiles(databasePath);
+    return { app: createGatewayApp({ config, skills, db }), config, close: () => db.close() };
   } catch (error) {
     db.close();
     throw error;
   }
-  return { app, config, close: () => db.close() };
+}
+
+/**
+ * Resolves `DATA_ENCRYPTION_KEYS_FILE` (for example a Docker secret under `/run/secrets`) into
+ * `DATA_ENCRYPTION_KEYS`, so the keyring never has to sit in the container environment. Errors name
+ * the variable and the failure code, never the path's contents.
+ */
+export function withKeyringFile(vars: Record<string, string | undefined>): Record<string, string | undefined> {
+  const file = vars.DATA_ENCRYPTION_KEYS_FILE?.trim();
+  if (!file) return vars;
+  if (vars.DATA_ENCRYPTION_KEYS) {
+    throw new Error('Set either DATA_ENCRYPTION_KEYS or DATA_ENCRYPTION_KEYS_FILE, not both');
+  }
+  let keyring: string;
+  try {
+    keyring = readFileSync(file, 'utf8').trim();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code ?? 'unknown error';
+    throw new Error(`DATA_ENCRYPTION_KEYS_FILE could not be read (${code})`);
+  }
+  if (!keyring) throw new Error('DATA_ENCRYPTION_KEYS_FILE is empty');
+  const { DATA_ENCRYPTION_KEYS_FILE: _file, ...rest } = vars;
+  return { ...rest, DATA_ENCRYPTION_KEYS: keyring };
+}
+
+/** Owner-only access: the store holds sealed credentials, connection URLs, policies and audit. */
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
+
+/**
+ * Creates the database directory (owner-only when this call creates it) and the database file with
+ * owner-only permissions, tightening an existing file too. SQLite gives the `-wal` and `-shm` files
+ * it creates later the permissions of the database file.
+ */
+function prepareDatabaseFile(path: string): void {
+  const dir = dirname(path);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+  closeSync(openSync(path, 'a', FILE_MODE));
+  chmodSync(path, FILE_MODE);
+}
+
+/** Tightens WAL sidecar files left behind by an earlier run that predates owner-only permissions. */
+function restrictSidecarFiles(path: string): void {
+  for (const suffix of ['-wal', '-shm']) {
+    if (existsSync(`${path}${suffix}`)) chmodSync(`${path}${suffix}`, FILE_MODE);
+  }
 }

@@ -26,7 +26,7 @@ describe('Node adapter storage', () => {
       AUTH_MODE: 'required',
       MODULES: 'gateway',
       DATA_ENCRYPTION_KEYS: KEYRING,
-      HOST: '127.0.0.1',
+      AGENTKIT_MCP_HOST: '127.0.0.1',
       PORT: '0',
       DATABASE_PATH: join(dir, 'data', 'gateway.db'),
     };

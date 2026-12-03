@@ -1,17 +1,20 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createInFlightTracker,
   createNodeGateway,
   DEFAULT_DATABASE_PATH,
   DEFAULT_HOSTNAME,
   DEFAULT_PORT,
+  isLoopbackBind,
   parseNodeOptions,
   probeHealth,
   type RunningServer,
   startNodeServer,
   VERSION,
+  withKeyringFile,
   withoutEmptyValues,
 } from '../src/index.js';
 
@@ -20,14 +23,19 @@ const BASE_ENV = {
   OAUTH_ISSUER: 'https://as.test',
   AUTH_MODE: 'optional',
   DEPLOY_ENV: 'node-test',
-  HOST: '127.0.0.1',
+  AGENTKIT_MCP_HOST: '127.0.0.1',
   PORT: '0',
   DATABASE_PATH: ':memory:',
 };
 
+/** Synthetic 32-byte keyring (every byte 7); never a real key. */
+const KEYRING = JSON.stringify({ k1: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))) });
+
 const running: RunningServer[] = [];
 const tempDirs: string[] = [];
 afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   await Promise.all(running.splice(0).map((server) => server.close()));
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -47,13 +55,31 @@ describe('parseNodeOptions', () => {
     });
   });
 
-  it('reads PORT, HOST and DATABASE_PATH and ignores empty values', () => {
-    expect(parseNodeOptions({ PORT: '9000', HOST: '0.0.0.0', DATABASE_PATH: '/data/x.db' })).toEqual({
+  it('reads PORT, AGENTKIT_MCP_HOST and DATABASE_PATH and ignores empty values', () => {
+    expect(parseNodeOptions({ PORT: '9000', AGENTKIT_MCP_HOST: '0.0.0.0', DATABASE_PATH: '/data/x.db' })).toEqual({
       port: 9000,
       hostname: '0.0.0.0',
       databasePath: '/data/x.db',
     });
-    expect(parseNodeOptions({ PORT: '', HOST: ' ', DATABASE_PATH: '' }).port).toBe(DEFAULT_PORT);
+    expect(parseNodeOptions({ PORT: '', AGENTKIT_MCP_HOST: ' ', DATABASE_PATH: '' })).toEqual(parseNodeOptions({}));
+  });
+
+  it('ignores the generic HOST variable that shells export as the machine name', () => {
+    expect(parseNodeOptions({ HOST: 'build-box.example' }).hostname).toBe(DEFAULT_HOSTNAME);
+  });
+
+  it.each([
+    ['127.0.0.1', true],
+    ['127.10.0.3', true],
+    ['localhost', true],
+    ['::1', true],
+    ['[::1]', true],
+    ['0.0.0.0', false],
+    ['::', false],
+    ['192.168.1.20', false],
+    ['build-box.example', false],
+  ])('classifies bind address %s as loopback=%s', (host, loopback) => {
+    expect(isLoopbackBind(host)).toBe(loopback);
   });
 
   it.each(['-1', '65536', '80.5', 'http'])('rejects PORT=%s', (port) => {
@@ -125,5 +151,209 @@ describe('Node server', () => {
     const gateway = await createNodeGateway({ ...BASE_ENV, DATABASE_PATH: path });
     gateway.close();
     expect(existsSync(path)).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'creates the data directory and database files readable by the owner only',
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
+      tempDirs.push(dir);
+      const dataDir = join(dir, 'data');
+      const path = join(dataDir, 'gateway.db');
+      const gateway = await createNodeGateway({
+        ...BASE_ENV,
+        DATABASE_PATH: path,
+        MODULES: 'gateway',
+        DATA_ENCRYPTION_KEYS: KEYRING,
+      });
+      // A module route applies the schema, and that write makes SQLite create the WAL sidecar files.
+      await gateway.app.fetch(new Request('http://127.0.0.1:8787/api/v1/policies'));
+      const mode = (file: string) => statSync(file).mode & 0o777;
+      expect(mode(dataDir)).toBe(0o700);
+      expect(mode(path)).toBe(0o600);
+      for (const sidecar of [`${path}-wal`, `${path}-shm`]) {
+        expect(existsSync(sidecar), sidecar).toBe(true);
+        expect(mode(sidecar), sidecar).toBe(0o600);
+      }
+      gateway.close();
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')('tightens an existing world-readable database file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
+    tempDirs.push(dir);
+    const path = join(dir, 'gateway.db');
+    writeFileSync(path, '', { mode: 0o644 });
+    const gateway = await createNodeGateway({ ...BASE_ENV, DATABASE_PATH: path });
+    gateway.close();
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+
+  it('refuses AUTH_MODE=disabled on a non-loopback bind address', async () => {
+    const error = await startNodeServer({ ...BASE_ENV, AUTH_MODE: 'disabled', AGENTKIT_MCP_HOST: '0.0.0.0' }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/AUTH_MODE=disabled requires a loopback bind address/);
+  });
+
+  it('warns on stderr when it binds to a non-loopback address', async () => {
+    const warnings: string[] = [];
+    const server = await startNodeServer(
+      { ...BASE_ENV, AGENTKIT_MCP_HOST: '0.0.0.0' },
+      { warn: (message) => warnings.push(message) },
+    );
+    running.push(server);
+    expect(warnings).toEqual([expect.stringContaining('non-loopback address 0.0.0.0')]);
+  });
+
+  it('does not warn on a loopback bind address', async () => {
+    const warnings: string[] = [];
+    running.push(await startNodeServer(BASE_ENV, { warn: (message) => warnings.push(message) }));
+    expect(warnings).toEqual([]);
+  });
+});
+
+describe('DATA_ENCRYPTION_KEYS_FILE', () => {
+  const keyring = KEYRING;
+
+  function keyFile(contents: string): string {
+    const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-keys-'));
+    tempDirs.push(dir);
+    const path = join(dir, 'keys.json');
+    writeFileSync(path, contents, { mode: 0o600 });
+    return path;
+  }
+
+  it('reads the keyring from the file and drops the file variable', () => {
+    const vars = withKeyringFile({ DATA_ENCRYPTION_KEYS_FILE: keyFile(`${keyring}\n`) });
+    expect(vars).toEqual({ DATA_ENCRYPTION_KEYS: keyring });
+  });
+
+  it('starts the gateway module with a keyring from a file', async () => {
+    const gateway = await createNodeGateway({
+      ...BASE_ENV,
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS_FILE: keyFile(keyring),
+    });
+    expect(gateway.config.dataEncryptionKeys).toBe(keyring);
+    gateway.close();
+  });
+
+  it('refuses both variables at once', () => {
+    expect(() => withKeyringFile({ DATA_ENCRYPTION_KEYS: keyring, DATA_ENCRYPTION_KEYS_FILE: '/x' })).toThrow(
+      /either DATA_ENCRYPTION_KEYS or DATA_ENCRYPTION_KEYS_FILE/,
+    );
+  });
+
+  it('names the variable but never the contents when the file is missing, empty or invalid', async () => {
+    expect(() => withKeyringFile({ DATA_ENCRYPTION_KEYS_FILE: '/nonexistent/agentkit-keys' })).toThrow(
+      'DATA_ENCRYPTION_KEYS_FILE could not be read (ENOENT)',
+    );
+    expect(() => withKeyringFile({ DATA_ENCRYPTION_KEYS_FILE: keyFile('  \n') })).toThrow(
+      'DATA_ENCRYPTION_KEYS_FILE is empty',
+    );
+    const secret = 'not-json-secret-material-from-file';
+    const error = await startNodeServer({ ...BASE_ENV, DATA_ENCRYPTION_KEYS_FILE: keyFile(secret) }).catch(
+      (e: unknown) => e,
+    );
+    expect((error as Error).message).toMatch(/DATA_ENCRYPTION_KEYS/);
+    expect((error as Error).message).not.toContain(secret);
+  });
+});
+
+describe('in-flight request tracking', () => {
+  it('counts a request until its handler settles and its body is consumed', async () => {
+    const tracker = createInFlightTracker();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const handler = tracker.track(async () => {
+      await gate;
+      return new Response('done');
+    });
+    const pending = handler(new Request('http://127.0.0.1/'));
+    expect(tracker.count).toBe(1);
+    expect(await tracker.idle(20)).toBe(false);
+    release();
+    const response = await pending;
+    expect(tracker.count).toBe(1);
+    const idle = tracker.idle(1_000);
+    expect(await response.text()).toBe('done');
+    expect(await idle).toBe(true);
+    expect(tracker.count).toBe(0);
+  });
+
+  it('releases a request whose handler throws or whose body is cancelled', async () => {
+    const tracker = createInFlightTracker();
+    const failing = tracker.track(() => Promise.reject(new Error('boom')));
+    await expect(failing(new Request('http://127.0.0.1/'))).rejects.toThrow('boom');
+    expect(tracker.count).toBe(0);
+
+    const streaming = tracker.track(
+      () => new Response(new ReadableStream({ pull: () => new Promise<void>(() => {}) }), { status: 200 }),
+    );
+    const response = await streaming(new Request('http://127.0.0.1/'));
+    expect(tracker.count).toBe(1);
+    await response.body?.cancel();
+    expect(tracker.count).toBe(0);
+    expect(await tracker.idle(0)).toBe(true);
+  });
+
+  it('keeps status and headers and does not count a bodiless response', async () => {
+    const tracker = createInFlightTracker();
+    const handler = tracker.track(() => new Response(null, { status: 204, headers: { 'x-test': '1' } }));
+    const response = await handler(new Request('http://127.0.0.1/'));
+    expect(response.status).toBe(204);
+    expect(response.headers.get('x-test')).toBe('1');
+    expect(tracker.count).toBe(0);
+  });
+});
+
+describe('SkillX packages on Node', () => {
+  it('serves configured SkillX pins next to the built-ins and degrades to the built-ins when offline', async () => {
+    const fetchSpy = vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const gateway = await createNodeGateway({
+      ...BASE_ENV,
+      SKILLX_PACKAGES: `@publisher/review-guardrails@1.2.0@sha256:${'a'.repeat(64)}`,
+    });
+    const res = await gateway.app.fetch(
+      new Request('http://127.0.0.1:8787/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': '2026-07-28',
+          'mcp-method': 'skills/list',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'skills/list',
+          params: {
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/skills': {} } },
+            },
+          },
+        }),
+      }),
+    );
+    const text = await res.text();
+    const data = text.split('\n').find((line) => line.startsWith('data: '));
+    const message = JSON.parse(data ? data.slice(6) : text) as { result?: { skills: { uri: string }[] } };
+    const uris = message.result?.skills.map((skill) => skill.uri) ?? [];
+    expect(uris).toContain('skill://conventional-commits/SKILL.md');
+    expect(fetchSpy).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      'SkillX package @publisher/review-guardrails is unavailable',
+      expect.stringContaining('source.offline'),
+    );
+    gateway.close();
   });
 });
