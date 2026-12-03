@@ -59,15 +59,15 @@ pnpm --filter @agentkit-mcp/worker dev   # local Worker on http://127.0.0.1:8787
 
 Configuration (Worker vars or environment):
 
-| Variable           | Meaning                                                                                        |
-| ------------------ | ---------------------------------------------------------------------------------------------- |
-| `MCP_RESOURCE_URL` | Public MCP endpoint; also the OAuth audience this instance accepts                             |
-| `OAUTH_ISSUER`     | AgentKit authorization server, e.g. `https://agentkit.best`                                    |
-| `OAUTH_JWKS_URL`   | Optional JWKS override; defaults to `<issuer>/.well-known/jwks.json`                           |
-| `AUTH_MODE`        | `required` (default), `optional` (anonymous public capabilities) or `disabled` (loopback only) |
-| `ALLOWED_HOSTS`    | Extra Host header values to accept (comma separated)                                           |
-| `ALLOWED_ORIGINS`  | Browser Origin hostnames allowed to call `/mcp` (comma separated, `*` for any); others get 403 |
-| `DEPLOY_ENV`       | Label shown by diagnostics                                                                     |
+| Variable           | Meaning                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------- |
+| `MCP_RESOURCE_URL` | Public MCP endpoint; also the OAuth audience this instance accepts                                      |
+| `OAUTH_ISSUER`     | AgentKit authorization server, e.g. `https://agentkit.best`                                             |
+| `OAUTH_JWKS_URL`   | Optional JWKS override; defaults to `<issuer>/.well-known/jwks.json`                                    |
+| `AUTH_MODE`        | `required` (default), `optional` (anonymous public capabilities) or `disabled` (loopback only)          |
+| `ALLOWED_HOSTS`    | Extra Host header values to accept (comma separated)                                                    |
+| `ALLOWED_ORIGINS`  | Extra browser origins allowed to call `/mcp`, e.g. `https://app.example` (comma separated, `*` for any) |
+| `DEPLOY_ENV`       | Label shown by diagnostics                                                                              |
 
 ## Release and deploy
 

@@ -17,8 +17,8 @@ export interface GatewayConfig {
   /** Hostnames allowed in the Host header (DNS-rebinding protection). */
   allowedHosts: string[];
   /**
-   * Origin hostnames allowed to call the MCP endpoint from a browser (`*` allows any). A request
-   * with any other Origin gets 403; requests without an Origin are unaffected.
+   * Exact origins (`scheme://host[:port]`) allowed to call the MCP endpoint from a browser, or `*`
+   * for any. A request with any other Origin gets 403; requests without an Origin are unaffected.
    */
   allowedOrigins: string[];
   /** Deployment label shown by diagnostics, e.g. `staging`. */
@@ -48,13 +48,38 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     issuer: issuer.replace(/\/$/, ''),
     authMode,
     allowedHosts,
-    allowedOrigins: [...new Set([...allowedHosts, ...csv(env.ALLOWED_ORIGINS)])],
+    allowedOrigins: [
+      ...new Set([...servedOrigins(resourceUrl, loopbackAliases), ...parseOrigins(env.ALLOWED_ORIGINS)]),
+    ],
     environment: env.DEPLOY_ENV ?? 'development',
     version: env.APP_VERSION ?? defaults.version,
   };
   if (env.OAUTH_JWKS_URL) config.jwksUrl = requireUrl(env, 'OAUTH_JWKS_URL');
   if (env.APP_COMMIT) config.commit = env.APP_COMMIT;
   return config;
+}
+
+/** The resource's own origin, plus its loopback aliases on the same scheme and port. */
+function servedOrigins(resourceUrl: string, loopbackAliases: readonly string[]): string[] {
+  const url = new URL(resourceUrl);
+  const port = url.port ? `:${url.port}` : '';
+  return [url.origin, ...loopbackAliases.map((host) => `${url.protocol}//${host}${port}`)];
+}
+
+function parseOrigins(value: string | undefined): string[] {
+  return csv(value).map((entry) => {
+    if (entry === '*') return entry;
+    let url: URL;
+    try {
+      url = new URL(entry);
+    } catch {
+      throw new Error(`ALLOWED_ORIGINS entries must be origins like https://app.example (got ${entry})`);
+    }
+    if (url.origin === 'null' || url.pathname !== '/' || url.search || url.hash || url.username) {
+      throw new Error(`ALLOWED_ORIGINS entries must be bare origins like https://app.example (got ${entry})`);
+    }
+    return url.origin;
+  });
 }
 
 function csv(value: string | undefined): string[] {

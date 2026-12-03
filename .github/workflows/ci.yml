@@ -63,10 +63,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       # gitleaks CLI via its official image; the action needs a paid license for organizations.
       - name: gitleaks (full history)
         run: >-
-          docker run --rm -v "$PWD:/repo" -w /repo --entrypoint sh ghcr.io/gitleaks/gitleaks:v8.28.0
+          docker run --rm -v "$PWD:/repo" -w /repo --entrypoint sh ghcr.io/gitleaks/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
           -c 'git config --global --add safe.directory /repo && gitleaks git . --redact --no-banner --exit-code 1'
 
   release:
@@ -77,10 +78,9 @@ jobs:
     concurrency:
       group: release-${{ github.ref_name }}
       cancel-in-progress: false
+    # Release comments and labels are off in .releaserc.json, so only tags and releases are written.
     permissions:
       contents: write
-      issues: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -88,7 +88,7 @@ jobs:
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 26 # semantic-release 26 requires Node >= 26.13; the gateway itself targets Node 22+
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # Without any version tag semantic-release starts at 1.0.0. The project is pre-1.0, so the
@@ -99,7 +99,8 @@ jobs:
           if [ -z "$(git tag --list 'v*')" ]; then
             root="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
             git tag v0.0.0 "$root"
-            git push origin refs/tags/v0.0.0
+            # Concurrent first runs on dev and main may race; an existing tag is fine.
+            git push origin refs/tags/v0.0.0 || git ls-remote --exit-code --tags origin refs/tags/v0.0.0
           fi
       - name: semantic-release
         env:

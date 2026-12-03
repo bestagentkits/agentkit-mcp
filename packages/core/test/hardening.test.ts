@@ -34,7 +34,7 @@ describe('Origin validation and CORS on the MCP endpoint', () => {
   });
 
   it('allows a configured Origin and answers its preflight without credentials', async () => {
-    const { fetchApp } = await createTestApp({ AUTH_MODE: 'required', ALLOWED_ORIGINS: 'app.example' });
+    const { fetchApp } = await createTestApp({ AUTH_MODE: 'required', ALLOWED_ORIGINS: 'https://app.example' });
     const preflight = await fetchApp(RESOURCE, {
       method: 'OPTIONS',
       headers: { host: 'gw.test', origin: 'https://app.example', 'access-control-request-method': 'POST' },
@@ -47,6 +47,25 @@ describe('Origin validation and CORS on the MCP endpoint', () => {
     expect(challenged.status).toBe(401);
     expect(challenged.headers.get('access-control-allow-origin')).toBe('https://app.example');
     expect(challenged.headers.get('access-control-expose-headers')).toMatch(/WWW-Authenticate/);
+  });
+
+  it('matches scheme and port, so another localhost port is a foreign origin', async () => {
+    const { fetchApp } = await createTestApp({ MCP_RESOURCE_URL: 'http://127.0.0.1:8787/mcp', AUTH_MODE: 'disabled' });
+    const call = (origin: string) =>
+      fetchApp('http://127.0.0.1:8787/mcp', modern('tools/list', {}, { host: '127.0.0.1:8787', origin }));
+    expect((await call('http://localhost:8787')).status).toBe(200);
+    expect((await call('http://localhost:3000')).status).toBe(403);
+    expect((await call('https://127.0.0.1:8787')).status).toBe(403);
+  });
+
+  it('rejects ALLOWED_ORIGINS entries that are not bare origins', async () => {
+    await expect(createTestApp({ ALLOWED_ORIGINS: 'app.example' })).rejects.toThrow(/ALLOWED_ORIGINS/);
+    await expect(createTestApp({ ALLOWED_ORIGINS: 'https://app.example/path' })).rejects.toThrow(/bare origins/);
+  });
+
+  it('treats an empty Origin header as absent', async () => {
+    const { fetchApp } = await createTestApp({ AUTH_MODE: 'optional' });
+    expect((await fetchApp(RESOURCE, modern('tools/list', {}, { origin: '' }))).status).toBe(200);
   });
 
   it('leaves requests without an Origin unaffected', async () => {
@@ -75,6 +94,23 @@ describe('token verification hardening', () => {
       const res = await fetchApp(RESOURCE, modern('tools/list', {}, { authorization: `Bearer ${token}` }));
       expect(res.status).toBe(401);
     }
+  });
+
+  it('rejects HS256 even when the key set would hand out a matching symmetric key', async () => {
+    const config = parseConfig(
+      { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, AUTH_MODE: 'required' },
+      { version: '0.0.0-test' },
+    );
+    const secret = new TextEncoder().encode('a-shared-secret-that-is-long-enough-123');
+    const verifier = createTokenVerifier(config, async () => secret);
+    const token = await new SignJWT({ scope: 'skills:read', client_id: 'c' })
+      .setProtectedHeader({ alg: 'HS256', typ: 'at+jwt' })
+      .setIssuer(ISSUER)
+      .setAudience(RESOURCE)
+      .setSubject('user-1')
+      .setExpirationTime('5m')
+      .sign(secret);
+    await expect(verifier.verifyAccessToken(token)).rejects.toThrow(/invalid, expired or not issued/);
   });
 
   it('rejects a token that is not typed at+jwt', async () => {
