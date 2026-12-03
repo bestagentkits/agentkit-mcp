@@ -1,0 +1,134 @@
+import type { McpServer } from '@modelcontextprotocol/server';
+import * as z from 'zod/v4';
+import type { Principal } from '../auth/verifier.js';
+import type { SkillEntry, SkillProvider } from '../skills/skill-provider.js';
+import { jsonResult, toolError } from './tool-results.js';
+
+const MAX_READ_BYTES = 256 * 1024;
+
+const SkillSummary = z.object({
+  uri: z.string(),
+  name: z.string(),
+  description: z.string(),
+  files: z.number().int().describe('Number of files in the skill, or -1 when its content is dynamic'),
+});
+
+/** Score a skill for a query with a simple token match on name and description. Deterministic, no model. */
+export function scoreSkill(entry: SkillEntry, query: string): number {
+  const terms = query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length > 1);
+  if (terms.length === 0) return 0;
+  const name = entry.frontmatter.name.toLowerCase();
+  const description = entry.frontmatter.description.toLowerCase();
+  let score = 0;
+  for (const term of terms) {
+    if (name === term) score += 5;
+    else if (name.includes(term)) score += 3;
+    if (description.includes(term)) score += 1;
+  }
+  return score;
+}
+
+function summarize(entry: SkillEntry) {
+  return {
+    uri: entry.uri,
+    name: entry.frontmatter.name,
+    description: entry.frontmatter.description,
+    files: entry.resources === 'dynamic' ? -1 : entry.resources.length,
+  };
+}
+
+/**
+ * Compatibility tools for hosts without native Skills over MCP support. They read through the
+ * same provider and authorization as the native methods; returning instructions here is not
+ * native skill activation.
+ */
+export function registerSkillCompatTools(
+  server: McpServer,
+  deps: { skills: SkillProvider; principal: Principal | undefined },
+) {
+  const { skills, principal } = deps;
+  server.registerTool(
+    'skills_search',
+    {
+      title: 'Search skills',
+      description:
+        'Search the skills available to you on this gateway by keywords. Returns skill URIs; read one with skills_read. ' +
+        'Hosts with native skills support can use skills/list instead.',
+      inputSchema: z
+        .object({
+          query: z.string().min(1).max(200).describe('Keywords, e.g. "commit message"'),
+          limit: z.number().int().min(1).max(25).default(10),
+        })
+        .strict(),
+      outputSchema: z.object({ results: z.array(SkillSummary.extend({ score: z.number() })) }),
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ query, limit }) => {
+      const entries = await skills.list(principal);
+      const results = entries
+        .map((entry) => ({ ...summarize(entry), score: scoreSkill(entry, query) }))
+        .filter((r) => r.score > 0)
+        .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+        .slice(0, limit);
+      return jsonResult({ results });
+    },
+  );
+
+  server.registerTool(
+    'skills_list_available',
+    {
+      title: 'List available skills',
+      description: 'List every skill exposed to you on this gateway, with its URI and description.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: z.object({ skills: z.array(SkillSummary) }),
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    async () => jsonResult({ skills: (await skills.list(principal)).map(summarize) }),
+  );
+
+  server.registerTool(
+    'skills_read',
+    {
+      title: 'Read a skill file',
+      description:
+        'Read one file of a skill by its skill:// URI (start with the SKILL.md URI from skills_search). ' +
+        'Returns the text and its sha256 digest. Scripts are returned as data and are never executed by the gateway.',
+      inputSchema: z
+        .object({ uri: z.string().startsWith('skill://').max(1024).describe('skill:// URI of the file') })
+        .strict(),
+      outputSchema: z.object({
+        uri: z.string(),
+        mimeType: z.string(),
+        digest: z.string(),
+        size: z.number().int(),
+        text: z.string(),
+      }),
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ uri }) => {
+      const file = await skills.read(uri, principal);
+      if (!file) {
+        return toolError('skill_not_found', `No readable skill file at ${uri}`, 'Find valid URIs with skills_search.');
+      }
+      if (file.bytes.length > MAX_READ_BYTES) {
+        return toolError('file_too_large', `File is ${file.bytes.length} bytes; the limit is ${MAX_READ_BYTES}.`);
+      }
+      let text: string;
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(file.bytes);
+      } catch {
+        return toolError('binary_file', 'This file is binary.', 'Read it with resources/read on a native host.');
+      }
+      const digest = await sha256Hex(file.bytes);
+      return jsonResult({ uri, mimeType: file.mimeType, digest: `sha256:${digest}`, size: file.bytes.length, text });
+    },
+  );
+}
+
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}

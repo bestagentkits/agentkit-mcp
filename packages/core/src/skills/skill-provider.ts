@@ -1,0 +1,104 @@
+import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import type { SkillSource } from '@modelcontextprotocol/server/ext/skills';
+import { SkillsExtension, skillEntry } from '@modelcontextprotocol/server/ext/skills';
+import type { Principal } from '../auth/verifier.js';
+
+export type SkillEntry = Awaited<ReturnType<typeof skillEntry>>;
+
+export interface SkillFileContent {
+  bytes: Uint8Array;
+  mimeType: string;
+}
+
+/**
+ * Where skills come from for one caller. Every method receives the caller so a provider can
+ * filter by installation, profile, entitlement and policy. Hiding an entry from `list` is never
+ * enough: `get` and `read` must refuse it too.
+ */
+export interface SkillProvider {
+  list(principal: Principal | undefined): Promise<SkillEntry[]>;
+  get(uri: string, principal: Principal | undefined): Promise<SkillEntry | undefined>;
+  read(uri: string, principal: Principal | undefined): Promise<SkillFileContent | undefined>;
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  md: 'text/markdown',
+  txt: 'text/plain',
+  json: 'application/json',
+  yaml: 'application/yaml',
+  yml: 'application/yaml',
+  py: 'text/x-python',
+  sh: 'text/x-shellscript',
+  js: 'text/javascript',
+  ts: 'text/typescript',
+  html: 'text/html',
+  css: 'text/css',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+};
+
+export function mimeTypeFor(path: string): string {
+  const ext = path.split('.').pop()?.toLowerCase() ?? '';
+  return MIME_BY_EXT[ext] ?? 'application/octet-stream';
+}
+
+/** An in-memory provider over a fixed file map (`<skill>/<path>` keys). Same skills for every caller. */
+export async function createStaticSkillProvider(
+  files: Readonly<Record<string, string | Uint8Array>>,
+): Promise<SkillProvider> {
+  const encoder = new TextEncoder();
+  const bySkill = new Map<string, Record<string, Uint8Array>>();
+  for (const [key, value] of Object.entries(files)) {
+    const slash = key.indexOf('/');
+    if (slash <= 0) throw new Error(`skill file key must be <skill>/<path>: ${key}`);
+    const skill = key.slice(0, slash);
+    const bucket = bySkill.get(skill) ?? {};
+    bucket[key.slice(slash + 1)] = typeof value === 'string' ? encoder.encode(value) : value;
+    bySkill.set(skill, bucket);
+  }
+  const entries: SkillEntry[] = [];
+  const contents = new Map<string, SkillFileContent>();
+  for (const [skill, skillFiles] of [...bySkill].sort(([a], [b]) => a.localeCompare(b))) {
+    const entry = await skillEntry(skill, skillFiles);
+    entries.push(entry);
+    for (const [path, bytes] of Object.entries(skillFiles)) {
+      contents.set(`skill://${skill}/${path}`, { bytes, mimeType: mimeTypeFor(path) });
+    }
+  }
+  const byUri = new Map(entries.map((entry) => [entry.uri, entry]));
+  return {
+    list: async () => entries,
+    get: async (uri) => byUri.get(uri),
+    read: async (uri) => contents.get(uri),
+  };
+}
+
+const PAGE_SIZE = 50;
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+/** Adapt a provider to the SDK's native Skills over MCP extension (SEP-2640). */
+export function createSkillsExtension(provider: SkillProvider, principalFor: (ctx: unknown) => Principal | undefined) {
+  const source: SkillSource = {
+    async list({ cursor }, ctx) {
+      const all = await provider.list(principalFor(ctx));
+      const start = cursor === undefined ? 0 : /^\d{1,9}$/.test(cursor) ? Number(cursor) : Number.NaN;
+      if (!Number.isInteger(start) || start > all.length) {
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid cursor; restart listing without one');
+      }
+      const page = all.slice(start, start + PAGE_SIZE);
+      const next = start + PAGE_SIZE;
+      return next < all.length ? { skills: page, nextCursor: String(next) } : { skills: page };
+    },
+    get: async (uri, ctx) => provider.get(uri, principalFor(ctx)),
+    async read(uri, ctx) {
+      const file = await provider.read(uri, principalFor(ctx));
+      if (!file) return undefined;
+      try {
+        return { text: utf8.decode(file.bytes), mimeType: file.mimeType };
+      } catch {
+        return { bytes: file.bytes, mimeType: file.mimeType };
+      }
+    },
+  };
+  return new SkillsExtension({ source });
+}
