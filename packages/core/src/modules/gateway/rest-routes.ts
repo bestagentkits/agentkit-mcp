@@ -6,6 +6,7 @@ import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerConnectionRoutes } from './rest-connections.js';
 import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
+import { registerImportRoutes } from './rest-import.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerToolRoutes } from './rest-tools.js';
 
@@ -55,6 +56,7 @@ export function registerGatewayRoutes(
     c.header('Cache-Control', 'no-store');
   });
 
+  registerImportRoutes(api);
   registerConnectionRoutes(api);
   registerOAuthRoutes(api);
   registerToolRoutes(api);
