@@ -1,7 +1,8 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import type { ApprovalStatus } from '../../policy/approvals.js';
-import { type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
+import { MAX_POLICIES_PER_OWNER } from './limits.js';
+import { type ApiEnv, apiError, pageParams, readBody, refuseIfInvoker } from './rest-helpers.js';
 import { approvalView } from './views.js';
 
 const STATUSES: readonly ApprovalStatus[] = ['pending', 'approved', 'denied', 'consumed', 'expired'];
@@ -64,6 +65,8 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     const body = await readBody(c, DecisionBody);
     if (body instanceof Response) return body;
     const id = c.req.param('id');
+    const refused = await refuseIfInvoker(c, 'gateway.approval.decide', id);
+    if (refused) return refused;
     const result = await gateway.approvals.decideApproval(id, principal, body.decision);
     await gateway.audit.record(principal, {
       action: 'gateway.approval.decide',
@@ -110,13 +113,32 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         );
       }
     }
+    if (body.effect === 'allow') {
+      const refused = await refuseIfInvoker(c, 'gateway.policy.add');
+      if (refused) return refused;
+    }
     const row: PolicyRow = { id: crypto.randomUUID(), ...body, created_at: gateway.now() };
-    await gateway.db
+    // One statement, so concurrent adds cannot pass the cap together.
+    const inserted = await gateway.db
       .prepare(
-        'INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        `INSERT INTO policies (id, owner, level, target, action, effect, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM policies WHERE owner = ?) < ?`,
       )
-      .bind(row.id, owner, row.level, row.target, row.action, row.effect, row.created_at)
+      .bind(row.id, owner, row.level, row.target, row.action, row.effect, row.created_at, owner, MAX_POLICIES_PER_OWNER)
       .run();
+    if (inserted.meta.changes === 0) {
+      await gateway.audit.record(principal, {
+        action: 'gateway.policy.add',
+        outcome: 'denied',
+        detail: { reason: 'limit_reached' },
+      });
+      return apiError(
+        c,
+        409,
+        'limit_reached',
+        `You already have ${MAX_POLICIES_PER_OWNER} policies, the most allowed; delete one first`,
+      );
+    }
     await gateway.audit.record(principal, {
       action: 'gateway.policy.add',
       outcome: 'success',
@@ -129,6 +151,8 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
   api.delete('/policies/:id', async (c) => {
     const { gateway, principal } = c.var;
     const id = c.req.param('id');
+    const refused = await refuseIfInvoker(c, 'gateway.policy.remove', id);
+    if (refused) return refused;
     const result = await gateway.db
       .prepare('DELETE FROM policies WHERE owner = ? AND id = ?')
       .bind(principal.subject, id)

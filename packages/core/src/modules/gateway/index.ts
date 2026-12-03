@@ -6,6 +6,8 @@ import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 
 export { destinationPolicyFor, type GatewayContext, type GatewayModuleOptions } from './context.js';
+export { MAX_CONNECTIONS_PER_OWNER, MAX_PENDING_APPROVALS_PER_OWNER, MAX_POLICIES_PER_OWNER } from './limits.js';
+export { MAX_BODY_BYTES } from './rest-helpers.js';
 
 /**
  * MCP over MCP: meta-tools to discover and invoke tools of the caller's connected upstream MCP

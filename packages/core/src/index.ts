@@ -18,6 +18,10 @@ export {
   type GatewayContext,
   type GatewayModuleOptions,
   gatewayModule,
+  MAX_BODY_BYTES,
+  MAX_CONNECTIONS_PER_OWNER,
+  MAX_PENDING_APPROVALS_PER_OWNER,
+  MAX_POLICIES_PER_OWNER,
 } from './modules/gateway/index.js';
 export { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
 export { DEFAULT_MODULES } from './modules/registry.js';

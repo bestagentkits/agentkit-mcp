@@ -1,6 +1,6 @@
 import type { AuditSink } from '../../audit/audit.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
-import type { GatewayConfig } from '../../config.js';
+import { type GatewayConfig, isLoopback } from '../../config.js';
 import { DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from '../../net/destination-policy.js';
 import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
@@ -45,13 +45,16 @@ export class GatewayUnavailableError extends Error {
 }
 
 /**
- * The SSRF policy for upstream traffic: the default denied zones plus this instance's own MCP host
- * (no recursion into ourselves), and private networks only by explicit loopback-dev opt-in.
+ * The SSRF policy for upstream traffic: the default denied zones plus every name this instance
+ * answers to (the MCP host and each `ALLOWED_HOSTS` entry, so no alias recurses into ourselves), and
+ * private networks only by explicit loopback-dev opt-in. Loopback names are left to that opt-in, so
+ * a loopback dev instance can still reach a local upstream on another port.
  */
 export function destinationPolicyFor(config: GatewayConfig, resolver: Resolver): DestinationPolicy {
+  const ownHosts = [new URL(config.resourceUrl).hostname, ...config.allowedHosts.filter((host) => !isLoopback(host))];
   return {
     allowPrivateNetworks: config.upstreamAllowPrivateNetworks,
-    deniedHostSuffixes: [...DEFAULT_DENIED_HOST_SUFFIXES, new URL(config.resourceUrl).hostname],
+    deniedHostSuffixes: [...new Set([...DEFAULT_DENIED_HOST_SUFFIXES, ...ownHosts])],
     resolver,
   };
 }

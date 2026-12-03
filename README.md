@@ -27,15 +27,33 @@ only what the code in this repository does today.
 - **MCP over MCP gateway** (`MODULES=gateway`, on in staging): each signed-in user connects their own
   upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
-  and metadata addresses refused, credentialed cross-origin redirects refused). Agents use five
+  and metadata addresses refused, this instance's own hosts including `ALLOWED_HOSTS` refused,
+  credentialed cross-origin redirects refused). Agents use five
   meta-tools instead of loading every upstream tool:
   - `mcp_list_servers`, `mcp_search_tools` (BM25), `mcp_list_tools`, `mcp_get_tool` need `mcp:discover`;
   - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
     return `approval_required`, and a different client of the owner approves the exact call once.
-  - Tools whose definition changes upstream are quarantined until the owner approves the new version.
+    It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
+    `discover` deny). An approval is single use and is consumed when the call starts, so a call
+    whose upstream then fails needs a new approval.
+  - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
+    quarantined until the owner approves the new version. Upstream titles are capped at 200
+    characters and descriptions at 4000, truncated with `…`.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
-  `connections` (CRUD, `refresh`, `tools` with enable and approve), `approvals` (list, decide) and
-  `policies` (user, connection and tool level allow, deny or approval rules).
+  `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
+  which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
+  `tools` with enable and approve), `approvals` (list, decide) and `policies` (user, connection and
+  tool level allow, deny or approval rules).
+  - Approving a tool requires the `fingerprint` you reviewed (`400 fingerprint_required` without it,
+    `409 fingerprint_mismatch` if the tool changed since).
+  - Separation of duties: a token that also holds `mcp:invoke` cannot relax gating. Adding an
+    `allow` policy, deleting a policy, approving a tool and deciding an approval answer
+    `403 separation_of_duties`; use a management client whose token has `mcp:manage` only.
+  - Per-owner caps: 50 connections, 200 policies and 100 pending approvals. Past a cap the API
+    answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
+    are limited to 64 KiB (`413`).
+  - Refused requests and every gateway decision are audited with error codes, never credentials or
+    argument values.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter; one portable core (`packages/core`) using Web-standard APIs only.
 

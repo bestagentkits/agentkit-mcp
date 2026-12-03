@@ -6,6 +6,7 @@ import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerConnectionRoutes } from './rest-connections.js';
 import { type ApiEnv, apiError } from './rest-helpers.js';
+import { registerToolRoutes } from './rest-tools.js';
 
 /**
  * The JSON management API under `/api/v1`. Every route needs a valid Bearer token for this
@@ -43,6 +44,7 @@ export function registerGatewayRoutes(
   });
 
   registerConnectionRoutes(api);
+  registerToolRoutes(api);
   registerApprovalRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {

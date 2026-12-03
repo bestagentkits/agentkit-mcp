@@ -1,12 +1,15 @@
 import type { Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
+import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { ConnectionStoreError } from '../../upstream/connection-model.js';
-import { CredentialError, parseCredential } from '../../upstream/credential.js';
-import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, readBody } from './rest-helpers.js';
+import { CredentialError, parseCredential, type UpstreamCredential } from '../../upstream/credential.js';
+import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
+import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, parseBody } from './rest-helpers.js';
 import { auditRefresh, refreshConnection, testUpstream } from './upstream-ops.js';
-import { connectionView, toolDetail } from './views.js';
+import { connectionView } from './views.js';
 
 const NewConnectionBody = z
   .object({
@@ -16,57 +19,100 @@ const NewConnectionBody = z
     credential: z.unknown().default({ type: 'none' }),
   })
   .strict();
-const ConnectionPatch = z.object({ enabled: z.boolean() }).strict();
-const ToolPatch = z
+const ConnectionPatch = z
   .object({
     enabled: z.boolean().optional(),
-    approve: z.literal(true).optional(),
-    fingerprint: z.string().max(80).optional(),
+    // Replaces the stored credential; validated by parseCredential like POST, never echoed.
+    credential: z.unknown().optional(),
   })
   .strict()
-  .refine((body) => body.enabled !== undefined || body.approve !== undefined, 'nothing to update');
+  .refine((body) => body.enabled !== undefined || body.credential !== undefined, 'nothing to update');
 
-async function ownedConnection(c: ApiContext) {
+export async function ownedConnection(c: ApiContext) {
   const { gateway, principal } = c.var;
   return gateway.connections.get(principal.subject, c.req.param('id') ?? '');
 }
 
-const notFound = (c: ApiContext) => apiError(c, 404, 'not_found', 'No such connection');
+export const notFound = (c: ApiContext) => apiError(c, 404, 'not_found', 'No such connection');
 
-/** Connection and tool management routes; mounted behind the `mcp:manage` gate, owner-scoped. */
+/** Answer a refused connection change and audit it with the error code only, never submitted values. */
+async function refuse(
+  c: ApiContext,
+  action: string,
+  refusal: { status: ContentfulStatusCode; error: string; message: string },
+  target?: string,
+): Promise<Response> {
+  await c.var.gateway.audit.record(c.var.principal, {
+    action,
+    outcome: 'denied',
+    ...(target !== undefined ? { target } : {}),
+    detail: { reason: refusal.error },
+  });
+  return apiError(c, refusal.status, refusal.error, refusal.message);
+}
+
+/** A credential from a request body, or the refusal to send back. */
+function credentialFrom(raw: unknown): UpstreamCredential | { status: 400; error: string; message: string } {
+  try {
+    return parseCredential(raw);
+  } catch (error) {
+    if (error instanceof CredentialError) return { status: 400, error: error.code, message: error.message };
+    throw error;
+  }
+}
+
+/** Test the connection with its stored credential and, when that works, refresh its catalog. */
+async function testAndRefresh(c: ApiContext, connection: UpstreamConnection) {
+  const { gateway, principal } = c.var;
+  const test = await testUpstream(gateway, connection);
+  if (!test.ok) return { connection: connectionView(test.connection), error: test.error };
+  const refreshed = await refreshConnection(gateway, test.connection);
+  await auditRefresh(gateway, principal, refreshed);
+  return refreshed.ok
+    ? { connection: connectionView(refreshed.connection), catalog: refreshed.summary }
+    : { connection: connectionView(refreshed.connection), error: refreshed.error };
+}
+
+/** Connection routes; mounted behind the `mcp:manage` gate, owner-scoped. */
 export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
   api.post('/connections', async (c) => {
     const { gateway, principal } = c.var;
-    const body = await readBody(c, NewConnectionBody);
-    if (body instanceof Response) return body;
+    const action = 'gateway.connection.add';
+    const body = await parseBody(c, NewConnectionBody);
+    if (!body.ok) return refuse(c, action, body);
+    if ((await countConnections(gateway.db, principal.subject)) >= MAX_CONNECTIONS_PER_OWNER) {
+      return refuse(c, action, {
+        status: 409,
+        error: 'limit_reached',
+        message: `You already have ${MAX_CONNECTIONS_PER_OWNER} connections, the most allowed; delete one first`,
+      });
+    }
     try {
-      await assertPublicDestination(body.url, gateway.destinationPolicy);
+      await assertPublicDestination(body.data.url, gateway.destinationPolicy);
     } catch (error) {
-      if (error instanceof SafeFetchError) return apiError(c, 400, error.code, error.message);
+      if (error instanceof SafeFetchError) {
+        return refuse(c, action, { status: 400, error: error.code, message: error.message });
+      }
       throw error;
     }
-    let created: Awaited<ReturnType<typeof gateway.connections.add>>;
+    const credential = credentialFrom(body.data.credential);
+    if ('error' in credential) return refuse(c, action, credential);
+    let created: UpstreamConnection;
     try {
       created = await gateway.connections.add(principal.subject, {
-        name: body.name,
-        url: body.url,
-        credential: parseCredential(body.credential),
+        name: body.data.name,
+        url: body.data.url,
+        credential,
       });
     } catch (error) {
       if (error instanceof ConnectionStoreError) {
-        return apiError(c, error.code === 'name_taken' ? 409 : 400, error.code, error.message);
+        const status = error.code === 'name_taken' ? 409 : 400;
+        return refuse(c, action, { status, error: error.code, message: error.message });
       }
-      if (error instanceof CredentialError) return apiError(c, 400, error.code, error.message);
       throw error;
     }
-    await gateway.audit.record(principal, { action: 'gateway.connection.add', outcome: 'success', target: created.id });
-    const test = await testUpstream(gateway, created);
-    if (!test.ok) return c.json({ connection: connectionView(test.connection), error: test.error }, 201);
-    const refreshed = await refreshConnection(gateway, test.connection);
-    await auditRefresh(gateway, principal, refreshed);
-    return refreshed.ok
-      ? c.json({ connection: connectionView(refreshed.connection), catalog: refreshed.summary }, 201)
-      : c.json({ connection: connectionView(refreshed.connection), error: refreshed.error }, 201);
+    await gateway.audit.record(principal, { action, outcome: 'success', target: created.id });
+    return c.json(await testAndRefresh(c, created), 201);
   });
 
   api.get('/connections', async (c) => {
@@ -84,24 +130,48 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
 
   api.patch('/connections/:id', async (c) => {
     const { gateway, principal } = c.var;
-    const body = await readBody(c, ConnectionPatch);
-    if (body instanceof Response) return body;
-    const updated = await gateway.connections.update(principal.subject, c.req.param('id'), { enabled: body.enabled });
-    if (!updated) return notFound(c);
+    const action = 'gateway.connection.update';
+    const id = c.req.param('id');
+    const body = await parseBody(c, ConnectionPatch);
+    if (!body.ok) return refuse(c, action, body, id);
+    let credential: UpstreamCredential | undefined;
+    if (body.data.credential !== undefined) {
+      const parsed = credentialFrom(body.data.credential);
+      if ('error' in parsed) return refuse(c, action, parsed, id);
+      credential = parsed;
+    }
+    const missing = { status: 404, error: 'not_found', message: 'No such connection' } as const;
+    let connection = await gateway.connections.get(principal.subject, id);
+    if (!connection) return refuse(c, action, missing, id);
+    if (body.data.enabled !== undefined) {
+      connection = await gateway.connections.update(principal.subject, id, { enabled: body.data.enabled });
+      if (!connection) return refuse(c, action, missing, id);
+    }
+    if (credential) {
+      if (!(await gateway.connections.setCredential(principal.subject, id, credential))) {
+        return refuse(c, action, missing, id);
+      }
+      connection = (await gateway.connections.get(principal.subject, id)) ?? connection;
+    }
     await gateway.audit.record(principal, {
-      action: 'gateway.connection.update',
+      action,
       outcome: 'success',
-      target: updated.id,
-      detail: { enabled: body.enabled },
+      target: id,
+      detail: {
+        ...(body.data.enabled !== undefined ? { enabled: body.data.enabled } : {}),
+        // Which kind of credential was stored, never its value.
+        ...(credential ? { authReplaced: true, authType: credential.type } : {}),
+      },
     });
-    return c.json({ connection: connectionView(updated) });
+    if (!credential) return c.json({ connection: connectionView(connection) });
+    return c.json(await testAndRefresh(c, connection));
   });
 
   api.delete('/connections/:id', async (c) => {
     const { gateway, principal } = c.var;
     const id = c.req.param('id');
+    // One batch removes the connection with its credential, catalog, approvals and policies.
     if (!(await gateway.connections.remove(principal.subject, id))) return notFound(c);
-    await gateway.catalog.removeConnection(principal.subject, id);
     await gateway.audit.record(principal, { action: 'gateway.connection.remove', outcome: 'success', target: id });
     return c.body(null, 204);
   });
@@ -114,44 +184,5 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     return outcome.ok
       ? c.json({ connection: connectionView(outcome.connection), catalog: outcome.summary })
       : c.json({ error: outcome.error.code, message: outcome.error.message }, 502);
-  });
-
-  api.get('/connections/:id/tools', async (c) => {
-    const page = pageParams(c);
-    if (page instanceof Response) return page;
-    const connection = await ownedConnection(c);
-    if (!connection) return notFound(c);
-    const { items, nextOffset } = await c.var.gateway.catalog.list(c.var.principal.subject, connection.id, page);
-    return c.json({ items: items.map(toolDetail), nextOffset });
-  });
-
-  api.patch('/connections/:id/tools/:name', async (c) => {
-    const { gateway, principal } = c.var;
-    const body = await readBody(c, ToolPatch);
-    if (body instanceof Response) return body;
-    const connection = await ownedConnection(c);
-    if (!connection) return notFound(c);
-    const result = await gateway.catalog.update(principal.subject, connection.id, c.req.param('name'), {
-      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-      ...(body.approve ? { approve: true } : {}),
-      ...(body.fingerprint !== undefined ? { expectedFingerprint: body.fingerprint } : {}),
-    });
-    if (!result.ok) {
-      return result.reason === 'not_found'
-        ? apiError(c, 404, 'not_found', 'No such tool on this connection')
-        : apiError(
-            c,
-            409,
-            'fingerprint_mismatch',
-            'The tool changed since you reviewed it; review the current definition',
-          );
-    }
-    await gateway.audit.record(principal, {
-      action: 'gateway.tool.update',
-      outcome: 'success',
-      target: `${connection.id}/${result.tool.name}`,
-      detail: { enabled: result.tool.enabled, approved: !!body.approve, fingerprint: result.tool.fingerprint },
-    });
-    return c.json({ tool: toolDetail(result.tool) });
   });
 }

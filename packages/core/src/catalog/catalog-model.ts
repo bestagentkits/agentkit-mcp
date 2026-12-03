@@ -55,6 +55,25 @@ export interface CatalogRow {
   discovered_at: number;
 }
 
+/** Longest tool title (characters) the catalog stores or shows; longer upstream titles are truncated. */
+export const MAX_TITLE_CHARS = 200;
+/** Longest tool description (characters) the catalog stores or shows; longer ones are truncated. */
+export const MAX_DESCRIPTION_CHARS = 4000;
+/** Marks text the catalog shortened. */
+export const TRUNCATION_MARKER = '…';
+
+/**
+ * Cap untrusted upstream text at `max` characters, ending a shortened value with
+ * {@link TRUNCATION_MARKER}. Fingerprints hash the full upstream text, so a change past the cap
+ * still quarantines the tool.
+ */
+export function capText(text: string, max: number): string;
+export function capText(text: string | null, max: number): string | null;
+export function capText(text: string | null, max: number): string | null {
+  if (text === null || text.length <= max) return text;
+  return `${text.slice(0, max - TRUNCATION_MARKER.length)}${TRUNCATION_MARKER}`;
+}
+
 /** Upstream tool names the catalog accepts (MCP tool naming guidance). Others are skipped. */
 export const TOOL_NAME = /^[A-Za-z0-9_.\-/]{1,128}$/;
 

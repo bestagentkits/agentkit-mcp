@@ -10,6 +10,7 @@ const OBJECT = { type: 'object' as const, properties: { text: { type: 'string' }
 
 export type ToolDef = {
   name: string;
+  title?: string;
   description?: string;
   inputSchema: typeof OBJECT;
   annotations?: Record<string, unknown>;
@@ -76,4 +77,25 @@ export function payload(result: unknown): Payload {
   if (r.structuredContent) return r.structuredContent;
   const text = r.content?.find((c) => c.type === 'text')?.text ?? '{}';
   return JSON.parse(text);
+}
+
+type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
+
+/** Audit rows of one action in order, with `detail` parsed. */
+export async function auditRows(h: Harness, action: string) {
+  const { results } = await h.db
+    .prepare('SELECT outcome, target, detail FROM audit_events WHERE action = ? ORDER BY at, rowid')
+    .bind(action)
+    .all<{ outcome: string; target: string | null; detail: string | null }>();
+  return results.map((row) => ({ ...row, detail: JSON.parse(row.detail ?? '{}') as Payload }));
+}
+
+/** The `n` column of a `SELECT COUNT(*) AS n ...` query. */
+export async function countRows(h: Harness, sql: string, ...values: string[]): Promise<number | undefined> {
+  return (
+    await h.db
+      .prepare(sql)
+      .bind(...values)
+      .first<{ n: number }>()
+  )?.n;
 }

@@ -1,10 +1,11 @@
-import { type CatalogTool, policyRow } from '../../catalog/index.js';
+import { type CatalogTool, capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, policyRow } from '../../catalog/index.js';
 import type { Approval } from '../../policy/approvals.js';
 import { decide, type PolicyRule } from '../../policy/evaluate.js';
 import type { SqlDatabase } from '../../store/sql.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 
-const MAX_DESCRIPTION = 500;
+/** Listing entries show a shorter description than the full view. */
+const MAX_SUMMARY_DESCRIPTION = 500;
 
 /** A connection as shown to its owner: no credential material, only the auth type. */
 export function connectionView(connection: UpstreamConnection) {
@@ -24,14 +25,24 @@ export function connectionView(connection: UpstreamConnection) {
   };
 }
 
-/** Compact listing entry; descriptions are untrusted upstream text and truncated. */
+/**
+ * Model-visible title and description of a catalog row, capped again on the way out so a row
+ * stored before the ingest caps never reaches a model in full.
+ */
+export function visibleText(tool: CatalogTool) {
+  return {
+    title: capText(tool.title, MAX_TITLE_CHARS),
+    description: capText(tool.description, MAX_DESCRIPTION_CHARS),
+  };
+}
+
+/** Compact listing entry; titles and descriptions are untrusted upstream text and truncated. */
 export function toolSummary(tool: CatalogTool, server: string) {
-  const description = tool.description ?? '';
   return {
     server,
     tool: tool.name,
-    title: tool.title,
-    description: description.length > MAX_DESCRIPTION ? `${description.slice(0, MAX_DESCRIPTION)}...` : description,
+    title: capText(tool.title, MAX_TITLE_CHARS),
+    description: capText(tool.description ?? '', MAX_SUMMARY_DESCRIPTION),
     risk: tool.risk,
     state: tool.state,
   };
@@ -42,8 +53,7 @@ export function toolDetail(tool: CatalogTool) {
   return {
     connectionId: tool.connectionId,
     name: tool.name,
-    title: tool.title,
-    description: tool.description,
+    ...visibleText(tool),
     inputSchema: tool.inputSchema,
     outputSchema: tool.outputSchema,
     annotations: tool.annotations,

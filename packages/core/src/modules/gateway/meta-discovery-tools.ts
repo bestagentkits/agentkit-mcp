@@ -6,7 +6,7 @@ import { evaluatePolicy } from '../../policy/evaluate.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
-import { discoverFilter, toolSummary } from './views.js';
+import { discoverFilter, toolSummary, visibleText } from './views.js';
 
 const ToolSummary = z.object({
   server: z.string(),
@@ -158,8 +158,7 @@ export function registerDiscoveryTools(
         return jsonResult({
           server: connection.name,
           tool: tool.name,
-          title: tool.title,
-          description: tool.description,
+          ...visibleText(tool),
           inputSchema: tool.inputSchema,
           outputSchema: tool.outputSchema,
           annotations: tool.annotations,

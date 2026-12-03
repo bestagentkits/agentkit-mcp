@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type * as z from 'zod/v4';
+import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayContext } from './context.js';
 
@@ -11,7 +12,8 @@ export interface ApiEnv {
 
 export type ApiContext = Context<ApiEnv>;
 
-const MAX_BODY_BYTES = 64 * 1024;
+/** Largest request body the management API reads. */
+export const MAX_BODY_BYTES = 64 * 1024;
 const MAX_PAGE = 100;
 
 /** Error envelope `{error, message}`. Messages are gateway-written and never carry credentials. */
@@ -19,25 +21,107 @@ export function apiError(c: Context, status: ContentfulStatusCode, error: string
   return c.json({ error, message }, status);
 }
 
-/** Parse a bounded JSON body against a zod schema, or return a 400 Response. */
-export async function readBody<T extends z.ZodType>(c: Context, schema: T): Promise<z.infer<T> | Response> {
-  const text = await c.req.text();
-  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) {
-    return apiError(c, 413, 'payload_too_large', `Request body exceeds ${MAX_BODY_BYTES} bytes`);
+/** A refused request body, before it is turned into a Response. */
+export interface BodyRefusal {
+  status: ContentfulStatusCode;
+  error: string;
+  message: string;
+}
+
+/**
+ * Read the request body as text, refusing (null) a body over `limit` bytes as soon as that is known:
+ * from a larger `Content-Length` before reading anything, else once the streamed bytes pass the cap.
+ */
+async function readCappedText(request: Request, limit: number): Promise<string | null> {
+  const declared = request.headers.get('content-length');
+  if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) {
+    await request.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/** Parse a bounded JSON body against a zod schema, or describe why it was refused. */
+export async function parseBody<T extends z.ZodType>(
+  c: Context,
+  schema: T,
+): Promise<{ ok: true; data: z.infer<T> } | ({ ok: false } & BodyRefusal)> {
+  const text = await readCappedText(c.req.raw, MAX_BODY_BYTES);
+  if (text === null) {
+    return {
+      ok: false,
+      status: 413,
+      error: 'payload_too_large',
+      message: `Request body exceeds ${MAX_BODY_BYTES} bytes`,
+    };
   }
   let raw: unknown;
   try {
     raw = text.length === 0 ? {} : JSON.parse(text);
   } catch {
-    return apiError(c, 400, 'invalid_request', 'Request body must be JSON');
+    return { ok: false, status: 400, error: 'invalid_request', message: 'Request body must be JSON' };
   }
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     // Paths only: issue messages can echo submitted values, which may be credentials.
     const fields = [...new Set(parsed.error.issues.map((issue) => issue.path.join('.') || '(body)'))];
-    return apiError(c, 400, 'invalid_request', `Invalid or missing fields: ${fields.join(', ')}`);
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_request',
+      message: `Invalid or missing fields: ${fields.join(', ')}`,
+    };
   }
-  return parsed.data;
+  return { ok: true, data: parsed.data };
+}
+
+/** Parse a bounded JSON body against a zod schema, or return a 400/413 Response. */
+export async function readBody<T extends z.ZodType>(c: Context, schema: T): Promise<z.infer<T> | Response> {
+  const body = await parseBody(c, schema);
+  return body.ok ? body.data : apiError(c, body.status, body.error, body.message);
+}
+
+/**
+ * Separation of duties: a change that relaxes gating (allowing a call, removing a rule, approving a
+ * tool definition or deciding an approval) is refused when the caller's token can also invoke tools,
+ * so an agent cannot lift the controls on its own calls. The refusal is audited. Returns null when
+ * the caller may proceed.
+ */
+export async function refuseIfInvoker(c: ApiContext, action: string, target?: string): Promise<Response | null> {
+  const { gateway, principal } = c.var;
+  if (!hasScope(principal, SCOPES.mcpInvoke)) return null;
+  await gateway.audit.record(principal, {
+    action,
+    outcome: 'denied',
+    ...(target !== undefined ? { target } : {}),
+    detail: { reason: 'separation_of_duties' },
+  });
+  return apiError(
+    c,
+    403,
+    'separation_of_duties',
+    `A token that holds ${SCOPES.mcpInvoke} cannot relax gating; use a management client whose token has ${SCOPES.mcpManage} without ${SCOPES.mcpInvoke}`,
+  );
 }
 
 /** `limit` (1..100, default 50) and `offset` (>= 0) query parameters, or a 400 Response. */

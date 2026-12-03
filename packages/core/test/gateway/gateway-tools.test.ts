@@ -176,7 +176,12 @@ describe('gateway meta-tools: invocation', () => {
       name: 'mcp_call_tool',
       arguments: { server: 'upstream', tool: 'echo', arguments: { text: 'x' } },
     });
-    expect(payload(blocked).error.message).toContain('schema_drift');
+    // A quarantined tool is hidden from the caller exactly like a missing one; the audit says why.
+    expect(payload(blocked).error.code).toBe('tool_not_found');
+    const audited = await h.db
+      .prepare("SELECT detail FROM audit_events WHERE action = 'gateway.tool.invoke' ORDER BY at DESC, rowid DESC")
+      .first<{ detail: string }>();
+    expect(JSON.parse(audited?.detail ?? '{}')).toMatchObject({ reason: 'schema_drift' });
     const search = payload(await agent.callTool({ name: 'mcp_search_tools', arguments: { query: 'echo' } }));
     expect(search.results).toEqual([]);
 
