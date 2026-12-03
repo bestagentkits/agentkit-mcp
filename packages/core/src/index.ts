@@ -12,6 +12,8 @@ export {
 export type { ModuleState, ResolvedRuntime } from './mcp-server.js';
 export { buildMcpServer, SERVER_NAME } from './mcp-server.js';
 export type { GatewayModule, ModuleServices } from './modules/module.js';
+export * from './net/index.js';
+export * from './policy/index.js';
 export { BUILTIN_SKILL_FILES } from './skills/builtin-skills.js';
 export {
   createSkillsExtension,
