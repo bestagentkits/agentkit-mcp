@@ -64,8 +64,9 @@ only what the code in this repository does today.
       `additionalProperties` covers.
     - The check is bounded: only local `$ref`s (nothing is ever fetched), limits on schema size,
       depth, node count, enum length, pattern length (512 characters each, 65,536 in total across
-      a schema's distinct patterns), pattern nesting and repetition counts (at most 1,000 in any
-      `{m}`, `{m,n}` or `{m,}`), and no nested repetition that cannot be
+      a schema's distinct patterns), pattern nesting and repetition counts (at most 1,000 for the
+      minimum of `{m}`, `{m,n}` or `{m,}`, or the maximum of a narrow `{m,n}`; a wide range such
+      as `{0,100000}` is costed per scanned character), and no nested repetition that cannot be
       proved unambiguous (`(a+)+` is refused, `^[a-z0-9]+(?:-[a-z0-9]+)*$` is not). These checks
       cover every subschema the validator can evaluate, including one under a vendor keyword that a
       `$ref` reaches; vendor keywords nothing references are ignored. Preparing a schema (indexing
