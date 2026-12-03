@@ -49,9 +49,13 @@ export interface ToolCallOptions extends CallOptions {
   /**
    * Receives the upstream's progress notifications for this call. When set, a progress token is sent
    * upstream. Only strictly increasing, finite progress values are passed on, at most
-   * `MAX_RELAYED_PROGRESS` times per call.
+   * `MAX_RELAYED_PROGRESS` times per call and at most once per `progressIntervalMs` (a burst is
+   * coalesced to its latest update). `total` is passed on only when it is finite, at least
+   * `progress`, and not smaller than the last total passed on.
    */
   onProgress?: (progress: UpstreamProgress) => void;
+  /** Minimum milliseconds between relayed progress updates; default `PROGRESS_INTERVAL_MS`. */
+  progressIntervalMs?: number;
 }
 
 export interface ListLimits extends CallOptions {
@@ -90,6 +94,9 @@ export const UPSTREAM_DEFAULTS = {
 
 /** Progress notifications relayed per tool call; later ones are dropped. */
 export const MAX_RELAYED_PROGRESS = 1000;
+
+/** Default minimum spacing of relayed progress updates. */
+export const PROGRESS_INTERVAL_MS = 100;
 
 const DEFAULT_CLIENT_INFO: Implementation = { name: 'agentkit-mcp-gateway', version: '1.0.0' };
 
@@ -263,25 +270,59 @@ export async function listAllTools(target: UpstreamTarget, limits: ListLimits = 
 }
 
 /**
- * Turn the caller's progress callback into the SDK's: drop non-finite or non-increasing values, scrub
- * credentials and control characters from the message, and stop after `MAX_RELAYED_PROGRESS` updates.
+ * Turn the caller's progress callback into the SDK's: drop non-finite or non-increasing values, keep
+ * `total` only when it is consistent, scrub credentials and hidden characters from the message,
+ * relay at most once per `intervalMs` (the latest update of a burst is delivered when the interval
+ * ends), and stop after `MAX_RELAYED_PROGRESS` updates. `settle` delivers a still pending update
+ * when the call ends, so the caller always sees the latest progress before the result.
  */
 function progressRelay(
   onProgress: (progress: UpstreamProgress) => void,
   secrets: readonly string[],
-): (progress: { progress: number; total?: number; message?: string }) => void {
+  intervalMs: number,
+): { onprogress: (progress: { progress: number; total?: number; message?: string }) => void; settle: () => void } {
   let last = Number.NEGATIVE_INFINITY;
+  let lastTotal = Number.NEGATIVE_INFINITY;
   let relayed = 0;
-  return (update) => {
+  let lastSentAt = Number.NEGATIVE_INFINITY;
+  let pending: UpstreamProgress | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const send = (progress: UpstreamProgress) => {
+    if (relayed >= MAX_RELAYED_PROGRESS) return;
+    relayed += 1;
+    lastSentAt = Date.now();
+    if (progress.total !== undefined) lastTotal = progress.total;
+    onProgress(progress);
+  };
+  const flush = () => {
+    timer = undefined;
+    const next = pending;
+    pending = undefined;
+    if (next) send(next);
+  };
+  const onprogress = (update: { progress: number; total?: number; message?: string }) => {
     if (relayed >= MAX_RELAYED_PROGRESS) return;
     if (!Number.isFinite(update.progress) || update.progress <= last) return;
     last = update.progress;
-    relayed += 1;
     const progress: UpstreamProgress = { progress: update.progress };
-    if (typeof update.total === 'number' && Number.isFinite(update.total)) progress.total = update.total;
+    const total = update.total;
+    if (typeof total === 'number' && Number.isFinite(total) && total >= update.progress && total >= lastTotal) {
+      progress.total = total;
+    }
     if (typeof update.message === 'string') progress.message = scrubUpstreamText(update.message, secrets);
-    onProgress(progress);
+    const wait = lastSentAt + intervalMs - Date.now();
+    if (wait <= 0 && timer === undefined) {
+      send(progress);
+      return;
+    }
+    pending = progress;
+    timer ??= setTimeout(flush, Math.max(0, wait));
   };
+  const settle = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    flush();
+  };
+  return { onprogress, settle };
 }
 
 /**
@@ -300,15 +341,23 @@ export async function callTool(
   if (!Number.isSafeInteger(maxResultBytes) || maxResultBytes <= 0) {
     throw new RangeError('maxResultBytes must be a positive integer');
   }
-  const onprogress = options.onProgress
-    ? progressRelay(options.onProgress, credentialSecrets(target.credential))
+  const intervalMs = options.progressIntervalMs ?? PROGRESS_INTERVAL_MS;
+  if (!Number.isFinite(intervalMs) || intervalMs < 0) {
+    throw new RangeError('progressIntervalMs must be a non-negative number');
+  }
+  const relay = options.onProgress
+    ? progressRelay(options.onProgress, credentialSecrets(target.credential), intervalMs)
     : undefined;
-  const { value } = await withUpstream(target, { ...options, maxResponseBytes: maxResultBytes }, (op) => {
-    op.enterToolCall();
-    return op.client.callTool(
-      { name: call.name, arguments: call.arguments ?? {} },
-      { signal: op.signal, timeout: op.remainingMs(), ...(onprogress ? { onprogress } : {}) },
-    );
-  });
-  return value;
+  try {
+    const { value } = await withUpstream(target, { ...options, maxResponseBytes: maxResultBytes }, (op) => {
+      op.enterToolCall();
+      return op.client.callTool(
+        { name: call.name, arguments: call.arguments ?? {} },
+        { signal: op.signal, timeout: op.remainingMs(), ...(relay ? { onprogress: relay.onprogress } : {}) },
+      );
+    });
+    return value;
+  } finally {
+    relay?.settle();
+  }
 }

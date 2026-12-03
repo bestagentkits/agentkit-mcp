@@ -215,8 +215,12 @@ describe('gateway: mcp_call_tool result cap and progress', () => {
       { onprogress: (update) => updates.push(update) },
     );
     expect(result.content).toEqual([{ type: 'text', text: 'progressed' }]);
-    expect(updates.map((u) => u.progress)).toEqual([1, 2, 3]);
-    expect(updates[1]?.message).toBe('using [redacted] now');
+    // Relayed updates are throttled, so a fast burst may coalesce, but the first and the latest arrive in order.
+    const values = updates.map((u) => u.progress);
+    expect(values[0]).toBe(1);
+    expect(values.at(-1)).toBe(3);
+    expect(values).toEqual([...new Set(values)].sort((a, b) => a - b));
+    expect(updates.at(-1)?.message).toBe('using [redacted] now');
     expect(JSON.stringify(updates)).not.toContain(API_KEY);
   });
 });

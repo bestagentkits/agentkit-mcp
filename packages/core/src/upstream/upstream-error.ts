@@ -46,12 +46,35 @@ export interface ClassifyContext {
 
 const MAX_UPSTREAM_TEXT = 200;
 
-/** Remove credential values and control characters from upstream-supplied text, then truncate. */
+/**
+ * Characters that can hide or reorder text for a reader or a model: C0 and C1 controls, zero-width
+ * characters and marks (U+200B-U+200F), line and paragraph separators (U+2028, U+2029), bidi
+ * embeddings and overrides (U+202A-U+202E), bidi isolates (U+2066-U+2069) and the BOM (U+FEFF).
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point.
+const HIDDEN_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/gu;
+
+function base64Utf8(value: string): string {
+  let binary = '';
+  for (const byte of new TextEncoder().encode(value)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+/** A credential value and the encoded forms it commonly travels in (URL-encoded, base64). */
+function secretForms(secret: string): string[] {
+  const base64 = base64Utf8(secret);
+  const forms = [secret, encodeURIComponent(secret), base64, base64.replace(/=+$/, '')];
+  // Longest first, so a shorter form never splits a longer one before it is redacted.
+  return [...new Set(forms)].filter((form) => form.length >= 4).sort((a, b) => b.length - a.length);
+}
+
+/** Remove credential values (also URL-encoded or base64) and hidden characters from upstream text, then truncate. */
 export function scrubUpstreamText(text: string, secrets: readonly string[]): string {
   let scrubbed = text;
-  for (const secret of secrets) scrubbed = scrubbed.split(secret).join('[redacted]');
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point.
-  scrubbed = scrubbed.replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
+  for (const secret of secrets) {
+    for (const form of secretForms(secret)) scrubbed = scrubbed.split(form).join('[redacted]');
+  }
+  scrubbed = scrubbed.replace(HIDDEN_CHARACTERS, ' ').trim();
   return scrubbed.length > MAX_UPSTREAM_TEXT ? `${scrubbed.slice(0, MAX_UPSTREAM_TEXT)}...` : scrubbed;
 }
 

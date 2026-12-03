@@ -52,16 +52,31 @@ function buildServer(options: FakeUpstreamOptions): Server {
     if (name === 'progress') {
       const progressToken = ctx.mcpReq._meta?.progressToken;
       if (progressToken !== undefined) {
-        // Increasing updates, one stale repeat that must be dropped, and a message leaking the key.
+        // Increasing updates, one stale repeat that must be dropped, and a last message leaking the
+        // key behind hidden characters (last, so a throttled relay still delivers it).
         for (const [progress, message] of [
           [1, 'starting'],
           [1, 'repeat'],
-          [2, `using ${API_KEY}\nnow`],
-          [3, 'done'],
+          [2, 'working'],
+          [3, `using ${API_KEY}\u202e\u200b\nnow`],
         ] as const) {
           await ctx.mcpReq.notify({
             method: 'notifications/progress',
             params: { progressToken, progress, total: 3, message },
+          });
+        }
+      }
+      return { content: [{ type: 'text', text: 'progressed' }] };
+    }
+    if (name === 'progress_custom') {
+      // Arbitrary updates from the arguments: [progress, total?] pairs, sent back to back.
+      const progressToken = ctx.mcpReq._meta?.progressToken;
+      const updates = (args?.updates ?? []) as Array<[number, number | null]>;
+      if (progressToken !== undefined) {
+        for (const [progress, total] of updates) {
+          await ctx.mcpReq.notify({
+            method: 'notifications/progress',
+            params: { progressToken, progress, ...(total === null ? {} : { total }) },
           });
         }
       }

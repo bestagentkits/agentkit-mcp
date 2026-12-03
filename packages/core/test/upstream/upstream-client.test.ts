@@ -8,7 +8,8 @@ import {
   UpstreamError,
   type UpstreamTarget,
 } from '../../src/upstream/index.js';
-import { UPSTREAM_DEFAULTS, type UpstreamProgress } from '../../src/upstream/upstream-client.js';
+import { MAX_RELAYED_PROGRESS, UPSTREAM_DEFAULTS, type UpstreamProgress } from '../../src/upstream/upstream-client.js';
+import { scrubUpstreamText } from '../../src/upstream/upstream-error.js';
 import {
   API_KEY,
   API_KEY_HEADER,
@@ -23,6 +24,23 @@ function setup(options: FakeUpstreamOptions = {}, credential: UpstreamCredential
   const upstream = createFakeUpstream({ requiredKey: API_KEY, ...options });
   const target: UpstreamTarget = { url: UPSTREAM_URL, credential, fetch: upstream.fetch };
   return { upstream, target };
+}
+
+/**
+ * A target whose `tools/call` responses pass through `rewrite` (handshake traffic is untouched).
+ * `accept` narrows the Accept header the upstream sees, to force one response format.
+ */
+function onToolCall(rewrite: (response: Response) => Response | Promise<Response>, accept?: string): UpstreamTarget {
+  const upstream = createFakeUpstream({ requiredKey: API_KEY });
+  const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const request = new Request(input, init);
+    const isCall = request.method === 'POST' && (await request.clone().text()).includes('"tools/call"');
+    if (!isCall) return upstream.fetch(request);
+    const headers = new Headers(request.headers);
+    if (accept) headers.set('accept', `application/json, ${accept}`);
+    return rewrite(await upstream.fetch(new Request(request, { headers })));
+  };
+  return { url: UPSTREAM_URL, credential: apiKey, fetch };
 }
 
 async function failure(promise: Promise<unknown>): Promise<UpstreamError> {
@@ -147,30 +165,83 @@ describe('upstream client: result cap, cancellation and progress', () => {
     const error = await failure(callTool(target, { name: 'big', arguments: { bytes: 3 * 1024 * 1024 } }));
     expect(error.code).toBe('too_large');
     expect(error.message).toContain(String(UPSTREAM_DEFAULTS.maxResultBytes));
-    // A body that streams past the cap is cut as it flows: the chunked fetch below never declares a length.
-    const upstream = createFakeUpstream({ requiredKey: API_KEY });
-    let streamed = 0;
-    const chunked = async (input: string | URL | Request, init?: RequestInit) => {
-      const response = await upstream.fetch(input, init);
-      if (!response.body) return response;
-      const headers = new Headers(response.headers);
-      headers.delete('content-length');
-      const counting = response.body.pipeThrough(
-        new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, controller) {
-            streamed += chunk.byteLength;
+  });
+
+  it('stops reading a result stream that would never end once it passes the cap', async () => {
+    const cap = 10_000;
+    const chunk = new TextEncoder().encode(`: ${'x'.repeat(1022)}\n`);
+    let pulled = 0;
+    const endless = onToolCall(() => {
+      // SSE comment lines are ignored by the client, so only the byte cap can end this call.
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled += chunk.byteLength;
             controller.enqueue(chunk);
           },
-        }),
+        },
+        { highWaterMark: 0 },
       );
-      return new Response(counting, { status: response.status, headers });
-    };
-    const target2: UpstreamTarget = { url: UPSTREAM_URL, credential: apiKey, fetch: chunked };
-    const cut = await failure(
-      callTool(target2, { name: 'big', arguments: { bytes: 500_000 } }, { maxResultBytes: 10_000 }),
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    });
+    const error = await failure(callTool(endless, { name: 'echo' }, { maxResultBytes: cap }));
+    expect(error.code).toBe('too_large');
+    // The handshake already used part of the budget, so the stream is cut before `cap` plus a few chunks.
+    expect(pulled).toBeGreaterThan(0);
+    expect(pulled).toBeLessThanOrEqual(cap + 4 * chunk.byteLength);
+  });
+
+  it('refuses a declared Content-Length over the cap before reading the body', async () => {
+    let pulled = 0;
+    const declared = onToolCall((response) => {
+      const headers = new Headers(response.headers);
+      headers.set('content-length', String(1024 * 1024));
+      const reader = response.body?.getReader();
+      const body = new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            const next = await reader?.read();
+            if (!next || next.done) controller.close();
+            else {
+              pulled += next.value.byteLength;
+              controller.enqueue(next.value);
+            }
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(body, { status: response.status, headers });
+    });
+    const error = await failure(callTool(declared, { name: 'echo' }, { maxResultBytes: 64 * 1024 }));
+    expect(error.code).toBe('too_large');
+    expect(pulled).toBe(0);
+  });
+
+  it('applies the streamed cap when Content-Length understates the body', async () => {
+    const understated = onToolCall((response) => {
+      const headers = new Headers(response.headers);
+      headers.set('content-length', '10');
+      return new Response(response.body, { status: response.status, headers });
+    });
+    const error = await failure(
+      callTool(understated, { name: 'big', arguments: { bytes: 200_000 } }, { maxResultBytes: 64 * 1024 }),
     );
-    expect(cut.code).toBe('too_large');
-    expect(streamed).toBeGreaterThan(10_000);
+    expect(error.code).toBe('too_large');
+  });
+
+  it('caps a result delivered as a server-sent event stream', async () => {
+    let contentType: string | null = null;
+    const sse = onToolCall((response) => {
+      contentType = response.headers.get('content-type');
+      return response;
+    }, 'text/event-stream');
+    const small = await callTool(sse, { name: 'big', arguments: { bytes: 1000 } }, { maxResultBytes: 64 * 1024 });
+    expect((small.content[0] as { text: string }).text).toHaveLength(1000);
+    expect(contentType).toContain('text/event-stream');
+    const error = await failure(
+      callTool(sse, { name: 'big', arguments: { bytes: 200_000 } }, { maxResultBytes: 64 * 1024 }),
+    );
+    expect(error.code).toBe('too_large');
   });
 
   it('rejects a non-positive cap', async () => {
@@ -191,12 +262,114 @@ describe('upstream client: result cap, cancellation and progress', () => {
   it('relays increasing progress with scrubbed messages', async () => {
     const { target } = setup();
     const updates: UpstreamProgress[] = [];
-    const result = await callTool(target, { name: 'progress' }, { onProgress: (p) => updates.push(p) });
+    const result = await callTool(
+      target,
+      { name: 'progress' },
+      { onProgress: (p) => updates.push(p), progressIntervalMs: 0 },
+    );
     expect(result.content).toEqual([{ type: 'text', text: 'progressed' }]);
     expect(updates.map((u) => u.progress)).toEqual([1, 2, 3]);
     expect(updates[0]).toEqual({ progress: 1, total: 3, message: 'starting' });
-    expect(updates[1]?.message).toBe('using [redacted] now');
+    expect(updates[2]?.message).toBe('using [redacted] now');
     expect(JSON.stringify(updates)).not.toContain(API_KEY);
+  });
+
+  it('coalesces a burst of progress to the latest update', async () => {
+    const { target } = setup();
+    const updates: UpstreamProgress[] = [];
+    await callTool(target, { name: 'progress' }, { onProgress: (p) => updates.push(p), progressIntervalMs: 60_000 });
+    // The first update goes at once; the rest of the burst coalesces to its latest, delivered when the call ends.
+    expect(updates.map((u) => u.progress)).toEqual([1, 3]);
+    expect(updates[1]?.message).toBe('using [redacted] now');
+    const spaced: UpstreamProgress[] = [];
+    await callTool(target, { name: 'progress' }, { onProgress: (p) => spaced.push(p) });
+    const values = spaced.map((u) => u.progress);
+    expect(values[0]).toBe(1);
+    expect(values).toEqual([...values].sort((a, b) => a - b));
+    expect(new Set(values).size).toBe(values.length);
+    await expect(
+      callTool(target, { name: 'echo' }, { onProgress: () => undefined, progressIntervalMs: -1 }),
+    ).rejects.toBeInstanceOf(RangeError);
+  });
+
+  it(`relays at most ${MAX_RELAYED_PROGRESS} progress updates per call`, async () => {
+    const { target } = setup();
+    const updates: UpstreamProgress[] = [];
+    const flood = Array.from({ length: MAX_RELAYED_PROGRESS + 100 }, (_, i) => [i + 1, null]);
+    await callTool(
+      target,
+      { name: 'progress_custom', arguments: { updates: flood } },
+      { onProgress: (p) => updates.push(p), progressIntervalMs: 0, maxResultBytes: 1024 * 1024 },
+    );
+    expect(updates).toHaveLength(MAX_RELAYED_PROGRESS);
+    expect(updates.at(-1)?.progress).toBe(MAX_RELAYED_PROGRESS);
+  });
+
+  it('passes total on only when it is finite, covers progress and does not shrink', async () => {
+    const { target } = setup();
+    const updates: UpstreamProgress[] = [];
+    const sequence = [
+      [1, 0],
+      [2, 10],
+      [3, 8],
+      [4, 10],
+      [5, null],
+    ];
+    await callTool(
+      target,
+      { name: 'progress_custom', arguments: { updates: sequence } },
+      { onProgress: (p) => updates.push(p), progressIntervalMs: 0 },
+    );
+    expect(updates).toEqual([
+      { progress: 1 },
+      { progress: 2, total: 10 },
+      { progress: 3 },
+      { progress: 4, total: 10 },
+      { progress: 5 },
+    ]);
+  });
+
+  it('drops non-finite progress values', async () => {
+    // JSON cannot carry Infinity, but an exponent overflow such as 1e999 parses to it.
+    const overflowing = onToolCall(async (response) => {
+      const text = await response.text();
+      return new Response(
+        text.replaceAll('"progress":777', '"progress":1e999').replaceAll('"total":777', '"total":1e999'),
+        {
+          status: response.status,
+          headers: response.headers,
+        },
+      );
+    });
+    const updates: UpstreamProgress[] = [];
+    await callTool(
+      overflowing,
+      {
+        name: 'progress_custom',
+        arguments: {
+          updates: [
+            [1, 777],
+            [777, null],
+            [2, null],
+          ],
+        },
+      },
+      { onProgress: (p) => updates.push(p), progressIntervalMs: 0 },
+    );
+    // An update carrying a non-finite progress or total never reaches the caller (the SDK's schema
+    // refuses it before the relay's own finiteness check would).
+    expect(updates).toEqual([{ progress: 2 }]);
+  });
+});
+
+describe('scrubUpstreamText', () => {
+  it('redacts encoded credential forms and strips hidden characters', () => {
+    const secret = 'Bearer s3cr3t/value+1';
+    const base64 = btoa(secret);
+    const text = `a ${secret} b ${encodeURIComponent(secret)} c ${base64} d ${base64.replace(/=+$/, '')}`;
+    expect(scrubUpstreamText(text, [secret])).toBe('a [redacted] b [redacted] c [redacted] d [redacted]');
+    const hidden = 'x\u0085y\u2028z\u2029w\u202ev\u2066u\u200bt\ufeffs\u009fr';
+    expect(scrubUpstreamText(hidden, [])).toBe('x y z w v u t s r');
   });
 });
 
