@@ -442,3 +442,61 @@ describe('connection test action and health view', () => {
     await h.expectNoTokenLeak();
   });
 });
+
+describe('mcp_diagnose meta-tool', () => {
+  it('needs mcp:discover', async () => {
+    const h = await setup();
+    await h.authorized();
+    for (const scope of ['skills:read', 'mcp:invoke']) {
+      const client = await connectClient(h.fetchApp, await h.token(scope, 'user-1', 'agent'));
+      expect((await client.listTools()).tools.map((tool) => tool.name)).not.toContain('mcp_diagnose');
+      // Not registered at all for this token, so the call is refused as an unknown tool.
+      await expect(client.callTool({ name: 'mcp_diagnose', arguments: { server: 'secure' } })).rejects.toThrow(
+        /not found/,
+      );
+    }
+    // Without a token the MCP endpoint itself answers 401 here (AUTH_MODE=required).
+    await expect(connectClient(h.fetchApp)).rejects.toThrow(/invalid_token/);
+  });
+
+  it('is owner-scoped: another user cannot see the server', async () => {
+    const h = await setup();
+    await h.authorized();
+    const stranger = await connectClient(h.fetchApp, await h.token('mcp:discover', 'user-2', 'agent'));
+    const result = await stranger.callTool({ name: 'mcp_diagnose', arguments: { server: 'secure' } });
+    expect(payload(result).error.code).toBe('server_not_found');
+  });
+
+  it('returns the same health view as the REST route for a healthy server, without contacting it', async () => {
+    const h = await setup();
+    const id = await h.authorized();
+    const agent = await connectClient(h.fetchApp, await h.token('mcp:discover', 'user-1', 'agent'));
+    const before = h.as.upstreamAuth.length;
+    const tokenCalls = h.as.tokenRequests.length;
+    const updatedAt = (await h.api('GET', `/connections/${id}`)).json.connection.updatedAt;
+    h.clock.now += 3_600_000; // past expiry: a refreshing read would call the token endpoint
+    const result = await agent.callTool({ name: 'mcp_diagnose', arguments: { server: 'secure' } });
+    expect(result.isError).toBeFalsy();
+    const rest = (await h.api('GET', `/connections/${id}/health`)).json.health;
+    expect(payload(result)).toEqual({ server: 'secure', id, health: rest });
+    expect(payload(result).health).toMatchObject({ status: 'connected', hint: null, auth: { type: 'oauth' } });
+    expect(h.as.upstreamAuth).toHaveLength(before);
+    expect(h.as.tokenRequests).toHaveLength(tokenCalls);
+    expect((await h.api('GET', `/connections/${id}`)).json.connection.updatedAt).toBe(updatedAt);
+    expect(JSON.stringify(result)).not.toMatch(/at-\d|rt-\d/);
+    await h.expectNoTokenLeak();
+  });
+
+  it('names the exact REST route for an auth_required server', async () => {
+    const h = await setup();
+    const id = (await h.addConnection('pending')).json.connection.id as string;
+    const agent = await connectClient(h.fetchApp, await h.token('mcp:discover', 'user-1', 'agent'));
+    const result = await agent.callTool({ name: 'mcp_diagnose', arguments: { server: 'pending' } });
+    expect(payload(result).health).toMatchObject({
+      status: 'auth_required',
+      lastErrorCode: 'auth_required',
+      auth: { type: 'none' },
+    });
+    expect(payload(result).health.hint).toContain(`POST /api/v1/connections/${id}/oauth/start`);
+  });
+});

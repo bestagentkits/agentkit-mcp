@@ -6,7 +6,7 @@ import { SafeFetchError } from '../../net/errors.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { ConnectionStoreError } from '../../upstream/connection-model.js';
 import { CredentialError, parseCredential, type UpstreamCredential } from '../../upstream/credential.js';
-import { describeOAuthGrant, type OAuthGrantDescription } from '../../upstream/oauth-grant.js';
+import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, parseBody } from './rest-helpers.js';
@@ -95,61 +95,6 @@ async function withRenewal<T extends TestOutcome | RefreshOutcome>(
   }
   if (!outcome.ok) return { ...outcome, connection: await noteFailure(gateway, outcome.connection, outcome.error) };
   return outcome;
-}
-
-/** What to do next for a connection's state, naming the exact route when one applies. */
-function diagnosticHint(connection: UpstreamConnection): string | null {
-  const base = `/api/v1/connections/${connection.id}`;
-  if (!connection.enabled) return `The connection is disabled; enable it with PATCH ${base} {"enabled": true}`;
-  if (connection.status === 'connected') return null;
-  if (connection.status === 'pending') return `The connection has not been checked yet; run POST ${base}/test`;
-  switch (connection.lastErrorCode ?? connection.status) {
-    case 'auth_required':
-    case 'authorization_denied':
-    case 'issuer_mismatch':
-    case 'invalid_grant':
-    case 'token_request_failed':
-      return connection.authType === 'oauth' || connection.authType === 'none'
-        ? `The upstream needs authorization; start it with POST ${base}/oauth/start and open the returned URL, or set an API key or header credential with PATCH ${base}`
-        : `The upstream rejected the stored credential; replace it with PATCH ${base} {"credential": ...}`;
-    case 'blocked_destination':
-      return 'The upstream URL or a redirect target is not an allowed destination; check the URL, then delete and re-add the connection';
-    case 'timeout':
-    case 'transport_error':
-      return `The upstream did not answer; check that it is running and reachable, then run POST ${base}/test`;
-    case 'protocol_error':
-      return 'The upstream did not answer as an MCP Streamable HTTP server; check that the URL points at its MCP endpoint';
-    case 'too_large':
-      return 'The upstream tool list exceeds the gateway limits; ask its operator to reduce it';
-    default:
-      return `Run POST ${base}/test to check the connection again`;
-  }
-}
-
-/** Connection health for its owner: timestamps, codes and the auth summary, never a secret. */
-function healthView(connection: UpstreamConnection, oauth: OAuthGrantDescription | null) {
-  return {
-    status: connection.status,
-    enabled: connection.enabled,
-    lastSuccessAt: connection.lastSuccessAt,
-    lastErrorAt: connection.lastErrorAt,
-    lastErrorCode: connection.lastErrorCode,
-    lastError: connection.lastError,
-    lastRefreshedAt: connection.lastRefreshedAt,
-    negotiatedVersion: connection.negotiatedVersion,
-    auth: { type: connection.authType, ...(oauth ? { oauth } : {}) },
-    hint: diagnosticHint(connection),
-  };
-}
-
-async function oauthSummary(gateway: GatewayContext, connection: UpstreamConnection) {
-  if (connection.authType !== 'oauth') return null;
-  try {
-    const grant = (await gateway.connections.peekCredential(connection.owner, connection.id))?.oauth;
-    return grant ? describeOAuthGrant(grant) : null;
-  } catch {
-    return null;
-  }
 }
 
 /** Test the connection with its stored credential and, when that works, refresh its catalog. */
@@ -284,7 +229,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
   api.get('/connections/:id/health', async (c) => {
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
-    return c.json({ health: healthView(connection, await oauthSummary(c.var.gateway, connection)) });
+    return c.json({ health: await connectionHealth(c.var.gateway, connection) });
   });
 
   /** Health check: initialize plus one tools/list page. Never invokes a tool or changes the catalog. */
@@ -300,7 +245,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       target: connection.id,
       detail: { durationMs: Date.now() - startedAt, ...(outcome.ok ? {} : { code: outcome.error.code }) },
     });
-    const health = healthView(outcome.connection, await oauthSummary(gateway, outcome.connection));
+    const health = await connectionHealth(gateway, outcome.connection);
     return c.json({
       ok: outcome.ok,
       connection: connectionView(outcome.connection),

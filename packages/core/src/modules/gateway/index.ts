@@ -2,6 +2,7 @@ import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { GatewayModule } from '../module.js';
 import { contextLoader, type GatewayModuleOptions } from './context.js';
 import { registerCallTool } from './meta-call-tool.js';
+import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 
@@ -28,7 +29,10 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     registerTools(server, services, principal) {
       // Anonymous callers hold no scope, so they see no gateway tool.
       const context = () => load(services);
-      if (hasScope(principal, SCOPES.mcpDiscover)) registerDiscoveryTools(server, principal, context);
+      if (hasScope(principal, SCOPES.mcpDiscover)) {
+        registerDiscoveryTools(server, principal, context);
+        registerDiagnoseTool(server, principal, context);
+      }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
     },
     registerRoutes(app, services) {
