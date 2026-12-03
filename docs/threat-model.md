@@ -174,8 +174,9 @@ network. The Node adapter closes the gap: upstream requests use an undici `Agent
 (`isPermittedAddress` in [`destination-policy.ts`](../packages/core/src/net/destination-policy.ts),
 [`pinned-egress.ts`](../apps/node/src/pinned-egress.ts)), so the socket only connects to an address
 that was checked. Network-layer egress rules (deny RFC 1918, link-local and metadata ranges) remain
-useful defense in depth for a self-hosted container, and they also cover SkillX registry fetches,
-which use the global `fetch`.
+useful defense in depth for a self-hosted container. SkillX registry fetches on Node go through the
+same connect-time check, always without the private-network opt-in; on Workers they share the
+upstream residual risk.
 
 ### Confused deputy
 

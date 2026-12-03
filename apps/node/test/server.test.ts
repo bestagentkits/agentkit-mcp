@@ -9,6 +9,7 @@ import {
   DEFAULT_HOSTNAME,
   DEFAULT_PORT,
   isLoopbackBind,
+  type NodeGatewayOptions,
   parseNodeOptions,
   probeHealth,
   type RunningServer,
@@ -312,16 +313,23 @@ describe('in-flight request tracking', () => {
 });
 
 describe('SkillX packages on Node', () => {
-  it('serves configured SkillX pins next to the built-ins and degrades to the built-ins when offline', async () => {
-    const fetchSpy = vi.fn(async () => {
-      throw new TypeError('fetch failed');
+  it('pins SkillX registry connections to public addresses and serves the built-ins when refused', async () => {
+    // Registry requests must not use the global fetch, whose connections are not address-checked.
+    const globalFetch = vi.fn(async () => {
+      throw new TypeError('global fetch must not be used for SkillX');
     });
-    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('fetch', globalFetch);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const gateway = await createNodeGateway({
-      ...BASE_ENV,
-      SKILLX_PACKAGES: `@publisher/review-guardrails@1.2.0@sha256:${'a'.repeat(64)}`,
-    });
+    const looked: string[] = [];
+    // The registry name resolves to the cloud metadata address, as a rebinding attack would.
+    const lookup: NonNullable<NodeGatewayOptions['lookup']> = (hostname, _options, callback) => {
+      looked.push(hostname);
+      callback(null, [{ address: '169.254.169.254', family: 4 }]);
+    };
+    const gateway = await createNodeGateway(
+      { ...BASE_ENV, SKILLX_PACKAGES: `@publisher/review-guardrails@1.2.0@sha256:${'a'.repeat(64)}` },
+      { lookup },
+    );
     const res = await gateway.app.fetch(
       new Request('http://127.0.0.1:8787/mcp', {
         method: 'POST',
@@ -349,7 +357,8 @@ describe('SkillX packages on Node', () => {
     const message = JSON.parse(data ? data.slice(6) : text) as { result?: { skills: { uri: string }[] } };
     const uris = message.result?.skills.map((skill) => skill.uri) ?? [];
     expect(uris).toContain('skill://conventional-commits/SKILL.md');
-    expect(fetchSpy).toHaveBeenCalled();
+    expect(looked).toContain('skillx.sh');
+    expect(globalFetch).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
       'SkillX package @publisher/review-guardrails is unavailable',
       expect.stringContaining('source.offline'),

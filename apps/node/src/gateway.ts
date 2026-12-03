@@ -13,7 +13,7 @@ import {
 } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { parseNodeOptions, withoutEmptyValues } from './options.js';
-import { createPinnedFetch } from './pinned-egress.js';
+import { type BaseLookup, createPinnedFetch } from './pinned-egress.js';
 
 /** Fallback version when `APP_VERSION` is unset; matches the Worker adapter. */
 export const VERSION = '0.0.0-development';
@@ -30,20 +30,39 @@ export interface NodeGateway {
   close(): void;
 }
 
+export interface NodeGatewayOptions {
+  /** DNS lookup behind the connect-time address check of outbound requests (tests stub it). */
+  lookup?: BaseLookup;
+}
+
+function lookupOption(options: NodeGatewayOptions) {
+  return options.lookup ? { lookup: options.lookup } : {};
+}
+
 /**
  * The same gateway the Worker serves, wired to Node: configuration from the environment through the
  * core `parseConfig`, the built-in skills plus any configured SkillX pins, and `node:sqlite` as the
  * gateway store. Throws on invalid configuration; error messages never echo secret values.
  */
-export async function createNodeGateway(env: Record<string, string | undefined>): Promise<NodeGateway> {
+export async function createNodeGateway(
+  env: Record<string, string | undefined>,
+  options: NodeGatewayOptions = {},
+): Promise<NodeGateway> {
   const vars = withKeyringFile(withoutEmptyValues(env));
   const config = parseConfig(vars, { version: VERSION });
   const { databasePath } = parseNodeOptions(vars);
-  // A long-lived process keeps background SkillX refreshes alive on its own; no onRefresh needed.
-  const skills = withSkillxSkills(await createStaticSkillProvider(BUILTIN_SKILL_FILES), config.skillx);
+  // SkillX registry requests get the same connect-time address check as upstreams, always without
+  // the private-network opt-in: the registry is a public service. A long-lived process keeps
+  // background refreshes alive on its own, so no onRefresh is needed.
+  const builtin = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
+  const registryEgress = createPinnedFetch({}, lookupOption(options));
+  const skills = withSkillxSkills(builtin, config.skillx, { fetch: registryEgress.fetch });
   // Upstream connections go through the SSRF guard on top of a fetch that pins every socket to an
   // address the same policy allows, closing the gap between the DNS check and the connection.
-  const egress = createPinnedFetch({ allowPrivateNetworks: config.upstreamAllowPrivateNetworks });
+  const egress = createPinnedFetch(
+    { allowPrivateNetworks: config.upstreamAllowPrivateNetworks },
+    lookupOption(options),
+  );
   const gatewayModule = createGatewayModule({ fetch: egress.fetch });
   const modules = DEFAULT_MODULES.map((module) => (module.id === gatewayModule.id ? gatewayModule : module));
   if (databasePath !== ':memory:') prepareDatabaseFile(databasePath);
@@ -51,6 +70,7 @@ export async function createNodeGateway(env: Record<string, string | undefined>)
   const close = () => {
     db.close();
     egress.close().catch(() => undefined);
+    registryEgress.close().catch(() => undefined);
   };
   try {
     if (databasePath !== ':memory:') restrictSidecarFiles(databasePath);

@@ -47,4 +47,25 @@ describe('withSkillxSkills', () => {
     await Promise.allSettled(refreshes);
     expect(warnings.length).toBe(reported);
   });
+
+  it('sends registry requests through the injected fetch instead of the global one', async () => {
+    const globalFetch = vi.fn(async () => {
+      throw new TypeError('global fetch must not be used');
+    });
+    vi.stubGlobal('fetch', globalFetch);
+    const requested: string[] = [];
+    const refreshes: Promise<void>[] = [];
+    const skills = withSkillxSkills(await createStaticSkillProvider(BUILTIN_SKILL_FILES), SETTINGS, {
+      fetch: async (input) => {
+        requested.push(new URL(input).origin);
+        throw new TypeError('fetch failed');
+      },
+      onRefresh: (refresh) => refreshes.push(refresh),
+      warn: () => {},
+    });
+    await skills.list(undefined);
+    await Promise.allSettled(refreshes);
+    expect(requested).toContain('https://skillx.example');
+    expect(globalFetch).not.toHaveBeenCalled();
+  });
 });

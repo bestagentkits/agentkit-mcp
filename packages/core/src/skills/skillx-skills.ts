@@ -19,6 +19,11 @@ export interface SkillxSkillsOptions {
    * Workers, `ctx.waitUntil`). Long-lived processes such as the Node adapter can omit it.
    */
   onRefresh?: (refresh: Promise<void>) => void;
+  /**
+   * Fetch for SkillX registry requests; defaults to the global `fetch`. The Node adapter passes one
+   * that pins each connection to a public address.
+   */
+  fetch?: (input: string, init: RequestInit) => Promise<Response>;
   /** Warning sink; defaults to `console.warn`. Messages never carry a credential. */
   warn?: (message: string, ...detail: string[]) => void;
 }
@@ -44,7 +49,11 @@ export function withSkillxSkills(
     const detail = error instanceof SkillxError ? error.message : error instanceof Error ? error.name : undefined;
     sink(message, ...(detail ? [detail] : []));
   };
-  const client = new SkillxClient({ baseUrl: settings.baseUrl, timeoutMs: SKILLX_TIMEOUT_MS });
+  const client = new SkillxClient({
+    baseUrl: settings.baseUrl,
+    timeoutMs: SKILLX_TIMEOUT_MS,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  });
   const remote = createSkillxSkillProvider({
     client,
     packages: settings.packages,

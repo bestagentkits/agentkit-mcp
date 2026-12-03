@@ -14,10 +14,7 @@ type EgressPolicy = Pick<DestinationPolicy, 'allowPrivateNetworks'>;
  * connects only to the addresses checked here, so a hostname cannot pass the gateway's DNS check
  * with a public answer and then connect to a private one.
  */
-export function createGuardedLookup(
-  policy: EgressPolicy,
-  base: (hostname: string, options: { all: true }, callback: LookupAllCallback) => void = dnsLookup,
-): LookupFunction {
+export function createGuardedLookup(policy: EgressPolicy, base: BaseLookup = dnsLookup): LookupFunction {
   return (hostname, options, callback) => {
     base(hostname, { ...options, all: true }, (error, addresses) => {
       if (error) {
@@ -43,6 +40,9 @@ export function createGuardedLookup(
 
 type LookupAllCallback = (error: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void;
 
+/** The resolver behind the guarded lookup: `dns.lookup` with `all: true` by default. */
+export type BaseLookup = (hostname: string, options: { all: true }, callback: LookupAllCallback) => void;
+
 function egressError(message: string): NodeJS.ErrnoException {
   const error: NodeJS.ErrnoException = new Error(message);
   error.code = EGRESS_BLOCKED;
@@ -62,10 +62,7 @@ export interface PinnedFetch {
  * allowed address, which Workers cannot do. A refused connection surfaces as a
  * `blocked_destination` {@link SafeFetchError}.
  */
-export function createPinnedFetch(
-  policy: EgressPolicy,
-  options: { lookup?: Parameters<typeof createGuardedLookup>[1] } = {},
-): PinnedFetch {
+export function createPinnedFetch(policy: EgressPolicy, options: { lookup?: BaseLookup } = {}): PinnedFetch {
   const agent = new Agent({ connect: { lookup: createGuardedLookup(policy, options.lookup) } });
   const pinned = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
     try {

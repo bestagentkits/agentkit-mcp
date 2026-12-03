@@ -1,4 +1,4 @@
-export { createNodeGateway, type NodeGateway, VERSION, withKeyringFile } from './gateway.js';
+export { createNodeGateway, type NodeGateway, type NodeGatewayOptions, VERSION, withKeyringFile } from './gateway.js';
 export { probeHealth } from './healthcheck.js';
 export { createInFlightTracker, type InFlightTracker } from './in-flight.js';
 export {
@@ -10,7 +10,7 @@ export {
   parseNodeOptions,
   withoutEmptyValues,
 } from './options.js';
-export { createGuardedLookup, createPinnedFetch, type PinnedFetch } from './pinned-egress.js';
+export { type BaseLookup, createGuardedLookup, createPinnedFetch, type PinnedFetch } from './pinned-egress.js';
 export {
   PURGE_INTERVAL_MS,
   type RunningServer,
