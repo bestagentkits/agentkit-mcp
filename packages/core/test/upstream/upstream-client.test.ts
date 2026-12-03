@@ -363,16 +363,53 @@ describe('upstream client: result cap, cancellation and progress', () => {
 });
 
 describe('scrubUpstreamText', () => {
-  it('redacts encoded credential forms and strips hidden characters', () => {
-    const secret = 'Bearer s3cr3t/value+1';
+  it('redacts encoded credential forms', () => {
+    const secret = 'Bearer s3cr3t/value+1~?';
     const base64 = btoa(secret);
-    const text = `a ${secret} b ${encodeURIComponent(secret)} c ${base64} d ${base64.replace(/=+$/, '')}`;
-    expect(scrubUpstreamText(text, [secret])).toBe('a [redacted] b [redacted] c [redacted] d [redacted]');
-    const hidden = 'x\u0085y\u2028z\u2029w\u202ev\u2066u\u200bt\ufeffs\u009fr';
-    expect(scrubUpstreamText(hidden, [])).toBe('x y z w v u t s r');
+    const base64url = base64.replace(/\+/g, '-').replace(/\//g, '_');
+    const lowerPercent = encodeURIComponent(secret).replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase());
+    const text = [
+      secret,
+      encodeURIComponent(secret),
+      lowerPercent,
+      base64,
+      base64.replace(/=+$/, ''),
+      base64url,
+      base64url.replace(/=+$/, ''),
+    ].join(' | ');
+    expect(scrubUpstreamText(text, [secret])).toBe(Array(7).fill('[redacted]').join(' | '));
+  });
+
+  it('redacts the decoded user and password of a Basic credential', () => {
+    const basic = `Basic ${btoa('alice:pa55word!')}`;
+    const scrubbed = scrubUpstreamText('login alice:pa55word! failed; password pa55word! rejected', [basic]);
+    expect(scrubbed).toBe('login [redacted] failed; password [redacted] rejected');
+  });
+
+  it('removes hidden characters before matching credentials', () => {
+    const secret = 'tok3n-value';
+    const hiddenInside = `echo t\u200bok\u{e0041}3n\u00ad-va\u2066lue\u0000 end`;
+    expect(scrubUpstreamText(hiddenInside, [secret])).toBe('echo [redacted] end');
+  });
+
+  it('removes hidden characters and turns line breaks into spaces', () => {
+    const hidden = 'x\u0085y\u2028z\u2029w\u202ev\u2066u\u200bt\ufeffs\u009fr\ny\tq';
+    expect(scrubUpstreamText(hidden, [])).toBe('x y z wvutsr y q');
     // Tag characters smuggle invisible ASCII; variation selectors, joiners and soft hyphens hide text.
     const smuggled = `a\u{e0049}\u{e0047}\u{e007f}b\ufe0fc\u{e0100}d\u2060e\u2064f\u00adg\u180eh`;
-    expect(scrubUpstreamText(smuggled, [])).toBe('a b c d e f g h');
+    expect(scrubUpstreamText(smuggled, [])).toBe('abcdefgh');
+    // Bidi marks, the grapheme joiner, Hangul fillers and interlinear annotation controls.
+    const more = 'a\u061cb\u034fc\u115fd\u1160e\u3164f\uffa0g\ufff9h\ufffai\ufffbj';
+    expect(scrubUpstreamText(more, [])).toBe('abcdefghij');
+  });
+
+  it('truncates by code points without splitting a surrogate pair', () => {
+    const emoji = '\u{1f600}';
+    const scrubbed = scrubUpstreamText(`a${emoji.repeat(300)}`, []);
+    expect(scrubbed).toBe(`a${emoji.repeat(199)}...`);
+    // 'a' plus 199 whole pairs: a cut by code units would have left a lone high surrogate.
+    expect(scrubbed.length).toBe(1 + 199 * 2 + 3);
+    expect(scrubUpstreamText(emoji.repeat(200), [])).toBe(emoji.repeat(200));
   });
 });
 

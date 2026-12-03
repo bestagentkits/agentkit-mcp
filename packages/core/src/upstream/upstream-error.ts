@@ -44,21 +44,33 @@ export interface ClassifyContext {
   secrets: readonly string[];
 }
 
+/** Upstream text is cut to this many code points. */
 const MAX_UPSTREAM_TEXT = 200;
 
 /**
- * Characters that can hide or reorder text for a reader or a model: C0 and C1 controls, the soft
- * hyphen (U+00AD), the Mongolian vowel separator (U+180E), zero-width characters and marks
- * (U+200B-U+200F), line and paragraph separators (U+2028, U+2029), bidi embeddings and overrides
+ * Characters that render as line breaks or tabs; they are replaced with one space, so words stay
+ * apart: tab, line feed, vertical tab, form feed, carriage return, next line (U+0085) and the line
+ * and paragraph separators (U+2028, U+2029).
+ */
+const BREAKING_CHARACTERS = /[\t\n\v\f\r\u0085\u2028\u2029]+/gu;
+
+/**
+ * Characters that can hide or reorder text for a reader or a model; they are removed outright, before
+ * credential matching, so one placed inside a credential cannot hide it from the match: the other C0
+ * and C1 controls, the soft hyphen (U+00AD), the combining grapheme joiner (U+034F), the Arabic
+ * letter mark (U+061C), the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0), the Mongolian vowel
+ * separator (U+180E), zero-width characters and marks (U+200B-U+200F), bidi embeddings and overrides
  * (U+202A-U+202E), the word joiner and invisible operators (U+2060-U+2064), bidi isolates
- * (U+2066-U+2069), variation selectors (U+FE00-U+FE0F, U+E0100-U+E01EF), the BOM (U+FEFF) and
- * Unicode tag characters (U+E0000-U+E007F), which can smuggle invisible ASCII.
+ * (U+2066-U+2069), variation selectors (U+FE00-U+FE0F, U+E0100-U+E01EF), the BOM (U+FEFF), the
+ * interlinear annotation controls (U+FFF9-U+FFFB) and Unicode tag characters (U+E0000-U+E007F),
+ * which can smuggle invisible ASCII.
  */
 const HIDDEN_CHARACTERS = new RegExp(
-  // Built from a string: variation selectors are combining characters, which a class literal flags
-  // as misleading even though matching them alone is exactly the intent here.
-  '(?:[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff\\u{e0000}-\\u{e007f}]' +
-    '|[\\ufe00-\\ufe0f]|[\\u{e0100}-\\u{e01ef}])+',
+  // Built from a string: variation selectors and the grapheme joiner are combining characters, which
+  // a class literal flags as misleading even though matching them alone is exactly the intent here.
+  '[\\u0000-\\u0008\\u000e-\\u001f\\u007f-\\u0084\\u0086-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180e' +
+    '\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\u3164\\ufeff\\uffa0\\ufff9-\\ufffb' +
+    '\\u{e0000}-\\u{e007f}]|\\u034f|[\\ufe00-\\ufe0f]|[\\u{e0100}-\\u{e01ef}]',
   'gu',
 );
 
@@ -68,15 +80,49 @@ function base64Utf8(value: string): string {
   return btoa(binary);
 }
 
+/** The `user:pass` inside a `Basic <base64>` credential, or `undefined` when it is not one. */
+function decodedBasic(secret: string): string | undefined {
+  const token = /^basic\s+([A-Za-z0-9+/]+={0,2})$/i.exec(secret)?.[1];
+  if (!token) return undefined;
+  try {
+    const bytes = Uint8Array.from(atob(token), (char) => char.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Every credential value with the encoded forms it commonly travels in (URL-encoded, base64),
- * longest first so a shorter form never splits a longer one before it is redacted.
+ * Every credential value with the encoded forms it commonly travels in (percent-encoded with upper
+ * or lower case hex, base64 and base64url, padded or not), plus the decoded `user:pass` of a Basic
+ * credential and its password, longest first so a shorter form never splits a longer one before it
+ * is redacted.
  */
 function secretForms(secrets: readonly string[]): string[] {
-  const forms = new Set<string>();
+  const values = new Set(secrets);
   for (const secret of secrets) {
-    const base64 = base64Utf8(secret);
-    for (const form of [secret, encodeURIComponent(secret), base64, base64.replace(/=+$/, '')]) forms.add(form);
+    const pair = decodedBasic(secret);
+    if (pair === undefined) continue;
+    values.add(pair);
+    const colon = pair.indexOf(':');
+    if (colon >= 0) values.add(pair.slice(colon + 1));
+  }
+  const forms = new Set<string>();
+  for (const value of values) {
+    const percent = encodeURIComponent(value);
+    const base64 = base64Utf8(value);
+    const base64url = base64.replace(/\+/g, '-').replace(/\//g, '_');
+    for (const form of [
+      value,
+      percent,
+      percent.replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase()),
+      base64,
+      base64.replace(/=+$/, ''),
+      base64url,
+      base64url.replace(/=+$/, ''),
+    ]) {
+      forms.add(form);
+    }
   }
   return [...forms].filter((form) => form.length >= 4).sort((a, b) => b.length - a.length);
 }
@@ -87,7 +133,7 @@ function secretForms(secrets: readonly string[]): string[] {
  */
 const formsCache = new WeakMap<readonly string[], string[]>();
 
-/** Replace every occurrence of each credential value, also URL-encoded or base64, with `[redacted]`. */
+/** Replace every occurrence of each credential value, also encoded (see `secretForms`), with `[redacted]`. */
 export function stripSecrets(text: string, secrets: readonly string[]): string {
   if (secrets.length === 0) return text;
   let forms = formsCache.get(secrets);
@@ -100,11 +146,25 @@ export function stripSecrets(text: string, secrets: readonly string[]): string {
   return scrubbed;
 }
 
-/** Remove credential values (also URL-encoded or base64) and hidden characters from upstream text, then truncate. */
+/** `text` cut to at most `max` code points, never splitting a surrogate pair, with `...` when cut. */
+function truncateCodePoints(text: string, max: number): string {
+  // A string never has more code points than UTF-16 code units.
+  if (text.length <= max) return text;
+  let end = 0;
+  for (let count = 0; count < max && end < text.length; count++) {
+    end += (text.codePointAt(end) ?? 0) > 0xffff ? 2 : 1;
+  }
+  return end < text.length ? `${text.slice(0, end)}...` : text;
+}
+
+/**
+ * Make upstream text safe to show: remove hidden characters first (so one inside a credential
+ * cannot hide it), turn line breaks into spaces, remove credential values (also encoded), and cut
+ * the result to `MAX_UPSTREAM_TEXT` code points.
+ */
 export function scrubUpstreamText(text: string, secrets: readonly string[]): string {
-  let scrubbed = stripSecrets(text, secrets);
-  scrubbed = scrubbed.replace(HIDDEN_CHARACTERS, ' ').trim();
-  return scrubbed.length > MAX_UPSTREAM_TEXT ? `${scrubbed.slice(0, MAX_UPSTREAM_TEXT)}...` : scrubbed;
+  const visible = text.replace(HIDDEN_CHARACTERS, '').replace(BREAKING_CHARACTERS, ' ');
+  return truncateCodePoints(stripSecrets(visible, secrets).trim(), MAX_UPSTREAM_TEXT);
 }
 
 function httpError(status: number, observed: ResponseObservation): UpstreamError {
