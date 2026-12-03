@@ -315,6 +315,7 @@ describe('refreshStaleCatalogs', () => {
     await expect(refreshStaleCatalogs(s.ctx, { timeoutMs: 10 })).rejects.toThrow(RangeError);
     await expect(refreshStaleCatalogs(s.ctx, { maxAgeMs: 1.5 })).rejects.toThrow(RangeError);
     await expect(refreshStaleCatalogs(s.ctx, { deadlineMs: 0 })).rejects.toThrow(RangeError);
+    await expect(refreshStaleCatalogs(s.ctx, { maxRequests: 3 })).rejects.toThrow(RangeError);
   });
 
   it('leases from the claim time, so a late run still keeps an overlapping run away', async () => {

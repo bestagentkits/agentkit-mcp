@@ -60,68 +60,108 @@ function dohAnswer(url: URL): Response {
   return Response.json({ Status: 0, Answer: [{ type: type === 'AAAA' ? 28 : 1, data }] });
 }
 
+type Upstream = 'healthy' | 'paginating' | 'redirecting';
+
+/**
+ * One cron run in the worst queue state: more due connections than the limit, alternating between
+ * owner-0 (served by `owner0`) and owner-1 (healthy), audit, payload and counter backlogs larger
+ * than one run purges, and an orphaned bookkeeping row. Counts every D1 call, upstream fetch and
+ * DNS-over-HTTPS lookup.
+ */
+async function worstCaseRun(owner0: Upstream) {
+  const raw = openNodeSqlite();
+  await ensureSchema(raw);
+  const fetches = { upstream: 0, doh: 0 };
+  const upstreams = new Map<string, ReturnType<typeof createFakeUpstream>>();
+  const redirecting = new Set<string>();
+  const resolver = createDohResolver({
+    fetch: async (input) => {
+      fetches.doh += 1;
+      return dohAnswer(new URL(String(input)));
+    },
+  });
+  const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    fetches.upstream += 1;
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    // An ordinary same-origin trailing-slash redirect.
+    if (redirecting.has(url.hostname) && url.pathname === '/mcp') {
+      return new Response(null, { status: 307, headers: { location: `${url.origin}/mcp/` } });
+    }
+    const upstream = upstreams.get(url.hostname);
+    if (!upstream) throw new TypeError('unknown host');
+    return upstream.fetch(request);
+  };
+  const options: GatewayModuleOptions = { fetch, resolver, now: () => NOW };
+  const config = parseConfig(
+    {
+      MCP_RESOURCE_URL: 'https://gw.test/mcp',
+      OAUTH_ISSUER: 'https://as.test',
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: KEYRING,
+    },
+    { version: '0.0.0-test' },
+  );
+  const authenticate = async () => new Response(null, { status: 401 });
+
+  const setup = await contextLoader(options)({ config, db: raw, audit: sqlAuditSink(raw), authenticate });
+  const ids = new Map<string, string>();
+  for (let i = 0; i < 9; i++) {
+    const owner = `owner-${i % 2}`;
+    const kind = owner === 'owner-0' ? owner0 : 'healthy';
+    const host = `u${i}.example`;
+    upstreams.set(
+      host,
+      kind === 'paginating'
+        ? createFakeUpstream({ requiredKey: API_KEY, toolCount: 9, pageSize: 2 })
+        : createFakeUpstream({ requiredKey: API_KEY, tools: () => defaultTools() }),
+    );
+    if (kind === 'redirecting') redirecting.add(host);
+    const added = await setup.connections.add(owner, {
+      name: `u${i}`,
+      url: `https://${host}/mcp`,
+      credential: parseCredential(CREDENTIAL),
+    });
+    ids.set(added.id, owner);
+  }
+  await markCatalogStale(raw, 'owner-gone', 'removed-connection', NOW - DAY);
+  const insert = raw.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES (?, ?, 'test', 'success')");
+  const payload = raw.prepare("INSERT INTO audit_payloads (event_id, at, payload) VALUES (?, ?, '{}')");
+  await raw.batch(
+    Array.from({ length: 1_500 }, (_, i) => [
+      insert.bind(`old-${i}`, NOW - 400 * DAY),
+      payload.bind(`old-${i}`, NOW - 400 * DAY),
+    ]).flat(),
+  );
+  // Expired rate limit counters past one delete batch.
+  const expiredCounter = raw.prepare(
+    "INSERT INTO rate_limit_counters (owner, bucket, window_ms, window_start, count, expires_at) VALUES ('o', 'tool_call', 60000, ?, 1, ?)",
+  );
+  await raw.batch(Array.from({ length: 600 }, (_, i) => expiredCounter.bind(i, NOW - DAY)));
+
+  // A fresh services object, as each cron invocation builds, so schema checks are counted too.
+  const { db, counter } = countingDatabase(raw);
+  const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate };
+  const result = await createGatewayModule(options).runScheduled(services, { now: NOW });
+  const total = counter.calls + fetches.upstream + fetches.doh;
+  return { raw, setup, ids, result, counter, fetches, total };
+}
+
+/** The refresh audit events of the run, with the owner of each connection. */
+async function refreshEvents(raw: SqlDatabase, ids: Map<string, string>) {
+  const { results } = await raw
+    .prepare("SELECT target, outcome, detail FROM audit_events WHERE action = 'gateway.connection.refresh'")
+    .all<{ target: string; outcome: string; detail: string }>();
+  return results.map((row) => ({
+    owner: ids.get(row.target),
+    outcome: row.outcome,
+    code: (JSON.parse(row.detail) as { code?: string }).code,
+  }));
+}
+
 describe('scheduled maintenance budget', () => {
   it('keeps the default run within the Workers Free per-invocation subrequest budget', async () => {
-    const raw = openNodeSqlite();
-    await ensureSchema(raw);
-    const fetches = { upstream: 0, doh: 0 };
-    const upstreams = new Map<string, ReturnType<typeof createFakeUpstream>>();
-    const resolver = createDohResolver({
-      fetch: async (input) => {
-        fetches.doh += 1;
-        return dohAnswer(new URL(String(input)));
-      },
-    });
-    const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-      fetches.upstream += 1;
-      const request = new Request(input, init);
-      const upstream = upstreams.get(new URL(request.url).hostname);
-      if (!upstream) throw new TypeError('unknown host');
-      return upstream.fetch(request);
-    };
-    const options: GatewayModuleOptions = { fetch, resolver, now: () => NOW };
-    const config = parseConfig(
-      {
-        MCP_RESOURCE_URL: 'https://gw.test/mcp',
-        OAUTH_ISSUER: 'https://as.test',
-        MODULES: 'gateway',
-        DATA_ENCRYPTION_KEYS: KEYRING,
-      },
-      { version: '0.0.0-test' },
-    );
-    const authenticate = async () => new Response(null, { status: 401 });
-
-    // Worst case for one run: more due connections than the limit across several owners, audit,
-    // payload and counter backlogs larger than one run purges, and an orphaned bookkeeping row.
-    const setup = await contextLoader(options)({ config, db: raw, audit: sqlAuditSink(raw), authenticate });
-    for (let i = 0; i < 9; i++) {
-      const host = `u${i}.example`;
-      upstreams.set(host, createFakeUpstream({ requiredKey: API_KEY, tools: () => defaultTools() }));
-      await setup.connections.add(`owner-${i % 3}`, {
-        name: `u${i}`,
-        url: `https://${host}/mcp`,
-        credential: parseCredential(CREDENTIAL),
-      });
-    }
-    await markCatalogStale(raw, 'owner-gone', 'removed-connection', NOW - DAY);
-    const insert = raw.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES (?, ?, 'test', 'success')");
-    const payload = raw.prepare("INSERT INTO audit_payloads (event_id, at, payload) VALUES (?, ?, '{}')");
-    await raw.batch(
-      Array.from({ length: 1_500 }, (_, i) => [
-        insert.bind(`old-${i}`, NOW - 400 * DAY),
-        payload.bind(`old-${i}`, NOW - 400 * DAY),
-      ]).flat(),
-    );
-    // Expired rate limit counters past one delete batch.
-    const expiredCounter = raw.prepare(
-      "INSERT INTO rate_limit_counters (owner, bucket, window_ms, window_start, count, expires_at) VALUES ('o', 'tool_call', 60000, ?, 1, ?)",
-    );
-    await raw.batch(Array.from({ length: 600 }, (_, i) => expiredCounter.bind(i, NOW - DAY)));
-
-    // A fresh services object, as each cron invocation builds, so schema checks are counted too.
-    const { db, counter } = countingDatabase(raw);
-    const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate };
-    const result = await createGatewayModule(options).runScheduled(services, { now: NOW });
+    const { result, counter, fetches, total } = await worstCaseRun('healthy');
 
     expect(result.failed).toEqual([]);
     expect(result.refresh).toMatchObject({
@@ -135,17 +175,42 @@ describe('scheduled maintenance budget', () => {
       rateLimitCountersDeleted: 500,
       complete: false,
     });
-    const subrequests = counter.calls + fetches.upstream + fetches.doh;
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
       d1: 10 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit,
-      upstream: 4 * SCHEDULED_REFRESH_DEFAULTS.limit,
-      doh: 8 * SCHEDULED_REFRESH_DEFAULTS.limit,
+      upstream: SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
+      doh: 2 * SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
     });
-    expect(subrequests).toBeLessThanOrEqual(FREE_SUBREQUESTS_PER_INVOCATION);
+    expect(total).toBeLessThanOrEqual(FREE_SUBREQUESTS_PER_INVOCATION);
     // The audit purge runs before any refresh work, so retention never waits on the refresh budget.
     const purgeAt = counter.statements.findIndex((sql) => sql.startsWith('DELETE FROM audit_events'));
     const claimAt = counter.statements.findIndex((sql) => sql.startsWith('INSERT INTO catalog_refresh_state'));
     expect(purgeAt).toBeGreaterThanOrEqual(0);
     expect(purgeAt).toBeLessThan(claimAt);
   });
+
+  for (const kind of ['paginating', 'redirecting'] as const) {
+    it(`stays within the budget with a ${kind} upstream and charges it to its own owner`, async () => {
+      const { raw, setup, ids, result, total } = await worstCaseRun(kind);
+
+      expect(total).toBeLessThanOrEqual(FREE_SUBREQUESTS_PER_INVOCATION);
+      expect(result.refresh).toMatchObject({ selected: 2, refreshed: 1, failed: 1 });
+      expect(await refreshEvents(raw, ids)).toEqual(
+        expect.arrayContaining([
+          { owner: 'owner-0', outcome: 'error', code: 'budget_exceeded' },
+          { owner: 'owner-1', outcome: 'success', code: undefined },
+        ]),
+      );
+      // The other owner's healthy connection is refreshed, and nobody's status says "error":
+      // the budget, not the upstream, stopped the refresh.
+      for (const [id, owner] of ids) {
+        const connection = await setup.connections.get(owner, id);
+        expect(connection?.status).not.toBe('error');
+      }
+      // The over-budget connection backs off like any failure.
+      const { results } = await raw
+        .prepare('SELECT owner, failures FROM catalog_refresh_state WHERE failures > 0')
+        .all<{ owner: string; failures: number }>();
+      expect(results).toEqual([{ owner: 'owner-0', failures: 1 }]);
+    });
+  }
 });

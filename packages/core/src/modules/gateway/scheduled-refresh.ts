@@ -25,11 +25,15 @@ import { auditRefresh, refreshConnection } from './upstream-ops.js';
  * refresh, the stored stale mark (`markCatalogStale`, set by any failed refresh and available to a
  * future change-signal handler) and the manual `POST /api/v1/connections/:id/refresh`.
  *
- * Cost per refreshed connection (one `tools/list` page, API-key credential): 7 D1 queries (claim,
- * credential read, catalog read, catalog batch, connection update, bookkeeping, audit) and 12
- * outbound fetches (4 MCP requests, each preceded by a DNS-over-HTTPS A and AAAA lookup). Each
- * further `tools/list` page adds 3 fetches. Workers counts D1 calls and fetches against one
- * 50-subrequest budget per invocation on the Free plan, which the default `limit` fits.
+ * Budget: each connection may make at most `maxRequests` upstream HTTP requests (default 4:
+ * initialize, initialized, the SDK's standalone stream GET and one `tools/list` page), redirects
+ * are refused and an old-key credential is not re-sealed, so a connection costs at most 7 D1
+ * queries (claim, credential read, catalog read, catalog batch, connection update, bookkeeping,
+ * audit) and 3 × `maxRequests` outbound fetches (each request plus its DNS-over-HTTPS A and AAAA
+ * lookups), whatever its upstream does. An upstream that needs more (more pages, a redirect) fails
+ * with `budget_exceeded` and backs off, charged to its own owner. Workers counts D1 calls and
+ * fetches against one 50-subrequest budget per invocation on the Free plan, which the default
+ * `limit` and `maxRequests` fit.
  *
  * Safe to run concurrently or retry: each connection is claimed with a lease before it is
  * refreshed, the catalog replacement itself is race-safe, and nothing is retried within a run.
@@ -46,6 +50,8 @@ export const SCHEDULED_REFRESH_DEFAULTS = {
   maxAgeMs: 60 * 60_000,
   /** No new connection is started once the run has been going this long. */
   deadlineMs: 5 * 60_000,
+  /** Upstream HTTP requests one connection may make: the MCP handshake plus one `tools/list` page. */
+  maxRequests: 4,
 } as const;
 
 const BOUNDS = {
@@ -54,6 +60,7 @@ const BOUNDS = {
   timeoutMs: [1_000, 120_000],
   maxAgeMs: [60_000, 30 * 24 * 60 * 60_000],
   deadlineMs: [1_000, 10 * 60_000],
+  maxRequests: [4, 200],
 } as const;
 
 /** Extra lease time past the per-connection budget, covering credential decryption and the catalog write. */
@@ -82,6 +89,8 @@ export interface ScheduledRefreshOptions {
   maxAgeMs?: number;
   /** Overall run budget: once it has passed, remaining selected connections are deferred. */
   deadlineMs?: number;
+  /** Upstream HTTP requests one connection may make; redirects are refused in a scheduled run. */
+  maxRequests?: number;
 }
 
 export interface ScheduledRefreshResult {
@@ -178,7 +187,11 @@ async function refreshOne(
   let outcome: Awaited<ReturnType<typeof refreshConnection>>;
   try {
     // The bookkeeping write inside releases the lease.
-    outcome = await refreshConnection(ctx, connection, { timeoutMs: run.timeoutMs, leaseUntil });
+    outcome = await refreshConnection(ctx, connection, {
+      timeoutMs: run.timeoutMs,
+      leaseUntil,
+      maxRequests: run.maxRequests,
+    });
   } catch (error) {
     await releaseCatalogRefresh(ctx.db, connection.owner, connection.id, leaseUntil).catch(() => undefined);
     throw error;

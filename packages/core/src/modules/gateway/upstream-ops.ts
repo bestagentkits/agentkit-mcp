@@ -1,6 +1,7 @@
 import type { Principal } from '../../auth/verifier.js';
 import type { RefreshSummary } from '../../catalog/index.js';
 import { settleCatalogRefresh } from '../../catalog/refresh-state.js';
+import { SafeFetchError } from '../../net/errors.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { describeCredential } from '../../upstream/credential.js';
 import { type CallOptions, listAllTools, testConnection, type UpstreamTarget } from '../../upstream/upstream-client.js';
@@ -18,11 +19,59 @@ export type RefreshOutcome =
   | { ok: false; connection: UpstreamConnection; error: OpFailure };
 
 /** Upstream target for one connection: stored credential and the SSRF-safe fetch. Never the caller's token. */
-export async function targetFor(ctx: GatewayContext, connection: UpstreamConnection): Promise<UpstreamTarget> {
-  const credential = await ctx.connections.getCredential(connection.owner, connection.id);
+export async function targetFor(
+  ctx: GatewayContext,
+  connection: UpstreamConnection,
+  budget?: RequestBudget,
+): Promise<UpstreamTarget> {
+  const credential = await ctx.connections.getCredential(connection.owner, connection.id, { reseal: !budget });
   if (!credential) throw new UpstreamError('auth_required', 'The connection has no stored credential; set one');
-  return { url: connection.url, credential, fetch: ctx.upstreamFetch(describeCredential(credential).headerNames) };
+  const headerNames = describeCredential(credential).headerNames;
+  const fetch = budget
+    ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: 0 }))
+    : ctx.upstreamFetch(headerNames);
+  return { url: connection.url, credential, fetch };
 }
+
+/**
+ * A fixed allowance of upstream HTTP requests for one refresh, with redirects refused, so each
+ * request costs exactly one fetch plus its DNS check. Going past it, or meeting a redirect, marks
+ * the budget exceeded and fails the request.
+ */
+interface RequestBudget {
+  readonly exceeded: boolean;
+  wrap(inner: typeof fetch): typeof fetch;
+}
+
+function requestBudget(maxRequests: number): RequestBudget {
+  let used = 0;
+  let exceeded = false;
+  return {
+    get exceeded() {
+      return exceeded;
+    },
+    wrap: (inner) => async (input, init) => {
+      if (used >= maxRequests) {
+        exceeded = true;
+        throw new Error('scheduled refresh request budget exceeded');
+      }
+      used += 1;
+      try {
+        return await inner(input, init);
+      } catch (error) {
+        if (error instanceof SafeFetchError && error.code === 'too_many_redirects') exceeded = true;
+        throw error;
+      }
+    },
+  };
+}
+
+/** The failure a refresh records when it would need more upstream requests than its budget. */
+const BUDGET_EXCEEDED: OpFailure = {
+  code: 'budget_exceeded',
+  message:
+    'The upstream needs more requests than one scheduled refresh allows (more tools/list pages, or a redirect); refresh it manually',
+};
 
 /** Map any failure to a safe code and message. UpstreamError messages are already scrubbed. */
 export function describeFailure(error: unknown): OpFailure {
@@ -69,6 +118,13 @@ export async function testUpstream(
 export interface RefreshOptions extends CallOptions {
   /** The scheduler's lease on this connection, released by the same bookkeeping write. */
   leaseUntil?: number;
+  /**
+   * Most upstream HTTP requests this refresh may make (the scheduled run's per-connection budget).
+   * Set, it also refuses redirects and skips re-sealing an old-key credential. A refresh that would
+   * go past it fails with `budget_exceeded` and leaves the connection's status alone, since the
+   * upstream itself did not fail.
+   */
+  maxRequests?: number;
 }
 
 /**
@@ -84,11 +140,12 @@ export async function refreshConnection(
   connection: UpstreamConnection,
   options: RefreshOptions = {},
 ): Promise<RefreshOutcome> {
-  const { leaseUntil, ...callOptions } = options;
+  const { leaseUntil, maxRequests, ...callOptions } = options;
+  const budget = maxRequests === undefined ? undefined : requestBudget(maxRequests);
   const startedAt = ctx.now();
   let outcome: RefreshOutcome;
   try {
-    const listed = await listAllTools(await targetFor(ctx, connection), callOptions);
+    const listed = await listAllTools(await targetFor(ctx, connection, budget), callOptions);
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
     });
@@ -101,8 +158,12 @@ export async function refreshConnection(
     });
     outcome = { ok: true, connection: updated ?? connection, summary };
   } catch (error) {
-    const failure = describeFailure(error);
-    outcome = { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };
+    if (budget?.exceeded) {
+      outcome = { ok: false, connection, error: BUDGET_EXCEEDED };
+    } else {
+      const failure = describeFailure(error);
+      outcome = { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };
+    }
   }
   // The catalog is already replaced (or the failure recorded), so a failed bookkeeping write is
   // logged and the outcome still returned: the caller audits it, and at worst the stale mark is
