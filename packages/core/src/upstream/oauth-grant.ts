@@ -15,6 +15,8 @@ export interface OAuthClient {
   secret?: string;
   authMethod: TokenEndpointAuthMethod;
   registration: ClientRegistrationKind;
+  /** When a dynamically registered secret expires (RFC 7591 `client_secret_expires_at`), Unix ms. */
+  secretExpiresAt?: number;
 }
 
 export interface OAuthGrant {
@@ -83,9 +85,10 @@ function httpUrl(value: unknown, field: string, fail: Fail): string {
   return value;
 }
 
-function parseClient(raw: unknown, fail: Fail): OAuthClient {
+/** Validate a stored OAuth client. Messages never carry values. */
+export function parseOAuthClient(raw: unknown, fail: Fail): OAuthClient {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw fail('grant client is invalid');
-  const { id, secret, authMethod, registration, ...rest } = raw as Record<string, unknown>;
+  const { id, secret, authMethod, registration, secretExpiresAt, ...rest } = raw as Record<string, unknown>;
   if (Object.keys(rest).length > 0) throw fail('grant client has unknown fields');
   if (!isOpaqueValue(id, OAUTH_LIMITS.maxClientIdLength)) throw fail('grant client id is invalid');
   if (!AUTH_METHODS.includes(authMethod as TokenEndpointAuthMethod)) throw fail('grant client auth method is invalid');
@@ -99,6 +102,9 @@ function parseClient(raw: unknown, fail: Fail): OAuthClient {
     ...(secret !== undefined ? { secret } : {}),
     authMethod: authMethod as TokenEndpointAuthMethod,
     registration: registration as ClientRegistrationKind,
+    ...(secretExpiresAt !== undefined
+      ? { secretExpiresAt: timestamp(secretExpiresAt, 'client secret expiry', fail) }
+      : {}),
   };
 }
 
@@ -136,7 +142,7 @@ export function parseOAuthGrant(raw: unknown, fail: Fail): OAuthGrant {
       ? { revocationEndpoint: httpUrl(revocationEndpoint, 'revocation endpoint', fail) }
       : {}),
     resource: httpUrl(resource, 'resource', fail),
-    client: parseClient(client, fail),
+    client: parseOAuthClient(client, fail),
     ...(scope !== undefined ? { scope } : {}),
     accessToken,
     ...(refreshToken !== undefined ? { refreshToken } : {}),

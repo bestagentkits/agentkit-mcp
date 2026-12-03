@@ -48,7 +48,13 @@ export interface ConnectionUpdate {
   lastRefreshedAt?: number | null;
 }
 
-export type ConnectionStoreErrorCode = 'invalid_name' | 'invalid_url' | 'invalid_update' | 'name_taken' | 'not_found';
+export type ConnectionStoreErrorCode =
+  | 'invalid_name'
+  | 'invalid_url'
+  | 'invalid_update'
+  | 'name_taken'
+  | 'limit_reached'
+  | 'not_found';
 
 export class ConnectionStoreError extends Error {
   override name = 'ConnectionStoreError';

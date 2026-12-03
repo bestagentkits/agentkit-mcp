@@ -15,6 +15,9 @@ export type OAuthFlowErrorCode =
   | 'authorization_denied'
   | 'token_request_failed'
   | 'invalid_grant'
+  | 'invalid_client'
+  | 'too_many_pending'
+  | 'rate_limited'
   | 'blocked_destination';
 
 export class OAuthFlowError extends Error {

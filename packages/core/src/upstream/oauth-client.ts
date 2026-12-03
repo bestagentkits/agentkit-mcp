@@ -38,6 +38,14 @@ export interface PreRegisteredClient {
   secret?: string;
 }
 
+/** A client secret this close to expiry is treated as expired, so a new client is registered. */
+const CLIENT_SECRET_EXPIRY_SKEW_MS = 5 * 60 * 1000;
+
+/** Whether a dynamically registered client's secret has expired (or is about to). */
+export function clientSecretExpired(client: OAuthClient, at: number): boolean {
+  return client.secretExpiresAt !== undefined && client.secretExpiresAt - at <= CLIENT_SECRET_EXPIRY_SKEW_MS;
+}
+
 /** Longest access token lifetime honoured; a larger `expires_in` is clamped to this. */
 const MAX_TOKEN_LIFETIME_MS = 365 * 24 * 3600 * 1000;
 
@@ -96,7 +104,11 @@ function parseTokenResponse(status: number, body: unknown, what: string): TokenR
   if (status !== 200 || !isObject(body)) {
     const code = isObject(body) ? safeErrorCode(body.error) : null;
     throw new OAuthFlowError(
-      code === 'invalid_grant' ? 'invalid_grant' : 'token_request_failed',
+      code === 'invalid_grant'
+        ? 'invalid_grant'
+        : code === 'invalid_client' || code === 'unauthorized_client'
+          ? 'invalid_client'
+          : 'token_request_failed',
       `The authorization server refused the ${what} (HTTP ${status}${code ? `, ${code}` : ''})`,
     );
   }
@@ -149,14 +161,16 @@ export function createOAuthClient(fetchImpl: typeof fetch, now: () => number = D
 
   return {
     /**
-     * Pick the client id for this authorization server, in the specification's priority order:
-     * a pre-registered client, a client ID metadata document, dynamic registration. `reuse` is an
-     * earlier client for the same issuer, kept so re-authorizing does not register again.
+     * Pick the client id for this authorization server, in the specification's priority order: a
+     * pre-registered client (passed now, else stored from an earlier authorization), a client ID
+     * metadata document, a stored dynamically registered client whose secret has not expired, and
+     * finally a new dynamic registration. `identity.redirectUri` is the callback a new or
+     * pre-registered client uses.
      */
     async resolveClient(
       server: AuthorizationServerMetadata,
       identity: GatewayClientIdentity,
-      options: { preRegistered?: PreRegisteredClient; reuse?: OAuthClient } = {},
+      options: { preRegistered?: PreRegisteredClient; stored?: OAuthClient } = {},
     ): Promise<OAuthClient> {
       const pre = options.preRegistered;
       if (pre) {
@@ -164,14 +178,16 @@ export function createOAuthClient(fetchImpl: typeof fetch, now: () => number = D
           ? { id: pre.id, secret: pre.secret, authMethod: preferredSecretMethod(server), registration: 'preregistered' }
           : { id: pre.id, authMethod: 'none', registration: 'preregistered' };
       }
+      const stored = options.stored;
+      if (stored?.registration === 'preregistered') return stored;
       if (server.clientIdMetadataDocumentSupported && identity.metadataDocumentUrl) {
         return { id: identity.metadataDocumentUrl, authMethod: 'none', registration: 'metadata_document' };
       }
-      if (options.reuse && options.reuse.registration === 'dynamic') return options.reuse;
+      if (stored?.registration === 'dynamic' && !clientSecretExpired(stored, now())) return stored;
       if (!server.registrationEndpoint) {
         throw new OAuthFlowError(
           'client_required',
-          'The authorization server supports neither client ID metadata documents nor dynamic registration; register a client there and pass its id (and secret) as "client"',
+          `The authorization server supports neither client ID metadata documents nor dynamic registration; register a client there with the redirect URI ${identity.redirectUri} and pass its id (and secret) as "client"`,
         );
       }
       const { status, body } = await fetchJson(
@@ -203,6 +219,12 @@ export function createOAuthClient(fetchImpl: typeof fetch, now: () => number = D
         throw new OAuthFlowError('client_registration_failed', 'Client registration returned no usable client id');
       }
       const secret = body.client_secret;
+      // RFC 7591: seconds since the epoch, 0 (or absent) when the secret never expires.
+      const expiresAt = body.client_secret_expires_at;
+      const secretExpiry =
+        typeof expiresAt === 'number' && Number.isSafeInteger(expiresAt) && expiresAt > 0
+          ? { secretExpiresAt: expiresAt * 1000 }
+          : {};
       if (secret === undefined || secret === null || secret === '') {
         return { id: body.client_id, authMethod: 'none', registration: 'dynamic' };
       }
@@ -216,7 +238,7 @@ export function createOAuthClient(fetchImpl: typeof fetch, now: () => number = D
       if (method !== 'client_secret_basic' && method !== 'client_secret_post') {
         throw new OAuthFlowError('client_registration_failed', 'Client registration chose an unsupported auth method');
       }
-      return { id: body.client_id, secret, authMethod: method, registration: 'dynamic' };
+      return { id: body.client_id, secret, authMethod: method, registration: 'dynamic', ...secretExpiry };
     },
 
     authorizationUrl(input: {
@@ -238,6 +260,9 @@ export function createOAuthClient(fetchImpl: typeof fetch, now: () => number = D
         code_challenge_method: 'S256',
         resource: input.resource,
         ...(input.scope ? { scope: input.scope } : {}),
+        // Always show the consent screen, so a server that remembers an earlier approval of this
+        // client cannot complete a flow someone else started without the user seeing it.
+        prompt: 'consent',
       };
       for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
       return url.toString();

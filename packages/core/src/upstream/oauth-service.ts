@@ -9,20 +9,42 @@ import {
   type GatewayClientIdentity,
   type PreRegisteredClient,
 } from './oauth-client.js';
+import { createOAuthClientStore } from './oauth-client-store.js';
 import { createOAuthDiscovery } from './oauth-discovery.js';
-import { createOAuthFlowStore } from './oauth-flow-store.js';
-import { type ClientRegistrationKind, isOpaqueValue, type OAuthClient, type OAuthGrant } from './oauth-grant.js';
-import { MAX_OAUTH_RESPONSE_BYTES, OAUTH_TIMEOUT_MS, OAuthFlowError, safeErrorCode } from './oauth-http.js';
+import {
+  createOAuthFlowStore,
+  type FlowBinding,
+  MAX_AUTHORIZATION_CODE_LENGTH,
+  MAX_OAUTH_STARTS_PER_WINDOW,
+  normalizeConfirmationCode,
+  OAUTH_START_WINDOW_MS,
+} from './oauth-flow-store.js';
+import { type ClientRegistrationKind, isOpaqueValue, type OAuthGrant } from './oauth-grant.js';
+import {
+  MAX_OAUTH_RESPONSE_BYTES,
+  OAUTH_TIMEOUT_MS,
+  OAuthFlowError,
+  safeErrorCode,
+  sha256Base64Url,
+} from './oauth-http.js';
 
 /**
  * Upstream OAuth for connections: discovery, the PKCE authorization code flow bound to one owner
  * and connection, the callback, refresh and revocation. The gateway is the OAuth client; the
  * caller's own gateway token is never involved and never sent upstream.
+ *
+ * The callback never exchanges the code. It parks it, the browser confirms on a page naming the
+ * connection and issuer, and that page shows a one-time confirmation code the owner must redeem
+ * through the authenticated management API. Tokens therefore land only after the owner confirms,
+ * even when someone else's browser completed the upstream consent.
+ *
+ * Dynamically registered and pre-registered clients use a callback path unique to the issuer, and a
+ * response arriving on another path is refused (RFC 9700 section 4.4.2, mix-up defence without
+ * `iss`). A client ID metadata document fixes its redirect URI, so those clients share the base path.
  */
 export const OAUTH_CALLBACK_PATH = '/api/v1/oauth/callback';
 export const OAUTH_CLIENT_METADATA_PATH = '/api/v1/oauth/client-metadata.json';
 const CLIENT_NAME = 'AgentKit MCP Gateway';
-const MAX_CODE_LENGTH = 4096;
 
 export interface OAuthServiceOptions {
   db: SqlDatabase;
@@ -41,8 +63,6 @@ export interface StartInput {
   scope?: string;
   /** Client registered by the user at the authorization server, for servers without CIMD or DCR. */
   client?: PreRegisteredClient;
-  /** The connection's current grant, whose dynamically registered client may be reused. */
-  current?: OAuthGrant;
 }
 
 export interface StartResult {
@@ -52,17 +72,31 @@ export interface StartResult {
   resource: string;
   scope: string | null;
   registration: ClientRegistrationKind;
+  /** The callback this flow uses; register it at the server for a pre-registered client. */
+  redirectUri: string;
 }
 
-export type CompleteResult =
-  | { ok: true; owner: string; connectionId: string; grant: OAuthGrant }
+export type CallbackResult =
+  /** The code is parked; render the confirmation page with this browser nonce. */
+  | { ok: true; binding: FlowBinding; issuer: string; nonce: string; expiresAt: number }
   /** `binding` is present once the state was valid, so the failure can be recorded on the connection. */
-  | { ok: false; error: OAuthFlowError; binding?: { owner: string; connectionId: string } };
+  | { ok: false; error: OAuthFlowError; binding?: FlowBinding };
+
+export type ConfirmResult =
+  | { ok: true; binding: FlowBinding; confirmationCode: string; expiresAt: number }
+  | { ok: false; error: OAuthFlowError };
+
+export type CompleteResult = { ok: true; grant: OAuthGrant } | { ok: false; error: OAuthFlowError; exchanged: boolean };
 
 function isLoopbackHost(hostname: string): boolean {
   return (
     hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '127.0.0.1' || hostname === '[::1]'
   );
+}
+
+/** The callback path segment for `issuer`: 16 characters of its SHA-256, base64url. */
+export async function issuerCallbackKey(issuer: string): Promise<string> {
+  return (await sha256Base64Url(issuer)).slice(0, 16);
 }
 
 /** The gateway's OAuth client identity at `publicOrigin`: its callback and, on public HTTPS, its CIMD URL. */
@@ -99,21 +133,47 @@ export function createOAuthService(options: OAuthServiceOptions) {
   const discovery = createOAuthDiscovery(metadataFetch, options.policy);
   const client = createOAuthClient(tokenFetch, now);
   const flows = createOAuthFlowStore(options.db, options.vault, now);
+  const clients = createOAuthClientStore(options.db, options.vault, now);
 
   const identity = gatewayClientIdentity(options.publicOrigin);
+  const origin = new URL(options.publicOrigin).origin;
+
+  /** A client the server rejects (deleted, or its secret expired) is forgotten so the next start registers again. */
+  async function forgetRejectedClient(error: unknown, owner: string, issuer: string): Promise<void> {
+    if (error instanceof OAuthFlowError && error.code === 'invalid_client') await clients.forget(owner, issuer);
+  }
 
   return {
     identity,
 
-    /** Discover, register if needed and record a pending flow; returns the URL to open. */
+    /**
+     * Discover, pick or register a client and record a pending flow; returns the URL to open. The
+     * per-owner start rate and pending-flow limit are checked before any outbound request.
+     */
     async start(owner: string, connection: { id: string; url: string }, input: StartInput = {}): Promise<StartResult> {
+      if (!(await flows.allowStart(owner))) {
+        throw new OAuthFlowError(
+          'rate_limited',
+          `At most ${MAX_OAUTH_STARTS_PER_WINDOW} authorizations may be started per ${OAUTH_START_WINDOW_MS / 60_000} minutes; try again later`,
+        );
+      }
+      await flows.assertRoom(owner);
       const found = await discovery.discover(connection.url);
-      const reuse: OAuthClient | undefined =
-        input.current?.issuer === found.server.issuer ? input.current.client : undefined;
-      const oauthClient = await client.resolveClient(found.server, identity, {
-        ...(input.client ? { preRegistered: input.client } : {}),
-        ...(reuse ? { reuse } : {}),
-      });
+      const issuer = found.server.issuer;
+      const issuerRedirect = `${origin}${OAUTH_CALLBACK_PATH}/${await issuerCallbackKey(issuer)}`;
+      const stored = await clients.get(owner, issuer, issuerRedirect);
+      const oauthClient = await client.resolveClient(
+        found.server,
+        { ...identity, redirectUri: issuerRedirect },
+        {
+          ...(input.client ? { preRegistered: input.client } : {}),
+          ...(stored ? { stored } : {}),
+        },
+      );
+      const redirectUri = oauthClient.registration === 'metadata_document' ? identity.redirectUri : issuerRedirect;
+      if (oauthClient.registration !== 'metadata_document' && oauthClient !== stored) {
+        await clients.put(owner, issuer, issuerRedirect, oauthClient);
+      }
       let scope = input.scope ?? found.scope;
       // Ask for a refresh token where the server says how (MCP authorization, refresh tokens).
       if (
@@ -125,7 +185,7 @@ export function createOAuthService(options: OAuthServiceOptions) {
       }
       const pkce = await createPkcePair();
       const { state, expiresAt } = await flows.create(owner, connection.id, {
-        issuer: found.server.issuer,
+        issuer,
         tokenEndpoint: found.server.tokenEndpoint,
         ...(found.server.revocationEndpoint ? { revocationEndpoint: found.server.revocationEndpoint } : {}),
         issParameterSupported: found.server.issParameterSupported,
@@ -133,92 +193,135 @@ export function createOAuthService(options: OAuthServiceOptions) {
         ...(scope ? { scope } : {}),
         client: oauthClient,
         codeVerifier: pkce.verifier,
-        redirectUri: identity.redirectUri,
+        redirectUri,
       });
       return {
         authorizationUrl: client.authorizationUrl({
           server: found.server,
           client: oauthClient,
-          redirectUri: identity.redirectUri,
+          redirectUri,
           state,
           codeChallenge: pkce.challenge,
           resource: found.resource,
           ...(scope ? { scope } : {}),
         }),
         expiresAt,
-        issuer: found.server.issuer,
+        issuer,
         resource: found.resource,
         scope: scope ?? null,
         registration: oauthClient.registration,
+        redirectUri,
       };
     },
 
     /**
-     * Finish a flow from the callback's query parameters: consume the state (single use), check the
-     * RFC 9207 issuer before anything else, then exchange the code with the PKCE verifier.
+     * Handle the browser's return from the authorization server at `path`. Checks, in order: the
+     * state (unexpired, still authorizing), that the response came back on this flow's own callback
+     * path, then the RFC 9207 issuer, before the error and code fields are read. A good response has
+     * its code parked (not exchanged); a refusal or failed check consumes the flow.
      */
-    async complete(params: URLSearchParams): Promise<CompleteResult> {
-      const consumed = await flows.consume(params.get('state') ?? '');
-      if (!consumed) {
-        return {
-          ok: false,
-          error: new OAuthFlowError(
-            'invalid_state',
-            'This authorization response is unknown, expired or was already used; start the authorization again',
-          ),
-        };
-      }
-      const { owner, connectionId, flow } = consumed;
+    async callback(path: string, params: URLSearchParams): Promise<CallbackResult> {
+      const state = params.get('state') ?? '';
+      const unknown = new OAuthFlowError(
+        'invalid_state',
+        'This authorization response is unknown, expired or was already used; start the authorization again',
+      );
+      const opened = await flows.find(state);
+      if (opened?.stage !== 'authorizing') return { ok: false, error: unknown };
+      const { owner, connectionId, flow } = opened;
       const binding = { owner, connectionId };
+      const fail = async (error: OAuthFlowError): Promise<CallbackResult> => {
+        // Consumed whatever happens next, so a failed response can never be retried.
+        return (await flows.consume(state)) ? { ok: false, binding, error } : { ok: false, error: unknown };
+      };
+      if (new URL(flow.redirectUri).pathname !== path) {
+        return fail(
+          new OAuthFlowError('issuer_mismatch', "The authorization response arrived on another issuer's callback"),
+        );
+      }
       const iss = params.get('iss');
       if ((iss === null && flow.issParameterSupported) || (iss !== null && iss !== flow.issuer)) {
         // On a mismatch the error fields are not trusted, so they are not even read.
-        return {
-          ok: false,
-          binding,
-          error: new OAuthFlowError('issuer_mismatch', 'The authorization response came from an unexpected issuer'),
-        };
+        return fail(new OAuthFlowError('issuer_mismatch', 'The authorization response came from an unexpected issuer'));
       }
       const error = params.get('error');
       if (error !== null) {
         const code = safeErrorCode(error);
-        return {
-          ok: false,
-          binding,
-          error: new OAuthFlowError(
+        return fail(
+          new OAuthFlowError(
             'authorization_denied',
             `The authorization server did not grant access (${code ?? 'unknown error'})`,
           ),
-        };
+        );
       }
       const code = params.get('code');
-      if (!isOpaqueValue(code, MAX_CODE_LENGTH)) {
+      if (!isOpaqueValue(code, MAX_AUTHORIZATION_CODE_LENGTH)) {
+        return fail(new OAuthFlowError('token_request_failed', 'The authorization response carried no usable code'));
+      }
+      const nonce = await flows.park(state, opened, code);
+      if (!nonce) return { ok: false, error: unknown };
+      return { ok: true, binding, issuer: flow.issuer, nonce, expiresAt: opened.expiresAt };
+    },
+
+    /** The browser that received the callback confirms it; returns the owner's confirmation code. */
+    async confirm(state: string, nonce: string): Promise<ConfirmResult> {
+      const confirmed = await flows.confirm(state, nonce);
+      if (!confirmed) {
         return {
           ok: false,
-          binding,
-          error: new OAuthFlowError('token_request_failed', 'The authorization response carried no usable code'),
+          error: new OAuthFlowError(
+            'invalid_state',
+            'This confirmation is unknown, expired or was already used; start the authorization again',
+          ),
         };
       }
+      const { code, expiresAt, ...binding } = confirmed;
+      return { ok: true, binding, confirmationCode: code, expiresAt };
+    },
+
+    /**
+     * The owner redeems the confirmation code for their connection: the flow is consumed and its
+     * parked code exchanged with the PKCE verifier. `exchanged` tells whether the token endpoint was
+     * reached, so a failure there can be recorded on the connection.
+     */
+    async complete(owner: string, connectionId: string, confirmationCode: string): Promise<CompleteResult> {
+      const invalid = new OAuthFlowError(
+        'invalid_state',
+        'No confirmed authorization matches this code; check the code shown after you approved access, or start again',
+      );
+      const normalized = normalizeConfirmationCode(confirmationCode);
+      const redeemed = normalized ? await flows.redeem(owner, connectionId, normalized) : null;
+      if (!redeemed?.flow.code) return { ok: false, error: invalid, exchanged: false };
+      const { flow } = redeemed;
       try {
         const grant = await client.exchangeCode({
           issuer: flow.issuer,
           tokenEndpoint: flow.tokenEndpoint,
           ...(flow.revocationEndpoint ? { revocationEndpoint: flow.revocationEndpoint } : {}),
           client: flow.client,
-          code,
+          code: flow.code as string,
           codeVerifier: flow.codeVerifier,
           redirectUri: flow.redirectUri,
           resource: flow.resource,
           ...(flow.scope ? { scope: flow.scope } : {}),
         });
-        return { ok: true, owner, connectionId, grant };
+        return { ok: true, grant };
       } catch (caught) {
-        if (caught instanceof OAuthFlowError) return { ok: false, binding, error: caught };
-        throw caught;
+        if (!(caught instanceof OAuthFlowError)) throw caught;
+        await forgetRejectedClient(caught, owner, flow.issuer);
+        return { ok: false, error: caught, exchanged: true };
       }
     },
 
-    refresh: (grant: OAuthGrant) => client.refresh(grant),
+    async refresh(grant: OAuthGrant, owner: string): Promise<OAuthGrant> {
+      try {
+        return await client.refresh(grant);
+      } catch (error) {
+        await forgetRejectedClient(error, owner, grant.issuer);
+        throw error;
+      }
+    },
+
     revoke: (grant: OAuthGrant) => client.revoke(grant),
   };
 }

@@ -12,15 +12,25 @@ import {
 } from '../../upstream/oauth-service.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
-import { type ApiEnv, apiError, parseBody } from './rest-helpers.js';
+import { type ApiEnv, apiError, parseBody, readCappedText } from './rest-helpers.js';
 import { auditRefresh, refreshConnection, testUpstream } from './upstream-ops.js';
+import { connectionView } from './views.js';
 
 /**
- * Upstream OAuth routes. `POST /connections/:id/oauth/start` (behind the `mcp:manage` gate) returns
- * the authorization URL to open; the authorization server then redirects the browser to the public
- * callback, which is authenticated by the single-use, owner- and connection-bound `state` alone,
- * because the browser carries no gateway token. The callback also serves the gateway's client ID
- * metadata document.
+ * Upstream OAuth routes, in the order a flow uses them:
+ *
+ * 1. `POST /connections/:id/oauth/start` (management API) returns the authorization URL to open.
+ * 2. The authorization server redirects the browser to the public callback (`GET`). It checks the
+ *    single-use state, the callback path and `iss`, parks the code without exchanging it, and shows
+ *    a page naming the connection and the issuer with a confirm button.
+ * 3. The confirm button (`POST`, carrying the state and a nonce rendered only to that browser) shows
+ *    a one-time confirmation code.
+ * 4. `POST /connections/:id/oauth/complete` (management API, the owner's own token) redeems the
+ *    code; only then is the code exchanged and the grant stored.
+ *
+ * Steps 2 and 3 carry no gateway token, so on their own they can never attach a grant: if the
+ * owner sent the authorization URL to someone else, that person would also have to hand back the
+ * confirmation code, which the page tells them never to do.
  */
 const StartBody = z
   .object({
@@ -35,11 +45,16 @@ const StartBody = z
   })
   .strict();
 
-const START_STATUS: Record<OAuthFlowErrorCode, ContentfulStatusCode> = {
+const CompleteBody = z.object({ code: z.string().max(64) }).strict();
+
+const FLOW_STATUS: Record<OAuthFlowErrorCode, ContentfulStatusCode> = {
   blocked_destination: 400,
+  invalid_state: 400,
   client_required: 409,
   unsupported_server: 422,
-  invalid_state: 429,
+  too_many_pending: 429,
+  rate_limited: 429,
+  invalid_client: 502,
   discovery_failed: 502,
   client_registration_failed: 502,
   issuer_mismatch: 502,
@@ -94,7 +109,6 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     }
     const connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(404, 'not_found', 'No such connection');
-    const current = await currentGrant(gateway, principal.subject, id);
     try {
       const started = await gateway.oauth.start(
         principal.subject,
@@ -102,7 +116,6 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
         {
           ...(scope !== undefined ? { scope } : {}),
           ...(client ? { client: { id: client.id, ...(client.secret ? { secret: client.secret } : {}) } } : {}),
-          ...(current ? { current } : {}),
         },
       );
       await gateway.audit.record(principal, {
@@ -111,34 +124,113 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
         target: id,
         detail: { registration: started.registration },
       });
-      return c.json(started);
+      return c.json({
+        ...started,
+        next: `Open authorizationUrl in your browser, approve access, then submit the confirmation code it shows with POST /api/v1/connections/${id}/oauth/complete {"code": "..."}`,
+      });
     } catch (error) {
       if (!(error instanceof OAuthFlowError)) throw error;
-      await gateway.audit.record(principal, { action, outcome: 'error', target: id, detail: { code: error.code } });
-      return apiError(c, START_STATUS[error.code], error.code, error.message);
+      const outcome = error.code === 'rate_limited' || error.code === 'too_many_pending' ? 'denied' : 'error';
+      await gateway.audit.record(principal, { action, outcome, target: id, detail: { code: error.code } });
+      return apiError(c, FLOW_STATUS[error.code], error.code, error.message);
     }
+  });
+
+  api.post('/connections/:id/oauth/complete', async (c) => {
+    const { gateway, principal } = c.var;
+    const action = 'gateway.connection.oauth.authorize';
+    const owner = principal.subject;
+    const id = c.req.param('id');
+    const fail = async (
+      status: ContentfulStatusCode,
+      error: string,
+      message: string,
+      outcome: 'denied' | 'error' = 'denied',
+    ) => {
+      await gateway.audit.record(principal, { action, outcome, target: id, detail: { code: error } });
+      return apiError(c, status, error, message);
+    };
+    const body = await parseBody(c, CompleteBody);
+    if (!body.ok) return fail(body.status, body.error, body.message);
+    const connection = await gateway.connections.get(owner, id);
+    if (!connection) return fail(404, 'not_found', 'No such connection');
+    const result = await gateway.oauth.complete(owner, id, body.data.code);
+    if (!result.ok) {
+      const { error } = result;
+      if (result.exchanged) {
+        // The status is left alone: a failed re-authorization must not break a working grant.
+        await gateway.connections.update(owner, id, { lastError: error.message, lastErrorCode: error.code });
+      }
+      return fail(FLOW_STATUS[error.code], error.code, error.message, result.exchanged ? 'error' : 'denied');
+    }
+    const { grant } = result;
+    const previous = await currentGrant(gateway, owner, id);
+    if (!(await gateway.connections.setCredential(owner, id, { type: 'oauth', oauth: grant }))) {
+      // The connection was deleted while the code was being exchanged: do not keep the grant alive.
+      await gateway.oauth.revoke(grant);
+      return fail(404, 'not_found', 'The connection was deleted before the authorization finished');
+    }
+    // The same client at the same server: many servers end every token of that client and user on
+    // any revocation, which would kill the new grant. The old refresh token was replaced or lapses.
+    const replacesClient = previous && (previous.issuer !== grant.issuer || previous.client.id !== grant.client.id);
+    const revoked = replacesClient ? await gateway.oauth.revoke(previous) : null;
+    await gateway.audit.record(principal, {
+      action,
+      outcome: 'success',
+      target: id,
+      detail: {
+        authType: 'oauth',
+        registration: grant.client.registration,
+        ...(previous ? { grantRevoked: revoked } : {}),
+      },
+    });
+    const outcome = await finishConnection(gateway, principal, connection);
+    return c.json(
+      outcome.ok
+        ? { connection: connectionView(outcome.connection), catalog: outcome.summary }
+        : { connection: connectionView(outcome.connection), error: outcome.error.code, message: outcome.error.message },
+    );
   });
 }
 
-const PAGE_HEADERS = {
-  'Content-Type': 'text/html; charset=utf-8',
-  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-  // The callback URL carries the authorization code; never leak it in a Referer.
-  'Referrer-Policy': 'no-referrer',
-  'Cache-Control': 'no-store',
-  'X-Content-Type-Options': 'nosniff',
-} as const;
+/** Security headers of every callback page; `formAction` is the only place a form may post to. */
+function pageHeaders(formAction: "'none'" | "'self'") {
+  return {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action ${formAction}`,
+    // The callback URL carries the authorization code; never leak it in a Referer.
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  } as const;
+}
 
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 }
 
-function page(c: Context, status: ContentfulStatusCode, title: string, message: string): Response {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p></body></html>`;
-  return c.body(html, status, PAGE_HEADERS);
+function render(
+  c: Context,
+  status: ContentfulStatusCode,
+  title: string,
+  paragraphs: readonly string[],
+  form?: { action: string; fields: Record<string, string>; button: string },
+): Response {
+  const text = paragraphs.map((line) => `<p>${escapeHtml(line)}</p>`).join('');
+  const formHtml = form
+    ? `<form method="post" action="${escapeHtml(form.action)}">${Object.entries(form.fields)
+        .map(([name, value]) => `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`)
+        .join('')}<button type="submit">${escapeHtml(form.button)}</button></form>`
+    : '';
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><h1>${escapeHtml(title)}</h1>${text}${formHtml}</body></html>`;
+  return c.body(html, status, pageHeaders(form ? "'self'" : "'none'"));
 }
 
-/** The audit principal of a callback: the flow's owner, acting through the browser redirect. */
+function page(c: Context, status: ContentfulStatusCode, title: string, message: string): Response {
+  return render(c, status, title, [message]);
+}
+
+/** The audit principal of a callback step: the flow's owner, acting through the browser redirect. */
 function callbackPrincipal(owner: string): Principal {
   return { subject: owner, clientId: 'oauth-callback', scopes: [], expiresAt: 0 };
 }
@@ -146,15 +238,19 @@ function callbackPrincipal(owner: string): Principal {
 async function finishConnection(gateway: GatewayContext, principal: Principal, connection: UpstreamConnection) {
   const test = await testUpstream(gateway, connection);
   if (!test.ok) {
-    await gateway.connections.update(connection.owner, connection.id, { lastErrorCode: test.error.code });
-    return test;
+    const updated = await gateway.connections.update(connection.owner, connection.id, {
+      lastErrorCode: test.error.code,
+    });
+    return { ...test, connection: updated ?? test.connection };
   }
   const refreshed = await refreshConnection(gateway, test.connection);
   await auditRefresh(gateway, principal, refreshed);
   return refreshed;
 }
 
-/** Public routes: the authorization callback and the client ID metadata document. */
+const MAX_FORM_BYTES = 4096;
+
+/** Public routes: the authorization callback (both steps) and the client ID metadata document. */
 export function registerOAuthPublicRoutes(
   app: Hono,
   services: ModuleServices,
@@ -167,29 +263,32 @@ export function registerOAuthPublicRoutes(
     return c.json(document);
   });
 
-  app.get(OAUTH_CALLBACK_PATH, async (c) => {
-    let gateway: GatewayContext;
+  const gatewayOrPage = async (c: Context): Promise<GatewayContext | Response> => {
     try {
-      gateway = await load(services);
+      return await load(services);
     } catch (error) {
       if (error instanceof GatewayUnavailableError) {
         return page(c, 503, 'Gateway unavailable', 'The gateway cannot finish the authorization right now.');
       }
       throw error;
     }
-    const action = 'gateway.connection.oauth.authorize';
-    const result = await gateway.oauth.complete(new URL(c.req.url).searchParams);
+  };
+
+  const callback = async (c: Context) => {
+    const gateway = await gatewayOrPage(c);
+    if (gateway instanceof Response) return gateway;
+    const url = new URL(c.req.url);
+    const result = await gateway.oauth.callback(url.pathname, url.searchParams);
     if (!result.ok) {
       const { error, binding } = result;
       if (binding) {
-        const principal = callbackPrincipal(binding.owner);
         // The status is left alone: a cancelled re-authorization must not break a working grant.
         await gateway.connections.update(binding.owner, binding.connectionId, {
           lastError: error.message,
           lastErrorCode: error.code,
         });
-        await gateway.audit.record(principal, {
-          action,
+        await gateway.audit.record(callbackPrincipal(binding.owner), {
+          action: 'gateway.connection.oauth.authorize',
           outcome: 'error',
           target: binding.connectionId,
           detail: { code: error.code },
@@ -197,31 +296,46 @@ export function registerOAuthPublicRoutes(
       }
       return page(c, 400, 'Authorization failed', error.message);
     }
-    const { owner, connectionId, grant } = result;
-    const principal = callbackPrincipal(owner);
-    const connection = await gateway.connections.get(owner, connectionId);
+    const { binding, issuer, nonce } = result;
+    const connection = await gateway.connections.get(binding.owner, binding.connectionId);
     if (!connection) {
-      // The connection was deleted while the user was authorizing: do not keep the grant alive.
-      await gateway.oauth.revoke(grant);
       return page(c, 404, 'Connection removed', 'The connection was deleted before the authorization finished.');
     }
-    const previous = await currentGrant(gateway, owner, connectionId);
-    await gateway.connections.setCredential(owner, connectionId, { type: 'oauth', oauth: grant });
-    if (previous && previous.accessToken !== grant.accessToken) await gateway.oauth.revoke(previous);
-    await gateway.audit.record(principal, {
-      action,
+    return render(
+      c,
+      200,
+      'Confirm the connection',
+      [
+        `An AgentKit gateway account asks to connect its MCP server connection "${connection.name}" to your account at ${issuer}.`,
+        'Continue only if you started this yourself, from your own gateway account. If someone sent you this link, close this window: continuing would let them use your account.',
+      ],
+      { action: url.pathname, fields: { state: url.searchParams.get('state') ?? '', nonce }, button: 'Continue' },
+    );
+  };
+
+  const confirm = async (c: Context) => {
+    const gateway = await gatewayOrPage(c);
+    if (gateway instanceof Response) return gateway;
+    const text = await readCappedText(c.req.raw, MAX_FORM_BYTES);
+    const form = new URLSearchParams(text ?? '');
+    const result = await gateway.oauth.confirm(form.get('state') ?? '', form.get('nonce') ?? '');
+    if (!result.ok) return page(c, 400, 'Authorization failed', result.error.message);
+    const { binding, confirmationCode, expiresAt } = result;
+    await gateway.audit.record(callbackPrincipal(binding.owner), {
+      action: 'gateway.connection.oauth.confirm',
       outcome: 'success',
-      target: connectionId,
-      detail: { authType: 'oauth', registration: grant.client.registration },
+      target: binding.connectionId,
     });
-    const outcome = await finishConnection(gateway, principal, connection);
-    return outcome.ok
-      ? page(c, 200, 'Connection authorized', `"${connection.name}" is connected. You can close this window.`)
-      : page(
-          c,
-          200,
-          'Connection authorized',
-          `"${connection.name}" is authorized, but the upstream check failed: ${outcome.error.message}`,
-        );
-  });
+    const minutes = Math.max(1, Math.floor((expiresAt - gateway.now()) / 60_000));
+    return render(c, 200, 'One more step', [
+      `Confirmation code: ${confirmationCode}`,
+      `Submit it from your own management client within ${minutes} minutes: POST /api/v1/connections/${binding.connectionId}/oauth/complete with {"code": "${confirmationCode}"}.`,
+      'Never give this code to anyone else: whoever submits it gets access to your upstream account.',
+    ]);
+  };
+
+  for (const path of [OAUTH_CALLBACK_PATH, `${OAUTH_CALLBACK_PATH}/:issuerKey`]) {
+    app.get(path, callback);
+    app.post(path, confirm);
+  }
 }

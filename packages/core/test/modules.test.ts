@@ -8,7 +8,7 @@ import type { GatewayModule } from '../src/modules/module.js';
 import { BUILTIN_SKILL_FILES } from '../src/skills/builtin-skills.js';
 import { createStaticSkillProvider } from '../src/skills/skill-provider.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
-import { ensureSchema, MIGRATIONS } from '../src/store/sql.js';
+import { ensureSchema, MIGRATIONS, type SqlDatabase } from '../src/store/sql.js';
 import { jsonResult } from '../src/tools/tool-results.js';
 import { connectClient, createTestIssuer, ISSUER, RESOURCE } from './helpers.js';
 
@@ -51,6 +51,41 @@ describe('schema migrations', () => {
     expect(tables.results.map((t) => t.name)).toEqual(
       expect.arrayContaining(['audit_events', 'upstream_connections', 'catalog_tools', 'approvals', 'policies']),
     );
+    db.close();
+  });
+
+  it('tolerates a migration another runtime applied after this one read the migration table', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    // A second runtime cold-starts with a stale read: it still sees only the first migration as
+    // applied, so it re-runs the later ones, whose ALTER TABLE statements now fail.
+    const stale: SqlDatabase = {
+      prepare: (sql) => {
+        const statement = db.prepare(sql);
+        if (sql !== 'SELECT id FROM schema_migrations') return statement;
+        return {
+          ...statement,
+          bind: statement.bind.bind(statement),
+          first: statement.first.bind(statement),
+          run: statement.run.bind(statement),
+          all: async <T>() => ({ results: [{ id: MIGRATIONS[0]?.id }] as T[] }),
+        };
+      },
+      batch: (statements) => db.batch(statements),
+    };
+    await expect(ensureSchema(stale)).resolves.toBeUndefined();
+    db.close();
+  });
+
+  it('still fails a migration that is not applied anywhere', async () => {
+    const db = openNodeSqlite();
+    const broken: SqlDatabase = {
+      prepare: (sql) => db.prepare(sql),
+      batch: async () => {
+        throw new Error('disk I/O error');
+      },
+    };
+    await expect(ensureSchema(broken)).rejects.toThrow('disk I/O error');
     db.close();
   });
 

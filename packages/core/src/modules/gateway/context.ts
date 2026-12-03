@@ -10,6 +10,7 @@ import { type ConnectionStore, createConnectionStore } from '../../upstream/conn
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
 import { createOAuthService, type OAuthService } from '../../upstream/oauth-service.js';
 import type { ModuleServices } from '../module.js';
+import { MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 
 /** Options for {@link createGatewayModule}. Production uses the defaults. */
 export interface GatewayModuleOptions {
@@ -99,7 +100,10 @@ async function build(services: ModuleServices, options: GatewayModuleOptions): P
     db,
     config,
     audit: services.audit,
-    connections: createConnectionStore(db, vault, now, { refreshOAuth: oauth.refresh }),
+    connections: createConnectionStore(db, vault, now, {
+      refreshOAuth: oauth.refresh,
+      maxConnections: MAX_CONNECTIONS_PER_OWNER,
+    }),
     oauth,
     catalog: createCatalog(db, now),
     approvals: createApprovalService(db, {

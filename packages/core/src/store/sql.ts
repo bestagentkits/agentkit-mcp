@@ -124,7 +124,8 @@ export const MIGRATIONS: readonly Migration[] = [
       'ALTER TABLE upstream_connections ADD COLUMN last_success_at INTEGER',
       'ALTER TABLE upstream_connections ADD COLUMN last_error_code TEXT',
       'ALTER TABLE upstream_connections ADD COLUMN last_error_at INTEGER',
-      // Pending upstream OAuth authorizations: only the state's hash is stored; the payload is sealed.
+      // Pending upstream OAuth authorizations: only hashes of the state, the browser nonce and the
+      // owner's confirmation code are stored; the payload (verifier, client, parked code) is sealed.
       `CREATE TABLE IF NOT EXISTS oauth_flows (
         state_hash TEXT PRIMARY KEY,
         owner TEXT NOT NULL,
@@ -132,11 +133,33 @@ export const MIGRATIONS: readonly Migration[] = [
         key_id TEXT NOT NULL,
         iv TEXT NOT NULL,
         ciphertext TEXT NOT NULL,
+        stage TEXT NOT NULL DEFAULT 'authorizing',
+        browser_hash TEXT,
+        confirm_hash TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
       )`,
-      'CREATE INDEX IF NOT EXISTS oauth_flows_owner ON oauth_flows (owner)',
+      'CREATE INDEX IF NOT EXISTS oauth_flows_owner ON oauth_flows (owner, connection_id)',
       'CREATE INDEX IF NOT EXISTS oauth_flows_expires ON oauth_flows (expires_at)',
+      // OAuth clients per owner and authorization server (sealed), reused across authorizations.
+      `CREATE TABLE IF NOT EXISTS oauth_clients (
+        owner TEXT NOT NULL,
+        issuer TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, issuer)
+      )`,
+      // Per-owner fixed-window counters of authorization starts.
+      `CREATE TABLE IF NOT EXISTS oauth_start_counters (
+        owner TEXT NOT NULL,
+        window_start INTEGER NOT NULL,
+        count INTEGER NOT NULL,
+        PRIMARY KEY (owner, window_start)
+      )`,
+      'CREATE INDEX IF NOT EXISTS oauth_start_counters_window ON oauth_start_counters (window_start)',
     ],
   },
 ];
@@ -164,11 +187,21 @@ async function migrate(db: SqlDatabase): Promise<void> {
   const done = new Set(results.map((row) => row.id));
   for (const migration of MIGRATIONS) {
     if (done.has(migration.id)) continue;
-    await db.batch([
-      ...migration.statements.map((sql) => db.prepare(sql)),
-      db
-        .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
-        .bind(migration.id, Date.now()),
-    ]);
+    try {
+      await db.batch([
+        ...migration.statements.map((sql) => db.prepare(sql)),
+        db
+          .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
+          .bind(migration.id, Date.now()),
+      ]);
+    } catch (error) {
+      // Another runtime that cold-started at the same time applied it first; its batch committed and
+      // ours (for example a duplicate ALTER TABLE ... ADD COLUMN) rolled back. Anything else is real.
+      if (!(await isApplied(db, migration.id))) throw error;
+    }
   }
+}
+
+async function isApplied(db: SqlDatabase, id: string): Promise<boolean> {
+  return (await db.prepare('SELECT 1 AS applied FROM schema_migrations WHERE id = ?').bind(id).first()) !== null;
 }

@@ -35,6 +35,20 @@ beforeEach(async () => {
 });
 
 describe('connection store', () => {
+  it('enforces the per-owner connection limit inside the insert, for concurrent adds too', async () => {
+    const vault = createCredentialVault(await parseKeyring({ k1 }));
+    const limited = createConnectionStore(db, vault, Date.now, { maxConnections: 2 });
+    const add = (name: string, owner = 'u1') =>
+      codeOf(limited.add(owner, { name, url: 'https://up.test/mcp', credential: { type: 'none' } }));
+    const results = await Promise.all([add('a'), add('b'), add('c')]);
+    expect(results.filter((r) => r === 'resolved')).toHaveLength(2);
+    expect(results.filter((r) => r === 'limit_reached')).toHaveLength(1);
+    expect(await limited.list('u1')).toHaveLength(2);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM upstream_credentials').first()).toEqual({ n: 2 });
+    // The limit is per owner.
+    expect(await add('a', 'u2')).toBe('resolved');
+  });
+
   it('adds, lists, gets and updates a connection', async () => {
     const created = await store.add('alice', { name: 'github', url: URL_A, credential: keyA });
     expect(created).toMatchObject({ owner: 'alice', name: 'github', authType: 'api_key', status: 'pending' });

@@ -18,6 +18,7 @@ export function diagnosticHint(connection: UpstreamConnection): string | null {
     case 'authorization_denied':
     case 'issuer_mismatch':
     case 'invalid_grant':
+    case 'invalid_client':
     case 'token_request_failed':
       return connection.authType === 'oauth' || connection.authType === 'none'
         ? `The upstream needs authorization; start it with POST ${base}/oauth/start and open the returned URL, or set an API key or header credential with PATCH ${base}`

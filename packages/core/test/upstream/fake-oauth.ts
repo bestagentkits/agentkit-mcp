@@ -27,6 +27,14 @@ export interface FakeOAuthOptions {
   noPkce?: boolean;
   /** Replace the challenge's `resource_metadata` URL, to simulate a hostile hint. */
   challengeMetadataUrl?: string;
+  /** Do not advertise RFC 9207 `iss` and leave it out of authorization responses. */
+  noIss?: boolean;
+  /** Dynamic registration returns a confidential client whose secret expires after this many seconds. */
+  dcrSecretExpiresIn?: number;
+  /** Pad the authorization server metadata past the gateway's response cap. */
+  hugeMetadata?: boolean;
+  /** The registration endpoint answers with a redirect instead of registering. */
+  registrationRedirect?: boolean;
 }
 
 interface CodeGrant {
@@ -58,7 +66,20 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
   const tokenRequests: URLSearchParams[] = [];
   const registrations: unknown[] = [];
   const upstreamAuth: (string | null)[] = [];
-  const state = { failRefresh: false, rejectAll: false };
+  const state: {
+    failRefresh: boolean;
+    rejectAll: boolean;
+    /** Refresh requests are refused with `invalid_client`, as for a deleted client. */
+    rejectClient: boolean;
+    /** The token endpoint answers with a redirect. */
+    tokenRedirect: boolean;
+    /** The token endpoint answers with a body past the gateway's response cap. */
+    hugeToken: boolean;
+    /** Runs when a token request arrives, before it is answered. */
+    beforeToken?: () => Promise<void>;
+  } = { failRefresh: false, rejectAll: false, rejectClient: false, tokenRedirect: false, hugeToken: false };
+  /** Every URL requested from either host, in order. */
+  const requests: string[] = [];
   const everIssued: string[] = [];
 
   const mcp = createMcpHandler(
@@ -93,6 +114,11 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
   async function token(request: Request): Promise<Response> {
     const form = new URLSearchParams(await request.text());
     tokenRequests.push(form);
+    await state.beforeToken?.();
+    if (state.tokenRedirect) {
+      return new Response(null, { status: 307, headers: { location: `${AS_ISSUER}/elsewhere` } });
+    }
+    if (state.hugeToken) return json({ access_token: 'x', padding: 'p'.repeat(300 * 1024) });
     const clientId = form.get('client_id');
     if (form.get('grant_type') === 'authorization_code') {
       const code = form.get('code') ?? '';
@@ -117,6 +143,7 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
       });
     }
     if (form.get('grant_type') === 'refresh_token') {
+      if (state.rejectClient) return json({ error: 'invalid_client' }, 401);
       if (state.failRefresh) return json({ error: 'temporarily_unavailable' }, 503);
       const presented = form.get('refresh_token') ?? '';
       const known = refreshTokens.get(presented);
@@ -139,6 +166,7 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
     const url = new URL(request.url);
+    requests.push(url.href);
     if (url.origin === 'https://oauth-upstream.test') {
       if (url.href === PRM_URL) {
         return json({
@@ -177,14 +205,26 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
           code_challenge_methods_supported: options.noPkce ? ['plain'] : ['S256'],
           scopes_supported: ['tools:read', 'offline_access'],
           token_endpoint_auth_methods_supported: ['none', 'client_secret_basic'],
-          authorization_response_iss_parameter_supported: true,
+          authorization_response_iss_parameter_supported: options.noIss !== true,
           client_id_metadata_document_supported: options.cimd === true,
+          ...(options.hugeMetadata ? { padding: 'p'.repeat(300 * 1024) } : {}),
         });
       }
       if (url.pathname === '/register' && request.method === 'POST') {
+        if (options.registrationRedirect) {
+          return new Response(null, { status: 307, headers: { location: `${AS_ISSUER}/elsewhere` } });
+        }
         const body = await request.json();
         registrations.push(body);
-        return json({ client_id: `dcr-client-${registrations.length}`, ...(body as object) }, 201);
+        const confidential =
+          options.dcrSecretExpiresIn === undefined
+            ? {}
+            : {
+                client_secret: `secret-${registrations.length}`,
+                client_secret_expires_at: Math.floor(clock.now / 1000) + options.dcrSecretExpiresIn,
+                token_endpoint_auth_method: 'client_secret_post',
+              };
+        return json({ ...(body as object), client_id: `dcr-client-${registrations.length}`, ...confidential }, 201);
       }
       if (url.pathname === '/token' && request.method === 'POST') return token(request);
       if (url.pathname === '/revoke' && request.method === 'POST') {
@@ -220,7 +260,7 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
     const callback = new URL(redirectUri);
     callback.searchParams.set('code', code);
     callback.searchParams.set('state', p.get('state') ?? '');
-    callback.searchParams.set('iss', AS_ISSUER);
+    if (!options.noIss) callback.searchParams.set('iss', AS_ISSUER);
     return callback.toString();
   }
 
@@ -242,6 +282,7 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
     revoked,
     tokenRequests,
     registrations,
+    requests,
     upstreamAuth,
     /** Every token value the server ever issued, to prove none leaks. */
     issuedTokens: () => [...everIssued],

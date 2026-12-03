@@ -11,7 +11,11 @@ import {
   protectedResourceMetadataUrls,
   resourceCovers,
 } from '../../src/upstream/oauth-discovery.js';
-import { createOAuthFlowStore } from '../../src/upstream/oauth-flow-store.js';
+import {
+  createOAuthFlowStore,
+  MAX_CONFIRMATION_ATTEMPTS,
+  normalizeConfirmationCode,
+} from '../../src/upstream/oauth-flow-store.js';
 import type { OAuthGrant } from '../../src/upstream/oauth-grant.js';
 import { OAuthFlowError } from '../../src/upstream/oauth-http.js';
 import { UpstreamError } from '../../src/upstream/upstream-error.js';
@@ -166,6 +170,64 @@ describe('sealed OAuth state', () => {
   });
 });
 
+describe('pending flow steps', () => {
+  const flow = {
+    issuer: 'https://auth.test',
+    tokenEndpoint: 'https://auth.test/token',
+    issParameterSupported: true,
+    resource: 'https://up.test/mcp',
+    client: { id: 'client', authMethod: 'none' as const, registration: 'dynamic' as const },
+    codeVerifier: 'v'.repeat(43),
+    redirectUri: 'https://gw.test/api/v1/oauth/callback',
+  };
+
+  it('parks the code once, confirms only with the browser nonce, and redeems only for the owner', async () => {
+    const { db, vault } = await stores();
+    const flows = createOAuthFlowStore(db, vault, () => 5_000);
+    const { state } = await flows.create('u1', 'c1', flow);
+    const opened = await flows.find(state);
+    expect(opened).toMatchObject({ stage: 'authorizing', owner: 'u1', connectionId: 'c1' });
+    const nonce = await flows.park(state, opened as NonNullable<typeof opened>, 'the-code');
+    expect(nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await flows.park(state, opened as NonNullable<typeof opened>, 'other-code')).toBeNull();
+    const rows = JSON.stringify(await db.prepare('SELECT * FROM oauth_flows').all());
+    expect(rows).not.toContain('the-code');
+    expect(rows).not.toContain(nonce);
+    // Knowing the state alone (as whoever started the flow does) is not enough to confirm it.
+    expect(await flows.confirm(state, 'A'.repeat(43))).toBeNull();
+    const confirmed = await flows.confirm(state, nonce as string);
+    expect(confirmed?.code).toMatch(/^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/);
+    expect(await flows.confirm(state, nonce as string)).toBeNull();
+    const code = confirmed?.code as string;
+    expect(await flows.redeem('u2', 'c1', code)).toBeNull();
+    expect(await flows.redeem('u1', 'c2', code)).toBeNull();
+    const redeemed = await flows.redeem('u1', 'c1', code);
+    expect(redeemed?.flow.code).toBe('the-code');
+    expect(await flows.redeem('u1', 'c1', code)).toBeNull();
+  });
+
+  it('drops a confirmed flow after too many wrong codes', async () => {
+    const { db, vault } = await stores();
+    const flows = createOAuthFlowStore(db, vault, () => 5_000);
+    const { state } = await flows.create('u1', 'c1', flow);
+    const opened = await flows.find(state);
+    const nonce = await flows.park(state, opened as NonNullable<typeof opened>, 'the-code');
+    const confirmed = await flows.confirm(state, nonce as string);
+    for (let i = 0; i < MAX_CONFIRMATION_ATTEMPTS; i += 1) {
+      expect(await flows.redeem('u1', 'c1', '00000-00000')).toBeNull();
+    }
+    expect(await flows.redeem('u1', 'c1', confirmed?.code as string)).toBeNull();
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM oauth_flows').first()).toEqual({ n: 0 });
+  });
+
+  it('normalizes a typed confirmation code', () => {
+    expect(normalizeConfirmationCode(' abcde fghjk ')).toBe('ABCDE-FGHJK');
+    expect(normalizeConfirmationCode('oiL23-45678')).toBe('01123-45678');
+    expect(normalizeConfirmationCode('ABCDE-FGHJ')).toBeNull();
+    expect(normalizeConfirmationCode('ABCDE-FGHJU')).toBeNull();
+  });
+});
+
 describe('connection store: OAuth refresh', () => {
   async function storeWithGrant(refresh: (g: OAuthGrant) => Promise<OAuthGrant>, initial = grant()) {
     const { db, vault } = await stores();
@@ -211,6 +273,67 @@ describe('connection store: OAuth refresh', () => {
     const credential = await slow.getCredential('u1', shared.id);
     expect(credential?.headers?.Authorization).toBe('Bearer access-other');
     expect((await shared.store.peekCredential('u1', shared.id))?.oauth?.refreshToken).toBe('refresh-other');
+  });
+
+  it('keeps a rotated grant when a concurrent refresh saw invalid_grant and stored its copy first', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const shared = await storeWithGrant(async () => {
+      throw new OAuthFlowError('invalid_grant', 'unused');
+    });
+    // The winner: the authorization server rotated for it, but its answer arrives late.
+    const winner = createConnectionStore(shared.db, shared.vault, () => shared.clock.now, {
+      refreshOAuth: async (g) => {
+        await gate;
+        return { ...g, accessToken: 'access-2', refreshToken: 'refresh-2', expiresAt: 9e12, obtainedAt: 1_000_500 };
+      },
+    });
+    // The loser presented the spent refresh token, was refused, and stripped it before the winner stored.
+    const loser = createConnectionStore(shared.db, shared.vault, () => shared.clock.now, {
+      refreshOAuth: async () => {
+        throw new OAuthFlowError('invalid_grant', 'spent');
+      },
+    });
+    const pending = winner.getCredential('u1', shared.id);
+    await expect(loser.getCredential('u1', shared.id)).rejects.toBeInstanceOf(UpstreamError);
+    expect((await shared.store.peekCredential('u1', shared.id))?.oauth?.refreshToken).toBeUndefined();
+    release();
+    expect((await pending)?.headers?.Authorization).toBe('Bearer access-2');
+    expect((await shared.store.peekCredential('u1', shared.id))?.oauth).toMatchObject({
+      accessToken: 'access-2',
+      refreshToken: 'refresh-2',
+    });
+  });
+
+  it('lets a newer authorization stored during a refresh win over the refreshed grant', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { store, id } = await storeWithGrant(async (g) => {
+      await gate;
+      return { ...g, accessToken: 'access-refreshed', obtainedAt: 1_000_100 };
+    });
+    const pending = store.getCredential('u1', id);
+    await store.setCredential('u1', id, {
+      type: 'oauth',
+      oauth: grant({ accessToken: 'access-new-auth', refreshToken: 'refresh-new', obtainedAt: 1_000_200 }),
+    });
+    release();
+    expect((await pending)?.headers?.Authorization).toBe('Bearer access-new-auth');
+    expect((await store.peekCredential('u1', id))?.oauth?.accessToken).toBe('access-new-auth');
+  });
+
+  it('drops the refresh token when the server rejects the client', async () => {
+    const { store, id } = await storeWithGrant(async () => {
+      throw new OAuthFlowError('invalid_client', 'client deleted');
+    });
+    await expect(store.getCredential('u1', id)).rejects.toSatisfy(
+      (error) => error instanceof UpstreamError && error.code === 'auth_required',
+    );
+    expect((await store.peekCredential('u1', id))?.oauth?.refreshToken).toBeUndefined();
   });
 
   it('drops a rejected refresh token and reports auth_required', async () => {

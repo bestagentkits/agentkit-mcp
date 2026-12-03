@@ -142,7 +142,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       });
     } catch (error) {
       if (error instanceof ConnectionStoreError) {
-        const status = error.code === 'name_taken' ? 409 : 400;
+        const status = error.code === 'name_taken' || error.code === 'limit_reached' ? 409 : 400;
         return refuse(c, action, { status, error: error.code, message: error.message });
       }
       throw error;
@@ -237,13 +237,13 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const { gateway, principal } = c.var;
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
-    const startedAt = Date.now();
+    const startedAt = gateway.now();
     const outcome = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current));
     await gateway.audit.record(principal, {
       action: 'gateway.connection.test',
       outcome: outcome.ok ? 'success' : 'error',
       target: connection.id,
-      detail: { durationMs: Date.now() - startedAt, ...(outcome.ok ? {} : { code: outcome.error.code }) },
+      detail: { durationMs: gateway.now() - startedAt, ...(outcome.ok ? {} : { code: outcome.error.code }) },
     });
     const health = await connectionHealth(gateway, outcome.connection);
     return c.json({

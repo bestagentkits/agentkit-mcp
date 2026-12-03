@@ -22,7 +22,6 @@ const Health = z.object({
   lastSuccessAt: z.number().nullable(),
   lastErrorAt: z.number().nullable(),
   lastErrorCode: z.string().nullable(),
-  lastError: z.string().nullable(),
   lastRefreshedAt: z.number().nullable(),
   negotiatedVersion: z.string().nullable(),
   auth: z.object({ type: z.string(), oauth: OAuthSummary.optional() }),
@@ -30,8 +29,9 @@ const Health = z.object({
 });
 
 /**
- * `mcp_diagnose`: the caller's own connection health, the same secret-free view as
- * `GET /api/v1/connections/:id/health`, including the next-step hint naming the exact REST route.
+ * `mcp_diagnose`: the caller's own connection health, the secret-free view of
+ * `GET /api/v1/connections/:id/health` without its free-text `lastError` (which may quote the
+ * upstream), including the error code and the next-step hint naming the exact REST route.
  * Read-only, so it sits under `mcp:discover` without touching separation of duties: it contacts no
  * upstream, refreshes no token and changes nothing. Disabled connections are included, because
  * "it is disabled" is itself a diagnosis.
@@ -60,11 +60,10 @@ export function registerDiagnoseTool(
         if (!connection) {
           return toolError('server_not_found', `No server named "${name}"`, 'List servers with mcp_list_servers.');
         }
-        return jsonResult({
-          server: connection.name,
-          id: connection.id,
-          health: await connectionHealth(ctx, connection),
-        });
+        // The free-text last error can carry upstream-authored text, so the model gets only the
+        // gateway's code and fixed hint; the owner reads the full message through the REST route.
+        const { lastError: _upstreamText, ...health } = await connectionHealth(ctx, connection);
+        return jsonResult({ server: connection.name, id: connection.id, health });
       }),
   );
 }
