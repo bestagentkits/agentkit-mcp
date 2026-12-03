@@ -104,7 +104,7 @@ Status: **Mitigated** (control in code with tests), **Partial**, or **Open**.
 
 | Threat                                               | Mitigation                                                                                                                                                                                                                                                                                     | Status                                                                             |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| E/I: SSRF to private, loopback or metadata addresses | See [SSRF](#ssrf)                                                                                                                                                                                                                                                                              | Partial (DNS pinning impossible on Workers)                                        |
+| E/I: SSRF to private, loopback or metadata addresses | See [SSRF](#ssrf)                                                                                                                                                                                                                                                                              | Partial on Workers (no DNS pinning); mitigated on Node (connect-time pinning)      |
 | I: credential leak through redirects                 | Requests carrying any non-protocol header never follow a cross-origin redirect ([`safe-fetch.ts`](../packages/core/src/net/safe-fetch.ts))                                                                                                                                                     | Mitigated                                                                          |
 | I: credential leak in error text or URLs             | Upstream text scrubbed of credential values and truncated ([`upstream-error.ts`](../packages/core/src/upstream/upstream-error.ts)); query credentials redacted ([`upstream-url.ts`](../packages/core/src/upstream/upstream-url.ts), [`redact-url.ts`](../packages/core/src/net/redact-url.ts)) | Mitigated                                                                          |
 | S: inbound token passthrough                         | See [Token passthrough](#token-passthrough)                                                                                                                                                                                                                                                    | Mitigated                                                                          |
@@ -165,10 +165,17 @@ redirect hop is re-validated ([`safe-fetch.ts`](../packages/core/src/net/safe-fe
 runs when a connection is created and on every request. Private networks are allowed only on a
 loopback development instance (`UPSTREAM_ALLOW_PRIVATE_NETWORKS`).
 
-**Residual risk:** Workers `fetch` cannot pin the checked address, so a hostile authoritative
-server can rebind between check and connect ([ADR 0001](adr/0001-portable-stateless-gateway.md),
-[ADR 0003](adr/0003-ssrf-safe-upstream-egress.md)). A Node target should add egress controls at
-the network layer.
+**Workers vs Node egress.** Workers `fetch` cannot pin the checked address, so on Workers a
+hostile authoritative server can still rebind between check and connect
+([ADR 0001](adr/0001-portable-stateless-gateway.md),
+[ADR 0003](adr/0003-ssrf-safe-upstream-egress.md)); that residual risk stays inside Cloudflare's
+network. The Node adapter closes the gap: upstream requests use an undici `Agent` whose connect-time
+`lookup` resolves the host and refuses the connection when any address is outside the same policy
+(`isPermittedAddress` in [`destination-policy.ts`](../packages/core/src/net/destination-policy.ts),
+[`pinned-egress.ts`](../apps/node/src/pinned-egress.ts)), so the socket only connects to an address
+that was checked. Network-layer egress rules (deny RFC 1918, link-local and metadata ranges) remain
+useful defense in depth for a self-hosted container, and they also cover SkillX registry fetches,
+which use the global `fetch`.
 
 ### Confused deputy
 
@@ -226,7 +233,7 @@ Each is unmitigated today and has work in flight or awaits an owner decision:
 - rate limits on discovery tools, skills and management reads (tool calls and management changes are limited);
 - periodic catalog refresh and `list_changed` handling;
 - sanitizing or labelling upstream text;
-- a scheduled caller for the audit and rate limit purge (the purge exists; until a cron runs it, audit rows and counters grow without bound);
+- a scheduled caller for the audit and rate limit purge on Workers (the Node adapter runs it every 15 minutes; until a Worker cron runs it, audit rows and counters grow without bound there);
 - token revocation before expiry;
 - per-caller SkillX entitlement (signed leases);
-- network-layer egress controls for a Node deployment.
+- connect-time address pinning on Workers, which the runtime does not offer.

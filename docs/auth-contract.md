@@ -18,6 +18,9 @@ code disagree, the code is current and this document is a bug.
 - A scope is advertised in protected resource metadata (`scopes_supported`) only while the module
   that enforces it is enabled ([`modules/module.ts`](../packages/core/src/modules/module.ts)).
   `skills:read` is always advertised.
+- Rollout dependency: the authorization server must issue `skills:read` before an instance requires
+  real tokens. A signed-in host whose token lacks it gets the 403 scope challenge on every skills
+  request until the user re-consents.
 
 ## Roles
 

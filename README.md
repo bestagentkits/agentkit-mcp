@@ -31,10 +31,12 @@ only what the code in this repository does today.
   list, get or read skills through any path (native methods, `resources/read` and the compatibility
   tools). Without it, those requests get HTTP `403` with the MCP authorization scope challenge
   `WWW-Authenticate: Bearer error="insufficient_scope", scope="skills:read"` before dispatch, so a
-  host can ask the user to approve the scope. Paths that cannot answer with HTTP (for example a
-  JSON-RPC batch or an embedder's own transport) refuse in band with JSON-RPC error `-32003` and
+  host can ask the user to approve the scope (a JSON-RPC batch containing a skills request gets the
+  403 too). An embedder's own transport that cannot answer with HTTP, such as stdio or in-memory,
+  refuses in band with JSON-RPC error `-32003` and
   `data.error = "insufficient_scope"`. Anonymous callers under `AUTH_MODE=optional` keep reading the
-  public skills. Embedders of `@agentkit-mcp/core` get the same rule: `createSkillsExtension` wraps
+  public skills. The authorization server must issue `skills:read` before an instance requires real
+  tokens; until it does, every signed-in host gets the challenge on skills requests. Embedders of `@agentkit-mcp/core` get the same rule: `createSkillsExtension` wraps
   its provider in the exported `requireSkillsRead` guard.
 - **MCP over MCP gateway** (`MODULES=gateway`, on in staging): each signed-in user connects their own
   upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
@@ -80,8 +82,9 @@ only what the code in this repository does today.
     and best effort, so turn it on only with the consent of the people whose calls are recorded. A
     log sink writes payloads to runtime logs, which the purge cannot reach.
   - Audit events and payloads are kept for 90 days by default (`auditRetentionDays`). A scheduled
-    job removes older rows and ended rate limit counters with `purgeExpiredGatewayData`; the Worker
-    cron does not call it yet, so these tables grow until it does.
+    job removes older rows and ended rate limit counters with `purgeExpiredGatewayData`. The Node
+    adapter runs it at start and every 15 minutes; the Worker cron does not call it yet, so on
+    Workers these tables grow until it does.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter and a Node 22.13+ adapter (SQLite storage, Docker image); one portable core
   (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
@@ -160,6 +163,13 @@ relies on is client-controlled; the Docker image therefore does not support `AUT
 The data directory is created owner-only (`0700`) and the database with its `-wal` and `-shm` files
 is owner-only (`0600`); an existing database file is tightened on start.
 
+With `MODULES=gateway`, upstream requests pass the same SSRF checks as on Workers, and Node also pins
+each connection: a connect-time DNS lookup refuses any address outside that policy, so a hostname
+cannot pass the DNS check with a public address and then connect to a private, link-local or cloud
+metadata one. Network egress rules that deny RFC 1918, link-local and metadata ranges are still
+good defense in depth for the container. Expired audit events and rate limit counters are purged at
+start and every 15 minutes; a failed run is logged by error name and retried on the next tick.
+
 `SIGTERM` or `SIGINT` stops accepting connections and lets in-flight requests finish for up to 8
 seconds, then closes the remaining connections. Handlers still running after that get up to 5 more
 seconds to finish their state and audit writes before the database closes; if one is still running
@@ -178,9 +188,14 @@ With Docker, `docker compose up -d --build` builds a non-root image from the pin
 publishes the port on `127.0.0.1` only, with the database on the `agentkit-mcp-data` volume. Put
 your settings in a `.env` file next to `compose.yaml` and never commit it: Compose passes every
 variable in it to the container (Docker Compose 2.24+ for the optional `env_file`).
-`AGENTKIT_MCP_PORT` changes the published port and the default `MCP_RESOURCE_URL` with it. To keep
-the keyring out of `docker inspect`, mount it as a Docker secret and set
-`DATA_ENCRYPTION_KEYS_FILE=/run/secrets/<name>` instead of `DATA_ENCRYPTION_KEYS`. To serve remote clients,
+`AGENTKIT_MCP_PORT` is the only port setting in Docker: it changes the published port and the
+default `MCP_RESOURCE_URL` with it, while compose pins `PORT`, `AGENTKIT_MCP_HOST` and
+`DATABASE_PATH` inside the container so a `.env` value cannot break the port mapping or the health
+check. To keep the keyring out of `docker inspect`, mount it as a Docker secret and set
+`DATA_ENCRYPTION_KEYS_FILE=/run/secrets/<name>` instead of `DATA_ENCRYPTION_KEYS`. A secret with a
+`file:` source keeps its host owner and mode, so make the file readable by UID 1000 (the image's
+`node` user), for example `chown 1000 agentkit-mcp-keys.json && chmod 0400 agentkit-mcp-keys.json`;
+otherwise startup fails with `DATA_ENCRYPTION_KEYS_FILE could not be read (EACCES)`. To serve remote clients,
 put a TLS reverse proxy in front, set `MCP_RESOURCE_URL` to the public `https` URL it serves (the
 OAuth audience) and keep the proxy's `Host` header. Back up the volume together with
 `DATA_ENCRYPTION_KEYS`: sealed upstream credentials cannot be read without the keyring.

@@ -47,8 +47,9 @@ Columns:
   in-process (UNIT) and against the fixture upstream (LIVE) only.
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the
   gateway. Delivering a skill file is not proof that the host activates it.
-- **Workers only.** Every check runs against the Workers adapter or the portable core in-process.
-  There is no Node deployment target yet.
+- **Node adapter without a host result.** The Node adapter (`apps/node`, Docker image) exists and
+  the conformance suite runs against it in process over real HTTP, next to the Workers adapter. No
+  host result has been recorded against a Node deployment yet.
 
 ## Adding a host result
 
