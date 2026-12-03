@@ -309,6 +309,43 @@ describe('validateArguments: work budget', () => {
   });
 });
 
+describe('validateArguments: regex backtracking', () => {
+  const withPattern = (pattern: string) => ({ type: 'object', properties: { s: { type: 'string', pattern } } });
+  const timed = (schema: unknown, args: Record<string, unknown>) => {
+    let check: unknown;
+    // Without the charge these matches run for seconds to minutes.
+    expect(elapsed(() => (check = validateArguments(schema, args)))).toBeLessThan(500);
+    return expect(check);
+  };
+
+  it('refuses a super-linear match on a long string before running it', () => {
+    timed(withPattern('a*b'), { s: 'a'.repeat(200_000) }).toMatchObject({ reason: 'too_complex' });
+    timed(withPattern('^a*a*b'), { s: 'a'.repeat(200_000) }).toMatchObject({ reason: 'too_complex' });
+    timed(withPattern('^(a|a)*c$'), { s: 'a'.repeat(40) }).toMatchObject({ reason: 'too_complex' });
+  });
+
+  it('still checks the same patterns on short strings', () => {
+    expect(validateArguments(withPattern('a*b'), { s: 'aaab' })).toEqual({ ok: true });
+    expect(validateArguments(withPattern('a*b'), { s: 'a'.repeat(2_000) })).toMatchObject({ keyword: 'pattern' });
+  });
+
+  it('keeps anchored linear patterns usable at the argument size cap', () => {
+    const base64 = withPattern('^[A-Za-z0-9+/]*={0,2}$');
+    timed(base64, { s: 'Q'.repeat(900_000) }).toEqual({ ok: true });
+    timed(base64, { s: `${'Q'.repeat(900_000)}!` }).toMatchObject({ code: 'invalid_arguments', keyword: 'pattern' });
+    timed(withPattern('\\d+'), { s: 'x'.repeat(900_000) }).toMatchObject({ keyword: 'pattern' });
+  });
+
+  it('charges patternProperties and propertyNames patterns by key length', () => {
+    const key = 'a'.repeat(200_000);
+    timed({ type: 'object', patternProperties: { 'a*b': {} } }, { [key]: 1 }).toMatchObject({ reason: 'too_complex' });
+    timed({ type: 'object', propertyNames: { pattern: 'a*b' } }, { [key]: 1 }).toMatchObject({ reason: 'too_complex' });
+    expect(validateArguments({ type: 'object', patternProperties: { '^a*b': {} } }, { [key]: 1 })).toEqual({
+      ok: true,
+    });
+  });
+});
+
 describe('validateArguments: draft-07 dependencies', () => {
   const draft7 = 'http://json-schema.org/draft-07/schema#';
 

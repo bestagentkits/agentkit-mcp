@@ -75,9 +75,13 @@ only what the code in this repository does today.
       duplicate-free are checked in linear time at any size; once any argument array contains
       duplicates, the estimated pairwise comparisons (schema nodes using `uniqueItems` times the
       sum of squared array lengths) are capped at 1,000,000 (`invalid_arguments` with keyword
-      `size`). Regex matching is the exception: the quantifier check is a heuristic, so a pattern
-      that backtracks without nesting (such as `a*b`) is bounded only by the size caps and the
-      runtime's CPU limit, which stays the backstop (Workers Free has no configurable `cpu_ms`). A
+      `size`). Each regex match is charged an upper bound on its backtracking before it runs,
+      estimated from the pattern: linear for anchored patterns such as base64, UUID or date
+      checks, polynomial in the string length when quantifiers can hand characters to each other or
+      the pattern is unanchored (`a*b`, `^a*a*b`), and exponential for ambiguous repeated groups
+      (`(a|a)*`), so such a match on a long string is refused instead of run. The estimate is a
+      conservative static analysis, and the runtime's CPU limit stays the backstop (Workers Free
+      has no configurable `cpu_ms`). A
       schema outside these bounds, or one using `$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`,
       `$recursiveAnchor` or a reference cycle that never consumes the arguments, returns
       `schema_unsupported`. This is deliberately fail-closed with no opt-out: the gateway never

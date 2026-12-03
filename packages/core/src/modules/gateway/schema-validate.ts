@@ -1,4 +1,5 @@
 import { dereference, type Schema, type SchemaDraft, validate } from '@cfworker/json-schema';
+import { matchUnits, type RegexCost, regexCost } from './regex-cost.js';
 
 /**
  * Bounded validation of `mcp_call_tool` arguments against an upstream tool's catalogued
@@ -36,9 +37,11 @@ import { dereference, type Schema, type SchemaDraft, validate } from '@cfworker/
  * time with structural hashes: when no argument array has duplicates the keyword is dropped (it
  * holds everywhere); otherwise, if the reachable `uniqueItems` nodes times the sum of squared array
  * lengths exceeds `maxUniqueItemsComparisons`, the arguments are refused before validation starts.
- * Regex matching is the one cost the budget charges only linearly: the nested-quantifier check is a
- * heuristic, so a pattern that backtracks super-linearly without nesting (such as `a*b`) is bounded
- * only by the pattern and argument size caps and the runtime CPU limit. Wall clocks do not advance
+ * Every `pattern` match and every super-linear `patternProperties` match is charged an upper bound
+ * on its backtracking (see `regex-cost.ts`: polynomial in the string or key length, or exponential
+ * for ambiguous repeated groups) before it runs, so `a*b` or `^a*a*b` on a long string is refused
+ * instead of matched, while anchored linear patterns stay linear. That bound comes from a
+ * conservative static analysis of the pattern, not from the engine itself. Wall clocks do not advance
  * during synchronous code on Workers, so these step and size bounds are what holds in every runtime;
  * the Worker CPU limit is the backstop.
  *
@@ -222,8 +225,8 @@ function unboundedQuantifierAt(pattern: string, i: number): number {
 /**
  * Whether a pattern applies an unbounded quantifier to a group that itself contains one, such as
  * `(a+)+` or `(\w*\s?)*` (bounded counts like `(\d{1,3}\.){3}` are fine). A heuristic: it does not
- * catch every super-linear regex (overlapping alternations, for example), and the runtime's CPU
- * limit remains the backstop.
+ * catch every super-linear regex (overlapping alternations, for example); the work budget charges
+ * the others by their estimated backtracking (see `regex-cost.ts`).
  */
 export function hasNestedQuantifier(pattern: string): boolean {
   const groups: boolean[] = [];
@@ -388,6 +391,8 @@ interface Compiled {
   uniqueItemsNodes: number;
   /** The longest chain of evaluations against one instance (see `sameInstanceDepths`). */
   maxChain: number;
+  /** Whether some `patternProperties` pattern is charged by argument key lengths. */
+  matchesKeys: boolean;
 }
 
 /** A private, checked copy of a catalogued schema; the strip variant is built on first need. */
@@ -519,16 +524,23 @@ class WorkMeter {
   private used = 0;
   /** Units a string-scanning evaluation costs: the length of the string or key read last. */
   stringUnits = 0;
+  /** Length in code units of that string or key (what a `pattern` evaluated next is matched against). */
+  stringLength = 0;
   /**
    * Nesting depth in the arguments of the value read last, an upper bound on the depth of the value
    * being evaluated: a value is read before it is evaluated, and evaluating it reads only deeper ones.
    */
   depth = 0;
 
+  /** Per regex cost, the most one `patternProperties` pattern can cost over any argument object's keys. */
+  private readonly keyMatches = new Map<RegexCost, number>();
+
   constructor(
     private readonly budget: number,
     /** The compiled schema's longest same-instance chain. */
     private readonly maxChain: number,
+    /** Key lengths of every argument object; collected only when some pattern needs them. */
+    private readonly keyLengths: readonly (readonly number[])[] = [],
   ) {}
 
   charge(units: number): void {
@@ -538,11 +550,63 @@ class WorkMeter {
     }
   }
 
-  /** Charge one evaluation of a node `chain` same-instance evaluations deep. */
-  visit(units: number, scansStrings: boolean, chain: number): void {
-    const callDepth = chain + this.depth * (this.maxChain + 2);
-    this.charge((scansStrings ? units + this.stringUnits : units) * (1 + callDepth / COPY_DEPTH_DIVISOR));
+  /** The most matching `cost` against every key of one argument object can cost. */
+  private keyMatchUnits(cost: RegexCost): number {
+    let units = this.keyMatches.get(cost);
+    if (units === undefined) {
+      units = 0;
+      for (const lengths of this.keyLengths) {
+        let sum = 0;
+        for (const length of lengths) sum += matchUnits(cost, length);
+        units = Math.max(units, sum);
+      }
+      this.keyMatches.set(cost, units);
+    }
+    return units;
   }
+
+  /**
+   * Charge one evaluation of a node `chain` same-instance evaluations deep, before the validator
+   * runs any of its regexes: its `pattern` against the string read last and its super-linear
+   * `patternProperties` patterns against the widest key set.
+   */
+  visit(units: number, scansStrings: boolean, chain: number, matches: NodeMatches | undefined): void {
+    let total = scansStrings ? units + this.stringUnits : units;
+    if (matches) {
+      if (matches.pattern) total += matchUnits(matches.pattern, this.stringLength);
+      for (const cost of matches.keys) total += this.keyMatchUnits(cost);
+    }
+    const callDepth = chain + this.depth * (this.maxChain + 2);
+    this.charge(total * (1 + callDepth / COPY_DEPTH_DIVISOR));
+  }
+}
+
+/** The regexes one evaluation of a node may run whose backtracking is charged beyond a linear scan. */
+interface NodeMatches {
+  pattern?: RegexCost;
+  /** Costs of the node's `patternProperties` patterns that are super-linear. */
+  keys: RegexCost[];
+}
+
+/** Whether a regex can cost more than the linear scan every string keyword is already charged. */
+const superLinear = (cost: RegexCost): boolean => cost.exponent > 1 || cost.factor > 1;
+
+/** The node's charged regexes, analysing each distinct pattern once per compilation. */
+function nodeMatches(node: Record<string, unknown>, costs: Map<string, RegexCost>): NodeMatches | undefined {
+  const costOf = (pattern: string): RegexCost => {
+    let cost = costs.get(pattern);
+    if (!cost) {
+      cost = regexCost(pattern);
+      costs.set(pattern, cost);
+    }
+    return cost;
+  };
+  const pattern = typeof node.pattern === 'string' ? costOf(node.pattern) : undefined;
+  const keys = isObject(node.patternProperties)
+    ? Object.keys(node.patternProperties).map(costOf).filter(superLinear)
+    : [];
+  if ((!pattern || !superLinear(pattern)) && keys.length === 0) return undefined;
+  return pattern && superLinear(pattern) ? { pattern, keys } : { keys };
 }
 
 /**
@@ -550,14 +614,14 @@ class WorkMeter {
  * `__absolute_recursive_ref__` from every schema object it evaluates; that property is otherwise set
  * only for `$recursiveRef`, which is refused, so a getter there counts each evaluation exactly once.
  */
-function instrument(node: Record<string, unknown>, chain: number): void {
+function instrument(node: Record<string, unknown>, chain: number, matches: NodeMatches | undefined): void {
   const units = visitUnits(node);
   const scansStrings = STRING_KEYWORDS.some((keyword) => node[keyword] !== undefined);
   Object.defineProperty(node, '__absolute_recursive_ref__', {
     enumerable: false,
     configurable: false,
     get(): undefined {
-      activeMeter?.visit(units, scansStrings, chain);
+      activeMeter?.visit(units, scansStrings, chain, matches);
       return undefined;
     },
   });
@@ -576,12 +640,16 @@ function compile(serialized: string, limits: SchemaLimits, stripUniqueItems: boo
     if (checkNode(node, limits, stripUniqueItems)) uniqueItemsNodes += 1;
   }
   const depths = sameInstanceDepths(schemas, lookup);
+  const costs = new Map<string, RegexCost>();
   let maxChain = 0;
+  let matchesKeys = false;
   for (const [node, chain] of depths) {
-    instrument(node, chain);
+    const matches = nodeMatches(node, costs);
+    if (matches && matches.keys.length > 0) matchesKeys = true;
+    instrument(node, chain, matches);
     maxChain = Math.max(maxChain, chain);
   }
-  return { schema, lookup, uniqueItemsNodes, maxChain };
+  return { schema, lookup, uniqueItemsNodes, maxChain, matchesKeys };
 }
 
 function prepare(inputSchema: unknown, serialized: string | undefined, limits: SchemaLimits): Prepared {
@@ -758,7 +826,8 @@ function meteredArguments(args: Record<string, unknown>, meter: WorkMeter): Reco
     get(target, key) {
       const value: unknown = Reflect.get(target, key);
       meter.depth = (depths.get(target) ?? 0) + 1;
-      meter.stringUnits = typeof value === 'string' ? Math.ceil(value.length / CHARS_PER_UNIT) : 0;
+      meter.stringLength = typeof value === 'string' ? value.length : 0;
+      meter.stringUnits = Math.ceil(meter.stringLength / CHARS_PER_UNIT);
       meter.charge(READ_UNITS + meter.stringUnits);
       return wrap(value, meter.depth);
     },
@@ -773,12 +842,28 @@ function meteredArguments(args: Record<string, unknown>, meter: WorkMeter): Reco
         longest = Math.max(longest, key.length);
       }
       // `propertyNames` evaluates keys as strings right after listing them.
+      meter.stringLength = longest;
       meter.stringUnits = Math.ceil(longest / CHARS_PER_UNIT);
       meter.charge(KEY_UNITS * keys.length + Math.ceil(characters / CHARS_PER_UNIT));
       return keys;
     },
   };
   return wrap(args, 0);
+}
+
+/** The key lengths of every object in the (plain JSON) arguments. */
+function objectKeyLengths(args: unknown): number[][] {
+  const result: number[][] = [];
+  const pending: unknown[] = [args];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (Array.isArray(value)) pending.push(...value);
+    else if (isObject(value)) {
+      result.push(Object.keys(value).map((key) => key.length));
+      pending.push(...Object.values(value));
+    }
+  }
+  return result;
 }
 
 /** Check `args` against `inputSchema` within `limits`. Never throws and never fetches. */
@@ -823,7 +908,11 @@ export function validateArguments(
       prepared.withoutUniqueItems ??= compile(prepared.serialized, limits, true);
       compiled = prepared.withoutUniqueItems;
     }
-    const meter = new WorkMeter(limits.maxWorkUnits, compiled.maxChain);
+    const meter = new WorkMeter(
+      limits.maxWorkUnits,
+      compiled.maxChain,
+      compiled.matchesKeys ? objectKeyLengths(plain) : [],
+    );
     let result: ReturnType<typeof validate>;
     activeMeter = meter;
     try {
