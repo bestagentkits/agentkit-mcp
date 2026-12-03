@@ -1,8 +1,16 @@
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { McpServer } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
 import { InsufficientScopeError } from '../src/auth/scopes.js';
 import type { Principal } from '../src/auth/verifier.js';
 import { BUILTIN_SKILL_FILES } from '../src/skills/builtin-skills.js';
-import { createStaticSkillProvider, requireSkillsRead } from '../src/skills/skill-provider.js';
+import {
+  createSkillsExtension,
+  createStaticSkillProvider,
+  INSUFFICIENT_SCOPE_ERROR_CODE,
+  requireSkillsRead,
+  skillsScopeChallenge,
+} from '../src/skills/skill-provider.js';
 import { connectClient, createTestApp, RESOURCE, rpc } from './helpers.js';
 
 const SKILL_MD = 'skill://conventional-commits/SKILL.md';
@@ -14,12 +22,15 @@ const MODERN = {
 
 function modern(method: string, params: Record<string, unknown> = {}, token?: string) {
   const req = rpc(method, { ...params, _meta: MODERN });
+  // 2026-era requests name their target in Mcp-Name: the tool for tools/call, the URI for resources/read.
+  const name = method === 'tools/call' ? params.name : method === 'resources/read' ? params.uri : undefined;
   return {
     ...req,
     headers: {
       ...req.headers,
       'mcp-protocol-version': '2026-07-28',
       'mcp-method': method,
+      ...(typeof name === 'string' ? { 'mcp-name': name } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
     },
   };
@@ -29,12 +40,6 @@ async function body(res: Response) {
   const text = await res.text();
   const data = text.split('\n').find((line) => line.startsWith('data: '));
   return JSON.parse(data ? data.slice(6) : text);
-}
-
-function errorCode(result: { content?: unknown; isError?: boolean }): string | undefined {
-  if (!result.isError) return undefined;
-  const [first] = result.content as { text: string }[];
-  return JSON.parse(first?.text ?? '{}').error?.code;
 }
 
 const principal = (scopes: string[]): Principal => ({ subject: 'user-1', clientId: 'client-1', scopes, expiresAt: 0 });
@@ -66,6 +71,8 @@ describe('requireSkillsRead provider guard', () => {
     });
     await expect(guarded.read(SKILL_MD, noScope)).rejects.toBeInstanceOf(InsufficientScopeError);
     expect(calls).toBe(0);
+    // Wrapping an already guarded provider again adds no second layer.
+    expect(requireSkillsRead(guarded)).toBe(guarded);
   });
 
   it('serves a principal with skills:read and anonymous callers', async () => {
@@ -79,34 +86,79 @@ describe('requireSkillsRead provider guard', () => {
 });
 
 describe('skills:read enforcement over MCP', () => {
-  it('refuses native skills/list and resources/read for a token without skills:read', async () => {
+  async function expectScopeChallenge(res: Response) {
+    expect(res.status).toBe(403);
+    const challenge = res.headers.get('www-authenticate') ?? '';
+    expect(challenge).toContain('error="insufficient_scope"');
+    expect(challenge).toContain('scope="skills:read"');
+    expect(challenge).toContain('resource_metadata=');
+  }
+
+  it('answers native skills/list, skills/get and skill resources/read with a 403 scope challenge', async () => {
     const { fetchApp, issuer } = await createTestApp();
     const token = await issuer.sign({ scope: 'mcp:discover' });
-    const list = await body(await fetchApp(RESOURCE, modern('skills/list', {}, token)));
-    expect(list.result).toBeUndefined();
-    expect(list.error).toMatchObject({ code: -32600, data: { error: 'insufficient_scope', scope: 'skills:read' } });
-    expect(list.error.message).toContain('skills:read');
+    await expectScopeChallenge(await fetchApp(RESOURCE, modern('skills/list', {}, token)));
+    await expectScopeChallenge(await fetchApp(RESOURCE, modern('skills/get', { uri: SKILL_MD }, token)));
+    await expectScopeChallenge(await fetchApp(RESOURCE, modern('resources/read', { uri: SKILL_MD }, token)));
 
     const client = await connectClient(fetchApp, token);
-    await expect(client.readResource({ uri: SKILL_MD })).rejects.toThrow(/skills:read/);
+    await expect(client.readResource({ uri: SKILL_MD })).rejects.toThrow(/Insufficient scope.*skills:read/);
     await client.close();
   });
 
-  it('refuses every compatibility tool for a token without skills:read', async () => {
+  it('answers every compatibility tool with a 403 scope challenge', async () => {
     const { fetchApp, issuer } = await createTestApp();
-    const client = await connectClient(fetchApp, await issuer.sign({ scope: '' }));
-    const calls = [
+    const token = await issuer.sign({ scope: '' });
+    for (const call of [
       { name: 'skills_search', arguments: { query: 'commit' } },
       { name: 'skills_list_available', arguments: {} },
       { name: 'skills_read', arguments: { uri: SKILL_MD } },
-    ];
-    for (const call of calls) {
-      expect(errorCode(await client.callTool(call)), call.name).toBe('insufficient_scope');
+    ]) {
+      await expectScopeChallenge(await fetchApp(RESOURCE, modern('tools/call', call, token)));
     }
     // Diagnostics stay reachable so the caller can see which scopes it holds.
+    const client = await connectClient(fetchApp, token);
     const info = await client.callTool({ name: 'server_info', arguments: {} });
     expect(info.isError).toBeFalsy();
     await client.close();
+  });
+
+  it('refuses in band with a server-defined error code where no scope challenge is possible', async () => {
+    const server = new McpServer({ name: 'in-memory', version: '1.0.0' });
+    const skills = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
+    // An embedder attaching the extension directly still gets the scope rule.
+    createSkillsExtension(skills, () => principal(['mcp:discover'])).attach(server);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'in-memory-client', version: '1.0.0' });
+    await client.connect(clientTransport);
+    await expect(client.readResource({ uri: SKILL_MD })).rejects.toMatchObject({
+      code: INSUFFICIENT_SCOPE_ERROR_CODE,
+      data: { error: 'insufficient_scope', scope: 'skills:read' },
+    });
+    expect(INSUFFICIENT_SCOPE_ERROR_CODE).toBeGreaterThanOrEqual(-32099);
+    expect(INSUFFICIENT_SCOPE_ERROR_CODE).toBeLessThanOrEqual(-32000);
+    await client.close();
+    await server.close();
+  });
+
+  it('challenges only authenticated callers without skills:read on skills paths', () => {
+    const request = (method: string, params?: Record<string, unknown>) => ({ method, params });
+    const noScope = { scopes: ['mcp:discover'] };
+    expect(skillsScopeChallenge({ request: request('skills/list'), authInfo: noScope })).toMatchObject({
+      scopes: ['skills:read'],
+    });
+    expect(skillsScopeChallenge({ request: request('skills/list') })).toBeUndefined();
+    expect(skillsScopeChallenge({ request: request('skills/list'), authInfo: { scopes: ['skills:read'] } })).toBe(
+      undefined,
+    );
+    expect(skillsScopeChallenge({ request: request('tools/list'), authInfo: noScope })).toBeUndefined();
+    expect(
+      skillsScopeChallenge({ request: request('tools/call', { name: 'server_info' }), authInfo: noScope }),
+    ).toBeUndefined();
+    expect(
+      skillsScopeChallenge({ request: request('resources/read', { uri: 'file:///x' }), authInfo: noScope }),
+    ).toBeUndefined();
   });
 
   it('serves native and compatibility skills to a token with skills:read', async () => {
@@ -147,11 +199,11 @@ describe('skills:read enforcement over MCP', () => {
     await client.close();
   });
 
-  it('still refuses a token without skills:read in AUTH_MODE=optional', async () => {
+  it('still challenges a token without skills:read in AUTH_MODE=optional', async () => {
     const { fetchApp, issuer } = await createTestApp({ AUTH_MODE: 'optional' });
-    const client = await connectClient(fetchApp, await issuer.sign({ scope: 'mcp:invoke' }));
-    const result = await client.callTool({ name: 'skills_list_available', arguments: {} });
-    expect(errorCode(result)).toBe('insufficient_scope');
-    await client.close();
+    const token = await issuer.sign({ scope: 'mcp:invoke' });
+    const res = await fetchApp(RESOURCE, modern('tools/call', { name: 'skills_list_available', arguments: {} }, token));
+    expect(res.status).toBe(403);
+    expect(res.headers.get('www-authenticate')).toContain('scope="skills:read"');
   });
 });

@@ -59,7 +59,8 @@ const toolNames = async (client: Client) => (await client.listTools()).tools.map
 
 /**
  * MCP-level checks every runtime adapter must pass with the same configuration: discovery and
- * initialize, tools/list, skills resources, auth refusal, and a gateway storage round-trip.
+ * initialize, tools/list, skills resources, auth refusal, the skills:read scope challenge, and a
+ * gateway storage round-trip.
  */
 export function defineConformanceSuite(adapterName: string, startAdapter: AdapterFactory): void {
   describe(`conformance: ${adapterName}`, () => {
@@ -215,6 +216,54 @@ export function defineConformanceSuite(adapterName: string, startAdapter: Adapte
         const info = await client.callTool({ name: 'server_info', arguments: {} });
         expect(info.structuredContent).toMatchObject({ principal: { subject: 'user-42' }, authMode: 'required' });
         await client.close();
+      });
+
+      it('challenges a token without skills:read on every skills path and serves one with it', async () => {
+        const modern = (method: string, params: Record<string, unknown>, bearer: string, name?: string) =>
+          rpcInit(
+            method,
+            {
+              ...params,
+              _meta: {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/skills': {} } },
+              },
+            },
+            {
+              authorization: `Bearer ${bearer}`,
+              'mcp-protocol-version': '2026-07-28',
+              'mcp-method': method,
+              ...(name ? { 'mcp-name': name } : {}),
+            },
+          );
+        const uri = 'skill://conventional-commits/SKILL.md';
+        const noScope = await token('mcp:discover');
+        const refused = [
+          modern('skills/list', {}, noScope),
+          modern('resources/read', { uri }, noScope, uri),
+          modern('tools/call', { name: 'skills_read', arguments: { uri } }, noScope, 'skills_read'),
+        ];
+        for (const init of refused) {
+          const res = await fetchApp(RESOURCE, init);
+          expect(res.status, String(init.body)).toBe(403);
+          const challenge = res.headers.get('www-authenticate') ?? '';
+          expect(challenge).toContain('error="insufficient_scope"');
+          expect(challenge).toContain('scope="skills:read"');
+          expect(challenge).toContain(`resource_metadata="${METADATA_URL}"`);
+        }
+
+        const holder = await token('skills:read');
+        const listed = await readMessage(await fetchApp(RESOURCE, modern('skills/list', {}, holder)));
+        expect(listed.error, JSON.stringify(listed.error)).toBeUndefined();
+        expect(((listed.result?.skills ?? []) as unknown[]).length).toBeGreaterThan(0);
+        const read = await readMessage(
+          await fetchApp(
+            RESOURCE,
+            modern('tools/call', { name: 'skills_read', arguments: { uri } }, holder, 'skills_read'),
+          ),
+        );
+        expect(read.error, JSON.stringify(read.error)).toBeUndefined();
+        expect(read.result?.isError).toBeFalsy();
       });
 
       it('keeps /healthz public', async () => {

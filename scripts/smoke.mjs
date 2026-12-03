@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Smoke-test a deployed gateway the way a real MCP client reaches it.
 // Usage: node scripts/smoke.mjs <mcp-url>   (optional AGENTKIT_MCP_TOKEN for an authenticated pass)
+// The authenticated pass reads skills, so AGENTKIT_MCP_TOKEN must carry the skills:read scope;
+// without it the gateway answers the skills checks with a 403 insufficient_scope challenge.
 // Prints only pass/fail lines; never prints tokens.
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 

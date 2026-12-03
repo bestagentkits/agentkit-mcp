@@ -21,7 +21,7 @@ See [references/troubleshooting.md](references/troubleshooting.md) when a call f
   'agentkit-mcp-getting-started/references/troubleshooting.md': `# Troubleshooting
 
 - **401 invalid_token**: the token expired or was issued for another server. Sign in again; tokens are bound to this exact endpoint.
-- **insufficient_scope** (HTTP 403 on REST, a JSON-RPC or tool error over MCP): the operation needs a scope you have not granted. Re-run sign-in and approve the listed scope.
+- **insufficient_scope** (HTTP 403 with a \`WWW-Authenticate\` scope challenge on REST and on MCP skills requests; a JSON-RPC error with code -32003 or a tool error elsewhere over MCP): the operation needs a scope you have not granted. Re-run sign-in and approve the listed scope.
 - **Tool missing from tools/list**: it is disabled by your profile or policy, or its module is turned off on this instance. \`server_info\` lists enabled modules.
 `,
   'conventional-commits/SKILL.md': `---

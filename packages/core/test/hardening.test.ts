@@ -179,9 +179,7 @@ describe('advertised scopes', () => {
     // skills:read is enforced: a token without it is refused, the same token with it is served.
     const call = { name: 'skills_list_available', arguments: {} };
     const without = await connectClient(fetchApp, await issuer.sign({ scope: '' }));
-    const refused = await without.callTool(call);
-    expect(refused.isError).toBe(true);
-    expect(JSON.stringify(refused.content)).toContain('insufficient_scope');
+    await expect(without.callTool(call)).rejects.toThrow(/Insufficient scope.*skills:read/);
     await without.close();
     const holder = await connectClient(fetchApp, await issuer.sign({ scope: 'skills:read' }));
     expect((await holder.callTool(call)).isError).toBeFalsy();

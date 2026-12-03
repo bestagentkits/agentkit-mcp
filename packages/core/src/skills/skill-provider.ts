@@ -74,6 +74,9 @@ export async function createStaticSkillProvider(
   };
 }
 
+/** Providers already wrapped by {@link requireSkillsRead}, so wrapping twice is a no-op. */
+const GUARDED = new WeakSet<SkillProvider>();
+
 /**
  * Enforces `skills:read` in front of a provider, so every path that reaches skills (native Skills
  * over MCP, resources and the compatibility tools) applies the same rule: an authenticated caller
@@ -82,10 +85,11 @@ export async function createStaticSkillProvider(
  * and the provider decides which public skills they see.
  */
 export function requireSkillsRead(provider: SkillProvider): SkillProvider {
+  if (GUARDED.has(provider)) return provider;
   const check = (principal: Principal | undefined): void => {
     if (principal && !hasScope(principal, SCOPES.skillsRead)) throw new InsufficientScopeError(SCOPES.skillsRead);
   };
-  return {
+  const guarded: SkillProvider = {
     async list(principal) {
       check(principal);
       return provider.list(principal);
@@ -99,12 +103,50 @@ export function requireSkillsRead(provider: SkillProvider): SkillProvider {
       return provider.read(uri, principal);
     },
   };
+  GUARDED.add(guarded);
+  return guarded;
 }
+
+/** Names of the compatibility tools that read skills; they share the native methods' scope rule. */
+export const SKILL_COMPAT_TOOL_NAMES = ['skills_search', 'skills_list_available', 'skills_read'] as const;
+
+/** Whether a JSON-RPC request reaches skills: native skills methods, skill resources, or compat tools. */
+function readsSkills(method: string, params: Record<string, unknown> | undefined): boolean {
+  if (method.startsWith('skills/')) return true;
+  if (method === 'resources/read') return typeof params?.uri === 'string' && params.uri.startsWith('skill://');
+  if (method === 'tools/call') {
+    return (SKILL_COMPAT_TOOL_NAMES as readonly unknown[]).includes(params?.name);
+  }
+  return false;
+}
+
+/**
+ * The MCP authorization scope challenge for skills: an authenticated request that reaches skills
+ * without `skills:read` is answered with HTTP 403 and `WWW-Authenticate: Bearer
+ * error="insufficient_scope", scope="skills:read"` before dispatch, so hosts can step up consent.
+ * Anonymous requests return `undefined`; the auth gate and `AUTH_MODE` decide those.
+ */
+export function skillsScopeChallenge(context: {
+  request: { method: string; params?: Record<string, unknown> | undefined };
+  authInfo?: { scopes: readonly string[] } | undefined;
+}): { scopes: [string]; errorDescription: string } | undefined {
+  const { request, authInfo } = context;
+  if (!authInfo || authInfo.scopes.includes(SCOPES.skillsRead)) return undefined;
+  if (!readsSkills(request.method, request.params)) return undefined;
+  return { scopes: [SCOPES.skillsRead], errorDescription: `This operation requires the ${SCOPES.skillsRead} scope` };
+}
+
+/**
+ * Server-defined JSON-RPC error code (implementation range -32000 to -32099) for a refused scope.
+ * Over Streamable HTTP the caller normally gets an HTTP 403 scope challenge first (see
+ * {@link skillsScopeChallenge}); this code answers transports and paths that cannot challenge.
+ */
+export const INSUFFICIENT_SCOPE_ERROR_CODE = -32003;
 
 /** A JSON-RPC error for a refused scope, carrying the same `insufficient_scope` code as the REST API. */
 function toProtocolError(error: unknown): unknown {
   if (!(error instanceof InsufficientScopeError)) return error;
-  return new ProtocolError(ProtocolErrorCode.InvalidRequest, `${error.message}. ${error.remediation}`, {
+  return new ProtocolError(INSUFFICIENT_SCOPE_ERROR_CODE, `${error.message}. ${error.remediation}`, {
     error: error.code,
     scope: error.scope,
   });
@@ -122,8 +164,12 @@ async function protocolCall<T>(run: () => Promise<T>): Promise<T> {
 const PAGE_SIZE = 50;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
-/** Adapt a provider to the SDK's native Skills over MCP extension (SEP-2640). */
-export function createSkillsExtension(provider: SkillProvider, principalFor: (ctx: unknown) => Principal | undefined) {
+/**
+ * Adapt a provider to the SDK's native Skills over MCP extension (SEP-2640). The provider is wrapped
+ * in {@link requireSkillsRead}, so an embedder cannot attach skills without the scope rule.
+ */
+export function createSkillsExtension(skills: SkillProvider, principalFor: (ctx: unknown) => Principal | undefined) {
+  const provider = requireSkillsRead(skills);
   const source: SkillSource = {
     async list({ cursor }, ctx) {
       const all = await protocolCall(() => provider.list(principalFor(ctx)));

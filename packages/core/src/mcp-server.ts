@@ -3,7 +3,12 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { principalOf } from './auth/verifier.js';
 import type { GatewayConfig } from './config.js';
 import type { GatewayModule, ModuleServices } from './modules/module.js';
-import { createSkillsExtension, requireSkillsRead, type SkillProvider } from './skills/skill-provider.js';
+import {
+  createSkillsExtension,
+  requireSkillsRead,
+  type SkillProvider,
+  skillsScopeChallenge,
+} from './skills/skill-provider.js';
 import { registerDiagnosticsTools } from './tools/diagnostics-tools.js';
 import { registerSkillCompatTools } from './tools/skill-compat-tools.js';
 
@@ -50,6 +55,11 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // Every skills path below reads through this one scope-checking provider.
   const skills = requireSkillsRead(deps.skills);
   createSkillsExtension(skills, principalFromContext).attach(server);
+  // Answer a missing skills:read with the HTTP 403 scope challenge before dispatch. The SDK routes
+  // only tools, resources and prompts through per-registration challenges, so native skills/*
+  // methods need this server-level resolver; every other request keeps the SDK's routing.
+  const sdkChallenge = server.resolveScopeChallenge;
+  server.resolveScopeChallenge = (context) => skillsScopeChallenge(context) ?? sdkChallenge(context);
   registerDiagnosticsTools(server, { config: deps.config, principal, modules: runtime.modules });
   registerSkillCompatTools(server, { skills, principal });
   for (const state of runtime.modules) {
