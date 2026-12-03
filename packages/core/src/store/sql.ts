@@ -118,6 +118,31 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS policies_owner ON policies (owner)',
     ],
   },
+  {
+    // Fixed-window counters for per-owner rate limits and budgets, the audit retention purge index,
+    // and opt-in redacted call payloads kept apart from the metadata-only audit rows. Every
+    // statement is idempotent, so two isolates migrating at once cannot fail each other.
+    id: '0002_rate_limits_audit_retention',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS rate_limit_counters (
+        owner TEXT NOT NULL,
+        bucket TEXT NOT NULL,
+        window_ms INTEGER NOT NULL,
+        window_start INTEGER NOT NULL,
+        count INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, bucket, window_ms, window_start)
+      )`,
+      'CREATE INDEX IF NOT EXISTS rate_limit_counters_expires_at ON rate_limit_counters (expires_at)',
+      'CREATE INDEX IF NOT EXISTS audit_events_at ON audit_events (at)',
+      `CREATE TABLE IF NOT EXISTS audit_payloads (
+        event_id TEXT PRIMARY KEY,
+        at INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS audit_payloads_at ON audit_payloads (at)',
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();

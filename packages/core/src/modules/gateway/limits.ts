@@ -24,3 +24,18 @@ export async function countPendingApprovals(db: SqlDatabase, owner: string, now:
     .first<{ n: number }>();
   return row?.n ?? 0;
 }
+
+/** Largest number of `mcp_call_tool` calls one owner may start per minute. */
+export const TOOL_CALLS_PER_MINUTE = 60;
+/** Daily call budget: most `mcp_call_tool` calls one owner may start per UTC day. */
+export const TOOL_CALLS_PER_DAY = 5_000;
+/** Largest number of management API changes (any method but GET/HEAD) one owner may make per minute. */
+export const API_MUTATIONS_PER_MINUTE = 30;
+/** Daily budget of management API changes per owner. */
+export const API_MUTATIONS_PER_DAY = 1_000;
+
+/** Days an audit event (and any recorded payload) is kept before the purge removes it. */
+export const DEFAULT_AUDIT_RETENTION_DAYS = 90;
+/** Bounds for a configured audit retention. */
+export const MIN_AUDIT_RETENTION_DAYS = 1;
+export const MAX_AUDIT_RETENTION_DAYS = 3_650;

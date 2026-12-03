@@ -52,8 +52,15 @@ only what the code in this repository does today.
   - Per-owner caps: 50 connections, 200 policies and 100 pending approvals. Past a cap the API
     answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
     are limited to 64 KiB (`413`).
+  - Per-owner rate limits and daily budgets (UTC days), counted in the database so they hold across
+    Worker isolates: 60 `mcp_call_tool` calls per minute and 5,000 per day, and 30 management changes
+    per minute and 1,000 per day. Past a limit the API answers `429 rate_limited` with `Retry-After`
+    and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. Embedders tune
+    or disable them with the `rateLimits` option of `createGatewayModule`.
   - Refused requests and every gateway decision are audited with error codes, never credentials or
-    argument values.
+    argument values. Audit events are kept for 90 days by default (`auditRetentionDays`); a scheduled
+    job removes older ones with `purgeExpiredGatewayData` (the Worker cron does not call it yet). Recording call arguments is off by default; the
+    `recordAuditPayloads` option turns it on, with sensitive keys redacted and payloads capped at 8 KiB.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter; one portable core (`packages/core`) using Web-standard APIs only.
 

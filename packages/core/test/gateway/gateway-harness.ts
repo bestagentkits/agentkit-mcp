@@ -1,5 +1,5 @@
 import type { Client } from '@modelcontextprotocol/client';
-import { createGatewayModule } from '../../src/modules/gateway/index.js';
+import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { connectClient, createTestApp } from '../helpers.js';
 import { API_KEY, API_KEY_HEADER, createFakeUpstream, UPSTREAM_URL } from '../upstream/fake-upstream.js';
@@ -31,11 +31,14 @@ export const defaultTools = (): ToolDef[] => [
 export const stubResolver = async (host: string) => (host === 'rebind.test' ? ['169.254.169.254'] : ['93.184.216.34']);
 
 /** A gateway app with the module enabled, a SQLite store and an in-process upstream. */
-export async function createGatewayHarness(extraEnv: Record<string, string> = {}) {
+export async function createGatewayHarness(
+  extraEnv: Record<string, string> = {},
+  moduleOptions: GatewayModuleOptions = {},
+) {
   const tools = { current: defaultTools() };
   const db = openNodeSqlite();
   const upstream = createFakeUpstream({ requiredKey: API_KEY, tools: () => tools.current });
-  const module = createGatewayModule({ fetch: upstream.fetch, resolver: stubResolver });
+  const module = createGatewayModule({ fetch: upstream.fetch, resolver: stubResolver, ...moduleOptions });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
     { db, modules: [module] },
