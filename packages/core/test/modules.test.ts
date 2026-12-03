@@ -167,6 +167,8 @@ describe('module failure isolation and route auth', () => {
     const route = await fetchApp('https://gw.test/v1/probe');
     expect(route.status).toBe(503);
     expect(route.headers.get('retry-after')).toBe('5');
+    expect((await fetchApp('https://gw.test/')).status).toBe(200);
+    expect((await fetchApp('https://gw.test/no-such-path')).status).toBe(404);
     const client = await connectClient(fetchApp);
     const tools = (await client.listTools()).tools.map((t) => t.name);
     expect(tools).toContain('skills_search');

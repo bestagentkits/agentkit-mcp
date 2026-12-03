@@ -16,7 +16,7 @@ import {
 } from './auth/verifier.js';
 import type { GatewayConfig } from './config.js';
 import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps } from './mcp-server.js';
-import type { GatewayModule, ModuleServices } from './modules/module.js';
+import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
 import { ensureSchema, type SqlDatabase } from './store/sql.js';
 
 export interface GatewayAppDeps extends ServerDeps {
@@ -259,20 +259,6 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   });
 
-  const enabledWithRoutes = runtime.modules.filter((state) => state.enabled && state.module.registerRoutes);
-  if (enabledWithRoutes.length > 0) {
-    // Module routes are mounted after the core routes, so this guards only what modules add.
-    app.use('*', async (c, next) => {
-      if (!(await schemaReady())) {
-        return c.json({ error: { code: 'storage_unavailable', message: 'Storage is not ready; retry shortly' } }, 503, {
-          'Retry-After': '5',
-        });
-      }
-      await next();
-    });
-    for (const state of enabledWithRoutes) state.module.registerRoutes?.(app, runtime.services);
-  }
-
   app.get('/', (c) =>
     c.json({
       name: 'AgentKit MCP',
@@ -282,6 +268,21 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       source: 'https://github.com/bestagentkits/agentkit-mcp',
     }),
   );
+
+  const enabledWithRoutes = runtime.modules.filter((state) => state.enabled && state.module.registerRoutes);
+  if (enabledWithRoutes.length > 0) {
+    // Modules mount their routes under MODULE_ROUTE_PREFIX, so only those answer 503 while storage is
+    // down; the landing page, health and unknown paths keep their normal answers.
+    app.use(`${MODULE_ROUTE_PREFIX}*`, async (c, next) => {
+      if (!(await schemaReady())) {
+        return c.json({ error: { code: 'storage_unavailable', message: 'Storage is not ready; retry shortly' } }, 503, {
+          'Retry-After': '5',
+        });
+      }
+      await next();
+    });
+    for (const state of enabledWithRoutes) state.module.registerRoutes?.(app, runtime.services);
+  }
 
   app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such route' } }, 404));
   app.onError((err, c) => {

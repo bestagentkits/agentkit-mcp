@@ -34,8 +34,12 @@ export interface GatewayModule {
   /** Register MCP tools for one request's server. `principal` is undefined for anonymous calls. */
   registerTools?(server: McpServer, services: ModuleServices, principal: Principal | undefined): void;
   /**
-   * Mount HTTP routes (REST management API) under the gateway app. The database schema is ready
-   * before these routes run; if it cannot be prepared they answer 503 and skills keep working.
+   * Mount HTTP routes (REST management API) under the gateway app, at paths that start with
+   * MODULE_ROUTE_PREFIX. The database schema is ready before those routes run; if it cannot be
+   * prepared they answer 503 and skills keep working.
    */
   registerRoutes?(app: Hono, services: ModuleServices): void;
 }
+
+/** Path prefix every module route lives under; the storage guard covers exactly these paths. */
+export const MODULE_ROUTE_PREFIX = '/v1/';

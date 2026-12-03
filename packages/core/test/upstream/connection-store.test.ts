@@ -6,6 +6,7 @@ import {
   ConnectionStoreError,
   createConnectionStore,
   createCredentialVault,
+  isCredentialParamName,
   parseKeyring,
   redactUpstreamUrl,
 } from '../../src/upstream/index.js';
@@ -81,6 +82,19 @@ describe('connection store', () => {
       expect(url).not.toContain('synthetic-secret');
       expect(redactedParams).toEqual([name]);
     },
+  );
+
+  it.each(['keyword', 'design', 'region_code', 'monkey', 'state'])(
+    'keeps the harmless %s query parameter unchanged',
+    (name) => {
+      const raw = `https://h.test/mcp?${name}=value-1`;
+      expect(redactUpstreamUrl(raw)).toEqual({ url: raw, redactedParams: [] });
+    },
+  );
+
+  it.each(['api_key', 'apiKey', 'accesstoken', 'X-Amz-Credential', 'code', 'sig'])(
+    'treats %s as a credential parameter',
+    (name) => expect(isCredentialParamName(name)).toBe(true),
   );
 
   it('isolates owners: same URL gives separate rows and credentials, and ids do not cross owners', async () => {

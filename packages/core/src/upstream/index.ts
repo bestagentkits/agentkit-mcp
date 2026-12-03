@@ -40,4 +40,10 @@ export {
   type UpstreamTarget,
 } from './upstream-client.js';
 export { UpstreamError, type UpstreamErrorCode } from './upstream-error.js';
-export { MAX_UPSTREAM_URL_LENGTH, type RedactedUrl, redactUpstreamUrl, UpstreamUrlError } from './upstream-url.js';
+export {
+  isCredentialParamName,
+  MAX_UPSTREAM_URL_LENGTH,
+  type RedactedUrl,
+  redactUpstreamUrl,
+  UpstreamUrlError,
+} from './upstream-url.js';

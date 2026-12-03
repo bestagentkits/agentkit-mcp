@@ -1,5 +1,3 @@
-import { isSensitiveParamName } from '../net/redact-url.js';
-
 /**
  * Normalizes an upstream MCP URL for storage. Credentials never belong in a URL: userinfo is
  * rejected, and values of credential-like query parameters are replaced before the URL is stored
@@ -13,6 +11,52 @@ export interface RedactedUrl {
 
 export const MAX_UPSTREAM_URL_LENGTH = 2048;
 export const REDACTED_VALUE = 'REDACTED';
+
+/**
+ * Words that mark a query parameter as a credential when they appear as a whole word of its name
+ * (split on `-`, `_`, `.` and camelCase). Whole-word matching keeps harmless names such as `keyword`,
+ * `design` or `region_code` intact, because rewriting them would make the gateway call a different URL.
+ */
+const CREDENTIAL_WORDS = new Set([
+  'apikey',
+  'assertion',
+  'auth',
+  'authorization',
+  'cookie',
+  'credential',
+  'credentials',
+  'jwt',
+  'key',
+  'otp',
+  'pass',
+  'passwd',
+  'password',
+  'pwd',
+  'secret',
+  'session',
+  'sessionid',
+  'sid',
+  'sig',
+  'signature',
+  'ticket',
+  'token',
+]);
+const CREDENTIAL_SUFFIX = /(token|secret|password|apikey)$/;
+/** Names that are credentials only on their own, such as an OAuth authorization `code`. */
+const CREDENTIAL_NAMES = new Set(['code']);
+
+/** Whether a query parameter of a stored upstream URL carries a credential. */
+export function isCredentialParamName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (CREDENTIAL_NAMES.has(lower)) return true;
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  // Run-together names such as `accesstoken` or `clientsecret` end in an unambiguous credential word.
+  return words.some((word) => CREDENTIAL_WORDS.has(word) || CREDENTIAL_SUFFIX.test(word));
+}
 
 export class UpstreamUrlError extends Error {
   override name = 'UpstreamUrlError';
@@ -35,7 +79,7 @@ export function redactUpstreamUrl(raw: string): RedactedUrl {
   url.hash = '';
   const redacted = new Set<string>();
   const params = [...url.searchParams].map(([name, value]): [string, string] => {
-    if (!isSensitiveParamName(name)) return [name, value];
+    if (!isCredentialParamName(name)) return [name, value];
     redacted.add(name);
     return [name, REDACTED_VALUE];
   });
