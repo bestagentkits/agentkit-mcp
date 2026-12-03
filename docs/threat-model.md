@@ -125,17 +125,17 @@ Status: **Mitigated** (control in code with tests), **Partial**, or **Open**.
 
 ### B6: gateway to storage and secrets
 
-| Threat                                      | Mitigation                                                                                                                                                                                                                                                                                                                                                                                                                          | Status                                         |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| I: database read exposes credentials        | See [Credential sealing](#credential-sealing)                                                                                                                                                                                                                                                                                                                                                                                       | Mitigated                                      |
-| T: ciphertext moved to another row or owner | AAD binds owner and connection id ([`credential-vault.ts`](../packages/core/src/upstream/credential-vault.ts))                                                                                                                                                                                                                                                                                                                      | Mitigated                                      |
-| I: keyring in logs or serialized config     | Keyring is a non-enumerable property; startup errors never echo it ([`config.ts`](../packages/core/src/config.ts), [`context.ts`](../packages/core/src/modules/gateway/context.ts))                                                                                                                                                                                                                                                 | Mitigated                                      |
-| T: approval race or replay                  | Each state change is one conditional `UPDATE ... RETURNING`; approvals are single use and expire ([`approvals.ts`](../packages/core/src/policy/approvals.ts))                                                                                                                                                                                                                                                                       | Mitigated                                      |
-| D: storage outage takes skills down         | Module tools drop and module routes answer 503; skills keep serving ([`http-app.ts`](../packages/core/src/http-app.ts))                                                                                                                                                                                                                                                                                                             | Mitigated                                      |
-| R: audit loss                               | Audit write failures are logged and never fail the request                                                                                                                                                                                                                                                                                                                                                                          | Accepted                                       |
-| I: audit retained forever                   | Retention option (90 days by default) and a bounded purge, `purgeExpiredGatewayData`, which also removes ended rate limit counters ([`modules/gateway/index.ts`](../packages/core/src/modules/gateway/index.ts)). The 15-minute Worker cron runs it first in each run, bounded to 2 audit rounds and 1 counter round (up to 96,000 events a day); a larger backlog continues on later runs. Runtime log sinks are outside the purge | Partial: bounded per run; log sinks not purged |
-| I: recorded arguments hold secrets          | Off by default. When an embedder opts in, payloads lose sensitive keys, the connection's own stored credential values, bearer, basic and JWT-shaped tokens and URL secrets, and are capped at 8 KiB. Redaction is pattern-based, so a secret under an innocuous key in an unrecognized shape is still stored                                                                                                                        | Partial: opt-in only, redaction is best effort |
-| D: limiter outage or bypass                 | The limiter fails closed: a database error answers 500 or `internal_error`, never an unmetered call ([`rate-limit.ts`](../packages/core/src/modules/gateway/rate-limit.ts))                                                                                                                                                                                                                                                         | Mitigated                                      |
+| Threat                                      | Mitigation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Status                                         |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| I: database read exposes credentials        | See [Credential sealing](#credential-sealing)                                                                                                                                                                                                                                                                                                                                                                                                                                                | Mitigated                                      |
+| T: ciphertext moved to another row or owner | AAD binds owner and connection id ([`credential-vault.ts`](../packages/core/src/upstream/credential-vault.ts))                                                                                                                                                                                                                                                                                                                                                                               | Mitigated                                      |
+| I: keyring in logs or serialized config     | Keyring is a non-enumerable property; startup errors never echo it ([`config.ts`](../packages/core/src/config.ts), [`context.ts`](../packages/core/src/modules/gateway/context.ts))                                                                                                                                                                                                                                                                                                          | Mitigated                                      |
+| T: approval race or replay                  | Each state change is one conditional `UPDATE ... RETURNING`; approvals are single use and expire ([`approvals.ts`](../packages/core/src/policy/approvals.ts))                                                                                                                                                                                                                                                                                                                                | Mitigated                                      |
+| D: storage outage takes skills down         | Module tools drop and module routes answer 503; skills keep serving ([`http-app.ts`](../packages/core/src/http-app.ts))                                                                                                                                                                                                                                                                                                                                                                      | Mitigated                                      |
+| R: audit loss                               | Audit write failures are logged and never fail the request                                                                                                                                                                                                                                                                                                                                                                                                                                   | Accepted                                       |
+| I: audit retained forever                   | Retention option (90 days by default) and a bounded purge, `purgeExpiredGatewayData`, which also removes ended rate limit counters ([`modules/gateway/index.ts`](../packages/core/src/modules/gateway/index.ts)). The 15-minute scheduled maintenance (the Worker cron and the Node adapter's timer) runs it first in each run, bounded to 2 audit rounds and 1 counter round (up to 96,000 events a day); a larger backlog continues on later runs. Runtime log sinks are outside the purge | Partial: bounded per run; log sinks not purged |
+| I: recorded arguments hold secrets          | Off by default. When an embedder opts in, payloads lose sensitive keys, the connection's own stored credential values, bearer, basic and JWT-shaped tokens and URL secrets, and are capped at 8 KiB. Redaction is pattern-based, so a secret under an innocuous key in an unrecognized shape is still stored                                                                                                                                                                                 | Partial: opt-in only, redaction is best effort |
+| D: limiter outage or bypass                 | The limiter fails closed: a database error answers 500 or `internal_error`, never an unmetered call ([`rate-limit.ts`](../packages/core/src/modules/gateway/rate-limit.ts))                                                                                                                                                                                                                                                                                                                  | Mitigated                                      |
 
 ### B7: gateway to SkillX
 
@@ -237,34 +237,51 @@ Approval surfaces should be operated only by a person.
 ## Drift detection bound
 
 A redefined upstream tool is quarantined only when its catalog is next read. `list_changed` is not
-observed, so detection rests on the 15-minute Worker cron
-([`scheduled-refresh.ts`](../packages/core/src/modules/gateway/scheduled-refresh.ts)) and manual
-refreshes. A catalog is due once it is an hour old or marked stale by a failed refresh, and each run
+observed, so detection rests on the 15-minute scheduled maintenance, which the Worker cron and the
+Node adapter's timer both run
+([`scheduled-refresh.ts`](../packages/core/src/modules/gateway/scheduled-refresh.ts)), and manual
+refreshes. A catalog is due once it is an hour old (with a few minutes' grace, so a catalog
+refreshed one run an hour earlier is due) or marked stale by a failed refresh, and each run
 refreshes at most `SCHEDULED_REFRESH_LIMIT` connections (default 2), so the instance refreshes
 4 × limit catalogs an hour. **Residual risk:** with N enabled connections, a change is detected
 within about max(1 h, N / (4 × limit) h) + 15 min: about 1 h 15 min up to 8 connections at the
-default, and proportionally later beyond that. Selection takes each owner's oldest due connection in
-turn, so one owner's backlog cannot delay another owner by more than one slot per run, and a failing
-upstream backs off up to a day, during which its catalog is not re-read.
+default, and proportionally later beyond that. The bound applies to both adapters; an embedder
+gets it only by calling `runScheduled` on a similar timer. Selection takes each owner's oldest due
+connection in turn, so one owner's backlog cannot delay another owner by more than one slot per
+run, and a failing upstream backs off up to a day, during which its catalog is not re-read unless
+its owner replaces the credential, re-enables it or refreshes it manually, each of which clears
+the backoff.
 
-The default limit is sized for the Workers Free budget of 50 subrequests per invocation (D1 calls
-included). What is bounded: in a scheduled run each connection may make at most 4 upstream HTTP
-requests (handshake, stream GET, one `tools/list` page), redirects are refused and an old-key
-credential is not re-sealed, so one connection costs at most 7 D1 queries and 12 fetches (each
-request plus its DNS-over-HTTPS A and AAAA lookups) whatever its upstream serves. A run on a
-migrated database adds at most 10 D1 queries (2 schema checks, 4 audit and 1 counter purge
-statements, orphan cleanup, selection, summary), so the default run makes at most 48. Not bounded
-by this figure: the first run on a new or upgrading database, which also applies one batch per
-pending migration. Tests assert the budget with healthy, paginating and redirecting upstreams
+The default limit is sized for Workers Free, which allows 50 external subrequests per invocation
+(every fetch, including DNS-over-HTTPS lookups) and, counted separately, 50 D1 queries per
+invocation (D1 queries also count against the 1,000 internal-service subrequests, not the 50
+external ones). What is bounded: in a scheduled run each connection may make at most 4 upstream
+HTTP requests (handshake, stream GET, one `tools/list` page) and receive at most 1 MiB across them,
+redirects are refused and an old-key credential is not re-sealed, so one connection costs at most
+7 D1 queries and 12 fetches (each request plus its DNS-over-HTTPS A and AAAA lookups) whatever its
+upstream serves. A run on a migrated database adds at most 10 D1 queries (2 schema checks, 4 audit
+and 1 counter purge statements, orphan cleanup, selection, summary), so the default run makes at
+most 24 D1 queries and 24 fetches. Not bounded by these figures: the first run on a new or
+upgrading database, which also applies one batch per pending migration. Tests assert both limits
+with healthy, paginating and redirecting upstreams
 ([`scheduled-refresh-budget.test.ts`](../packages/core/test/gateway/scheduled-refresh-budget.test.ts)).
-An upstream that needs more requests fails with `budget_exceeded` and backs off, charged to its own
-owner, so a tenant cannot spend another tenant's share of a run. **Residual risk:** such an
-upstream's catalog is re-read only by a manual refresh, so the detection bound above does not apply
-to it. A scheduled claim counts as a failure until it settles, so a run killed mid-refresh still
-backs the connection off.
+An upstream that needs more requests fails with `budget_exceeded`, shown to its owner as the
+connection's `lastError`, and backs off; one that sends more than 1 MiB fails fast with
+`too_large` before its catalog is parsed. Connections are refreshed one at a time, so a run holds
+at most one claim: if the platform kills the invocation (CPU or memory), only the connection in
+flight is charged with the failure and later connections are never claimed. A request refused by
+the budget fails the refresh as `budget_exceeded` only when the refresh failed on that request; a
+refused background stream reconnect never masks the upstream's real error, so a revoked
+credential still moves the connection to `auth_required`. Each failure is charged to its own
+connection and owner, so a tenant cannot spend another tenant's share of a run. **Residual risk:**
+an over-budget upstream's catalog is re-read only by a manual refresh, so the detection bound above
+does not apply to it. A scheduled claim counts as a failure until it settles, so a run killed
+mid-refresh still backs the connection off. A connection is started only while its 10-second
+budget fits before the run's 5-minute deadline, and the rest are deferred unclaimed.
 The purge runs first and is bounded, so retention does not depend on the refresh fitting. Operators
 on Workers Paid raise `SCHEDULED_REFRESH_LIMIT` (up to 100) to shorten the bound. Free cron runs also
-have a 10 ms CPU limit, which has not been measured on workerd.
+have a 10 ms CPU limit, which has not been measured on workerd; the 1 MiB cap bounds the parsing
+and fingerprinting one catalog can cost, and sequential refresh confines a kill to one connection.
 
 ## Open gaps
 

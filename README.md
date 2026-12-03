@@ -117,28 +117,39 @@ only what the code in this repository does today.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
     quarantined until the owner approves the new version. Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
-  - A Worker cron (every 15 minutes) refreshes catalogs older than an hour or marked stale by a
-    failed refresh, through the same drift check, at most `SCHEDULED_REFRESH_LIMIT` per run (default
-    2), taking each owner's oldest due connection in turn so one owner cannot crowd out the others.
-    An upstream that keeps failing backs off (15 minutes, doubling per failure, at most a day).
-    Embedders call the module's `runScheduled(services)` from their own timer. Upstream
-    `notifications/tools/list_changed` is not observed (each upstream operation is a short session),
-    so a changed tool is detected on the next scheduled or manual refresh: within about 1 h 15 min
-    while the instance has at most 4 × `SCHEDULED_REFRESH_LIMIT` enabled connections (8 by default),
-    and after about N / (4 × limit) hours beyond that.
+  - Scheduled maintenance (a Worker cron every 15 minutes, and the same run on the Node adapter's
+    15-minute timer) refreshes catalogs an hour old or marked stale by a failed refresh, through
+    the same drift check, at most `SCHEDULED_REFRESH_LIMIT` per run (default 2), one connection at
+    a time, taking each owner's oldest due connection in turn so one owner cannot crowd out the
+    others. An upstream that keeps failing backs off (15 minutes, doubling per failure, at most a
+    day); replacing its credential, re-enabling it or a successful test or manual refresh clears
+    the backoff. Embedders call the module's `runScheduled(services)` from their own timer.
+    Upstream `notifications/tools/list_changed` is not observed (each upstream operation is a short
+    session), so a changed tool is detected on the next scheduled or manual refresh: within about
+    1 h 15 min while the instance has at most 4 × `SCHEDULED_REFRESH_LIMIT` enabled connections (8
+    by default), and after about N / (4 × limit) hours beyond that. This bound holds on both
+    adapters.
   - Run budget: a scheduled refresh lets each connection make at most 4 upstream HTTP requests (the
-    MCP handshake, the SDK's stream GET and one `tools/list` page), refuses redirects and does not
-    re-seal an old-key credential. So whatever an upstream serves, a connection costs at most 7 D1
-    queries and 12 outbound fetches (each request plus its DNS-over-HTTPS A and AAAA lookups), and
-    a run on a migrated database adds at most 10 D1 queries (schema check, a bounded purge, cleanup,
-    selection, summary): at most 48 subrequests at the default limit of 2, within the 50 Workers
-    Free allows per invocation with D1 calls included. Not counted: the first run on a new or
-    upgrading database, which also applies one batch per pending migration. An upstream that needs
-    more (several `tools/list` pages, or a redirect) is not refreshed by the cron: it fails with
-    `budget_exceeded`, keeps its connection status and backs off, and its owner refreshes it
-    manually. On Workers Paid set `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var, for example
+    MCP handshake, the SDK's stream GET and one `tools/list` page) and receive at most 1 MiB across
+    them, refuses redirects and does not re-seal an old-key credential. So whatever an upstream
+    serves, a connection costs at most 7 D1 queries and 12 outbound fetches (each request plus its
+    DNS-over-HTTPS A and AAAA lookups), and a run on a migrated database adds at most 10 D1 queries
+    (schema check, a bounded purge, cleanup, selection, summary). At the default limit of 2 a run
+    makes at most 24 D1 queries and 24 fetches. Workers Free allows 50 external subrequests (the
+    fetches) per invocation, and D1 queries count separately against D1's own limit of 50 queries
+    per invocation on Free (and the 1,000 internal-service subrequests), so the default fits both.
+    Not counted: the first run on a new or upgrading database, which also applies one batch per
+    pending migration. An upstream that needs more requests (several `tools/list` pages, or a
+    redirect) is not refreshed by the cron: it fails with `budget_exceeded`, keeps its connection
+    status, shows the reason as the connection's `lastError` and backs off, and its owner refreshes
+    it manually. An upstream that sends more than 1 MiB fails fast with `too_large`, charged to its
+    own connection. Because connections are refreshed one at a time, a run the platform kills (for
+    example on the 10 ms Free CPU limit) charges only the connection in flight. On Workers Paid set
+    `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var, for example
     `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
-    50 refreshes about 200 catalogs an hour.
+    50 refreshes about 200 catalogs an hour. A run starts no connection whose 10 s budget would end
+    past its 5-minute deadline, so a run of slow upstreams defers the rest, unclaimed, to the next
+    run.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
   `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
@@ -170,8 +181,8 @@ only what the code in this repository does today.
   - Audit events and payloads are kept for 90 days by default (`auditRetentionDays`). The Worker
     cron removes older rows and ended rate limit counters before it refreshes catalogs, up to 1,000
     events, 1,000 payloads and 500 counters per run (96,000 events a day); a larger backlog
-    continues on later runs. The Node adapter runs `purgeExpiredGatewayData` at start and every 15
-    minutes. Other embedders call it themselves.
+    continues on later runs. The Node adapter runs the same scheduled maintenance at start and every
+    15 minutes. Other embedders call `runScheduled` or `purgeExpiredGatewayData` themselves.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter and a Node 22.13+ adapter (SQLite storage, Docker image); one portable core
   (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
