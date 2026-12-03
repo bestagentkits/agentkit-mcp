@@ -228,11 +228,16 @@ describe('gateway: mcp_call_tool result cap and progress', () => {
 describe('gateway: mcp_call_tool cancellation', () => {
   it('aborts the upstream request when the caller cancels', async () => {
     let upstreamAborted = false;
+    let markHangStarted: () => void = () => undefined;
+    const hangStarted = new Promise<void>((resolve) => {
+      markHangStarted = resolve;
+    });
     const db = openNodeSqlite();
     const upstream = createFakeUpstream({
       requiredKey: API_KEY,
       tools: () => [{ name: 'hang', inputSchema: { type: 'object' }, annotations: READ_ONLY }],
       onHangAborted: () => (upstreamAborted = true),
+      onHangStarted: () => markHangStarted(),
     });
     const module = createGatewayModule({ fetch: upstream.fetch, resolver: stubResolver });
     const { issuer, fetchApp } = await createTestApp(
@@ -251,7 +256,8 @@ describe('gateway: mcp_call_tool cancellation', () => {
     const controller = new AbortController();
     const token = await issuer.sign({ scope: AGENT, sub: 'user-1', client_id: 'agent' });
     const response = fetchApp(RESOURCE, { ...modernCall(token), signal: controller.signal });
-    setTimeout(() => controller.abort(), 200);
+    // Cancel only once the call is waiting upstream; a fixed delay raced the call on a slow runner.
+    void hangStarted.then(() => controller.abort());
     await response.then(
       (res) => res.body?.cancel(),
       () => undefined,
