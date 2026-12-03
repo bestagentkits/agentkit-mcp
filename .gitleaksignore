@@ -1,2 +1,5 @@
 # A synthetic fixture test key (never a real credential), since replaced by a random value per run.
 dc2663a89542f8ff20bcb10eb2fc9979055248fd:apps/fixture-upstream/test/fixture.test.ts:generic-api-key:5
+# Synthetic audit-redaction test values (never real credentials), since built at runtime instead.
+68d652d0b46df4a629f9ec709512242c58541247:packages/core/test/audit-retention.test.ts:generic-api-key:246
+68d652d0b46df4a629f9ec709512242c58541247:packages/core/test/audit-retention.test.ts:generic-api-key:254

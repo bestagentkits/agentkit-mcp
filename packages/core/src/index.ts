@@ -1,4 +1,13 @@
-export { type AuditEvent, type AuditSink, logAuditSink, redactDetail, sqlAuditSink } from './audit/audit.js';
+export {
+  type AuditEvent,
+  type AuditPurgeResult,
+  type AuditSink,
+  logAuditSink,
+  purgeAuditBefore,
+  redactDetail,
+  redactPayload,
+  sqlAuditSink,
+} from './audit/audit.js';
 export { hasScope, SCOPES, type Scope } from './auth/scopes.js';
 export { createTokenVerifier, type Principal, principalOf } from './auth/verifier.js';
 export * from './catalog/index.js';
@@ -14,14 +23,23 @@ export type { ModuleState, ResolvedRuntime } from './mcp-server.js';
 export { buildMcpServer, SERVER_NAME } from './mcp-server.js';
 export {
   createGatewayModule,
+  DEFAULT_AUDIT_RETENTION_DAYS,
+  DEFAULT_RATE_LIMITS,
   destinationPolicyFor,
   type GatewayContext,
   type GatewayModuleOptions,
+  type GatewayModuleWithMaintenance,
+  type GatewayPurgeResult,
   gatewayModule,
   MAX_BODY_BYTES,
   MAX_CONNECTIONS_PER_OWNER,
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
+  purgeExpiredGatewayData,
+  type RateLimitBucket,
+  RateLimitConfigError,
+  type RateLimitDecision,
+  type RateLimitRule,
 } from './modules/gateway/index.js';
 export { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
 export { DEFAULT_MODULES } from './modules/registry.js';
