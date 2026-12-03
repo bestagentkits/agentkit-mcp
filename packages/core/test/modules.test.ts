@@ -86,17 +86,15 @@ describe('schema migrations', () => {
     const first = openNodeSqlite(file);
     const second = openNodeSqlite(file);
     try {
-      // The second runtime has read every migration as pending; the first one then applies them all
-      // before the second runs its first batch, so its duplicate ALTER TABLE statements fail.
-      let raced = false;
+      // The second runtime has found the last migration's columns missing; the first one then
+      // applies it before the second runs that batch, so its duplicate ALTER TABLE statements fail.
+      let batches = 0;
       let failedBatches = 0;
       const racing: SqlDatabase = {
         prepare: (sql) => second.prepare(sql),
         batch: async (statements) => {
-          if (!raced) {
-            raced = true;
-            await ensureSchema(first);
-          }
+          batches += 1;
+          if (batches === MIGRATIONS.length) await ensureSchema(first);
           try {
             return await second.batch(statements);
           } catch (error) {
@@ -145,26 +143,60 @@ describe('schema migrations', () => {
     db.close();
   });
 
-  it('records the OAuth migration without re-running it on a database that applied it under its earlier id', async () => {
-    const db = openNodeSqlite();
+  /** The OAuth migration as it was first recorded: flows without the confirmation columns, no client table. */
+  const firstOAuthShape = [
+    'ALTER TABLE upstream_connections ADD COLUMN last_success_at INTEGER',
+    'ALTER TABLE upstream_connections ADD COLUMN last_error_code TEXT',
+    'ALTER TABLE upstream_connections ADD COLUMN last_error_at INTEGER',
+    `CREATE TABLE IF NOT EXISTS oauth_flows (
+      state_hash TEXT PRIMARY KEY, owner TEXT NOT NULL, connection_id TEXT NOT NULL, key_id TEXT NOT NULL,
+      iv TEXT NOT NULL, ciphertext TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+    )`,
+    'CREATE INDEX IF NOT EXISTS oauth_flows_owner ON oauth_flows (owner)',
+    'CREATE INDEX IF NOT EXISTS oauth_flows_expires ON oauth_flows (expires_at)',
+  ];
+
+  /** The OAuth migration's statements plus every column it adds, as one earlier full shape. */
+  const fullOAuthShape = () => {
     const oauth = migration('0004_upstream_oauth_and_health');
-    await applyByHand(db, [
-      ...MIGRATIONS.slice(0, 2),
-      { id: '0003_upstream_oauth_and_health', statements: oauth.statements },
-    ]);
-    // Re-running its ALTER TABLE statements would fail on the existing columns.
-    await expect(ensureSchema(db)).resolves.toBeUndefined();
-    const { results } = await db.prepare('SELECT id FROM schema_migrations ORDER BY id').all<{ id: string }>();
-    expect(results.map((r) => r.id)).toEqual([
-      '0001_gateway_foundation',
-      '0002_rate_limits_audit_retention',
-      '0003_catalog_refresh_schedule',
-      '0003_upstream_oauth_and_health',
-      '0004_upstream_oauth_and_health',
-    ]);
-    await db.prepare('SELECT failures FROM catalog_refresh_state').all();
-    db.close();
-  });
+    return [
+      ...oauth.statements,
+      ...(oauth.columns ?? [])
+        .filter((c) => c.table !== 'oauth_flows')
+        .map((c) => `ALTER TABLE ${c.table} ADD COLUMN ${c.column} ${c.definition}`),
+    ];
+  };
+
+  async function columnsOf(db: SqlDatabase, table: string) {
+    const { results } = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+    return results.map((row) => row.name).sort();
+  }
+
+  it.each([
+    ['0002_upstream_oauth_and_health', 'its first shape', () => firstOAuthShape, 1],
+    ['0003_upstream_oauth_and_health', 'its full shape', fullOAuthShape, 2],
+  ] as const)(
+    'upgrades a database that recorded the OAuth migration as %s (%s)',
+    async (formerId, _shape, statements, before) => {
+      expect(migration('0004_upstream_oauth_and_health').formerIds).toContain(formerId);
+      const fresh = openNodeSqlite();
+      await ensureSchema(fresh);
+      const db = openNodeSqlite();
+      await applyByHand(db, [...MIGRATIONS.slice(0, before), { id: formerId, statements: statements() }]);
+      await expect(ensureSchema(db)).resolves.toBeUndefined();
+      const { results } = await db.prepare('SELECT id FROM schema_migrations ORDER BY id').all<{ id: string }>();
+      expect(results.map((r) => r.id)).toEqual([...MIGRATIONS.map((m) => m.id), formerId].sort());
+      for (const table of ['upstream_connections', 'upstream_credentials', 'oauth_flows', 'oauth_clients']) {
+        expect(await columnsOf(db, table)).toEqual(await columnsOf(fresh, table));
+      }
+      const index = await db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'oauth_flows_owner'")
+        .first<{ sql: string }>();
+      expect(index?.sql).toContain('(owner, connection_id)');
+      fresh.close();
+      db.close();
+    },
+  );
 
   it('still fails a migration that is not applied anywhere', async () => {
     const db = openNodeSqlite();

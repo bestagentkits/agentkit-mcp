@@ -21,14 +21,29 @@ export interface SqlDatabase {
   batch(statements: SqlStatement[]): Promise<unknown[]>;
 }
 
+/** A column a migration adds only when the table exists without it. */
+export interface ColumnAddition {
+  table: string;
+  column: string;
+  /** Type and constraints, as in `ALTER TABLE ... ADD COLUMN <column> <definition>`. */
+  definition: string;
+}
+
 export interface Migration {
   id: string;
   /**
-   * Ids this migration was recorded under before it was renumbered. A database that recorded one
-   * of them already has the schema, so the migration is only recorded under its current id.
+   * Ids an earlier shape of this migration was recorded under before it was renumbered. Such a
+   * database already has part of its schema, so a migration listing them must apply over every one
+   * of those shapes: its statements are idempotent and its new columns go in `columns`.
    */
   formerIds?: string[];
+  /** Applied first, in order. */
   statements: string[];
+  /**
+   * Added after `statements`, each only when its table exists and lacks it. A table the statements
+   * create already has these columns, so a fresh database and an earlier shape end up the same.
+   */
+  columns?: ColumnAddition[];
 }
 
 /**
@@ -169,16 +184,15 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    // Upstream connection health columns, pending OAuth flows and per-owner OAuth clients. Ordered
-    // after the catalog refresh table, which deployed databases already have. Its ALTER statements
-    // are not idempotent on their own; the atomic batch plus the applied-id check below make a
-    // concurrent or repeated apply safe, and a database that recorded it under its earlier id skips it.
+    // Upstream connection health columns, the OAuth refresh bookkeeping, pending OAuth flows and
+    // per-owner OAuth clients. Ordered after the catalog refresh table, which deployed databases
+    // already have. Earlier development shapes of this migration were recorded as
+    // `0002_upstream_oauth_and_health` (some without the flow confirmation columns or the client
+    // table) and `0003_upstream_oauth_and_health`, so every statement is idempotent and every new
+    // column is added only when missing: any of those databases, and a fresh one, end up the same.
     id: '0004_upstream_oauth_and_health',
-    formerIds: ['0003_upstream_oauth_and_health'],
+    formerIds: ['0002_upstream_oauth_and_health', '0003_upstream_oauth_and_health'],
     statements: [
-      'ALTER TABLE upstream_connections ADD COLUMN last_success_at INTEGER',
-      'ALTER TABLE upstream_connections ADD COLUMN last_error_code TEXT',
-      'ALTER TABLE upstream_connections ADD COLUMN last_error_at INTEGER',
       // Pending upstream OAuth authorizations: only hashes of the state, the browser nonce and the
       // owner's confirmation code are stored; the payload (verifier, client, parked code) is sealed.
       `CREATE TABLE IF NOT EXISTS oauth_flows (
@@ -195,6 +209,8 @@ export const MIGRATIONS: readonly Migration[] = [
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
       )`,
+      // An earlier shape indexed the owner alone under the same name.
+      'DROP INDEX IF EXISTS oauth_flows_owner',
       'CREATE INDEX IF NOT EXISTS oauth_flows_owner ON oauth_flows (owner, connection_id)',
       'CREATE INDEX IF NOT EXISTS oauth_flows_expires ON oauth_flows (expires_at)',
       // OAuth clients per owner and authorization server (sealed), reused across authorizations.
@@ -207,6 +223,15 @@ export const MIGRATIONS: readonly Migration[] = [
         created_at INTEGER NOT NULL,
         PRIMARY KEY (owner, issuer)
       )`,
+    ],
+    columns: [
+      { table: 'upstream_connections', column: 'last_success_at', definition: 'INTEGER' },
+      { table: 'upstream_connections', column: 'last_error_code', definition: 'TEXT' },
+      { table: 'upstream_connections', column: 'last_error_at', definition: 'INTEGER' },
+      { table: 'oauth_flows', column: 'stage', definition: "TEXT NOT NULL DEFAULT 'authorizing'" },
+      { table: 'oauth_flows', column: 'browser_hash', definition: 'TEXT' },
+      { table: 'oauth_flows', column: 'confirm_hash', definition: 'TEXT' },
+      { table: 'oauth_flows', column: 'attempts', definition: 'INTEGER NOT NULL DEFAULT 0' },
     ],
   },
 ];
@@ -234,16 +259,13 @@ async function migrate(db: SqlDatabase): Promise<void> {
   const done = new Set(results.map((row) => row.id));
   for (const migration of MIGRATIONS) {
     if (done.has(migration.id)) continue;
-    if (migration.formerIds?.some((id) => done.has(id))) {
-      await db
-        .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
-        .bind(migration.id, Date.now())
-        .run();
-      continue;
-    }
+    const additions = await missingColumns(db, migration.columns ?? []);
     try {
       await db.batch([
         ...migration.statements.map((sql) => db.prepare(sql)),
+        ...additions.map(({ table, column, definition }) =>
+          db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
+        ),
         db
           .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
           .bind(migration.id, Date.now()),
@@ -254,6 +276,28 @@ async function migrate(db: SqlDatabase): Promise<void> {
       if (!(await isApplied(db, migration.id))) throw error;
     }
   }
+}
+
+const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+
+/** The columns of `wanted` whose table exists without them. Names are code constants, checked anyway. */
+async function missingColumns(db: SqlDatabase, wanted: readonly ColumnAddition[]): Promise<ColumnAddition[]> {
+  const existing = new Map<string, Set<string>>();
+  const missing: ColumnAddition[] = [];
+  for (const addition of wanted) {
+    if (!IDENTIFIER.test(addition.table) || !IDENTIFIER.test(addition.column)) {
+      throw new Error(`invalid migration column ${addition.table}.${addition.column}`);
+    }
+    let columns = existing.get(addition.table);
+    if (!columns) {
+      const { results } = await db.prepare(`PRAGMA table_info(${addition.table})`).all<{ name: string }>();
+      columns = new Set(results.map((row) => row.name));
+      existing.set(addition.table, columns);
+    }
+    // An absent table is created by the migration's statements with every column already.
+    if (columns.size > 0 && !columns.has(addition.column)) missing.push(addition);
+  }
+  return missing;
 }
 
 async function isApplied(db: SqlDatabase, id: string): Promise<boolean> {
