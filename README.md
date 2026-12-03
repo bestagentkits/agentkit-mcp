@@ -63,25 +63,33 @@ only what the code in this repository does today.
       key of that kind refuses the schema, because skipping it would change what
       `additionalProperties` covers.
     - The check is bounded: only local `$ref`s (nothing is ever fetched), limits on schema size,
-      depth, node count, enum length and pattern length, and no nested unbounded quantifiers in
-      patterns. These checks cover every subschema the validator can evaluate, including one under
-      a vendor keyword that a `$ref` reaches; vendor keywords nothing references are ignored.
+      depth, node count, enum length, pattern length (512 characters each, 65,536 in total across
+      a schema's distinct patterns) and pattern nesting, and no nested repetition that cannot be
+      proved unambiguous (`(a+)+` is refused, `^[a-z0-9]+(?:-[a-z0-9]+)*$` is not). These checks
+      cover every subschema the validator can evaluate, including one under a vendor keyword that a
+      `$ref` reaches; vendor keywords nothing references are ignored. Preparing a schema (indexing
+      it, compiling and analysing each distinct pattern once, in time linear in its length) is
+      bounded by these limits rather than by the work budget, and the result is cached.
       Arguments are capped at 20,000 values, 64 levels and 1 MiB serialized. Every validation runs
       under a fixed work budget: each subschema evaluation, argument read, key listing and string
       scan is charged, and a call over the budget is refused with `schema_unsupported`
-      (`too_complex`). Measured on Node the budget is roughly 100 ms of validation work at worst;
-      arguments at the 20,000-value cap under a typical model schema use about two thirds of it,
-      and a larger call can be split. Under a schema that uses `uniqueItems`, arguments whose arrays are all
+      (`too_complex`). Measured on Node the budget is roughly 100 ms of validation work at worst.
+      A list of plain objects near the 20,000-value cap fits in it; every `anyOf` or `oneOf`
+      variant is evaluated against each item, so a list checked against a union of N variants
+      reaches the budget at about 1/N of that (a 12-variant union at about 9,000 values), and a
+      larger call can be split. Under a schema that uses `uniqueItems`, arguments whose arrays are all
       duplicate-free are checked in linear time at any size; once any argument array contains
       duplicates, the estimated pairwise comparisons (schema nodes using `uniqueItems` times the
       sum of squared array lengths) are capped at 1,000,000 (`invalid_arguments` with keyword
       `size`). Each regex match is charged an upper bound on its backtracking before it runs,
-      estimated from the pattern: linear for anchored patterns such as base64, UUID or date
-      checks, polynomial in the string length when quantifiers can hand characters to each other or
-      the pattern is unanchored (`a*b`, `^a*a*b`), and exponential for ambiguous repeated groups
-      (`(a|a)*`), so such a match on a long string is refused instead of run. The estimate is a
-      conservative static analysis, and the runtime's CPU limit stays the backstop (Workers Free
-      has no configurable `cpu_ms`). A
+      estimated from the pattern: linear for anchored patterns such as base64, UUID, date, slug,
+      dotted-name or host-name checks, polynomial in the string length when quantifiers can hand
+      characters to each other, even across an optional element, or the pattern is unanchored
+      (`a*b`, `^\d+\.?\d+$`, and a typical email pattern, which really is quadratic on a run of
+      dots), and exponential for ambiguous repeated groups (`(a|a)*`), so such a match on a long
+      string is refused instead of run. The estimate is a static analysis built never to
+      underestimate the backtracking degree, checked against measured V8 growth; the runtime's CPU
+      limit stays the backstop (Workers Free has no configurable `cpu_ms`). A
       schema outside these bounds, or one using `$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`,
       `$recursiveAnchor` or a reference cycle that never consumes the arguments, returns
       `schema_unsupported`. This is deliberately fail-closed with no opt-out: the gateway never
