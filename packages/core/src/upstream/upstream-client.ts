@@ -177,6 +177,17 @@ function tooLargeResult(maxBytes: number): UpstreamError {
  */
 const failureSources = new WeakMap<UpstreamError, unknown>();
 
+/** `too_large` failures raised because the operation's `maxResponseBytes` cap was passed. */
+const responseCapFailures = new WeakSet<UpstreamError>();
+
+/**
+ * Whether an upstream operation failed because the upstream sent more than its `maxResponseBytes`
+ * cap, as opposed to another limit (pages, tools, serialized tool size) or an upstream error.
+ */
+export function exceededResponseCap(error: unknown): boolean {
+  return error instanceof UpstreamError && responseCapFailures.has(error);
+}
+
 /**
  * Whether an upstream operation's failure was caused by `match`: the raw error it failed with, or
  * anything in that error's cause chain. Lets a caller that wraps the fetch tell its own refusal of
@@ -241,7 +252,11 @@ async function withUpstream<T>(
     const value = await run({ client, signal, remainingMs, enterToolCall: () => (toolCall = true) });
     return { session, value };
   } catch (error) {
-    if (budget?.exceeded) throw tooLarge(budget.maxBytes);
+    if (budget?.exceeded) {
+      const capped = tooLarge(budget.maxBytes);
+      responseCapFailures.add(capped);
+      throw capped;
+    }
     const classified = classifyUpstreamError(error, {
       toolCall,
       deadline,

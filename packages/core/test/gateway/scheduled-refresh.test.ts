@@ -10,7 +10,7 @@ import {
   SCHEDULED_MAX_RESPONSE_BYTES,
   SCHEDULER_CLIENT_ID,
 } from '../../src/modules/gateway/scheduled-refresh.js';
-import { refreshConnection, testUpstream } from '../../src/modules/gateway/upstream-ops.js';
+import { refreshConnection, SCHEDULED_TOO_LARGE, testUpstream } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
@@ -569,8 +569,16 @@ describe('refreshStaleCatalogs', () => {
       outcome: 'error',
       detail: { code: 'too_large' },
     });
-    expect(await s.ctx.connections.get('owner-a', huge.id)).toMatchObject({ status: 'error' });
+    // The scheduled cap, not the upstream, failed: the status stays, the reason is shown, it backs off.
+    expect(await s.ctx.connections.get('owner-a', huge.id)).toMatchObject({
+      status: 'connected',
+      lastError: SCHEDULED_TOO_LARGE.message,
+    });
     expect(await refreshState(s.db, huge.id)).toEqual({ failures: 1, lease_until: null });
+    // A manual refresh has no such cap and reads the catalog.
+    const manual = await refreshConnection(s.ctx, huge);
+    expect(manual.ok).toBe(true);
+    expect(manual.connection).toMatchObject({ status: 'connected', lastError: null });
     // The other owner's connection is refreshed and carries no failure.
     expect(await s.ctx.connections.get('owner-b', other.id)).toMatchObject({
       status: 'connected',

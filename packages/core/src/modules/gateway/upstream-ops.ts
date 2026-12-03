@@ -6,6 +6,7 @@ import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { describeCredential } from '../../upstream/credential.js';
 import {
   type CallOptions,
+  exceededResponseCap,
   listAllTools,
   testConnection,
   type UpstreamTarget,
@@ -81,6 +82,16 @@ export const BUDGET_EXCEEDED: OpFailure = {
     'Scheduled refresh budget exceeded: the upstream needs more requests than one scheduled refresh allows (more tools/list pages, or a redirect); refresh it manually',
 };
 
+/**
+ * The failure a scheduled refresh records when the upstream sends more than the scheduled byte cap.
+ * A manual refresh has no such cap, so the owner can still read the catalog by hand.
+ */
+export const SCHEDULED_TOO_LARGE: OpFailure = {
+  code: 'too_large',
+  message:
+    'Scheduled refresh size limit exceeded: the upstream sent more than the 1 MiB one scheduled refresh accepts; refresh it manually',
+};
+
 /** Map any failure to a safe code and message. UpstreamError messages are already scrubbed. */
 export function describeFailure(error: unknown): OpFailure {
   if (error instanceof UpstreamError) return { code: error.code, message: error.message };
@@ -135,7 +146,11 @@ export interface RefreshOptions extends CallOptions {
    * alone, since the upstream itself did not fail, and the reason is shown as its `lastError`.
    */
   maxRequests?: number;
-  /** Cap on every byte the upstream sends during the refresh; past it the refresh fails with `too_large`. */
+  /**
+   * Cap on every byte the upstream sends during the refresh (the scheduled run's). Past it the
+   * refresh fails with `too_large` and, like `budget_exceeded`, leaves the connection's status
+   * alone and shows the reason as its `lastError`.
+   */
   maxResponseBytes?: number;
 }
 
@@ -170,11 +185,15 @@ export async function refreshConnection(
     });
     outcome = { ok: true, connection: updated ?? connection, summary };
   } catch (error) {
-    if (budget?.caused(error)) {
-      const updated = await ctx.connections.update(connection.owner, connection.id, {
-        lastError: BUDGET_EXCEEDED.message,
-      });
-      outcome = { ok: false, connection: updated ?? connection, error: BUDGET_EXCEEDED };
+    // A scheduled limit, not the upstream, stopped the refresh: keep the status, show the reason.
+    const limit = budget?.caused(error)
+      ? BUDGET_EXCEEDED
+      : callOptions.maxResponseBytes !== undefined && exceededResponseCap(error)
+        ? SCHEDULED_TOO_LARGE
+        : undefined;
+    if (limit) {
+      const updated = await ctx.connections.update(connection.owner, connection.id, { lastError: limit.message });
+      outcome = { ok: false, connection: updated ?? connection, error: limit };
     } else {
       const failure = describeFailure(error);
       outcome = { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };
