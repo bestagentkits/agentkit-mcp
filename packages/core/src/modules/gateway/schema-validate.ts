@@ -4,13 +4,17 @@ import { dereference, type Schema, type SchemaDraft, validate } from '@cfworker/
  * Bounded validation of `mcp_call_tool` arguments against an upstream tool's catalogued
  * `inputSchema`. The schema comes from an upstream server, so it is treated as hostile input:
  *
- * - Only local references (`$ref` / `$recursiveRef` starting with `#`) are accepted. Nothing is ever
- *   fetched; a remote reference refuses the schema instead of silently skipping the subschema.
+ * - Only local references (`$ref` starting with `#`) are accepted. Nothing is ever fetched; a remote
+ *   reference refuses the schema instead of silently skipping the subschema. `$recursiveRef`,
+ *   `$recursiveAnchor`, `$dynamicRef` and `$dynamicAnchor` are refused: the validator implements
+ *   them only partly (and applies `$recursiveRef` in every dialect), so accepting them would either
+ *   under-validate or bypass the work budget.
  * - Schema size, nesting depth, node count, enum length and regex length are capped before any
  *   compilation, and patterns with nested unbounded quantifiers (the classic catastrophic
- *   backtracking shape) are refused. These checks run on every subschema the validator can reach,
- *   which is every object the validator's own reference index holds: a `$ref` to a vendor keyword
- *   or an `$anchor` cannot reach an unchecked subschema.
+ *   backtracking shape) are refused. These checks run on every subschema the validator can reach:
+ *   the root, every subschema in a keyword position, and every `$ref` target, transitively. Objects
+ *   under vendor keywords (`x-ui`, ...) are not schemas unless a `$ref` reaches them, so a tool is
+ *   not refused for annotations the validator never evaluates.
  * - `format` is an annotation in 2020-12 and is never asserted: it is removed from the private copy
  *   the validator sees, so no format regex runs on caller input.
  * - A `pattern` that is valid without the Unicode (`u`) flag but not with it (for example `\_`) is
@@ -18,18 +22,25 @@ import { dereference, type Schema, type SchemaDraft, validate } from '@cfworker/
  *   `patternProperties` key refuses the schema, because dropping it would change which properties
  *   `additionalProperties` covers.
  *
- * Cost bound: the validator walks schema nodes against argument values, so work is roughly the
- * product of reachable schema nodes (capped by `maxSchemaNodes`) and argument size (capped by
- * `maxArgumentNodes` and `maxArgumentBytes`); regex work per string is linear for the patterns that
- * pass the nested-quantifier heuristic. Each reference resolution can re-enter a subtree, so
- * references multiply that product by at most the work budget counted on the validator's reference
- * lookups: `maxRefResolutions` plus `REF_RESOLUTIONS_PER_ARGUMENT_VALUE` per argument value, so a
- * list of referenced models costs linear work in its length. `uniqueItems` is pre-checked in linear
+ * Cost bound: every validation runs under a fixed work budget (`maxWorkUnits`). Every reachable
+ * schema object is instrumented so that each evaluation of it is charged `VISIT_UNITS` plus the
+ * per-visit loops the validator runs over its own keyword values (branches, `properties`,
+ * `required`, `enum`, ...), and the arguments are read through a proxy that charges every value
+ * read, every key listing (per key and per key character) and every string a string keyword scans
+ * (per character). The quadratic `uniqueItems` comparison reads the array once per pair, so it is
+ * charged too. A failing evaluation's errors are copied into every enclosing result, so each
+ * evaluation is also charged in proportion to its possible call depth (its chain of same-instance
+ * evaluations plus the argument depth times the longest such chain); reference cycles that never
+ * consume the arguments are refused, so that chain is finite. Once the budget is spent the call is refused (`too_complex`); measured on Node the
+ * budget is roughly 100 ms of validation work at worst. `uniqueItems` is also pre-checked in linear
  * time with structural hashes: when no argument array has duplicates the keyword is dropped (it
- * holds everywhere); otherwise the validator's quadratic comparison runs, so every argument array is
- * then capped at `maxDuplicateArrayItems`. Wall clocks do not advance during synchronous code on Workers,
- * so these step and size bounds are what holds in every runtime; the Worker CPU limit is the
- * backstop.
+ * holds everywhere); otherwise, if the reachable `uniqueItems` nodes times the sum of squared array
+ * lengths exceeds `maxUniqueItemsComparisons`, the arguments are refused before validation starts.
+ * Regex matching is the one cost the budget charges only linearly: the nested-quantifier check is a
+ * heuristic, so a pattern that backtracks super-linearly without nesting (such as `a*b`) is bounded
+ * only by the pattern and argument size caps and the runtime CPU limit. Wall clocks do not advance
+ * during synchronous code on Workers, so these step and size bounds are what holds in every runtime;
+ * the Worker CPU limit is the backstop.
  *
  * A schema outside these bounds is refused (`schema_unsupported`) and the call fails closed: the
  * gateway never forwards arguments it could not check. Dialect follows `$schema` (2020-12 when
@@ -47,11 +58,8 @@ export interface SchemaLimits {
   maxEnumValues: number;
   /** Characters in any `pattern` or `patternProperties` key. */
   maxPatternLength: number;
-  /**
-   * Base reference resolutions during one validation (the work budget); each argument value adds
-   * `REF_RESOLUTIONS_PER_ARGUMENT_VALUE` more.
-   */
-  maxRefResolutions: number;
+  /** Work units one validation may spend (see `VISIT_UNITS` for the scale). */
+  maxWorkUnits: number;
   /** JSON nesting depth of the arguments. */
   maxArgumentDepth: number;
   /** Total JSON values in the arguments. */
@@ -59,10 +67,11 @@ export interface SchemaLimits {
   /** Serialized size of the arguments in UTF-8 bytes. */
   maxArgumentBytes: number;
   /**
-   * Items in any argument array when the schema uses `uniqueItems` and some argument array holds
-   * duplicates (the validator's own check is quadratic in the array length).
+   * Estimated pairwise `uniqueItems` comparisons when some argument array holds duplicates: the
+   * reachable schema nodes asserting `uniqueItems` times the sum of every argument array's squared
+   * length (the validator's own check is quadratic in the array length).
    */
-  maxDuplicateArrayItems: number;
+  maxUniqueItemsComparisons: number;
 }
 
 export const SCHEMA_LIMITS: Readonly<SchemaLimits> = Object.freeze({
@@ -71,15 +80,35 @@ export const SCHEMA_LIMITS: Readonly<SchemaLimits> = Object.freeze({
   maxSchemaNodes: 10_000,
   maxEnumValues: 1_000,
   maxPatternLength: 512,
-  maxRefResolutions: 1_000,
+  maxWorkUnits: 1_000_000,
   maxArgumentDepth: 64,
   maxArgumentNodes: 20_000,
   maxArgumentBytes: 1024 * 1024,
-  maxDuplicateArrayItems: 1_000,
+  maxUniqueItemsComparisons: 1_000_000,
 });
 
-/** Reference resolutions the work budget grants per argument value, on top of `maxRefResolutions`. */
-export const REF_RESOLUTIONS_PER_ARGUMENT_VALUE = 4;
+/**
+ * Work units charged per schema evaluation. One unit is about 100 ns of validator work on Node, and
+ * the other charges are scaled to it by measured cost: one evaluation costs about as much as ten
+ * proxied value reads, and listing an object's keys through the proxy about nine reads per key.
+ */
+export const VISIT_UNITS = 10;
+/** Charged per entry of a branch list (`anyOf`, `allOf`, `oneOf`, `prefixItems`, tuple `items`) on each visit. */
+const BRANCH_UNITS = 3;
+/** Charged per entry of other per-visit loops (`properties`, `required`, `enum`, `type`, ...) on each visit. */
+const ENTRY_UNITS = 1;
+/** Charged per argument value the validator reads. */
+const READ_UNITS = 1;
+/** Charged per key each time the validator lists an object's keys. */
+const KEY_UNITS = 9;
+/**
+ * A failing evaluation's errors are copied into every enclosing evaluation's result, so each
+ * evaluation is also charged its units times its possible call depth over this divisor (one error
+ * copy costs about a sixth of a unit, and a plain evaluation is `VISIT_UNITS`).
+ */
+const COPY_DEPTH_DIVISOR = 64;
+/** Characters of a string (value, key, or `const`/`enum` text) charged as one unit. */
+const CHARS_PER_UNIT = 64;
 
 export type SchemaRefusal =
   | 'too_large'
@@ -115,18 +144,33 @@ const SUBSCHEMA = new Set([
 ]);
 const SUBSCHEMA_ARRAY = new Set(['prefixItems', 'allOf', 'anyOf', 'oneOf']);
 const SUBSCHEMA_MAP = new Set(['$defs', 'definitions', 'properties', 'patternProperties', 'dependentSchemas']);
-/** Reference keywords whose semantics the validator does not implement; accepting them would under-validate. */
-const UNSUPPORTED_KEYWORDS = new Set(['$dynamicRef', '$dynamicAnchor']);
-/** Keywords whose values are data, never subschemas (the validator's reference index skips them too). */
-const NON_SCHEMA_VALUES = new Set([
-  'default',
-  'enum',
-  'const',
-  'required',
+/**
+ * Reference keywords the validator implements only partly: accepting them would under-validate, and
+ * `$recursiveRef` would resolve without passing through the reference index.
+ */
+const UNSUPPORTED_KEYWORDS = new Set(['$dynamicRef', '$dynamicAnchor', '$recursiveRef', '$recursiveAnchor']);
+/** Keyword maps whose entries the validator walks on every visit (in addition to branch lists). */
+const PER_VISIT_MAPS = new Set([
+  'properties',
+  'patternProperties',
+  'dependentSchemas',
   'dependentRequired',
-  '$vocabulary',
-  'examples',
+  'dependencies',
 ]);
+/** Keywords whose subschemas the validator evaluates against the same instance. */
+const SAME_INSTANCE = new Set([
+  'allOf',
+  'anyOf',
+  'oneOf',
+  'not',
+  'if',
+  'then',
+  'else',
+  'dependentSchemas',
+  'dependencies',
+]);
+/** Keywords that make a visit scan the instance when it is a string. */
+const STRING_KEYWORDS = ['minLength', 'maxLength', 'pattern'];
 /** A UTF-16 surrogate without its pair; the validator cannot encode such a key as a JSON Pointer. */
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -258,7 +302,7 @@ function checkSubschema(value: unknown): void {
  * Check one schema object reachable by the validator and adapt the private copy in place: drop
  * `format` (an annotation), drop a `pattern` that needs non-Unicode regex syntax, and drop
  * `uniqueItems` when `stripUniqueItems` (the caller proved every argument array unique). Children
- * are shape-checked here and inspected as their own lookup entries, so this never recurses.
+ * are shape-checked here and inspected as their own reachable entries, so this never recurses.
  * Returns whether the node asserts `uniqueItems`.
  */
 function checkNode(node: Record<string, unknown>, limits: SchemaLimits, stripUniqueItems: boolean): boolean {
@@ -266,7 +310,7 @@ function checkNode(node: Record<string, unknown>, limits: SchemaLimits, stripUni
     if (UNSUPPORTED_KEYWORDS.has(keyword)) {
       throw new SchemaRefused('unsupported_keyword', `${keyword} is not supported`);
     }
-    if (keyword === '$ref' || keyword === '$recursiveRef') checkReference(keyword, value);
+    if (keyword === '$ref') checkReference(keyword, value);
     else if (keyword === 'pattern') {
       if (!checkPattern(value, limits)) delete node.pattern;
     } else if (keyword === 'enum') {
@@ -297,7 +341,8 @@ function checkNode(node: Record<string, unknown>, limits: SchemaLimits, stripUni
     }
   }
   delete node.format;
-  const unique = node.uniqueItems === true;
+  // The validator applies any truthy `uniqueItems`, so count and strip it by truthiness too.
+  const unique = Boolean(node.uniqueItems);
   if (stripUniqueItems) delete node.uniqueItems;
   return unique;
 }
@@ -339,7 +384,10 @@ function pointerSegment(key: string | number): string {
 interface Compiled {
   schema: Schema;
   lookup: Record<string, Schema | boolean>;
-  usesUniqueItems: boolean;
+  /** Reachable schema nodes asserting `uniqueItems`. */
+  uniqueItemsNodes: number;
+  /** The longest chain of evaluations against one instance (see `sameInstanceDepths`). */
+  maxChain: number;
 }
 
 /** A private, checked copy of a catalogued schema; the strip variant is built on first need. */
@@ -352,52 +400,188 @@ interface Prepared {
 }
 
 /**
- * Collect every schema object in the document the way the validator reads it: known keywords by
- * their shape, keyword-valued maps (`properties`, `$defs`, draft-07 `dependencies`, ...) by their
- * values only, and any other object-valued key as a subschema (a `$ref` can point there). Collects
- * the draft-07 `dependencies` maps separately: they hold property names, not keywords.
+ * Every schema object the validator can evaluate: the root, each subschema in a keyword position
+ * (read by the keyword's shape), each `$defs` / `definitions` entry, and each `$ref` target,
+ * transitively. Objects under any other key (vendor keywords, `enum`, `default`, ...) are data
+ * unless a `$ref` reaches them. Also returns the keyword maps met on the way (`properties`, `$defs`,
+ * `dependencies`, ...): their keys are names, so none of them may also be evaluated as a schema.
  */
-function collectSchemas(node: unknown, schemas: Set<Record<string, unknown>>, maps: Set<unknown>): void {
-  if (!isObject(node) || schemas.has(node)) return;
-  schemas.add(node);
-  for (const [keyword, value] of Object.entries(node)) {
-    if (NON_SCHEMA_VALUES.has(keyword)) continue;
-    if (SUBSCHEMA_MAP.has(keyword) || keyword === 'dependencies') {
-      if (!isObject(value)) continue;
-      if (keyword === 'dependencies') maps.add(value);
-      for (const item of Object.values(value)) collectSchemas(item, schemas, maps);
-    } else if (Array.isArray(value)) {
-      if (SUBSCHEMA_ARRAY.has(keyword) || keyword === 'items') {
-        for (const item of value) collectSchemas(item, schemas, maps);
+function reachableSchemas(
+  root: Schema,
+  lookup: Record<string, Schema | boolean>,
+): { schemas: Set<Record<string, unknown>>; maps: Set<unknown> } {
+  const schemas = new Set<Record<string, unknown>>();
+  const maps = new Set<unknown>();
+  const pending: unknown[] = [root];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!isObject(node) || schemas.has(node)) continue;
+    schemas.add(node);
+    for (const [keyword, value] of Object.entries(node)) {
+      if (SUBSCHEMA.has(keyword) || SUBSCHEMA_ARRAY.has(keyword)) {
+        if (Array.isArray(value)) pending.push(...value);
+        else pending.push(value);
+      } else if (SUBSCHEMA_MAP.has(keyword) || keyword === 'dependencies') {
+        if (!isObject(value)) continue;
+        maps.add(value);
+        // Draft-07 `dependencies` mixes subschemas and property-name arrays.
+        for (const item of Object.values(value)) if (!Array.isArray(item)) pending.push(item);
+      } else if (keyword === '$ref') {
+        checkReference(keyword, value);
+        // The validator resolves `__absolute_ref__ || $ref` against the index; follow the same key.
+        const target = lookup[String((node as { __absolute_ref__?: unknown }).__absolute_ref__ || value)];
+        if (target === undefined) {
+          throw new SchemaRefused('unresolved_ref', 'The input schema has a reference that does not resolve');
+        }
+        pending.push(target);
       }
-    } else {
-      collectSchemas(value, schemas, maps);
     }
   }
+  return { schemas, maps };
+}
+
+/** The work units one evaluation of `node` costs before any string scanning (see `VISIT_UNITS`). */
+function visitUnits(node: Record<string, unknown>): number {
+  let units = VISIT_UNITS;
+  for (const [keyword, value] of Object.entries(node)) {
+    if (Array.isArray(value)) {
+      units += value.length * (SUBSCHEMA_ARRAY.has(keyword) || keyword === 'items' ? BRANCH_UNITS : ENTRY_UNITS);
+    } else if (PER_VISIT_MAPS.has(keyword) && isObject(value)) {
+      for (const item of Object.values(value)) units += ENTRY_UNITS * (1 + (Array.isArray(item) ? item.length : 0));
+    }
+  }
+  // `const` and `enum` compare the instance with their values on every visit.
+  for (const keyword of ['const', 'enum']) {
+    if (node[keyword] !== undefined) units += Math.ceil(JSON.stringify(node[keyword]).length / CHARS_PER_UNIT);
+  }
+  return units;
+}
+
+/** The subschemas `node` evaluates against its own instance, including its `$ref` target. */
+function sameInstanceChildren(node: Record<string, unknown>, lookup: Record<string, Schema | boolean>): unknown[] {
+  const children: unknown[] = [];
+  for (const [keyword, value] of Object.entries(node)) {
+    if (!SAME_INSTANCE.has(keyword)) continue;
+    if (Array.isArray(value)) children.push(...value);
+    else if (keyword === 'dependentSchemas' || keyword === 'dependencies') {
+      if (isObject(value)) for (const item of Object.values(value)) if (!Array.isArray(item)) children.push(item);
+    } else children.push(value);
+  }
+  if (typeof node.$ref === 'string') {
+    children.push(lookup[String((node as { __absolute_ref__?: unknown }).__absolute_ref__ || node.$ref)]);
+  }
+  return children;
+}
+
+/**
+ * For each reachable schema node, the longest chain of enclosing evaluations against the same
+ * instance that can lead to it. A cycle of such evaluations never consumes the instance, so the
+ * validator would recurse until the stack overflows; it is refused here.
+ */
+function sameInstanceDepths(
+  schemas: Set<Record<string, unknown>>,
+  lookup: Record<string, Schema | boolean>,
+): Map<Record<string, unknown>, number> {
+  const edges = new Map<Record<string, unknown>, Record<string, unknown>[]>();
+  const incoming = new Map<Record<string, unknown>, number>();
+  for (const node of schemas) incoming.set(node, 0);
+  for (const node of schemas) {
+    const children = sameInstanceChildren(node, lookup).filter(isObject);
+    edges.set(node, children);
+    for (const child of children) incoming.set(child, (incoming.get(child) ?? 0) + 1);
+  }
+  const depths = new Map<Record<string, unknown>, number>();
+  const ready = [...schemas].filter((node) => incoming.get(node) === 0);
+  for (const node of ready) depths.set(node, 0);
+  while (ready.length > 0) {
+    const node = ready.pop() as Record<string, unknown>;
+    const depth = depths.get(node) ?? 0;
+    for (const child of edges.get(node) ?? []) {
+      depths.set(child, Math.max(depths.get(child) ?? 0, depth + 1));
+      const left = (incoming.get(child) ?? 0) - 1;
+      incoming.set(child, left);
+      if (left === 0) ready.push(child);
+    }
+  }
+  if (depths.size !== schemas.size) {
+    throw new SchemaRefused('too_complex', 'The input schema references itself without consuming the arguments');
+  }
+  return depths;
+}
+
+/**
+ * The work meter of the validation in progress. Validation is synchronous, so at most one is active;
+ * instrumented schema nodes charge it and do nothing when it is unset.
+ */
+let activeMeter: WorkMeter | undefined;
+
+class WorkMeter {
+  private used = 0;
+  /** Units a string-scanning evaluation costs: the length of the string or key read last. */
+  stringUnits = 0;
+  /**
+   * Nesting depth in the arguments of the value read last, an upper bound on the depth of the value
+   * being evaluated: a value is read before it is evaluated, and evaluating it reads only deeper ones.
+   */
+  depth = 0;
+
+  constructor(
+    private readonly budget: number,
+    /** The compiled schema's longest same-instance chain. */
+    private readonly maxChain: number,
+  ) {}
+
+  charge(units: number): void {
+    this.used += units;
+    if (this.used > this.budget) {
+      throw new SchemaRefused('too_complex', 'Checking these arguments against the input schema needs too much work');
+    }
+  }
+
+  /** Charge one evaluation of a node `chain` same-instance evaluations deep. */
+  visit(units: number, scansStrings: boolean, chain: number): void {
+    const callDepth = chain + this.depth * (this.maxChain + 2);
+    this.charge((scansStrings ? units + this.stringUnits : units) * (1 + callDepth / COPY_DEPTH_DIVISOR));
+  }
+}
+
+/**
+ * Charge every evaluation of `node` to the active meter. The validator destructures
+ * `__absolute_recursive_ref__` from every schema object it evaluates; that property is otherwise set
+ * only for `$recursiveRef`, which is refused, so a getter there counts each evaluation exactly once.
+ */
+function instrument(node: Record<string, unknown>, chain: number): void {
+  const units = visitUnits(node);
+  const scansStrings = STRING_KEYWORDS.some((keyword) => node[keyword] !== undefined);
+  Object.defineProperty(node, '__absolute_recursive_ref__', {
+    enumerable: false,
+    configurable: false,
+    get(): undefined {
+      activeMeter?.visit(units, scansStrings, chain);
+      return undefined;
+    },
+  });
 }
 
 function compile(serialized: string, limits: SchemaLimits, stripUniqueItems: boolean): Compiled {
   // The validator annotates the schema in place, so work on a private copy of the catalog value.
   const schema = JSON.parse(serialized) as Schema;
   const lookup = dereference(schema);
-  const schemas = new Set<Record<string, unknown>>();
-  const maps = new Set<unknown>();
-  collectSchemas(schema, schemas, maps);
-  // The lookup holds every target a `$ref` or `$anchor` can resolve to. It indexes a draft-07
-  // `dependencies` map as if it were a schema; that map is never checked as one, and a reference
-  // to it is refused below, so a dependency named `format` or `pattern` keeps its meaning.
-  for (const node of Object.values(lookup)) if (isObject(node) && !maps.has(node)) schemas.add(node);
-  let usesUniqueItems = false;
+  const { schemas, maps } = reachableSchemas(schema, lookup);
+  let uniqueItemsNodes = 0;
   for (const node of schemas) {
-    if (checkNode(node, limits, stripUniqueItems)) usesUniqueItems = true;
-    if (typeof node.$ref === 'string') {
-      const absolute = (node as { __absolute_ref__?: string }).__absolute_ref__;
-      if (maps.has(lookup[absolute ?? node.$ref])) {
-        throw new SchemaRefused('invalid_schema', 'A $ref points at a dependencies map, not a schema');
-      }
-    }
+    // A keyword map evaluated as a schema would read property names as keywords (and lose a
+    // property named `format` when that keyword is dropped below).
+    if (maps.has(node)) throw new SchemaRefused('invalid_schema', 'A $ref points at a keyword map, not a schema');
+    if (checkNode(node, limits, stripUniqueItems)) uniqueItemsNodes += 1;
   }
-  return { schema, lookup, usesUniqueItems };
+  const depths = sameInstanceDepths(schemas, lookup);
+  let maxChain = 0;
+  for (const [node, chain] of depths) {
+    instrument(node, chain);
+    maxChain = Math.max(maxChain, chain);
+  }
+  return { schema, lookup, uniqueItemsNodes, maxChain };
 }
 
 function prepare(inputSchema: unknown, serialized: string | undefined, limits: SchemaLimits): Prepared {
@@ -481,11 +665,12 @@ function argumentRefusal(path: string, keyword: string, message: string): Argume
 
 /**
  * Walk the arguments once: refuse keys the validator cannot encode, and when the schema uses
- * `uniqueItems`, intern every value by structure (equal values share an id, matching the validator's
- * strict deep equality) to learn in linear time whether any array holds duplicates. Returns whether
- * every array is duplicate-free, or a refusal.
+ * `uniqueItems` (in `uniqueItemsNodes` reachable nodes), intern every value by structure (equal
+ * values share an id, matching the validator's strict deep equality) to learn in linear time whether
+ * any array holds duplicates. Returns whether every array is duplicate-free, or a refusal.
  */
-function inspectArguments(args: unknown, needUniqueness: boolean, limits: SchemaLimits): boolean | ArgumentCheck {
+function inspectArguments(args: unknown, uniqueItemsNodes: number, limits: SchemaLimits): boolean | ArgumentCheck {
+  const needUniqueness = uniqueItemsNodes > 0;
   const ids = new Map<string, number>();
   const intern = (key: string): number => {
     let id = ids.get(key);
@@ -498,8 +683,9 @@ function inspectArguments(args: unknown, needUniqueness: boolean, limits: Schema
   const path: string[] = [];
   let allUnique = true;
   let refused: ArgumentCheck | undefined;
-  /** Path of the first array longer than `maxDuplicateArrayItems`. */
-  let longArray: string | undefined;
+  /** Sum of every array's squared length, and the path of the longest array. */
+  let squaredLengths = 0;
+  let longest = { length: -1, path: '' };
   const visit = (value: unknown): number => {
     if (Array.isArray(value)) {
       const itemIds: number[] = [];
@@ -509,7 +695,8 @@ function inspectArguments(args: unknown, needUniqueness: boolean, limits: Schema
         path.pop();
       });
       if (needUniqueness && new Set(itemIds).size !== itemIds.length) allUnique = false;
-      if (value.length > limits.maxDuplicateArrayItems && longArray === undefined) longArray = path.join('');
+      squaredLengths += value.length * value.length;
+      if (value.length > longest.length) longest = { length: value.length, path: path.join('') };
       return needUniqueness ? intern(`a${itemIds.join(',')}`) : 0;
     }
     if (isObject(value)) {
@@ -533,17 +720,65 @@ function inspectArguments(args: unknown, needUniqueness: boolean, limits: Schema
   };
   visit(args);
   if (refused) return refused;
-  // Duplicates anywhere keep `uniqueItems` in the schema, and then the validator compares every
-  // array it reaches pairwise; so no array may be long enough to make that quadratic check costly.
-  if (!allUnique && longArray !== undefined) {
+  // Duplicates anywhere keep `uniqueItems` in the schema, and then every node asserting it compares
+  // each array it reaches pairwise, stopping only at a duplicate in that array.
+  if (!allUnique && uniqueItemsNodes * squaredLengths > limits.maxUniqueItemsComparisons) {
     return argumentRefusal(
-      longArray,
+      longest.path,
       'size',
-      `An array is longer than ${limits.maxDuplicateArrayItems} items while the arguments contain duplicate ` +
-        'array items, so it cannot be checked against uniqueItems',
+      'The argument arrays are too long to check against uniqueItems while the arguments contain duplicate ' +
+        'array items',
     );
   }
   return allUnique;
+}
+
+/**
+ * The arguments as the validator reads them: every object and array behind a proxy that charges
+ * `meter` for each value read (and each string by length) and for each key listing (per key and key
+ * character). It also records the length of the string or key read last, which is the string a
+ * string keyword evaluated next scans: the validator reads a value, then evaluates subschemas
+ * against it, and evaluating a string reads nothing else from the arguments.
+ */
+function meteredArguments(args: Record<string, unknown>, meter: WorkMeter): Record<string, unknown> {
+  const proxies = new WeakMap<object, object>();
+  /** Nesting depth of each container in the arguments (the root is 0). */
+  const depths = new WeakMap<object, number>([[args, 0]]);
+  const wrap = <T>(value: T, depth: number): T => {
+    if (typeof value !== 'object' || value === null) return value;
+    let proxy = proxies.get(value);
+    if (!proxy) {
+      proxy = new Proxy(value, handler);
+      proxies.set(value, proxy);
+      depths.set(value, depth);
+    }
+    return proxy as T;
+  };
+  const handler: ProxyHandler<object> = {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key);
+      meter.depth = (depths.get(target) ?? 0) + 1;
+      meter.stringUnits = typeof value === 'string' ? Math.ceil(value.length / CHARS_PER_UNIT) : 0;
+      meter.charge(READ_UNITS + meter.stringUnits);
+      return wrap(value, meter.depth);
+    },
+    ownKeys(target) {
+      meter.depth = (depths.get(target) ?? 0) + 1;
+      const keys = Reflect.ownKeys(target);
+      let characters = 0;
+      let longest = 0;
+      for (const key of keys) {
+        if (typeof key !== 'string') continue;
+        characters += key.length;
+        longest = Math.max(longest, key.length);
+      }
+      // `propertyNames` evaluates keys as strings right after listing them.
+      meter.stringUnits = Math.ceil(longest / CHARS_PER_UNIT);
+      meter.charge(KEY_UNITS * keys.length + Math.ceil(characters / CHARS_PER_UNIT));
+      return keys;
+    },
+  };
+  return wrap(args, 0);
 }
 
 /** Check `args` against `inputSchema` within `limits`. Never throws and never fetches. */
@@ -556,9 +791,8 @@ export function validateArguments(
   if (!prep.ok) return prep.check;
   const { prepared } = prep;
 
-  let argumentNodes: number;
   try {
-    argumentNodes = measure(args, limits.maxArgumentDepth, limits.maxArgumentNodes, () => new RangeError());
+    measure(args, limits.maxArgumentDepth, limits.maxArgumentNodes, () => new RangeError());
   } catch {
     return argumentRefusal(
       '',
@@ -566,41 +800,37 @@ export function validateArguments(
       `The arguments exceed ${limits.maxArgumentNodes} values or ${limits.maxArgumentDepth} levels of nesting`,
     );
   }
-  let argumentBytes: number;
+  let serializedArguments: string;
   try {
-    argumentBytes = new TextEncoder().encode(JSON.stringify(args)).byteLength;
+    serializedArguments = JSON.stringify(args);
   } catch {
     return argumentRefusal('', 'type', 'The arguments are not plain JSON values');
   }
-  if (argumentBytes > limits.maxArgumentBytes) {
+  if (new TextEncoder().encode(serializedArguments).byteLength > limits.maxArgumentBytes) {
     return argumentRefusal('', 'size', `The arguments exceed ${limits.maxArgumentBytes} bytes`);
   }
-  const inspected = inspectArguments(args, prepared.full.usesUniqueItems, limits);
+  // Check a plain copy of exactly what is forwarded: no getters, no frozen objects behind the
+  // metering proxies, and no `undefined` values the validator would reject.
+  const plain = JSON.parse(serializedArguments) as Record<string, unknown>;
+  const inspected = inspectArguments(plain, prepared.full.uniqueItemsNodes, limits);
   if (typeof inspected !== 'boolean') return inspected;
 
   let compiled = prepared.full;
   try {
-    if (compiled.usesUniqueItems && inspected) {
+    if (compiled.uniqueItemsNodes > 0 && inspected) {
       // No argument array has duplicates, so every `uniqueItems` holds: drop it and skip the
       // validator's quadratic comparison. This is exact even under `not`, since the keyword is true.
       prepared.withoutUniqueItems ??= compile(prepared.serialized, limits, true);
       compiled = prepared.withoutUniqueItems;
     }
-    let resolutions = 0;
-    // A reference that consumes the instance (`items: {$ref}` over a list of models) resolves once
-    // per argument value, so the budget grows with the (capped) arguments and stays linear in them.
-    const budget = limits.maxRefResolutions + REF_RESOLUTIONS_PER_ARGUMENT_VALUE * argumentNodes;
-    // Every $ref / $recursiveRef resolution reads the lookup, so counting reads bounds the work.
-    const budgeted = new Proxy(compiled.lookup, {
-      get(target, key, receiver) {
-        resolutions += 1;
-        if (resolutions > budget) {
-          throw new SchemaRefused('too_complex', 'The input schema needs too much work to check');
-        }
-        return Reflect.get(target, key, receiver);
-      },
-    });
-    const result = validate(args, compiled.schema, prepared.draft, budgeted, true);
+    const meter = new WorkMeter(limits.maxWorkUnits, compiled.maxChain);
+    let result: ReturnType<typeof validate>;
+    activeMeter = meter;
+    try {
+      result = validate(meteredArguments(plain, meter), compiled.schema, prepared.draft, compiled.lookup, true);
+    } finally {
+      activeMeter = undefined;
+    }
     if (result.valid) return { ok: true };
     // Report the deepest failing location; the validator lists enclosing failures first.
     let failing = result.errors[0];

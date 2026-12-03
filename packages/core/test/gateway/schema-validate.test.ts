@@ -111,6 +111,204 @@ describe('validateArguments: every reachable subschema is checked', () => {
   });
 });
 
+describe('validateArguments: only subschemas the validator evaluates are checked', () => {
+  it('accepts vendor keywords whose objects are not valid schemas', () => {
+    const schema = {
+      type: 'object',
+      'x-ui': { enum: 'a', order: 1 },
+      'x-meta': { pattern: 1, properties: 5 },
+      properties: { a: { type: 'string', 'x-widget': { items: 'text' } } },
+    };
+    expect(validateArguments(schema, { a: 'x' })).toEqual({ ok: true });
+    expect(validateArguments(schema, { a: 1 })).toMatchObject({ code: 'invalid_arguments', path: '/a' });
+  });
+
+  it('still fully checks a vendor object a $ref reaches', () => {
+    const malformed = { type: 'object', properties: { s: { $ref: '#/x-ui' } }, 'x-ui': { enum: 'a' } };
+    expect(validateArguments(malformed, { s: 'a' })).toMatchObject({ reason: 'invalid_schema' });
+    const valid = { type: 'object', properties: { s: { $ref: '#/x-ui' } }, 'x-ui': { enum: ['a'] } };
+    expect(validateArguments(valid, { s: 'a' })).toEqual({ ok: true });
+    expect(validateArguments(valid, { s: 'b' })).toMatchObject({ code: 'invalid_arguments', keyword: 'enum' });
+  });
+
+  it('refuses a $ref to a keyword map, whose keys are property names', () => {
+    // Read as a schema, this map would lose its dependency on a property named `format`.
+    const dependencies = {
+      type: 'object',
+      dependencies: { format: ['level'] },
+      properties: { s: { $ref: '#/dependencies' } },
+    };
+    expect(validateArguments(dependencies, { s: {} })).toMatchObject({ reason: 'invalid_schema' });
+    // The validator does not index `properties` maps, so a reference to one never resolves.
+    const properties = { type: 'object', properties: { format: { type: 'string' }, s: { $ref: '#/properties' } } };
+    expect(validateArguments(properties, { s: {} })).toMatchObject({ reason: 'unresolved_ref' });
+  });
+});
+
+describe('validateArguments: recursive reference keywords', () => {
+  it('refuses $recursiveRef and $recursiveAnchor quickly, even in an exponential shape', () => {
+    const exponential = {
+      type: 'object',
+      properties: {
+        a: {
+          $recursiveAnchor: true,
+          anyOf: [{ items: { $recursiveRef: '#' }, maxItems: 0 }, { items: { $recursiveRef: '#' } }],
+        },
+      },
+    };
+    const nested = (depth: number): unknown => (depth === 0 ? [] : [nested(depth - 1)]);
+    let check: unknown;
+    expect(elapsed(() => (check = validateArguments(exponential, { a: nested(24) })))).toBeLessThan(200);
+    expect(check).toMatchObject({ code: 'schema_unsupported', reason: 'unsupported_keyword' });
+  });
+
+  it('refuses a $recursiveRef the validator would ignore instead of under-validating', () => {
+    const schema = {
+      type: 'object',
+      properties: { a: { $recursiveRef: '#/$defs/x' } },
+      $defs: { x: { type: 'string' } },
+    };
+    expect(validateArguments(schema, { a: 5 })).toMatchObject({
+      code: 'schema_unsupported',
+      reason: 'unsupported_keyword',
+    });
+    const draft2019 = { $schema: 'https://json-schema.org/draft/2019-09/schema', $recursiveAnchor: false };
+    expect(validateArguments(draft2019, {})).toMatchObject({ reason: 'unsupported_keyword' });
+  });
+
+  it('refuses references that loop without consuming the arguments', () => {
+    const schema = {
+      type: 'object',
+      $defs: { a: { anyOf: [{ type: 'string' }, { $ref: '#/$defs/a' }] } },
+      properties: { s: { $ref: '#/$defs/a' } },
+    };
+    expect(validateArguments(schema, { s: 'x' })).toMatchObject({ reason: 'too_complex' });
+  });
+});
+
+describe('validateArguments: work budget', () => {
+  // Each case below runs for seconds to minutes without the budget; the bounds are generous so a
+  // slow machine passes, while still proving the refusal comes long before that.
+  const budgetBound = 1_500;
+  const manyStrings = Object.fromEntries(Array.from({ length: 19_000 }, (_, i) => [`k${i}`, 'x']));
+
+  const refusedQuickly = (schema: unknown, args: Record<string, unknown>) => {
+    let check: unknown;
+    expect(elapsed(() => (check = validateArguments(schema, args)))).toBeLessThan(budgetBound);
+    return expect(check);
+  };
+
+  it('refuses a wide anyOf applied to every argument value', () => {
+    const schema = {
+      type: 'object',
+      additionalProperties: { anyOf: Array.from({ length: 4_000 }, (_, i) => ({ minLength: i })) },
+    };
+    refusedQuickly(schema, manyStrings).toMatchObject({ code: 'schema_unsupported', reason: 'too_complex' });
+  });
+
+  it('refuses many uniqueItems nodes over long arrays when the arguments hold a duplicate', () => {
+    const schema = {
+      type: 'object',
+      additionalProperties: { allOf: Array.from({ length: 1_000 }, () => ({ uniqueItems: true })) },
+    };
+    const args: Record<string, unknown> = { dup: [1, 1] };
+    for (let i = 0; i < 19; i++) args[`k${i}`] = Array.from({ length: 1_000 }, (_, j) => j);
+    refusedQuickly(schema, args).toMatchObject({ code: 'invalid_arguments', keyword: 'size' });
+  });
+
+  it('charges a uniqueItems node reached many times through references', () => {
+    const schema = {
+      type: 'object',
+      $defs: { u: { uniqueItems: true } },
+      properties: { a: { anyOf: Array.from({ length: 4_000 }, () => ({ $ref: '#/$defs/u' })) } },
+    };
+    const args = { a: Array.from({ length: 999 }, (_, j) => j), d: [1, 1] };
+    refusedQuickly(schema, args).toMatchObject({ reason: 'too_complex' });
+  });
+
+  it('charges string keywords by the length of the string they scan', () => {
+    const schema = {
+      type: 'object',
+      properties: { s: { anyOf: Array.from({ length: 4_000 }, (_, i) => ({ minLength: 2_000_000 + i })) } },
+    };
+    refusedQuickly(schema, { s: 'a'.repeat(1_000_000) }).toMatchObject({ reason: 'too_complex' });
+    const keys = {
+      type: 'object',
+      propertyNames: { anyOf: Array.from({ length: 4_000 }, (_, i) => ({ maxLength: i })) },
+    };
+    refusedQuickly(keys, { ['k'.repeat(900_000)]: 1 }).toMatchObject({ reason: 'too_complex' });
+  });
+
+  it('charges listing the keys of a wide object on every evaluation', () => {
+    const wide = Object.fromEntries(Array.from({ length: 19_000 }, (_, i) => [`key${i}`, 1]));
+    const branches = {
+      type: 'object',
+      anyOf: Array.from({ length: 4_000 }, (_, i) => ({ minProperties: 20_000 + i })),
+    };
+    refusedQuickly(branches, wide).toMatchObject({ reason: 'too_complex' });
+    const patterns = {
+      type: 'object',
+      patternProperties: Object.fromEntries(Array.from({ length: 2_000 }, (_, i) => [`^z${i}$`, {}])),
+    };
+    refusedQuickly(patterns, wide).toMatchObject({ reason: 'too_complex' });
+  });
+
+  it('charges the error copying of long reference chains', () => {
+    const defs: Record<string, unknown> = {};
+    for (let i = 0; i < 600; i++) defs[`d${i}`] = { $ref: `#/$defs/d${i + 1}` };
+    defs.d600 = { anyOf: Array.from({ length: 4_000 }, (_, i) => ({ minLength: 5 + i })) };
+    const schema = { type: 'object', $defs: defs, additionalProperties: { $ref: '#/$defs/d0' } };
+    refusedQuickly(schema, manyStrings).toMatchObject({ reason: 'too_complex' });
+  });
+
+  it('accepts arguments at the size limits under a typical schema', () => {
+    const schema = {
+      type: 'object',
+      properties: { rows: { type: 'array', items: { $ref: '#/$defs/Row' } } },
+      $defs: {
+        Row: {
+          type: 'object',
+          properties: {
+            id: { type: 'integer' },
+            name: { type: 'string', maxLength: 100 },
+            tags: { type: 'array', items: { type: 'string' }, uniqueItems: true },
+            tag: { anyOf: [{ $ref: '#/$defs/Tag' }, { type: 'null' }] },
+          },
+          required: ['id'],
+        },
+        Tag: { type: 'object', properties: { name: { type: 'string' } } },
+      },
+    };
+    const rows = Array.from({ length: 2_400 }, (_, i) => ({
+      id: i,
+      name: `row ${i}`,
+      tags: ['a', 'b'],
+      tag: i % 2 ? { name: 'x' } : null,
+    }));
+    expect(validateArguments(schema, { rows })).toEqual({ ok: true });
+    expect(
+      validateArguments({ type: 'object', additionalProperties: { type: 'string', maxLength: 10 } }, manyStrings),
+    ).toEqual({
+      ok: true,
+    });
+    expect(
+      validateArguments(
+        { type: 'object', properties: { text: { type: 'string', maxLength: 1_000_000 } } },
+        {
+          text: 'n'.repeat(900_000),
+        },
+      ),
+    ).toEqual({ ok: true });
+  });
+
+  it('checks a copy, so frozen arguments validate and the meter never leaks between calls', () => {
+    const schema = { type: 'object', properties: { a: { type: 'array', items: { type: 'integer' } } } };
+    const frozen = Object.freeze({ a: Object.freeze([1, 2]) });
+    expect(validateArguments(schema, frozen)).toEqual({ ok: true });
+    expect(validateArguments(schema, { a: ['x'] })).toMatchObject({ path: '/a/0', keyword: 'type' });
+  });
+});
+
 describe('validateArguments: draft-07 dependencies', () => {
   const draft7 = 'http://json-schema.org/draft-07/schema#';
 
@@ -226,10 +424,15 @@ describe('validateArguments: argument bounds', () => {
 
   it('refuses a long array with duplicates instead of comparing it pairwise', () => {
     const schema = { type: 'object', properties: { a: { type: 'array', uniqueItems: true } } };
-    const list = [...Array.from({ length: SCHEMA_LIMITS.maxDuplicateArrayItems }, (_, i) => i), 0];
+    // One uniqueItems node times 1,001 squared comparisons is over the estimate's limit.
+    const list = [...Array.from({ length: Math.sqrt(SCHEMA_LIMITS.maxUniqueItemsComparisons) }, (_, i) => i), 0];
     expect(validateArguments(schema, { a: list })).toMatchObject({ path: '/a', keyword: 'size' });
     // Without uniqueItems in the schema the same array is fine.
     expect(validateArguments({ type: 'object' }, { a: list })).toEqual({ ok: true });
+    // The validator applies any truthy uniqueItems, so the estimate counts it too.
+    const truthy = { type: 'object', properties: { a: { type: 'array', uniqueItems: 1 } } };
+    expect(validateArguments(truthy, { a: list })).toMatchObject({ path: '/a', keyword: 'size' });
+    expect(validateArguments(truthy, { a: [1, 1] })).toMatchObject({ path: '/a', keyword: 'uniqueItems' });
   });
 
   it('refuses a long unique array when another array has duplicates, without comparing pairwise', () => {

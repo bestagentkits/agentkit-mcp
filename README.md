@@ -63,17 +63,26 @@ only what the code in this repository does today.
       key of that kind refuses the schema, because skipping it would change what
       `additionalProperties` covers.
     - The check is bounded: only local `$ref`s (nothing is ever fetched), limits on schema size,
-      depth, node count, enum length and pattern length, no nested unbounded quantifiers in
-      patterns, and a work budget on reference resolution that grows with the arguments (1,000
-      plus 4 per argument value, so a list of referenced models is not refused for its length).
-      These checks cover every subschema a reference can reach, including ones under vendor
-      keywords. Arguments are capped at 20,000 values, 64 levels and 1 MiB serialized. Under a
-      schema that uses `uniqueItems`, arguments whose arrays are all duplicate-free are checked in
-      linear time at any size; once any argument array contains duplicates, every argument array is
-      capped at 1,000 items (`invalid_arguments` with keyword `size`). A schema outside these
-      bounds, or one using `$dynamicRef`, returns `schema_unsupported`. This is deliberately
-      fail-closed with no opt-out: the gateway never forwards arguments it could not check, so such
-      a tool cannot be called through the gateway until its upstream simplifies the schema.
+      depth, node count, enum length and pattern length, and no nested unbounded quantifiers in
+      patterns. These checks cover every subschema the validator can evaluate, including one under
+      a vendor keyword that a `$ref` reaches; vendor keywords nothing references are ignored.
+      Arguments are capped at 20,000 values, 64 levels and 1 MiB serialized. Every validation runs
+      under a fixed work budget: each subschema evaluation, argument read, key listing and string
+      scan is charged, and a call over the budget is refused with `schema_unsupported`
+      (`too_complex`). Measured on Node the budget is roughly 100 ms of validation work at worst;
+      arguments at the 20,000-value cap under a typical model schema use about two thirds of it,
+      and a larger call can be split. Under a schema that uses `uniqueItems`, arguments whose arrays are all
+      duplicate-free are checked in linear time at any size; once any argument array contains
+      duplicates, the estimated pairwise comparisons (schema nodes using `uniqueItems` times the
+      sum of squared array lengths) are capped at 1,000,000 (`invalid_arguments` with keyword
+      `size`). Regex matching is the exception: the quantifier check is a heuristic, so a pattern
+      that backtracks without nesting (such as `a*b`) is bounded only by the size caps and the
+      runtime's CPU limit, which stays the backstop (Workers Free has no configurable `cpu_ms`). A
+      schema outside these bounds, or one using `$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`,
+      `$recursiveAnchor` or a reference cycle that never consumes the arguments, returns
+      `schema_unsupported`. This is deliberately fail-closed with no opt-out: the gateway never
+      forwards arguments it could not check, so such a tool cannot be called through the gateway
+      until its upstream simplifies the schema.
     - Everything the upstream sends for one call is capped at `UPSTREAM_MAX_RESULT_BYTES` (2 MiB by
       default), counted as it streams. A larger result is refused with `too_large`, never
       truncated; the tool may still have run upstream, so ask for less data rather than retrying a

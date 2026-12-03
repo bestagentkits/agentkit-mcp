@@ -136,7 +136,10 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
           return toolError(
             'schema_unsupported',
             `The tool's input schema cannot be checked safely (${check.reason}): ${check.message}`,
-            'The gateway refuses calls it cannot validate. Ask the upstream server owner to simplify the schema.',
+            check.reason === 'too_complex'
+              ? 'The gateway refuses calls it cannot validate within its work budget. Send smaller arguments ' +
+                  '(for example split a long list across calls), or ask the upstream server owner to simplify the schema.'
+              : 'The gateway refuses calls it cannot validate. Ask the upstream server owner to simplify the schema.',
           );
         }
         let digest: string;
