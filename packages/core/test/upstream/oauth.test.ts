@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema } from '../../src/store/sql.js';
+import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import {
   createConnectionStore,
   OAUTH_LEASE_WAITS,
@@ -297,6 +297,36 @@ describe('connection store: OAuth refresh', () => {
     const credential = await slow.getCredential('u1', shared.id);
     expect(credential?.headers?.Authorization).toBe('Bearer access-other');
     expect((await shared.store.peekCredential('u1', shared.id))?.oauth?.refreshToken).toBe('refresh-other');
+  });
+
+  it('gives the refresh lease back when storing the renewed grant fails', async () => {
+    const shared = await storeWithGrant(async (g) => g, grant({ expiresAt: 1_000_000 - 1 }));
+    // A store whose credential writes fail, as when re-sealing hits a storage error.
+    const failing: SqlDatabase = {
+      prepare: (sql) => {
+        const statement = shared.db.prepare(sql);
+        if (!sql.startsWith('UPDATE upstream_credentials SET key_id')) return statement;
+        const broken: SqlStatement = {
+          bind: () => broken,
+          first: () => statement.first(),
+          all: () => statement.all(),
+          run: async () => {
+            throw new Error('D1_ERROR: storage unavailable');
+          },
+        };
+        return broken;
+      },
+      batch: (statements) => shared.db.batch(statements),
+    };
+    const store = createConnectionStore(failing, shared.vault, () => shared.clock.now, {
+      refreshOAuth: async (g) => ({ ...g, accessToken: 'access-2', expiresAt: 9e12, obtainedAt: 1_000_500 }),
+    });
+    await expect(store.getCredential('u1', shared.id)).rejects.toThrow(/storage unavailable/);
+    const lease = await shared.db
+      .prepare('SELECT refresh_lease_until FROM upstream_credentials WHERE connection_id = ?')
+      .bind(shared.id)
+      .first<{ refresh_lease_until: number | null }>();
+    expect(lease?.refresh_lease_until).toBeNull();
   });
 
   it('lets only the lease holder present the refresh token; another runtime waits for its renewal', async () => {

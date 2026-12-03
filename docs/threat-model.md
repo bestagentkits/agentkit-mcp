@@ -315,7 +315,7 @@ connection: an interactive call answers a retryable error and the scheduled refr
 connection without changing its status, error or backoff ([`connection-store.ts`](../packages/core/src/upstream/connection-store.ts)).
 Storing the renewed grant or replacing the credential clears the lease. **Residual risk:** a holder
 that stalls past 30 seconds (the token request is bounded at 15) loses its lease, and a second
-runtime may then present the same refresh token. A refresh
+runtime may then present the same refresh token. A holder killed after the server rotated the refresh token but before storing the new one leaves only the spent token stored, so the next renewal presents it again, which a server with reuse detection may answer by ending the grant; the owner then authorizes the connection again. A storage error while storing gives the lease back at once. A refresh
 stores its result only over the row it read (compare and swap). When it loses, it keeps its rotated
 grant if the stored one is just a copy of the grant it renewed from, for example a concurrent
 refresh that saw `invalid_grant` and dropped the refresh token; a genuinely newer grant or another

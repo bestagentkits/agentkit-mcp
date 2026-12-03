@@ -353,7 +353,16 @@ export function createConnectionStore(
     let current = credential;
     for (let pauses = 0; ; ) {
       const lease = await acquireLease(owner, id, expected);
-      if (lease !== null) return renewUnderLease(owner, id, expected, current, lease);
+      if (lease !== null) {
+        try {
+          return await renewUnderLease(owner, id, expected, current, lease);
+        } catch (error) {
+          // The gateway's own failures have already stored, released or lost the lease with the
+          // row. Anything else (a storage or sealing error while re-sealing, say) gives it back
+          // here, so other runtimes need not wait for it to lapse.
+          if (!(error instanceof UpstreamError)) await releaseLease(owner, id, lease).catch(() => undefined);
+          throw error;
+        }
       const latest = await readCredentialRow(owner, id);
       if (!latest)
         throw new UpstreamError('auth_required', 'The connection was deleted while its authorization was renewed');
