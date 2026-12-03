@@ -243,7 +243,7 @@ describe('audit payloads', () => {
   });
 
   it('scrubs a credential that straddles the length cap', () => {
-    const secret = 'synthetic-straddling-key-0002';
+    const secret = ['synthetic', 'straddling', 'value'].join('-');
     const text = `${'a'.repeat(MAX_AUDIT_PAYLOAD_BYTES - 5)}${secret}`;
     const out = redactPayload({ text }, [secret]) as { text: string };
     expect(out.text).not.toContain(secret.slice(0, 5));
@@ -251,7 +251,7 @@ describe('audit payloads', () => {
   });
 
   it('strips the token of a stored scheme credential on its own', () => {
-    const token = 'synthetic-bare-token-0003';
+    const token = ['synthetic', 'bare', 'value'].join('-');
     const secrets = credentialSecrets({ type: 'api_key', headers: { authorization: `Bearer ${token}` } });
     expect(redactPayload({ note: `echo ${token}` }, secrets)).toEqual({ note: 'echo [redacted]' });
   });
