@@ -27,6 +27,7 @@ export {
   DEFAULT_RATE_LIMITS,
   destinationPolicyFor,
   type GatewayContext,
+  type GatewayMaintenanceResult,
   type GatewayModuleOptions,
   type GatewayModuleWithMaintenance,
   type GatewayPurgeResult,
@@ -39,6 +40,11 @@ export {
   type RateLimitBucket,
   type RateLimitDecision,
   type RateLimitRule,
+  refreshStaleCatalogs,
+  SCHEDULED_REFRESH_DEFAULTS,
+  SCHEDULER_CLIENT_ID,
+  type ScheduledRefreshOptions,
+  type ScheduledRefreshResult,
 } from './modules/gateway/index.js';
 export { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
 export { DEFAULT_MODULES } from './modules/registry.js';

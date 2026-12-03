@@ -143,6 +143,22 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS audit_payloads_at ON audit_payloads (at)',
     ],
   },
+  {
+    // Scheduled catalog refresh bookkeeping: a stored stale mark, a claim lease so overlapping runs
+    // never refresh one connection twice, and the last attempt for fair ordering. A separate table
+    // (not new connection columns) keeps every statement idempotent for concurrent migrations.
+    id: '0003_catalog_refresh_schedule',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS catalog_refresh_state (
+        connection_id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        stale_since INTEGER,
+        lease_until INTEGER,
+        attempted_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS upstream_connections_last_refreshed_at ON upstream_connections (last_refreshed_at)',
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();

@@ -1,8 +1,9 @@
 import type { Principal } from '../../auth/verifier.js';
 import type { RefreshSummary } from '../../catalog/index.js';
+import { clearCatalogStale, markCatalogStale } from '../../catalog/refresh-state.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { describeCredential } from '../../upstream/credential.js';
-import { listAllTools, testConnection, type UpstreamTarget } from '../../upstream/upstream-client.js';
+import { type CallOptions, listAllTools, testConnection, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import { UpstreamError } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
 
@@ -65,10 +66,22 @@ export async function testUpstream(
   }
 }
 
-/** Read every upstream tool and replace the connection's catalog atomically. */
-export async function refreshConnection(ctx: GatewayContext, connection: UpstreamConnection): Promise<RefreshOutcome> {
+/**
+ * Read every upstream tool and replace the connection's catalog atomically. `options.timeoutMs`
+ * bounds connect plus listing (the scheduled refresh passes its per-connection budget).
+ *
+ * Success clears the stored stale mark (unless a newer one arrived meanwhile); failure sets it, so
+ * the scheduled refresh retries the connection on its next run instead of waiting for the age limit.
+ */
+export async function refreshConnection(
+  ctx: GatewayContext,
+  connection: UpstreamConnection,
+  options: CallOptions = {},
+): Promise<RefreshOutcome> {
+  const startedAt = ctx.now();
+  let outcome: RefreshOutcome;
   try {
-    const listed = await listAllTools(await targetFor(ctx, connection));
+    const listed = await listAllTools(await targetFor(ctx, connection), options);
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
     });
@@ -79,21 +92,38 @@ export async function refreshConnection(ctx: GatewayContext, connection: Upstrea
       serverInfo: listed.serverInfo ? { ...listed.serverInfo } : null,
       lastRefreshedAt: ctx.now(),
     });
-    return { ok: true, connection: updated ?? connection, summary };
+    outcome = { ok: true, connection: updated ?? connection, summary };
   } catch (error) {
     const failure = describeFailure(error);
-    return { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };
+    outcome = { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };
   }
+  // Outside the try, so a bookkeeping write failure never turns a completed refresh into an error.
+  if (outcome.ok) await clearCatalogStale(ctx.db, connection.owner, connection.id, startedAt);
+  else await markCatalogStale(ctx.db, connection.owner, connection.id, startedAt);
+  return outcome;
 }
 
+/** What started a refresh, recorded with its audit event. */
+export type RefreshTrigger = 'manual' | 'scheduled';
+
 /** Audit a refresh outcome without credentials or tool content. */
-export async function auditRefresh(ctx: GatewayContext, principal: Principal, outcome: RefreshOutcome): Promise<void> {
+export async function auditRefresh(
+  ctx: GatewayContext,
+  principal: Principal,
+  outcome: RefreshOutcome,
+  trigger: RefreshTrigger = 'manual',
+): Promise<void> {
   await ctx.audit.record(principal, {
     action: 'gateway.connection.refresh',
     outcome: outcome.ok ? 'success' : 'error',
     target: outcome.connection.id,
     detail: outcome.ok
-      ? { total: outcome.summary.total, changed: outcome.summary.changed, quarantined: outcome.summary.quarantined }
-      : { code: outcome.error.code },
+      ? {
+          trigger,
+          total: outcome.summary.total,
+          changed: outcome.summary.changed,
+          quarantined: outcome.summary.quarantined,
+        }
+      : { trigger, code: outcome.error.code },
   });
 }

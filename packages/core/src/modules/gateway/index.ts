@@ -1,13 +1,18 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
-import type { GatewayModule } from '../module.js';
+import type { GatewayModule, ModuleServices } from '../module.js';
 import { contextLoader, type GatewayModuleOptions } from './context.js';
 import { DEFAULT_AUDIT_RETENTION_DAYS, MAX_AUDIT_RETENTION_DAYS, MIN_AUDIT_RETENTION_DAYS } from './limits.js';
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { purgeExpiredRateLimits } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
+import {
+  refreshStaleCatalogs,
+  type ScheduledRefreshOptions,
+  type ScheduledRefreshResult,
+} from './scheduled-refresh.js';
 
 export { destinationPolicyFor, type GatewayContext, type GatewayModuleOptions } from './context.js';
 export {
@@ -28,6 +33,13 @@ export {
   type RateLimitRule,
 } from './rate-limit.js';
 export { MAX_BODY_BYTES } from './rest-helpers.js';
+export {
+  refreshStaleCatalogs,
+  SCHEDULED_REFRESH_DEFAULTS,
+  SCHEDULER_CLIENT_ID,
+  type ScheduledRefreshOptions,
+  type ScheduledRefreshResult,
+} from './scheduled-refresh.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -63,9 +75,24 @@ export async function purgeExpiredGatewayData(
   return { ...audit, rateLimitCountersDeleted: await purgeExpiredRateLimits(db, now) };
 }
 
-/** The gateway module plus the purge bound to its configured retention and clock. */
+/** What one scheduled maintenance run did. A step that did not run, or failed, is null. */
+export interface GatewayMaintenanceResult {
+  refresh: ScheduledRefreshResult | null;
+  purge: GatewayPurgeResult | null;
+  /** Steps that failed; each was logged by error name only. */
+  failed: ('refresh' | 'purge')[];
+}
+
+/** The gateway module plus the purge and the scheduled run bound to its configured retention and clock. */
 export interface GatewayModuleWithMaintenance extends GatewayModule {
   purgeExpired(db: SqlDatabase): Promise<GatewayPurgeResult>;
+  /**
+   * One scheduled maintenance run for a runtime timer (the Workers cron trigger, or a Node
+   * interval): refresh due catalogs when the module is enabled and available on this instance, then
+   * purge expired audit events and rate limit counters whenever a database is bound. A failing step
+   * never skips the other.
+   */
+  runScheduled(services: ModuleServices, options?: ScheduledRefreshOptions): Promise<GatewayMaintenanceResult>;
 }
 
 /**
@@ -76,7 +103,7 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
 export function createGatewayModule(options: GatewayModuleOptions = {}): GatewayModuleWithMaintenance {
   const auditRetentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
   const load = contextLoader(options);
-  return {
+  const module: GatewayModuleWithMaintenance = {
     id: 'gateway',
     description: 'MCP over MCP: policy-governed discovery and invocation of connected upstream MCP tools',
     scopes: [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage],
@@ -97,7 +124,30 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     purgeExpired(db) {
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), auditRetentionDays });
     },
+    async runScheduled(services, runOptions = {}) {
+      const result: GatewayMaintenanceResult = { refresh: null, purge: null, failed: [] };
+      const { db } = services;
+      if (!db) return result;
+      const now = runOptions.now ?? (options.now ?? Date.now)();
+      if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
+        try {
+          await ensureSchema(db);
+          result.refresh = await refreshStaleCatalogs(await load(services), { ...runOptions, now });
+        } catch (error) {
+          console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
+          result.failed.push('refresh');
+        }
+      }
+      try {
+        result.purge = await purgeExpiredGatewayData(db, { now, auditRetentionDays });
+      } catch (error) {
+        console.error('scheduled gateway purge failed', error instanceof Error ? error.name : 'unknown');
+        result.failed.push('purge');
+      }
+      return result;
+    },
   };
+  return module;
 }
 
 /** The gateway module with production defaults (global fetch behind the SSRF guard). */
