@@ -32,13 +32,37 @@ function servers(count: number, sharedHost = false) {
  * the external subrequests they are on Workers. Setting `failWrites` makes multi-statement writes fail.
  */
 async function importHarness() {
-  const faults = { failWrites: false };
+  const faults = {
+    failWrites: false,
+    /** Runs just before a failing write, as a concurrent request would. */
+    beforeFailure: async () => {},
+    /** Fail the read-back after the import's write committed. */
+    failReadBack: false,
+  };
   const raw = openNodeSqlite();
   const { db: counted, counter } = countingDatabase(raw);
   const db: SqlDatabase = {
-    prepare: (sql) => counted.prepare(sql),
+    prepare: (sql) => {
+      if (faults.failReadBack && sql.includes('AND (id IN (')) {
+        faults.failReadBack = false;
+        const broken = counted.prepare(sql);
+        return {
+          ...broken,
+          bind: () => ({
+            ...broken,
+            all: async () => {
+              throw new Error('D1_ERROR: network connection lost');
+            },
+          }),
+        };
+      }
+      return counted.prepare(sql);
+    },
     batch: async (statements) => {
-      if (faults.failWrites && statements.length > 1) throw new Error('D1_ERROR: too many API requests');
+      if (faults.failWrites && statements.length > 1) {
+        await faults.beforeFailure();
+        throw new Error('D1_ERROR: too many API requests');
+      }
       return counted.batch(statements);
     },
   };
@@ -134,5 +158,32 @@ describe('config import budget', () => {
     expect(audit?.outcome).toBe('error');
     expect(JSON.parse(audit?.detail ?? '{}')).toEqual({ create: 0, skip: 0, refuse: 3, reason: 'import_failed' });
     expect(JSON.stringify(applied.json)).not.toContain('synthetic-');
+  });
+
+  it('never reports a same-named connection someone else added as one the failed import created', async () => {
+    const { raw, post, faults } = await importHarness();
+    faults.failWrites = true;
+    faults.beforeFailure = async () => {
+      await raw
+        .prepare(
+          `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at)
+           VALUES ('concurrent-id', 'user-1', 'server-0', 'https://other.example/mcp', 'none', 'pending', 1, 0, 0)`,
+        )
+        .run();
+    };
+    const applied = await post('/connections/import/apply', { config: servers(2) });
+    expect(applied.status).toBe(503);
+    expect(applied.json.summary).toEqual({ create: 0, skip: 0, refuse: 2 });
+    expect(JSON.stringify(applied.json)).not.toContain('concurrent-id');
+  });
+
+  it('identifies the connections it created by id when only the read-back fails', async () => {
+    const { raw, post, faults } = await importHarness();
+    faults.failReadBack = true;
+    const applied = await post('/connections/import/apply', { config: servers(3) });
+    expect(applied.status).toBe(503);
+    expect(applied.json.summary).toEqual({ create: 3, skip: 0, refuse: 0 });
+    const { results } = await raw.prepare('SELECT id FROM upstream_connections ORDER BY name').all<{ id: string }>();
+    expect(applied.json.items.map((item: { id?: string }) => item.id)).toEqual(results.map((row) => row.id));
   });
 });

@@ -33,6 +33,21 @@ export type OAuthRefresher = (grant: OAuthGrant, owner: string) => Promise<OAuth
 /** One entry of {@link ConnectionStore.addMany}: the new connection, or why it was not added. */
 export type AddResult = { ok: true; connection: UpstreamConnection } | { ok: false; error: ConnectionStoreError };
 
+/**
+ * {@link ConnectionStore.addMany} failed after it began writing. `ids` holds the id each input was
+ * to be added under, in input order, so the caller can read back exactly the rows this call may
+ * have inserted (and no same-named connection added by anyone else).
+ */
+export class AddBatchError extends Error {
+  override name = 'AddBatchError';
+  constructor(
+    readonly ids: readonly string[],
+    cause: unknown,
+  ) {
+    super('the connections could not be written', { cause });
+  }
+}
+
 /** Most connections one {@link ConnectionStore.addMany} call adds (D1 binds at most 100 values per query). */
 export const MAX_ADD_BATCH = 49;
 
@@ -363,6 +378,7 @@ export function createConnectionStore(
           if (!(error instanceof UpstreamError)) await releaseLease(owner, id, lease).catch(() => undefined);
           throw error;
         }
+      }
       const latest = await readCredentialRow(owner, id);
       if (!latest)
         throw new UpstreamError('auth_required', 'The connection was deleted while its authorization was renewed');
@@ -461,6 +477,28 @@ export function createConnectionStore(
     );
     // Each count and insert runs in the one transaction, so concurrent adds (a create racing an
     // import) cannot pass the limit together; a credential row follows only an inserted connection.
+    try {
+      return await insertPrepared(owner, prepared, at, limit);
+    } catch (error) {
+      throw new AddBatchError(
+        prepared.map((entry) => entry.id),
+        error,
+      );
+    }
+  }
+
+  async function insertPrepared(
+    owner: string,
+    prepared: readonly {
+      id: string;
+      name: string;
+      url: string;
+      credential: UpstreamCredential;
+      sealed: EncryptedCredential;
+    }[],
+    at: number,
+    limit: number,
+  ): Promise<AddResult[]> {
     await db.batch(
       prepared.flatMap(({ id, name, url, credential, sealed }) => [
         db

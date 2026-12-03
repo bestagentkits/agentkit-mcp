@@ -3,7 +3,7 @@ import * as z from 'zod/v4';
 import { assertPublicDestination, type DestinationPolicy } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { CONNECTION_NAME, type UpstreamConnection } from '../../upstream/connection-model.js';
-import type { AddResult } from '../../upstream/connection-store.js';
+import { AddBatchError, type AddResult } from '../../upstream/connection-store.js';
 import {
   type CredentialDescription,
   CredentialError,
@@ -263,21 +263,39 @@ function summary(items: readonly ImportItem[]) {
 
 /**
  * Answer an apply whose write failed. The connections are written in one transaction, so normally
- * none landed; the owner's connections are read again to say exactly which planned ones exist, and
- * the outcome is audited with those counts. A failed re-read reports that it is unknown.
+ * none landed. When the write had begun, the owner's connections are read again and matched by the
+ * ids this apply inserted under (never by name, which a concurrent add may have taken), to say
+ * exactly which planned ones exist; a failure before the write means none did. The outcome is
+ * audited with those counts. A failed re-read reports that it is unknown.
  */
-async function failedApply(c: Context<ApiEnv>, planned: readonly Planned[], error: unknown) {
+async function failedApply(
+  c: Context<ApiEnv>,
+  planned: readonly Planned[],
+  creates: readonly Planned[],
+  error: unknown,
+) {
   const { gateway, principal } = c.var;
   console.error('connection import failed', error instanceof Error ? error.name : 'unknown');
-  let present: Map<string, UpstreamConnection> | null = null;
-  try {
-    present = new Map((await gateway.connections.list(principal.subject)).map((row) => [row.name, row]));
-  } catch {
-    // Reported as unknown below.
+  const attempted = new Map<Planned, string>();
+  if (error instanceof AddBatchError) {
+    creates.forEach((entry, index) => {
+      const id = error.ids[index];
+      if (id !== undefined) attempted.set(entry, id);
+    });
   }
-  const items = planned.map(({ item, create }): ImportItem => {
+  let present: Map<string, UpstreamConnection> | null = new Map();
+  if (attempted.size > 0) {
+    try {
+      present = new Map((await gateway.connections.list(principal.subject)).map((row) => [row.id, row]));
+    } catch {
+      present = null; // Reported as unknown below.
+    }
+  }
+  const items = planned.map((entry): ImportItem => {
+    const { item, create } = entry;
     if (!create) return item;
-    const landed = present?.get(create.name);
+    const id = attempted.get(entry);
+    const landed = id === undefined ? undefined : present?.get(id);
     if (landed) return { ...item, id: landed.id, url: landed.url };
     return {
       ...item,
@@ -344,7 +362,7 @@ export function registerImportRoutes(api: Hono<ApiEnv>): void {
         creates.map((entry) => entry.create as NonNullable<Planned['create']>),
       );
     } catch (error) {
-      return failedApply(c, planned, error);
+      return failedApply(c, planned, creates, error);
     }
     const results = new Map(creates.map((entry, index) => [entry, added[index]]));
     const items: ImportItem[] = [];
