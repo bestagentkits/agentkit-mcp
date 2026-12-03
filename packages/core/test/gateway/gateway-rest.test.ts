@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { markCatalogStale } from '../../src/catalog/index.js';
 import { API_KEY, API_KEY_HEADER } from '../upstream/fake-upstream.js';
 import { createGatewayHarness, payload } from './gateway-harness.js';
 
@@ -216,5 +217,37 @@ describe('gateway: credential secrecy', () => {
     expect(audit.results.length).toBeGreaterThan(0);
     for (const text of haystack) expect(text).not.toContain(API_KEY);
     expect(JSON.stringify(stored.results)).not.toContain(API_KEY);
+  });
+});
+
+describe('gateway REST API: manual refresh bookkeeping', () => {
+  it('returns and audits a completed refresh when the stale-mark write fails', async () => {
+    const h = await createGatewayHarness();
+    const manager = await h.token(MANAGE);
+    const id = (await h.addConnection(manager)).json.connection.id as string;
+    await markCatalogStale(h.db, 'user-1', id, Date.now() - 60_000);
+    // A storage outage on the bookkeeping table only.
+    await h.db
+      .prepare(
+        `CREATE TRIGGER fail_refresh_settle BEFORE UPDATE OF failures ON catalog_refresh_state
+         BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`,
+      )
+      .run();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const refreshEvents = async () =>
+      (
+        await h.db
+          .prepare("SELECT outcome FROM audit_events WHERE action = 'gateway.connection.refresh' AND target = ?")
+          .bind(id)
+          .all<{ outcome: string }>()
+      ).results.map((row) => row.outcome);
+    const before = await refreshEvents();
+
+    const refresh = await h.api('POST', `/connections/${id}/refresh`, manager);
+
+    expect(refresh.status).toBe(200);
+    expect(refresh.json.catalog).toMatchObject({ total: expect.any(Number) });
+    expect(await refreshEvents()).toEqual([...before, 'success']);
+    expect(error).toHaveBeenCalledWith('catalog refresh bookkeeping failed', 'Error');
   });
 });

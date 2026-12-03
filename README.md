@@ -117,6 +117,41 @@ only what the code in this repository does today.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
     quarantined until the owner approves the new version. Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
+  - Scheduled maintenance (a Worker cron every 15 minutes, and the same run on the Node adapter's
+    15-minute timer) refreshes catalogs an hour old or marked stale by a failed refresh, through
+    the same drift check, at most `SCHEDULED_REFRESH_LIMIT` per run (default 2), one connection at
+    a time, taking each owner's oldest due connection in turn so one owner cannot crowd out the
+    others. An upstream that keeps failing backs off (15 minutes, doubling per failure, at most a
+    day); replacing its credential, re-enabling it or a successful test or manual refresh clears
+    the backoff. Embedders call the module's `runScheduled(services)` from their own timer.
+    Upstream `notifications/tools/list_changed` is not observed (each upstream operation is a short
+    session), so a changed tool is detected on the next scheduled or manual refresh: within about
+    1 h 15 min while the instance has at most 4 × `SCHEDULED_REFRESH_LIMIT` enabled connections (8
+    by default), and after about N / (4 × limit) hours beyond that. This bound holds on both
+    adapters.
+  - Run budget: a scheduled refresh lets each connection make at most 4 upstream HTTP requests (the
+    MCP handshake, the SDK's stream GET and one `tools/list` page) and receive at most 1 MiB across
+    them, refuses redirects and does not re-seal an old-key credential. So whatever an upstream
+    serves, a connection costs at most 7 D1 queries and 12 outbound fetches (each request plus its
+    DNS-over-HTTPS A and AAAA lookups), and a run on a migrated database adds at most 10 D1 queries
+    (schema check, a bounded purge, cleanup, selection, summary). At the default limit of 2 a run
+    makes at most 24 D1 queries and 24 fetches. Workers Free allows 50 external subrequests (the
+    fetches) per invocation, and D1 queries count separately against D1's own limit of 50 queries
+    per invocation on Free (and the 1,000 internal-service subrequests), so the default fits both.
+    Not counted: the first run on a new or upgrading database, which also applies one batch per
+    pending migration. An upstream that needs more requests (several `tools/list` pages, or a
+    redirect) is not refreshed by the cron: it fails with `budget_exceeded`, keeps its connection
+    status, shows the reason as the connection's `lastError` and backs off, and its owner refreshes
+    it manually. An upstream that sends more than 1 MiB fails fast with `too_large` the same way:
+    its status stays, `lastError` says the scheduled 1 MiB limit was exceeded, it backs off, and a
+    manual refresh (which has no such cap) still reads it. Because connections are refreshed one at
+    a time, a run the platform kills (for example on the 10 ms Free CPU limit) charges only the
+    connection in flight. On Workers Paid set
+    `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var, for example
+    `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
+    50 refreshes up to about 200 catalogs an hour when upstreams answer quickly. A run starts no
+    connection whose 10 s budget would end past its 5-minute deadline, so slow upstreams (10 s each)
+    limit one run to about 30 connections and defer the rest, unclaimed, to the next run.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
   `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
@@ -145,10 +180,12 @@ only what the code in this repository does today.
     basic and JWT-shaped tokens and URL secrets redacted, capped at 8 KiB. Redaction is pattern-based
     and best effort, so turn it on only with the consent of the people whose calls are recorded. A
     log sink writes payloads to runtime logs, which the purge cannot reach.
-  - Audit events and payloads are kept for 90 days by default (`auditRetentionDays`). A scheduled
-    job removes older rows and ended rate limit counters with `purgeExpiredGatewayData`. The Node
-    adapter runs it at start and every 15 minutes; the Worker cron does not call it yet, so on
-    Workers these tables grow until it does.
+  - Audit events and payloads are kept for 90 days by default (`auditRetentionDays`). The Worker
+    cron removes older rows and ended rate limit counters before it refreshes catalogs, up to 1,000
+    events, 1,000 payloads and 500 counters per run (96,000 events a day); a larger backlog
+    continues on later runs. The Node adapter runs the same scheduled maintenance at start and every
+    15 minutes with the full purge size, up to 7,500 events, 7,500 payloads and 2,500 counters per
+    run (720,000 events a day). Other embedders call `runScheduled` or `purgeExpiredGatewayData` themselves.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter and a Node 22.13+ adapter (SQLite storage, Docker image); one portable core
   (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
@@ -204,6 +241,7 @@ Configuration (Worker vars or environment):
 | `DATA_ENCRYPTION_KEY_ID`          | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)                                                                                             |
 | `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                                                                                                               |
 | `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                                                                                                              |
+| `SCHEDULED_REFRESH_LIMIT`         | Most upstream catalogs one cron run refreshes, 1 to 100; default 2 fits Workers Free, raise it on Workers Paid (see the run budget above)                                                           |
 | `UPSTREAM_MAX_RESULT_BYTES`       | Bytes one `mcp_call_tool` result may use: whole bytes, 1 to 33554432 (32 MiB), default 2097152 (2 MiB)                                                                                              |
 | `SKILLX_PACKAGES`                 | SkillX packages served next to the built-in skills, comma separated, each an exact pin `@publisher/slug@<version>@sha256:<releaseDigest>`; unset serves only the built-ins                          |
 | `SKILLX_BASE_URL`                 | SkillX registry origin (bare `https://` public DNS name; IP literals, single-label and private-use names such as `.internal` are refused); defaults to `https://skillx.sh`; needs `SKILLX_PACKAGES` |

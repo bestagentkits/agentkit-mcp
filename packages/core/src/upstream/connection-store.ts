@@ -138,18 +138,24 @@ export function createConnectionStore(db: SqlDatabase, vault: CredentialVault, n
       if (columns.length === 0) throw new ConnectionStoreError('invalid_update', 'nothing to update');
       columns.push(['updated_at', now()]);
       const assignments = columns.map(([column]) => `${column} = ?`).join(', ');
-      const result = await db
-        .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ?`)
+      // RETURNING reads the updated row in the same statement (one D1 query, not two).
+      const row = await db
+        .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ? RETURNING *`)
         .bind(...columns.map(([, value]) => value), owner, id)
-        .run();
-      return result.meta.changes > 0 ? get(owner, id) : null;
+        .first<ConnectionRow>();
+      return row ? toConnection(row) : null;
     },
 
     /**
      * Decrypt the connection's credential. A credential sealed with an old key is re-encrypted with
-     * the current key in place, so rotation completes as connections are used.
+     * the current key in place, so rotation completes as connections are used, unless
+     * `options.reseal` is false (a caller with a fixed query budget, such as a scheduled run).
      */
-    async getCredential(owner: string, id: string): Promise<UpstreamCredential | null> {
+    async getCredential(
+      owner: string,
+      id: string,
+      options: { reseal?: boolean } = {},
+    ): Promise<UpstreamCredential | null> {
       requireOwner(owner);
       const row = await db
         .prepare('SELECT key_id, iv, ciphertext FROM upstream_credentials WHERE owner = ? AND connection_id = ?')
@@ -158,7 +164,7 @@ export function createConnectionStore(db: SqlDatabase, vault: CredentialVault, n
       if (!row) return null;
       const envelope = { keyId: row.key_id, iv: row.iv, ciphertext: row.ciphertext };
       const credential = await vault.decrypt(envelope, { owner, connectionId: id });
-      if (vault.needsRotation(envelope)) {
+      if (options.reseal !== false && vault.needsRotation(envelope)) {
         // Re-seal only if the row still holds what was read, so a concurrent replacement wins.
         const sealed = await vault.encrypt(credential, { owner, connectionId: id });
         await db

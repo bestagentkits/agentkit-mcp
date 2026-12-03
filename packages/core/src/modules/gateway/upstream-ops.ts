@@ -1,8 +1,17 @@
 import type { Principal } from '../../auth/verifier.js';
 import type { RefreshSummary } from '../../catalog/index.js';
+import { resetRefreshFailures, settleCatalogRefresh } from '../../catalog/refresh-state.js';
+import { SafeFetchError } from '../../net/errors.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { describeCredential } from '../../upstream/credential.js';
-import { listAllTools, testConnection, type UpstreamTarget } from '../../upstream/upstream-client.js';
+import {
+  type CallOptions,
+  exceededResponseCap,
+  listAllTools,
+  testConnection,
+  type UpstreamTarget,
+  upstreamFailureCausedBy,
+} from '../../upstream/upstream-client.js';
 import { UpstreamError } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
 
@@ -17,11 +26,71 @@ export type RefreshOutcome =
   | { ok: false; connection: UpstreamConnection; error: OpFailure };
 
 /** Upstream target for one connection: stored credential and the SSRF-safe fetch. Never the caller's token. */
-export async function targetFor(ctx: GatewayContext, connection: UpstreamConnection): Promise<UpstreamTarget> {
-  const credential = await ctx.connections.getCredential(connection.owner, connection.id);
+export async function targetFor(
+  ctx: GatewayContext,
+  connection: UpstreamConnection,
+  budget?: RequestBudget,
+): Promise<UpstreamTarget> {
+  const credential = await ctx.connections.getCredential(connection.owner, connection.id, { reseal: !budget });
   if (!credential) throw new UpstreamError('auth_required', 'The connection has no stored credential; set one');
-  return { url: connection.url, credential, fetch: ctx.upstreamFetch(describeCredential(credential).headerNames) };
+  const headerNames = describeCredential(credential).headerNames;
+  const fetch = budget
+    ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: 0 }))
+    : ctx.upstreamFetch(headerNames);
+  return { url: connection.url, credential, fetch };
 }
+
+/**
+ * A fixed allowance of upstream HTTP requests for one refresh, with redirects refused, so each
+ * request costs exactly one fetch plus its DNS check. A request past the allowance, or one that
+ * meets a redirect, is refused. A refused background request (the SDK reconnecting its standalone
+ * stream) does not fail the refresh by itself, so only a failure caused by a refused request counts
+ * as the budget's.
+ */
+interface RequestBudget {
+  /** Whether the operation failed because this budget refused the failing request. */
+  caused(error: unknown): boolean;
+  wrap(inner: typeof fetch): typeof fetch;
+}
+
+function requestBudget(maxRequests: number): RequestBudget {
+  let used = 0;
+  const refusals = new WeakSet<Error>();
+  return {
+    caused: (error) => upstreamFailureCausedBy(error, (cause) => cause instanceof Error && refusals.has(cause)),
+    wrap: (inner) => async (input, init) => {
+      if (used >= maxRequests) {
+        const refusal = new Error('scheduled refresh request budget exceeded');
+        refusals.add(refusal);
+        throw refusal;
+      }
+      used += 1;
+      try {
+        return await inner(input, init);
+      } catch (error) {
+        if (error instanceof SafeFetchError && error.code === 'too_many_redirects') refusals.add(error);
+        throw error;
+      }
+    },
+  };
+}
+
+/** The failure a refresh records when it would need more upstream requests than its budget. */
+export const BUDGET_EXCEEDED: OpFailure = {
+  code: 'budget_exceeded',
+  message:
+    'Scheduled refresh budget exceeded: the upstream needs more requests than one scheduled refresh allows (more tools/list pages, or a redirect); refresh it manually',
+};
+
+/**
+ * The failure a scheduled refresh records when the upstream sends more than the scheduled byte cap.
+ * A manual refresh has no such cap, so the owner can still read the catalog by hand.
+ */
+export const SCHEDULED_TOO_LARGE: OpFailure = {
+  code: 'too_large',
+  message:
+    'Scheduled refresh size limit exceeded: the upstream sent more than the 1 MiB one scheduled refresh accepts; refresh it manually',
+};
 
 /** Map any failure to a safe code and message. UpstreamError messages are already scrubbed. */
 export function describeFailure(error: unknown): OpFailure {
@@ -58,6 +127,8 @@ export async function testUpstream(
       negotiatedVersion: result.negotiatedVersion,
       serverInfo: result.serverInfo ? { ...result.serverInfo } : null,
     });
+    // The upstream answers again, so earlier refresh failures no longer hold the scheduler back.
+    await resetRefreshFailures(ctx.db, connection.owner, connection.id);
     return { ok: true, connection: updated ?? connection };
   } catch (error) {
     const failure = describeFailure(error);
@@ -65,10 +136,43 @@ export async function testUpstream(
   }
 }
 
-/** Read every upstream tool and replace the connection's catalog atomically. */
-export async function refreshConnection(ctx: GatewayContext, connection: UpstreamConnection): Promise<RefreshOutcome> {
+export interface RefreshOptions extends CallOptions {
+  /** The scheduler's lease on this connection, released by the same bookkeeping write. */
+  leaseUntil?: number;
+  /**
+   * Most upstream HTTP requests this refresh may make (the scheduled run's per-connection budget).
+   * Set, it also refuses redirects and skips re-sealing an old-key credential. A refresh that fails
+   * because a request was refused fails with `budget_exceeded`: the connection's status is left
+   * alone, since the upstream itself did not fail, and the reason is shown as its `lastError`.
+   */
+  maxRequests?: number;
+  /**
+   * Cap on every byte the upstream sends during the refresh (the scheduled run's). Past it the
+   * refresh fails with `too_large` and, like `budget_exceeded`, leaves the connection's status
+   * alone and shows the reason as its `lastError`.
+   */
+  maxResponseBytes?: number;
+}
+
+/**
+ * Read every upstream tool and replace the connection's catalog atomically. `options.timeoutMs`
+ * bounds connect plus listing (the scheduled refresh passes its per-connection budget).
+ *
+ * Success clears the stored stale mark (unless a newer one arrived meanwhile) and the failure
+ * count; failure sets the mark and counts the failure, so the scheduled refresh retries the
+ * connection with backoff instead of waiting for the age limit.
+ */
+export async function refreshConnection(
+  ctx: GatewayContext,
+  connection: UpstreamConnection,
+  options: RefreshOptions = {},
+): Promise<RefreshOutcome> {
+  const { leaseUntil, maxRequests, ...callOptions } = options;
+  const budget = maxRequests === undefined ? undefined : requestBudget(maxRequests);
+  const startedAt = ctx.now();
+  let outcome: RefreshOutcome;
   try {
-    const listed = await listAllTools(await targetFor(ctx, connection));
+    const listed = await listAllTools(await targetFor(ctx, connection, budget), callOptions);
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
     });
@@ -79,21 +183,54 @@ export async function refreshConnection(ctx: GatewayContext, connection: Upstrea
       serverInfo: listed.serverInfo ? { ...listed.serverInfo } : null,
       lastRefreshedAt: ctx.now(),
     });
-    return { ok: true, connection: updated ?? connection, summary };
+    outcome = { ok: true, connection: updated ?? connection, summary };
   } catch (error) {
-    const failure = describeFailure(error);
-    return { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };
+    // A scheduled limit, not the upstream, stopped the refresh: keep the status, show the reason.
+    const limit = budget?.caused(error)
+      ? BUDGET_EXCEEDED
+      : callOptions.maxResponseBytes !== undefined && exceededResponseCap(error)
+        ? SCHEDULED_TOO_LARGE
+        : undefined;
+    if (limit) {
+      const updated = await ctx.connections.update(connection.owner, connection.id, { lastError: limit.message });
+      outcome = { ok: false, connection: updated ?? connection, error: limit };
+    } else {
+      const failure = describeFailure(error);
+      outcome = { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };
+    }
   }
+  // The catalog is already replaced (or the failure recorded), so a failed bookkeeping write is
+  // logged and the outcome still returned: the caller audits it, and at worst the stale mark is
+  // out of date and a scheduler lease expires on its own instead of being released.
+  try {
+    await settleCatalogRefresh(ctx.db, connection.owner, connection.id, { ok: outcome.ok, startedAt, leaseUntil });
+  } catch (error) {
+    console.error('catalog refresh bookkeeping failed', error instanceof Error ? error.name : 'unknown');
+  }
+  return outcome;
 }
 
+/** What started a refresh, recorded with its audit event. */
+export type RefreshTrigger = 'manual' | 'scheduled';
+
 /** Audit a refresh outcome without credentials or tool content. */
-export async function auditRefresh(ctx: GatewayContext, principal: Principal, outcome: RefreshOutcome): Promise<void> {
+export async function auditRefresh(
+  ctx: GatewayContext,
+  principal: Principal,
+  outcome: RefreshOutcome,
+  trigger: RefreshTrigger = 'manual',
+): Promise<void> {
   await ctx.audit.record(principal, {
     action: 'gateway.connection.refresh',
     outcome: outcome.ok ? 'success' : 'error',
     target: outcome.connection.id,
     detail: outcome.ok
-      ? { total: outcome.summary.total, changed: outcome.summary.changed, quarantined: outcome.summary.quarantined }
-      : { code: outcome.error.code },
+      ? {
+          trigger,
+          total: outcome.summary.total,
+          changed: outcome.summary.changed,
+          quarantined: outcome.summary.quarantined,
+        }
+      : { trigger, code: outcome.error.code },
   });
 }

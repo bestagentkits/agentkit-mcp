@@ -144,6 +144,25 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS audit_payloads_at ON audit_payloads (at)',
     ],
   },
+  {
+    // Scheduled catalog refresh bookkeeping: a stored stale mark, a claim lease so overlapping runs
+    // never refresh one connection twice, the last attempt for fair ordering and the consecutive
+    // failure count for backoff. A separate table (not new connection columns) keeps every
+    // statement idempotent for concurrent migrations. No index on `upstream_connections`: the due
+    // selection orders by an expression over both tables, so SQLite scans the (per-owner capped)
+    // connections either way, and an index would only add write cost.
+    id: '0003_catalog_refresh_schedule',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS catalog_refresh_state (
+        connection_id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        stale_since INTEGER,
+        lease_until INTEGER,
+        attempted_at INTEGER,
+        failures INTEGER NOT NULL DEFAULT 0
+      )`,
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();

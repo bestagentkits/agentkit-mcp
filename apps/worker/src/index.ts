@@ -3,9 +3,12 @@ import {
   createGatewayApp,
   createStaticSkillProvider,
   type GatewayConfig,
+  gatewayModule,
+  type ModuleServices,
   parseConfig,
   type SkillProvider,
   type SqlDatabase,
+  sqlAuditSink,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
 
@@ -31,6 +34,11 @@ export interface Env {
   SKILLX_BASE_URL?: string;
   /** Refused by the config until per-caller entitlement leases exist; declared so it is detected. */
   SKILLX_TOKEN?: string;
+  /**
+   * Most upstream catalogs one cron run refreshes (1 to 100). Unset keeps the gateway default,
+   * which fits the Workers Free per-invocation budget; raise it on Workers Paid.
+   */
+  SCHEDULED_REFRESH_LIMIT?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -54,6 +62,12 @@ type App = ReturnType<typeof createGatewayApp>;
 let cached: { key: string; app: Promise<App> } | undefined;
 let skillsPromise: Promise<SkillProvider> | undefined;
 
+/** Parse the string variables; the database binding is never part of the configuration. */
+function configFor(env: Env): GatewayConfig {
+  const { DB: _db, ...vars } = env;
+  return parseConfig(vars as unknown as Record<string, string | undefined>, { version: VERSION });
+}
+
 /** Build the app once per isolate and per configuration; the MCP server itself is built per request. */
 function appFor(env: Env): Promise<App> {
   const key = JSON.stringify([
@@ -75,10 +89,8 @@ function appFor(env: Env): Promise<App> {
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;
-  const { DB: db, ...vars } = env;
-  const config: GatewayConfig = parseConfig(vars as unknown as Record<string, string | undefined>, {
-    version: VERSION,
-  });
+  const db = env.DB;
+  const config = configFor(env);
   skillsPromise ??= createStaticSkillProvider(BUILTIN_SKILL_FILES).catch((error: unknown) => {
     skillsPromise = undefined; // let the next request retry instead of failing forever
     throw error;
@@ -100,7 +112,56 @@ function appFor(env: Env): Promise<App> {
   return app;
 }
 
+/** The part of a Workers cron trigger event this adapter uses. */
+export interface ScheduledEvent {
+  /** When the trigger was scheduled to fire, in Unix milliseconds. */
+  scheduledTime: number;
+  cron: string;
+}
+
+/** Scheduled runs never authenticate a request; module routes are not mounted on this path. */
+const noRequestAuth: ModuleServices['authenticate'] = async () =>
+  Response.json({ error: { code: 'unauthorized', message: 'Not available to scheduled runs' } }, { status: 401 });
+
+/**
+ * One cron run: purge expired audit events and rate limit counters, then refresh due upstream
+ * catalogs (when the gateway module is enabled), at most `SCHEDULED_REFRESH_LIMIT` of them. Bounded
+ * by the gateway's per-run limits, and safe to overlap with a slow previous run. Throws after both
+ * steps when one failed, so the invocation shows as failed in Workers Observability; errors are
+ * logged by name only.
+ */
+async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
+  if (!env.DB) {
+    console.warn('scheduled maintenance skipped: no DB binding');
+    return;
+  }
+  let config: GatewayConfig;
+  try {
+    config = configFor(env);
+  } catch (error) {
+    console.error('scheduled maintenance configuration error', error instanceof Error ? error.message : 'unknown');
+    throw new Error('Scheduled maintenance could not parse the configuration');
+  }
+  const services: ModuleServices = { config, db: env.DB, audit: sqlAuditSink(env.DB), authenticate: noRequestAuth };
+  const result = await gatewayModule.runScheduled(services, { now: scheduledTime });
+  console.log(
+    JSON.stringify({
+      type: 'scheduled_maintenance',
+      refresh: result.refresh,
+      purge: result.purge,
+      failed: result.failed,
+    }),
+  );
+  if (result.failed.length > 0) throw new Error(`Scheduled maintenance failed: ${result.failed.join(', ')}`);
+}
+
 export default {
+  // Awaited rather than handed to waitUntil, so a failed run rejects the handler itself and the
+  // invocation is unambiguously marked failed.
+  async scheduled(event: ScheduledEvent, env: Env): Promise<void> {
+    await runMaintenance(env, event.scheduledTime);
+  },
+
   async fetch(request: Request, env: Env, ctx?: WaitUntil): Promise<Response> {
     liveContext = ctx;
     let app: App;
