@@ -17,6 +17,7 @@ import {
 import type { GatewayConfig } from './config.js';
 import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps } from './mcp-server.js';
 import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
+import { DEFAULT_MODULES } from './modules/registry.js';
 import { ensureSchema, type SqlDatabase } from './store/sql.js';
 
 export interface GatewayAppDeps extends ServerDeps {
@@ -26,7 +27,10 @@ export interface GatewayAppDeps extends ServerDeps {
   db?: SqlDatabase;
   /** Audit sink; defaults to the database when bound, else structured log lines. */
   audit?: AuditSink;
-  /** Every module this build ships. Each runs only when listed in `MODULES` and available. */
+  /**
+   * Every module this build ships; defaults to {@link DEFAULT_MODULES}. Each runs only when listed
+   * in `MODULES` and available.
+   */
   modules?: readonly GatewayModule[];
 }
 
@@ -39,7 +43,7 @@ export function resolveRuntime(
   authenticate: ModuleServices['authenticate'] = unauthenticated,
 ): ResolvedRuntime {
   const { config } = deps;
-  const registry = deps.modules ?? [];
+  const registry = deps.modules ?? DEFAULT_MODULES;
   const known = new Set(registry.map((module) => module.id));
   const unknown = config.enabledModules.filter((id) => !known.has(id));
   if (unknown.length > 0) throw new Error(`MODULES names unknown modules: ${unknown.join(', ')}`);

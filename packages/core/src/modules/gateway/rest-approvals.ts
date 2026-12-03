@@ -1,0 +1,156 @@
+import type { Hono } from 'hono';
+import * as z from 'zod/v4';
+import type { ApprovalStatus } from '../../policy/approvals.js';
+import { MAX_POLICIES_PER_OWNER } from './limits.js';
+import { type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
+import { approvalView } from './views.js';
+
+const STATUSES: readonly ApprovalStatus[] = ['pending', 'approved', 'denied', 'consumed', 'expired'];
+const DecisionBody = z.object({ decision: z.enum(['approved', 'denied']) }).strict();
+const PolicyBody = z
+  .object({
+    level: z.enum(['user', 'connection', 'tool']).default('user'),
+    target: z.string().min(1).max(200).default('*'),
+    action: z.enum(['discover', 'invoke']),
+    effect: z.enum(['allow', 'deny', 'approve']),
+  })
+  .strict();
+
+const DECISION_FAILURES = {
+  not_found: [404, 'No such approval'],
+  self_approval: [403, 'The client that requested a call cannot approve it; decide from a different client'],
+  not_pending: [409, 'The approval was already decided'],
+  expired: [409, 'The approval expired; the agent must request it again'],
+  not_approved: [409, 'The approval is not approved'],
+  mismatch: [409, 'The approval does not match'],
+} as const;
+
+interface PolicyRow {
+  id: string;
+  level: string;
+  target: string;
+  action: string;
+  effect: string;
+  created_at: number;
+}
+
+const policyView = (row: PolicyRow) => ({
+  id: row.id,
+  level: row.level,
+  target: row.target,
+  action: row.action,
+  effect: row.effect,
+  createdAt: row.created_at,
+});
+
+/** Approval decisions and the owner's own policy rules; mounted behind the `mcp:manage` gate. */
+export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
+  api.get('/approvals', async (c) => {
+    const page = pageParams(c);
+    if (page instanceof Response) return page;
+    const status = c.req.query('status');
+    if (status !== undefined && !STATUSES.includes(status as ApprovalStatus)) {
+      return apiError(c, 400, 'invalid_request', `status must be one of ${STATUSES.join(', ')}`);
+    }
+    const result = await c.var.gateway.approvals.listApprovals(
+      c.var.principal.subject,
+      status as ApprovalStatus | undefined,
+      page,
+    );
+    return c.json({ items: result.items.map(approvalView), nextOffset: result.nextOffset });
+  });
+
+  api.post('/approvals/:id/decision', async (c) => {
+    const { gateway, principal } = c.var;
+    const body = await readBody(c, DecisionBody);
+    if (body instanceof Response) return body;
+    const id = c.req.param('id');
+    const result = await gateway.approvals.decideApproval(id, principal, body.decision);
+    await gateway.audit.record(principal, {
+      action: 'gateway.approval.decide',
+      outcome: result.ok ? 'success' : 'denied',
+      target: id,
+      detail: result.ok ? { decision: body.decision } : { decision: body.decision, reason: result.reason },
+    });
+    if (result.ok) return c.json({ approval: approvalView(result.approval) });
+    const [status, message] = DECISION_FAILURES[result.reason];
+    return apiError(c, status, result.reason, message);
+  });
+
+  api.get('/policies', async (c) => {
+    const page = pageParams(c);
+    if (page instanceof Response) return page;
+    const { results } = await c.var.gateway.db
+      .prepare('SELECT * FROM policies WHERE owner = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?')
+      .bind(c.var.principal.subject, page.limit + 1, page.offset)
+      .all<PolicyRow>();
+    return c.json({
+      items: results.slice(0, page.limit).map(policyView),
+      nextOffset: results.length > page.limit ? page.offset + page.limit : null,
+    });
+  });
+
+  api.post('/policies', async (c) => {
+    const { gateway, principal } = c.var;
+    const body = await readBody(c, PolicyBody);
+    if (body instanceof Response) return body;
+    const owner = principal.subject;
+    if (body.level === 'user' && body.target !== '*') {
+      return apiError(c, 400, 'invalid_request', 'A user-level policy targets "*"');
+    }
+    if (body.level !== 'user') {
+      const slash = body.target.indexOf('/');
+      const connectionId = body.level === 'tool' && slash > 0 ? body.target.slice(0, slash) : body.target;
+      const validShape = body.level === 'connection' ? slash === -1 : slash > 0 && slash < body.target.length - 1;
+      if (!validShape || !(await gateway.connections.get(owner, connectionId))) {
+        return apiError(
+          c,
+          400,
+          'invalid_target',
+          'target must be one of your connection ids, or <connectionId>/<toolName> for a tool policy',
+        );
+      }
+    }
+    const row: PolicyRow = { id: crypto.randomUUID(), ...body, created_at: gateway.now() };
+    // One statement, so concurrent adds cannot pass the cap together.
+    const inserted = await gateway.db
+      .prepare(
+        `INSERT INTO policies (id, owner, level, target, action, effect, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM policies WHERE owner = ?) < ?`,
+      )
+      .bind(row.id, owner, row.level, row.target, row.action, row.effect, row.created_at, owner, MAX_POLICIES_PER_OWNER)
+      .run();
+    if (inserted.meta.changes === 0) {
+      await gateway.audit.record(principal, {
+        action: 'gateway.policy.add',
+        outcome: 'denied',
+        detail: { reason: 'limit_reached' },
+      });
+      return apiError(
+        c,
+        409,
+        'limit_reached',
+        `You already have ${MAX_POLICIES_PER_OWNER} policies, the most allowed; delete one first`,
+      );
+    }
+    await gateway.audit.record(principal, {
+      action: 'gateway.policy.add',
+      outcome: 'success',
+      target: row.id,
+      detail: { level: row.level, policyTarget: row.target, policyAction: row.action, effect: row.effect },
+    });
+    return c.json({ policy: policyView(row) }, 201);
+  });
+
+  api.delete('/policies/:id', async (c) => {
+    const { gateway, principal } = c.var;
+    const id = c.req.param('id');
+    const result = await gateway.db
+      .prepare('DELETE FROM policies WHERE owner = ? AND id = ?')
+      .bind(principal.subject, id)
+      .run();
+    if (result.meta.changes === 0) return apiError(c, 404, 'not_found', 'No such policy');
+    await gateway.audit.record(principal, { action: 'gateway.policy.remove', outcome: 'success', target: id });
+    return c.body(null, 204);
+  });
+}

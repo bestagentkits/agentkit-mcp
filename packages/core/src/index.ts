@@ -1,6 +1,7 @@
 export { type AuditEvent, type AuditSink, logAuditSink, redactDetail, sqlAuditSink } from './audit/audit.js';
 export { hasScope, SCOPES, type Scope } from './auth/scopes.js';
 export { createTokenVerifier, type Principal, principalOf } from './auth/verifier.js';
+export * from './catalog/index.js';
 export { type AuthMode, type GatewayConfig, isLoopback, parseConfig } from './config.js';
 export {
   createGatewayApp,
@@ -11,7 +12,19 @@ export {
 } from './http-app.js';
 export type { ModuleState, ResolvedRuntime } from './mcp-server.js';
 export { buildMcpServer, SERVER_NAME } from './mcp-server.js';
+export {
+  createGatewayModule,
+  destinationPolicyFor,
+  type GatewayContext,
+  type GatewayModuleOptions,
+  gatewayModule,
+  MAX_BODY_BYTES,
+  MAX_CONNECTIONS_PER_OWNER,
+  MAX_PENDING_APPROVALS_PER_OWNER,
+  MAX_POLICIES_PER_OWNER,
+} from './modules/gateway/index.js';
 export { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
+export { DEFAULT_MODULES } from './modules/registry.js';
 export * from './net/index.js';
 export * from './policy/index.js';
 export { BUILTIN_SKILL_FILES } from './skills/builtin-skills.js';
@@ -22,5 +35,6 @@ export {
   type SkillFileContent,
   type SkillProvider,
 } from './skills/skill-provider.js';
+export * as skillx from './skillx/index.js';
 export { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement, type SqlValue } from './store/sql.js';
 export * from './upstream/index.js';

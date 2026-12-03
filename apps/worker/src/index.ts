@@ -5,6 +5,7 @@ import {
   type GatewayConfig,
   parseConfig,
   type SkillProvider,
+  type SqlDatabase,
 } from '@agentkit-mcp/core';
 
 /** Worker bindings. String vars come from wrangler.jsonc; secrets from `wrangler secret`. */
@@ -16,6 +17,13 @@ export interface Env {
   ALLOWED_HOSTS?: string;
   ALLOWED_ORIGINS?: string;
   MODULES?: string;
+  /** D1 database for the gateway module (connections, catalog, approvals, policies, audit). */
+  DB?: SqlDatabase;
+  /** Secret: JSON keyring sealing upstream credentials. Never logged. */
+  DATA_ENCRYPTION_KEYS?: string;
+  DATA_ENCRYPTION_KEY_ID?: string;
+  UPSTREAM_ALLOW_PRIVATE_NETWORKS?: string;
+  UPSTREAM_REQUIRE_TOOL_APPROVAL?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -37,15 +45,22 @@ function appFor(env: Env): Promise<App> {
     env.ALLOWED_HOSTS,
     env.ALLOWED_ORIGINS,
     env.MODULES,
+    env.DATA_ENCRYPTION_KEYS,
+    env.DATA_ENCRYPTION_KEY_ID,
+    env.UPSTREAM_ALLOW_PRIVATE_NETWORKS,
+    env.UPSTREAM_REQUIRE_TOOL_APPROVAL,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;
-  const config: GatewayConfig = parseConfig(env as unknown as Record<string, string | undefined>, { version: VERSION });
+  const { DB: db, ...vars } = env;
+  const config: GatewayConfig = parseConfig(vars as unknown as Record<string, string | undefined>, {
+    version: VERSION,
+  });
   skillsPromise ??= createStaticSkillProvider(BUILTIN_SKILL_FILES).catch((error: unknown) => {
     skillsPromise = undefined; // let the next request retry instead of failing forever
     throw error;
   });
-  const app = skillsPromise.then((skills) => createGatewayApp({ config, skills }));
+  const app = skillsPromise.then((skills) => createGatewayApp({ config, skills, db }));
   const entry = { key, app };
   // A failed build clears only its own cache entry, never one a later request already rebuilt.
   app.catch(() => {

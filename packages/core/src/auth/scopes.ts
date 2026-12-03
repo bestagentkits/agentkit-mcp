@@ -11,7 +11,10 @@ export const SCOPES = {
   mcpDiscover: 'mcp:discover',
   /** Invoke an authorized, enabled upstream tool. */
   mcpInvoke: 'mcp:invoke',
-  /** Manage upstream connections, tool enablement and approvals. Never a default scope. */
+  /**
+   * Manage upstream connections, tool enablement and approvals. Never a default scope. A token that
+   * also holds `mcp:invoke` can only read the management API: separation of duties.
+   */
   mcpManage: 'mcp:manage',
 } as const;
 

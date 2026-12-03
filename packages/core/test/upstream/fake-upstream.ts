@@ -15,6 +15,13 @@ export interface FakeUpstreamOptions {
   loopCursor?: boolean;
   /** Milliseconds to stall before answering tools/call `slow`. */
   slowMs?: number;
+  /** Replace the synthetic tool list; read on every tools/list so tests can simulate drift. */
+  tools?: () => Array<{
+    name: string;
+    description?: string;
+    inputSchema: { type: 'object'; [k: string]: unknown };
+    annotations?: Record<string, unknown>;
+  }>;
 }
 
 const tool = (index: number) => ({
@@ -31,6 +38,7 @@ function buildServer(options: FakeUpstreamOptions): Server {
     { capabilities: { tools: {} }, instructions: 'Synthetic upstream for tests.' },
   );
   server.setRequestHandler('tools/list', async (request) => {
+    if (options.tools) return { tools: options.tools() };
     const start = options.loopCursor ? 0 : Number(request.params?.cursor ?? 0);
     const end = Math.min(start + pageSize, toolCount);
     const tools = Array.from({ length: end - start }, (_, i) => tool(start + i));

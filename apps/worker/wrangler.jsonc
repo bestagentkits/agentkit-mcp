@@ -15,6 +15,10 @@
     "AUTH_MODE": "disabled",
     "DEPLOY_ENV": "local"
   },
+  // `wrangler dev` uses a local SQLite copy of this binding; it never touches the remote database.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "agentkit-mcp-local", "database_id": "00000000-0000-0000-0000-000000000000" }
+  ],
   "env": {
     "staging": {
       "name": "agentkit-mcp-staging",
@@ -24,8 +28,17 @@
         "MCP_RESOURCE_URL": "https://staging.mcp.agentkit.best/mcp",
         "OAUTH_ISSUER": "https://staging.agentkit.best",
         "AUTH_MODE": "optional",
-        "DEPLOY_ENV": "staging"
-      }
+        "DEPLOY_ENV": "staging",
+        "MODULES": "gateway"
+      },
+      // DATA_ENCRYPTION_KEYS (and DATA_ENCRYPTION_KEY_ID once rotated) are Worker secrets.
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "agentkit-mcp-staging",
+          "database_id": "f4a6889b-0768-4884-b492-4afedfa09003"
+        }
+      ]
     }
   }
 }

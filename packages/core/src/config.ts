@@ -28,6 +28,17 @@ export interface GatewayConfig {
   version: string;
   /** Build commit, when known. */
   commit?: string;
+  /**
+   * `DATA_ENCRYPTION_KEYS`: JSON keyring `{ keyId: base64 32-byte key }` sealing upstream
+   * credentials. A secret: kept non-enumerable so serializing or logging the config never shows it.
+   */
+  dataEncryptionKeys?: string;
+  /** `DATA_ENCRYPTION_KEY_ID`: id of the key new ciphertexts use; optional for a one-key ring. */
+  dataEncryptionKeyId?: string;
+  /** `UPSTREAM_ALLOW_PRIVATE_NETWORKS`: let upstream connections reach loopback/private hosts (loopback dev only). */
+  upstreamAllowPrivateNetworks: boolean;
+  /** `UPSTREAM_REQUIRE_TOOL_APPROVAL`: newly discovered upstream tools stay quarantined until a manager approves them. */
+  upstreamRequireToolApproval: boolean;
 }
 
 const AUTH_MODES: readonly AuthMode[] = ['required', 'optional', 'disabled'];
@@ -56,10 +67,52 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     enabledModules: [...new Set(csv(env.MODULES))],
     environment: env.DEPLOY_ENV ?? 'development',
     version: env.APP_VERSION ?? defaults.version,
+    upstreamAllowPrivateNetworks: parseBoolean(env, 'UPSTREAM_ALLOW_PRIVATE_NETWORKS'),
+    upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
   };
+  if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
+    throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
+  }
   if (env.OAUTH_JWKS_URL) config.jwksUrl = requireUrl(env, 'OAUTH_JWKS_URL');
   if (env.APP_COMMIT) config.commit = env.APP_COMMIT;
+  if (env.DATA_ENCRYPTION_KEYS) {
+    const keyId = checkKeyring(env.DATA_ENCRYPTION_KEYS, env.DATA_ENCRYPTION_KEY_ID);
+    Object.defineProperty(config, 'dataEncryptionKeys', { value: env.DATA_ENCRYPTION_KEYS, enumerable: false });
+    if (keyId) config.dataEncryptionKeyId = keyId;
+  } else if (env.DATA_ENCRYPTION_KEY_ID) {
+    throw new Error('DATA_ENCRYPTION_KEY_ID is set but DATA_ENCRYPTION_KEYS is missing');
+  }
   return config;
+}
+
+/**
+ * Shape checks on the keyring JSON; key material is imported (and its length checked) by
+ * `parseKeyring` when the gateway module starts. Errors never echo the value.
+ */
+function checkKeyring(raw: string, keyId: string | undefined): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('DATA_ENCRYPTION_KEYS must be valid JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length === 0) {
+    throw new Error('DATA_ENCRYPTION_KEYS must be a non-empty JSON object of keyId to base64 key');
+  }
+  const ids = Object.keys(parsed);
+  if (keyId !== undefined && !ids.includes(keyId))
+    throw new Error('DATA_ENCRYPTION_KEY_ID is not in DATA_ENCRYPTION_KEYS');
+  if (keyId === undefined && ids.length > 1) {
+    throw new Error('DATA_ENCRYPTION_KEY_ID is required when DATA_ENCRYPTION_KEYS holds several keys');
+  }
+  return keyId;
+}
+
+function parseBoolean(env: Record<string, string | undefined>, key: string): boolean {
+  const value = env[key]?.trim().toLowerCase();
+  if (value === undefined || value === '' || value === 'false' || value === '0') return false;
+  if (value === 'true' || value === '1') return true;
+  throw new Error(`${key} must be true or false`);
 }
 
 /** The resource's own origin, plus its loopback aliases on the same scheme and port. */
