@@ -68,12 +68,18 @@ function secretForms(secret: string): string[] {
   return [...new Set(forms)].filter((form) => form.length >= 4).sort((a, b) => b.length - a.length);
 }
 
-/** Remove credential values (also URL-encoded or base64) and hidden characters from upstream text, then truncate. */
-export function scrubUpstreamText(text: string, secrets: readonly string[]): string {
+/** Replace every occurrence of each credential value, also URL-encoded or base64, with `[redacted]`. */
+export function stripSecrets(text: string, secrets: readonly string[]): string {
   let scrubbed = text;
   for (const secret of secrets) {
     for (const form of secretForms(secret)) scrubbed = scrubbed.split(form).join('[redacted]');
   }
+  return scrubbed;
+}
+
+/** Remove credential values (also URL-encoded or base64) and hidden characters from upstream text, then truncate. */
+export function scrubUpstreamText(text: string, secrets: readonly string[]): string {
+  let scrubbed = stripSecrets(text, secrets);
   scrubbed = scrubbed.replace(HIDDEN_CHARACTERS, ' ').trim();
   return scrubbed.length > MAX_UPSTREAM_TEXT ? `${scrubbed.slice(0, MAX_UPSTREAM_TEXT)}...` : scrubbed;
 }

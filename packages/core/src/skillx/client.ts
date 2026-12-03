@@ -78,6 +78,8 @@ const MAX_ATTEMPTS = 3;
 const KEYS_TIMEOUT_MS = 10_000;
 const META_TTL_MS = 60_000;
 
+const PRIVATE_SUFFIXES = ['localhost', 'local', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'home.arpa'];
+
 /** Validate and normalize the configured origin: HTTPS, a DNS host, no credentials, path, query or fragment. */
 export function normalizeBaseUrl(baseUrl: string): URL {
   let url: URL;
@@ -87,7 +89,10 @@ export function normalizeBaseUrl(baseUrl: string): URL {
     throw new SkillxError('source.untrusted', 'the SkillX base URL is not a URL');
   }
   const ipLiteral = url.hostname.startsWith('[') || /^[\d.]+$/.test(url.hostname);
-  const localName = url.hostname === 'localhost' || url.hostname.endsWith('.localhost');
+  // Single-label names and private-use suffixes resolve inside the deployment's network, not on the internet.
+  const host = url.hostname.replace(/\.$/, '');
+  const localName =
+    !host.includes('.') || PRIVATE_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
     throw new SkillxError('source.untrusted', 'the SkillX base URL must be a bare https:// origin');
   }

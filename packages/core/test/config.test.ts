@@ -63,3 +63,70 @@ describe('parseConfig', () => {
     expect(() => parseConfig(env as Record<string, string>, { version: '1' })).toThrow(message);
   });
 });
+
+describe('parseConfig SkillX settings', () => {
+  const PIN = `@publisher/review-guardrails@1.2.0@sha256:${'a'.repeat(64)}`;
+
+  it('leaves SkillX off when no package is configured', () => {
+    expect(parseConfig(base, { version: '1' }).skillx).toBeUndefined();
+  });
+
+  it('parses pinned packages and defaults the registry to skillx.sh', () => {
+    const config = parseConfig({ ...base, SKILLX_PACKAGES: ` ${PIN} , ${PIN}` }, { version: '1' });
+    expect(config.skillx).toEqual({ baseUrl: 'https://skillx.sh', packages: [PIN] });
+  });
+
+  it('accepts a custom registry origin', () => {
+    const config = parseConfig(
+      { ...base, SKILLX_PACKAGES: PIN, SKILLX_BASE_URL: 'https://registry.example' },
+      { version: '1' },
+    );
+    expect(config.skillx?.baseUrl).toBe('https://registry.example');
+  });
+
+  it('refuses an entitlement token without echoing it', () => {
+    const token = 'sx_secret_value_never_echoed';
+    let message = '';
+    try {
+      parseConfig({ ...base, SKILLX_PACKAGES: PIN, SKILLX_TOKEN: token }, { version: '1' });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/SKILLX_TOKEN is not supported/);
+    expect(message).not.toContain(token);
+    expect(() => parseConfig({ ...base, SKILLX_TOKEN: token }, { version: '1' })).toThrow(/SKILLX_TOKEN/);
+  });
+
+  it.each([
+    ['an unpinned identity', '@publisher/review-guardrails', /exact version and digest/],
+    ['a version without a digest', '@publisher/review-guardrails@1.2.0', /exact version and digest/],
+    ['an invalid version', `@publisher/review-guardrails@latest@sha256:${'a'.repeat(64)}`, /exact version/],
+    ['a malformed identity', 'review-guardrails', /is invalid/],
+    ['the reserved publisher', `@agentkit/kit@1.0.0@sha256:${'a'.repeat(64)}`, /reserved/],
+    ['a reserved alias', `@publisher/ak-tools@1.0.0@sha256:${'a'.repeat(64)}`, /reserved/],
+  ])('refuses %s', (_label, ref, pattern) => {
+    expect(() => parseConfig({ ...base, SKILLX_PACKAGES: ref }, { version: '1' })).toThrow(pattern);
+  });
+
+  it('refuses two pins of one package', () => {
+    const other = `@publisher/review-guardrails@1.3.0@sha256:${'b'.repeat(64)}`;
+    expect(() => parseConfig({ ...base, SKILLX_PACKAGES: `${PIN},${other}` }, { version: '1' })).toThrow(
+      /more than once/,
+    );
+  });
+
+  it.each(['http://registry.example', 'https://registry.example/api', 'https://127.0.0.1', 'not a url'])(
+    'refuses the registry URL %s',
+    (url) => {
+      expect(() => parseConfig({ ...base, SKILLX_PACKAGES: PIN, SKILLX_BASE_URL: url }, { version: '1' })).toThrow(
+        /SKILLX_BASE_URL is invalid/,
+      );
+    },
+  );
+
+  it('refuses a registry URL without packages', () => {
+    expect(() => parseConfig({ ...base, SKILLX_BASE_URL: 'https://registry.example' }, { version: '1' })).toThrow(
+      /SKILLX_PACKAGES is empty/,
+    );
+  });
+});

@@ -10,6 +10,7 @@ import { callTool } from '../../upstream/upstream-client.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
+import { consumeToolCall } from './rate-limit.js';
 import { validateArguments } from './schema-validate.js';
 import { describeFailure, recordFailure, targetFor } from './upstream-ops.js';
 
@@ -46,14 +47,15 @@ async function hiddenReason(ctx: GatewayContext, owner: string, tool: CatalogToo
  * owner's pending cap), and only then call upstream with the stored credential. Invalid arguments
  * never reach an approver or the upstream, and never use up an approval. An approval is consumed
  * before the upstream call, so it is single use even when that call fails. Every outcome, including
- * each refusal, is audited with ids, fingerprint, digest and timing, never argument values.
+ * each refusal, is audited with ids, fingerprint, digest and timing; argument values are recorded
+ * only when the deployment opts into audit payloads, and are redacted there.
  *
  * The upstream call inherits the caller's request signal, so a cancelled or disconnected caller
  * aborts the upstream request. When the caller sent a progress token, upstream progress is relayed
  * as `notifications/progress` on the caller's response stream. Stateless serving bounds both: a
  * `notifications/cancelled` sent as a separate HTTP request reaches a different server instance and
- * cannot cancel this call (closing the request does), and a caller that forces JSON responses gets
- * no mid-call notifications. The result is capped at `UPSTREAM_MAX_RESULT_BYTES` and an oversized
+ * cannot cancel this call (closing the request does, in streamed and JSON mode alike), and a caller
+ * that forces JSON responses gets no mid-call notifications. The result is capped at `UPSTREAM_MAX_RESULT_BYTES` and an oversized
  * one is refused with `too_large`.
  */
 export function registerCallTool(server: McpServer, principal: Principal, load: () => Promise<GatewayContext>): void {
@@ -72,8 +74,15 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
     (input, request) =>
       guarded(async () => {
         const ctx = await load();
+        const rateLimited = await consumeToolCall(ctx, principal);
+        if (rateLimited) return rateLimited;
+        // `payload` is recorded only when the deployment opts in (GatewayModuleOptions.recordAuditPayloads).
         const audit = (event: Omit<AuditEvent, 'action'>) =>
-          ctx.audit.record(principal, { action: 'gateway.tool.invoke', ...event });
+          ctx.audit.record(principal, {
+            action: 'gateway.tool.invoke',
+            payload: { arguments: input.arguments },
+            ...event,
+          });
         const connection = await enabledServer(ctx, owner, input.server);
         if (isToolResult(connection)) {
           await audit({ outcome: 'denied', target: input.server, detail: { reason: 'server_not_found' } });
@@ -84,7 +93,11 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
         // Only a tool the caller could discover can be called: the same filter as search and listing.
         const hidden = tool ? await hiddenReason(ctx, owner, tool) : 'tool_not_found';
         if (!tool || hidden) {
-          await audit({ outcome: 'denied', target, detail: { reason: hidden ?? 'tool_not_found' } });
+          await audit({
+            outcome: 'denied',
+            target,
+            detail: { connectionId: connection.id, reason: hidden ?? 'tool_not_found' },
+          });
           return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
         }
         const detail = { connectionId: connection.id, tool: tool.name, fingerprint: tool.fingerprint };
