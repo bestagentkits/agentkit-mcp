@@ -10,6 +10,8 @@ import {
   type GatewayMaintenanceResult,
   type GatewayPurgeResult,
   type ModuleServices,
+  PURGE_AUDIT_ROUNDS,
+  PURGE_COUNTER_ROUNDS,
   parseConfig,
   sqlAuditSink,
   withSkillxSkills,
@@ -30,8 +32,9 @@ export interface NodeGateway {
    */
   purgeExpired?: () => Promise<GatewayPurgeResult>;
   /**
-   * One scheduled maintenance run, the same the Worker cron performs: purge expired data, then
-   * refresh due upstream catalogs (at most `SCHEDULED_REFRESH_LIMIT`). Present only when the gateway
+   * One scheduled maintenance run, the same the Worker cron performs: purge expired data (at the
+   * full purge size, not the Workers Free one), then refresh due upstream catalogs (at most
+   * `SCHEDULED_REFRESH_LIMIT`). Present only when the gateway
    * module is enabled and available; the server runs it on a timer.
    */
   runScheduled?: () => Promise<GatewayMaintenanceResult>;
@@ -104,7 +107,12 @@ export async function createNodeGateway(
       ...(gatewayOn
         ? {
             purgeExpired: () => gatewayModule.purgeExpired(db),
-            runScheduled: () => gatewayModule.runScheduled(services),
+            // Node has no per-invocation query limit, so the purge keeps its full size.
+            runScheduled: () =>
+              gatewayModule.runScheduled(services, {
+                purgeAuditRounds: PURGE_AUDIT_ROUNDS,
+                purgeCounterRounds: PURGE_COUNTER_ROUNDS,
+              }),
           }
         : {}),
       close,

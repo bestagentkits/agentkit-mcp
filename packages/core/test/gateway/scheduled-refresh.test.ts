@@ -743,6 +743,25 @@ describe('gateway module scheduled run', () => {
     });
   });
 
+  it('purges up to the requested rounds and refuses out-of-range purge rounds', async () => {
+    const s = await setup();
+    const insert = s.db.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES (?, ?, 'test', 'success')");
+    await s.db.batch(Array.from({ length: 1_500 }, (_, i) => insert.bind(`old-${i}`, NOW - 400 * DAY)));
+    const module = createGatewayModule(s.options);
+    // The default stays sized for Workers Free: 2 rounds of 500.
+    expect((await module.runScheduled(s.services, { now: NOW })).purge).toMatchObject({
+      deleted: 1_000,
+      complete: false,
+    });
+    await s.db.batch(Array.from({ length: 1_000 }, (_, i) => insert.bind(`again-${i}`, NOW - 400 * DAY)));
+    expect((await module.runScheduled(s.services, { now: NOW, purgeAuditRounds: 15 })).purge).toMatchObject({
+      deleted: 1_500,
+      complete: true,
+    });
+    await expect(module.runScheduled(s.services, { purgeAuditRounds: 0 })).rejects.toThrow(RangeError);
+    await expect(module.runScheduled(s.services, { purgeCounterRounds: 101 })).rejects.toThrow(RangeError);
+  });
+
   it('does nothing without a database', async () => {
     const s = await setup();
     const result = await createGatewayModule(s.options).runScheduled({ ...s.services, db: undefined });

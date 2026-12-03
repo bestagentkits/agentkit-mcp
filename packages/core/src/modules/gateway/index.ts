@@ -29,6 +29,8 @@ export {
   MAX_CONNECTIONS_PER_OWNER,
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
+  PURGE_AUDIT_ROUNDS,
+  PURGE_COUNTER_ROUNDS,
   TOOL_CALLS_PER_DAY,
   TOOL_CALLS_PER_MINUTE,
 } from './limits.js';
@@ -93,6 +95,29 @@ export async function purgeExpiredGatewayData(
   return { ...audit, rateLimitCountersDeleted: counters.deleted, complete: audit.complete && counters.complete };
 }
 
+/** Options of one scheduled maintenance run: the catalog refresh options plus the purge size. */
+export interface GatewayMaintenanceOptions extends ScheduledRefreshOptions {
+  /**
+   * Audit purge rounds (two statements each, up to 500 events and 500 payloads per round). Defaults
+   * to {@link SCHEDULED_PURGE_AUDIT_ROUNDS}, sized for Workers Free; a runtime without a
+   * per-invocation query limit (Node) passes `PURGE_AUDIT_ROUNDS`.
+   */
+  purgeAuditRounds?: number;
+  /** Rate limit counter purge rounds (up to 500 counters each); defaults to {@link SCHEDULED_PURGE_COUNTER_ROUNDS}. */
+  purgeCounterRounds?: number;
+}
+
+/** Most purge rounds of either kind one scheduled run accepts. */
+const MAX_SCHEDULED_PURGE_ROUNDS = 100;
+
+function purgeRounds(name: string, value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_SCHEDULED_PURGE_ROUNDS) {
+    throw new RangeError(`${name} must be an integer from 1 to ${MAX_SCHEDULED_PURGE_ROUNDS}`);
+  }
+  return value;
+}
+
 /** What one scheduled maintenance run did. A step that did not run, or failed, is null. */
 export interface GatewayMaintenanceResult {
   refresh: ScheduledRefreshResult | null;
@@ -108,10 +133,11 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * One scheduled maintenance run for a runtime timer (the Workers cron trigger, or a Node
    * interval): purge expired audit events and rate limit counters whenever a database is bound,
    * then refresh due catalogs when the module is enabled and available on this instance, up to the
-   * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it. A failing step never
-   * skips the other.
+   * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it. The purge is bounded
+   * to the Workers Free rounds unless `options` sets more. A failing step never skips the other;
+   * out-of-range options throw before either runs.
    */
-  runScheduled(services: ModuleServices, options?: ScheduledRefreshOptions): Promise<GatewayMaintenanceResult>;
+  runScheduled(services: ModuleServices, options?: GatewayMaintenanceOptions): Promise<GatewayMaintenanceResult>;
 }
 
 /**
@@ -143,7 +169,10 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     purgeExpired(db) {
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), auditRetentionDays });
     },
-    async runScheduled(services, runOptions = {}) {
+    async runScheduled(services, maintenance = {}) {
+      const { purgeAuditRounds, purgeCounterRounds, ...runOptions } = maintenance;
+      const auditRounds = purgeRounds('purgeAuditRounds', purgeAuditRounds, SCHEDULED_PURGE_AUDIT_ROUNDS);
+      const counterRounds = purgeRounds('purgeCounterRounds', purgeCounterRounds, SCHEDULED_PURGE_COUNTER_ROUNDS);
       const result: GatewayMaintenanceResult = { refresh: null, purge: null, failed: [] };
       const { db } = services;
       if (!db) return result;
@@ -154,8 +183,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.purge = await purgeExpiredGatewayData(db, {
           now,
           auditRetentionDays,
-          auditRounds: SCHEDULED_PURGE_AUDIT_ROUNDS,
-          counterRounds: SCHEDULED_PURGE_COUNTER_ROUNDS,
+          auditRounds,
+          counterRounds,
         });
       } catch (error) {
         console.error('scheduled gateway purge failed', error instanceof Error ? error.name : 'unknown');

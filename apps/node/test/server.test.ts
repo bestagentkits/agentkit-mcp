@@ -428,6 +428,32 @@ describe('scheduled gateway maintenance', () => {
     gateway.close();
   });
 
+  it('purges at the full Node size, more than 1,000 expired events in one run', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentkit-node-purge-'));
+    tempDirs.push(dir);
+    const databasePath = join(dir, 'gateway.db');
+    const seed = openNodeSqlite(databasePath);
+    await ensureSchema(seed);
+    const insert = seed.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES (?, 0, 'test', 'success')");
+    await seed.batch(Array.from({ length: 3_000 }, (_, i) => insert.bind(`old-${i}`)));
+    seed.close();
+
+    const gateway = await createNodeGateway({
+      ...BASE_ENV,
+      DATABASE_PATH: databasePath,
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: KEYRING,
+    });
+    try {
+      expect(await gateway.runScheduled?.()).toMatchObject({
+        failed: [],
+        purge: { deleted: 3_000, complete: true },
+      });
+    } finally {
+      gateway.close();
+    }
+  });
+
   it('runs the catalog refresh step of the scheduled maintenance from the server timer', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agentkit-node-maintenance-'));
     tempDirs.push(dir);
