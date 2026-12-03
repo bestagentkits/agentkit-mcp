@@ -40,11 +40,14 @@ const MCP_CORS_HEADERS = {
   'Access-Control-Max-Age': '600',
 };
 
-/** Whether a present Origin may call the MCP endpoint (MCP transport spec: invalid Origin gets 403). */
+/**
+ * Whether a present Origin may call the MCP endpoint (MCP transport spec: invalid Origin gets 403).
+ * Scheme, host and port must all match, so another port on localhost is a different origin.
+ */
 export function isAllowedOrigin(origin: string, allowedOrigins: readonly string[]): boolean {
   if (allowedOrigins.includes('*')) return true;
   try {
-    return allowedOrigins.includes(new URL(origin).hostname);
+    return allowedOrigins.includes(new URL(origin).origin);
   } catch {
     return false;
   }
@@ -145,7 +148,8 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   app.all(mcpPath, async (c) => {
     const request = c.req.raw;
     const origin = request.headers.get('origin');
-    if (origin !== null && !isAllowedOrigin(origin, config.allowedOrigins)) {
+    // An empty Origin header is treated as absent, as the SDK's validator does.
+    if (origin && !isAllowedOrigin(origin, config.allowedOrigins)) {
       return originValidationResponse(request, []) ?? c.json({ error: { code: 'forbidden_origin' } }, 403);
     }
     const cors = corsHeaders(origin);

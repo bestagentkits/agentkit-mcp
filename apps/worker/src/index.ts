@@ -55,10 +55,16 @@ export default {
       app = await appFor(env);
     } catch (error) {
       cached = undefined;
-      console.error('gateway configuration error', error instanceof Error ? error.message : 'unknown');
+      // Startup covers configuration parsing and loading skills; both retry on the next request.
+      console.error('gateway startup error', error instanceof Error ? error.message : 'unknown');
       return Response.json(
-        { error: { code: 'misconfigured', message: 'Gateway configuration is invalid; see the deployment logs.' } },
-        { status: 503 },
+        {
+          error: {
+            code: 'unavailable',
+            message: 'Gateway failed to start (configuration or skills); see the deployment logs.',
+          },
+        },
+        { status: 503, headers: { 'Retry-After': '5' } },
       );
     }
     return app.fetch(request);
