@@ -318,7 +318,7 @@ function checkPattern(pattern: unknown, limits: SchemaLimits, analyses: PatternA
     cost = regexCost(pattern);
   } catch (error) {
     if (error instanceof RegexTooComplex) {
-      throw new SchemaRefused('unsafe_pattern', 'A pattern is too long or too deeply nested to analyse');
+      throw new SchemaRefused('unsafe_pattern', `${error.message}; such a pattern cannot be checked in bounded time`);
     }
     throw error;
   }

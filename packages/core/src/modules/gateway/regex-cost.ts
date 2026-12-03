@@ -22,6 +22,10 @@
  * - A lookaround runs its own match at each position it is reached, so everything before it that
  *   can give characters back reruns it.
  *
+ * - A counted repetition (`x{4}`, `(?:ab){3}`, `x{900,910}`, the minimum of `x{8,}`) repeats its count
+ *   on every attempt, wherever the attempt starts or is rerun, so the whole pattern's counted work
+ *   is multiplied into the factor. Counts above `MAX_COUNT` are refused rather than costed.
+ *
  * A pattern not anchored by a leading `^` in every top-level alternative is tried at every start
  * position, which multiplies by n once more. Optional elements at the end of a top-level alternative,
  * and the repetition of a final variable single-character element, run only on the path that
@@ -35,7 +39,10 @@
  * underestimates. A pattern this reader cannot parse is costed as unboundedly exponential.
  */
 export interface RegexCost {
-  /** Polynomial degree of the work in the matched length; `Infinity` for exponential backtracking. */
+  /**
+   * Polynomial degree of the work in the matched length: 0 for a bounded amount of work, 1 for
+   * linear, `Infinity` for exponential backtracking.
+   */
   exponent: number;
   /** Constant multiplier: choices that rerun the rest, times a per-step allowance for pattern size. */
   factor: number;
@@ -45,6 +52,16 @@ export interface RegexCost {
 
 /** A pattern too long or too deeply nested to analyse in bounded time. */
 export class RegexTooComplex extends Error {}
+
+/**
+ * Cost of one step of a counted repetition in the polynomial steps of `STEPS_PER_UNIT` (about 0.8 ns
+ * each): measured on Node, a counted loop such as `\w{200}` or `a{999}` runs at about 3 to 4 ns per
+ * character, so this overestimates by about two times.
+ */
+const COUNTED_STEP_COST = 10;
+
+/** Largest repetition count (`{m}`, `{m,n}`, `{m,}`) analysed; each attempt repeats its count. */
+export const MAX_COUNT = 1000;
 
 /** Variable quantifiers with more choices than this are treated as unbounded. */
 const NARROW_RANGE = 16;
@@ -150,6 +167,10 @@ interface Info {
 interface Sequence {
   elements: Element[];
   info: Info;
+  /** Single-character matches one attempt can make, with counted repetitions multiplied out. */
+  work: number;
+  /** The same with every repetition counted once. */
+  plain: number;
 }
 type Atom =
   | { kind: 'set'; set: CharSet }
@@ -215,6 +236,28 @@ function alternativesInfo(alternatives: Sequence[]): Info {
   );
 }
 
+/**
+ * How many times one attempt runs an element's atom regardless of the input: its count when the range
+ * is narrow, its minimum when it is wide (the variable part of a wide range is costed per character
+ * of the input instead).
+ */
+function attemptCount(min: number, max: number): number {
+  if (max === 0) return 0;
+  return max - min > NARROW_RANGE ? Math.max(min, 1) : max;
+}
+
+/** An atom's work and plain work (see `Sequence`). */
+function atomWork(atom: Atom): [number, number] {
+  if (atom.kind !== 'group') return [1, 1];
+  let work = 0;
+  let plain = 0;
+  for (const alternative of atom.alternatives) {
+    work = capped(work + alternative.work);
+    plain += alternative.plain;
+  }
+  return [work, plain];
+}
+
 const QUANTIFIER = /\{(\d+)(,(\d*))?\}/y;
 const BRACED_HEX = /\{([0-9a-fA-F]+)\}/y;
 const HEX4 = /[0-9a-fA-F]{4}/y;
@@ -257,13 +300,18 @@ class Parser {
 
   private sequence(): Sequence {
     const elements: Element[] = [];
+    let totalWork = 0;
+    let totalPlain = 0;
     while (this.i < this.source.length && this.peek() !== '|' && this.peek() !== ')') {
       const atom = this.atom();
       const [min, max] = this.quantifier();
       elements.push({ atom, min, max, info: elementInfo(atom, min, max) });
       this.weight += 1;
+      const [work, plain] = atomWork(atom);
+      totalWork += work * attemptCount(min, max);
+      totalPlain += plain;
     }
-    return { elements, info: sequenceInfo(elements) };
+    return { elements, info: sequenceInfo(elements), work: totalWork, plain: totalPlain };
   }
 
   private quantifier(): [number, number] {
@@ -277,6 +325,9 @@ class Parser {
       if (!match) throw new ParseFailure();
       const min = Number(match[1]);
       const max = match[2] === undefined ? min : match[3] === '' ? Number.POSITIVE_INFINITY : Number(match[3]);
+      if (min > MAX_COUNT || (max !== Number.POSITIVE_INFINITY && max > MAX_COUNT)) {
+        throw new RegexTooComplex(`A pattern repeats something more than ${MAX_COUNT} times`);
+      }
       if (this.peek() === '?') this.i += 1;
       return [min, max];
     } else return [1, 1];
@@ -302,7 +353,7 @@ class Parser {
   private group(): Atom {
     this.i += 1;
     this.depth += 1;
-    if (this.depth > MAX_NESTING) throw new RegexTooComplex();
+    if (this.depth > MAX_NESTING) throw new RegexTooComplex(`A pattern nests groups deeper than ${MAX_NESTING}`);
     let look: 'ahead' | 'behind' | undefined;
     if (this.peek() === '?') {
       const next = this.source.slice(this.i, this.i + 3);
@@ -639,10 +690,12 @@ const UNBOUNDED: RegexCost = { exponent: Number.POSITIVE_INFINITY, factor: MAX_F
 
 /**
  * The backtracking cost profile of `pattern`, compiled with the `u` flag and no other flags. Runs in
- * time linear in the pattern length. Throws `RegexTooComplex` past the length or nesting cap.
+ * time linear in the pattern length. Throws `RegexTooComplex` past the length, nesting or count cap.
  */
 export function regexCost(pattern: string): RegexCost {
-  if (pattern.length > MAX_PATTERN_LENGTH) throw new RegexTooComplex();
+  if (pattern.length > MAX_PATTERN_LENGTH) {
+    throw new RegexTooComplex(`A pattern is longer than ${MAX_PATTERN_LENGTH} characters`);
+  }
   const parser = new Parser(pattern);
   let alternatives: Sequence[];
   try {
@@ -656,7 +709,8 @@ export function regexCost(pattern: string): RegexCost {
     return head !== undefined && head.atom.kind === 'edge' && head.atom.start && head.min >= 1;
   });
   const context: Context = { reverse: false, base: 1 };
-  let exponent = 1;
+  // 0 when one anchored attempt does a bounded amount of work whatever the input length.
+  let exponent = 0;
   let factor = 0;
   for (const sequence of alternatives) {
     const cost = analyseTop(sequence, anchored, context);
@@ -664,7 +718,11 @@ export function regexCost(pattern: string): RegexCost {
     factor = capped(factor + cost.factor);
   }
   // Each step of a match tries up to every element of the pattern; a quarter is a generous average.
-  factor = capped(factor * Math.max(1, Math.ceil(parser.weight / 4)));
+  // A counted repetition repeats its whole count on every attempt, so that extra work is added in
+  // full, at the measured price of a counted step: `a{999}b` unanchored runs up to 999 matches from
+  // each start.
+  const counted = alternatives.reduce((sum, sequence) => capped(sum + sequence.work - sequence.plain), 0);
+  factor = capped(factor * (Math.max(1, Math.ceil(parser.weight / 4)) + counted * COUNTED_STEP_COST));
   // Each exponential path may rerun the polynomial rest: (n + 1)^d <= (2^d)^n for every n >= 1.
   if (context.base > 1) {
     return { exponent: Number.POSITIVE_INFINITY, factor, base: capped(context.base * 2 ** exponent) };

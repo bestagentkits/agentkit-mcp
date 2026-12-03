@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_NESTING, matchUnits, RegexTooComplex, regexCost } from '../../src/modules/gateway/regex-cost.js';
+import {
+  MAX_COUNT,
+  MAX_NESTING,
+  matchUnits,
+  RegexTooComplex,
+  regexCost,
+} from '../../src/modules/gateway/regex-cost.js';
 
 const nested = (depth: number): string => `${'('.repeat(depth)}a${')'.repeat(depth)}`;
 
@@ -8,6 +14,9 @@ describe('regexCost', () => {
     '^[A-Za-z0-9+/]*={0,2}$',
     '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
     '^\\d{4}-\\d{2}-\\d{2}$',
+    '^[A-Za-z0-9]{32}$',
+    '^.{0,255}$',
+    '^[a-z0-9_-]{3,64}$',
     '^[a-z0-9-]+$',
     '^a*b',
     '^\\p{L}+$',
@@ -27,8 +36,16 @@ describe('regexCost', () => {
     '\\d+',
     '[a-z]+',
     'abc',
-  ])('treats %s as linear', (pattern) => {
-    expect(regexCost(pattern)).toMatchObject({ exponent: 1, base: 1 });
+  ])('treats %s as at most linear', (pattern) => {
+    const cost = regexCost(pattern);
+    expect(cost.exponent).toBeLessThanOrEqual(1);
+    expect(cost.base).toBe(1);
+  });
+
+  it('treats an anchored pattern of bounded length as constant work', () => {
+    expect(regexCost('^\\d{4}-\\d{2}-\\d{2}$').exponent).toBe(0);
+    expect(regexCost('^[A-Za-z0-9]{32}$').exponent).toBe(0);
+    expect(regexCost('^[a-z]+$').exponent).toBe(1);
   });
 
   it.each([
@@ -77,9 +94,35 @@ describe('regexCost', () => {
 
   it('analyses each group once, in time linear in the pattern', () => {
     const start = performance.now();
-    expect(regexCost(nested(255))).toMatchObject({ exponent: 1 });
-    expect(regexCost(`^${'(?:a|b)'.repeat(70)}$`)).toMatchObject({ exponent: 1 });
+    expect(regexCost(nested(255)).exponent).toBeLessThanOrEqual(1);
+    expect(regexCost(`^${'(?:a|b)'.repeat(70)}$`).exponent).toBeLessThanOrEqual(1);
     expect(performance.now() - start).toBeLessThan(50);
+  });
+
+  it('refuses repetition counts past the cap', () => {
+    for (const pattern of [
+      'a{100000}b',
+      '(?=a{50000})b',
+      '(?<=a{20000})b',
+      'a{1001}',
+      'a{0,1001}',
+      'a{1001,}',
+      'a{50000,50010}',
+    ]) {
+      expect(() => regexCost(pattern)).toThrow(RegexTooComplex);
+    }
+    expect(() => regexCost(`a{${MAX_COUNT}}b`)).not.toThrow();
+  });
+
+  it('charges the counted work every attempt repeats', () => {
+    // Up to 999 matches from each of n starts.
+    expect(regexCost('a{999}b').factor).toBeGreaterThanOrEqual(999);
+    expect(regexCost('(?=a{999})b').factor).toBeGreaterThanOrEqual(999);
+    // Each iteration's lookahead reads 500 characters.
+    expect(regexCost('^(?:(?=[a-z]{500})[a-z])*$').factor).toBeGreaterThanOrEqual(500);
+    expect(regexCost('(?:a{30}){30}b').factor).toBeGreaterThanOrEqual(900);
+    // A wide range is costed per character of the input, not by its maximum.
+    expect(regexCost('^.{0,255}$').factor).toBeLessThan(10);
   });
 
   it('refuses nesting past the cap', () => {

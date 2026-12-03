@@ -362,6 +362,34 @@ describe('validateArguments: regex backtracking', () => {
     expect(validateArguments(withPattern('^(?:[a-z]+-?)+$'), { s: 'a' })).toMatchObject({ reason: 'unsafe_pattern' });
   });
 
+  it('refuses huge repetition counts and charges counted work per attempt', () => {
+    for (const pattern of ['a{100000}b', '(?=a{50000})b', '(?<=a{20000})b', '^a{50000,50010}$']) {
+      timed(withPattern(pattern), { s: 'a'.repeat(200_000) }).toMatchObject({ reason: 'unsafe_pattern' });
+    }
+    timed(withPattern('a{999}b'), { s: 'a'.repeat(200_000) }).toMatchObject({ reason: 'too_complex' });
+    timed(withPattern('(?=a{999})b'), { s: 'a'.repeat(200_000) }).toMatchObject({ reason: 'too_complex' });
+    timed(withPattern('^(?:(?=[a-z]{500})[a-z])*$'), { s: 'a'.repeat(1_000_000) }).toMatchObject({
+      reason: 'too_complex',
+    });
+    expect(validateArguments(withPattern('a{999}b'), { s: `${'a'.repeat(999)}b` })).toEqual({ ok: true });
+  });
+
+  it('keeps common counted patterns linear and accepted', () => {
+    const cases: Array<[string, string]> = [
+      ['^\\d{4}-\\d{2}-\\d{2}$', '2026-12-03'],
+      ['^[A-Za-z0-9]{32}$', 'a'.repeat(32)],
+      ['^.{0,255}$', 'x'.repeat(255)],
+      ['^[a-z0-9_-]{3,64}$', 'my_tool-name'],
+    ];
+    for (const [pattern, valid] of cases) {
+      expect(validateArguments(withPattern(pattern), { s: valid })).toEqual({ ok: true });
+      timed(withPattern(pattern), { s: `${valid}${'!'.repeat(900_000)}` }).toMatchObject({
+        code: 'invalid_arguments',
+        keyword: 'pattern',
+      });
+    }
+  });
+
   it('prepares a deeply nested pattern quickly and bounds total pattern analysis', () => {
     const deep = `${'('.repeat(255)}a${')'.repeat(255)}`;
     expect(elapsed(() => expect(validateArguments(withPattern(deep), { s: 'a' })).toEqual({ ok: true }))).toBeLessThan(
