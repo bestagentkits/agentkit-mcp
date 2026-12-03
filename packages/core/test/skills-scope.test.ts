@@ -9,6 +9,7 @@ import {
   createStaticSkillProvider,
   INSUFFICIENT_SCOPE_ERROR_CODE,
   requireSkillsRead,
+  requireSkillsReadChallenge,
   skillsScopeChallenge,
 } from '../src/skills/skill-provider.js';
 import { connectClient, createTestApp, RESOURCE, rpc } from './helpers.js';
@@ -106,6 +107,15 @@ describe('skills:read enforcement over MCP', () => {
     await client.close();
   });
 
+  it.each(['SKILL://conventional-commits/SKILL.md', 'Skill://conventional-commits/SKILL.md'])(
+    'challenges resources/read whatever the case of the scheme (%s)',
+    async (uri) => {
+      const { fetchApp, issuer } = await createTestApp();
+      const token = await issuer.sign({ scope: 'mcp:discover' });
+      await expectScopeChallenge(await fetchApp(RESOURCE, modern('resources/read', { uri }, token)));
+    },
+  );
+
   it('answers every compatibility tool with a 403 scope challenge', async () => {
     const { fetchApp, issuer } = await createTestApp();
     const token = await issuer.sign({ scope: '' });
@@ -159,6 +169,18 @@ describe('skills:read enforcement over MCP', () => {
     expect(
       skillsScopeChallenge({ request: request('resources/read', { uri: 'file:///x' }), authInfo: noScope }),
     ).toBeUndefined();
+    expect(
+      skillsScopeChallenge({ request: request('resources/read', { uri: 'SKILL://a/SKILL.md' }), authInfo: noScope }),
+    ).toMatchObject({ scopes: ['skills:read'] });
+    // Compatibility tools carry their own per-tool challenge, so a hidden tool is never challenged.
+    expect(
+      skillsScopeChallenge({ request: request('tools/call', { name: 'skills_read' }), authInfo: noScope }),
+    ).toBeUndefined();
+    expect(requireSkillsReadChallenge({ authInfo: noScope })).toEqual({
+      scopes: ['skills:read'],
+      errorDescription: 'This operation requires the skills:read scope',
+    });
+    expect(requireSkillsReadChallenge({})).toBeUndefined();
   });
 
   it('serves native and compatibility skills to a token with skills:read', async () => {

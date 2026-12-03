@@ -2,7 +2,7 @@ import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { InsufficientScopeError } from '../auth/scopes.js';
 import type { Principal } from '../auth/verifier.js';
-import type { SkillEntry, SkillProvider } from '../skills/skill-provider.js';
+import { requireSkillsReadChallenge, type SkillEntry, type SkillProvider } from '../skills/skill-provider.js';
 import { jsonResult, toolError } from './tool-results.js';
 
 const MAX_READ_BYTES = 256 * 1024;
@@ -65,6 +65,8 @@ export function registerSkillCompatTools(
     'skills_search',
     {
       title: 'Search skills',
+      // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
+      scopeChallenge: requireSkillsReadChallenge,
       description:
         'Search the skills available to you on this gateway by keywords. Returns skill URIs; read one with skills_read. ' +
         'Hosts with native skills support can use skills/list instead.',
@@ -93,6 +95,8 @@ export function registerSkillCompatTools(
     'skills_list_available',
     {
       title: 'List available skills',
+      // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
+      scopeChallenge: requireSkillsReadChallenge,
       description: 'List every skill exposed to you on this gateway, with its URI and description.',
       inputSchema: z.object({}).strict(),
       outputSchema: z.object({ skills: z.array(SkillSummary) }),
@@ -105,6 +109,8 @@ export function registerSkillCompatTools(
     'skills_read',
     {
       title: 'Read a skill file',
+      // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
+      scopeChallenge: requireSkillsReadChallenge,
       description:
         'Read one file of a skill by its skill:// URI (start with the SKILL.md URI from skills_search). ' +
         'Returns the text and its sha256 digest. Scripts are returned as data and are never executed by the gateway.',

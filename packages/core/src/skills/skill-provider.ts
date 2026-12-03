@@ -107,33 +107,45 @@ export function requireSkillsRead(provider: SkillProvider): SkillProvider {
   return guarded;
 }
 
-/** Names of the compatibility tools that read skills; they share the native methods' scope rule. */
-export const SKILL_COMPAT_TOOL_NAMES = ['skills_search', 'skills_list_available', 'skills_read'] as const;
+type ChallengeContext = {
+  request: { method: string; params?: Record<string, unknown> | undefined };
+  authInfo?: { scopes: readonly string[] } | undefined;
+};
+type SkillsChallenge = { scopes: [string]; errorDescription: string };
 
-/** Whether a JSON-RPC request reaches skills: native skills methods, skill resources, or compat tools. */
-function readsSkills(method: string, params: Record<string, unknown> | undefined): boolean {
-  if (method.startsWith('skills/')) return true;
-  if (method === 'resources/read') return typeof params?.uri === 'string' && params.uri.startsWith('skill://');
-  if (method === 'tools/call') {
-    return (SKILL_COMPAT_TOOL_NAMES as readonly unknown[]).includes(params?.name);
+/** Whether a URI names a skill resource. URI schemes are case-insensitive, so `SKILL://` counts. */
+function isSkillUri(uri: unknown): boolean {
+  if (typeof uri !== 'string') return false;
+  try {
+    return new URL(uri).protocol === 'skill:';
+  } catch {
+    return /^\s*skill:/i.test(uri);
   }
-  return false;
 }
 
 /**
- * The MCP authorization scope challenge for skills: an authenticated request that reaches skills
- * without `skills:read` is answered with HTTP 403 and `WWW-Authenticate: Bearer
+ * The MCP authorization scope challenge for an operation that needs `skills:read`: an
+ * authenticated caller without it is answered with HTTP 403 and `WWW-Authenticate: Bearer
  * error="insufficient_scope", scope="skills:read"` before dispatch, so hosts can step up consent.
- * Anonymous requests return `undefined`; the auth gate and `AUTH_MODE` decide those.
+ * Anonymous callers get no challenge; the auth gate and `AUTH_MODE` decide those. Usable as the
+ * SDK's per-registration `scopeChallenge` option.
  */
-export function skillsScopeChallenge(context: {
-  request: { method: string; params?: Record<string, unknown> | undefined };
-  authInfo?: { scopes: readonly string[] } | undefined;
-}): { scopes: [string]; errorDescription: string } | undefined {
-  const { request, authInfo } = context;
+export function requireSkillsReadChallenge(context: Pick<ChallengeContext, 'authInfo'>): SkillsChallenge | undefined {
+  const { authInfo } = context;
   if (!authInfo || authInfo.scopes.includes(SCOPES.skillsRead)) return undefined;
-  if (!readsSkills(request.method, request.params)) return undefined;
   return { scopes: [SCOPES.skillsRead], errorDescription: `This operation requires the ${SCOPES.skillsRead} scope` };
+}
+
+/**
+ * {@link requireSkillsReadChallenge} for the native skills protocol: `skills/*` methods and
+ * `resources/read` of `skill://` URIs. The SDK has no per-registration challenge for these, so the
+ * server installs this as its request-level resolver; the compatibility tools use the SDK's
+ * public `scopeChallenge` option instead.
+ */
+export function skillsScopeChallenge(context: ChallengeContext): SkillsChallenge | undefined {
+  const { method, params } = context.request;
+  const native = method.startsWith('skills/') || (method === 'resources/read' && isSkillUri(params?.uri));
+  return native ? requireSkillsReadChallenge(context) : undefined;
 }
 
 /**

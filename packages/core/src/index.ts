@@ -55,6 +55,7 @@ export {
   createStaticSkillProvider,
   INSUFFICIENT_SCOPE_ERROR_CODE,
   requireSkillsRead,
+  requireSkillsReadChallenge,
   type SkillEntry,
   type SkillFileContent,
   type SkillProvider,

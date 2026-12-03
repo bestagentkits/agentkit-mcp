@@ -56,8 +56,10 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   const skills = requireSkillsRead(deps.skills);
   createSkillsExtension(skills, principalFromContext).attach(server);
   // Answer a missing skills:read with the HTTP 403 scope challenge before dispatch. The SDK routes
-  // only tools, resources and prompts through per-registration challenges, so native skills/*
-  // methods need this server-level resolver; every other request keeps the SDK's routing.
+  // only tools, resources and prompts through per-registration challenges, and the skills
+  // extension registers none, so native skills/* methods and skill resources need this server-level
+  // resolver (an SDK-internal field, covered by the HTTP tests). Every other request, including the
+  // compatibility tools with their own scopeChallenge, keeps the SDK's routing.
   const sdkChallenge = server.resolveScopeChallenge;
   server.resolveScopeChallenge = (context) => skillsScopeChallenge(context) ?? sdkChallenge(context);
   registerDiagnosticsTools(server, { config: deps.config, principal, modules: runtime.modules });
