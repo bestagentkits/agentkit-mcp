@@ -42,4 +42,4 @@ export interface GatewayModule {
 }
 
 /** Path prefix every module route lives under; the storage guard covers exactly these paths. */
-export const MODULE_ROUTE_PREFIX = '/v1/';
+export const MODULE_ROUTE_PREFIX = '/api/v1/';

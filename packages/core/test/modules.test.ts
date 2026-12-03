@@ -29,7 +29,7 @@ const probeModule: GatewayModule = {
     );
   },
   registerRoutes(app) {
-    app.get('/v1/probe', (c) => c.json({ ok: true }));
+    app.get('/api/v1/probe', (c) => c.json({ ok: true }));
   },
 };
 
@@ -106,7 +106,7 @@ describe('module resolution', () => {
 
     const on = build('probe');
     const fetchOn = async (i: string | URL | Request, init?: RequestInit) => on.fetch(new Request(i, init));
-    expect((await fetchOn('https://gw.test/v1/probe')).status).toBe(200);
+    expect((await fetchOn('https://gw.test/api/v1/probe')).status).toBe(200);
     const prm = await (await fetchOn('https://gw.test/.well-known/oauth-protected-resource/mcp')).json();
     expect(prm.scopes_supported).toEqual(['skills:read', 'mcp:discover']);
     const client = await connectClient(fetchOn, 'any');
@@ -120,7 +120,7 @@ describe('module resolution', () => {
 
     const off = build('');
     const fetchOff = async (i: string | URL | Request, init?: RequestInit) => off.fetch(new Request(i, init));
-    expect((await fetchOff('https://gw.test/v1/probe')).status).toBe(404);
+    expect((await fetchOff('https://gw.test/api/v1/probe')).status).toBe(404);
     const offClient = await connectClient(fetchOff);
     expect((await offClient.listTools()).tools.map((t) => t.name)).not.toContain('probe_whoami');
     await offClient.close();
@@ -140,7 +140,7 @@ describe('module failure isolation and route auth', () => {
     ...probeModule,
     id: 'authprobe',
     registerRoutes(app, services) {
-      app.get('/v1/whoami', async (c) => {
+      app.get('/api/v1/whoami', async (c) => {
         const principal = await services.authenticate(c.req.raw);
         return principal instanceof Response ? principal : c.json({ subject: principal.subject });
       });
@@ -164,7 +164,7 @@ describe('module failure isolation and route auth', () => {
       modules: [probeModule],
     });
     const fetchApp = async (i: string | URL | Request, init?: RequestInit) => app.fetch(new Request(i, init));
-    const route = await fetchApp('https://gw.test/v1/probe');
+    const route = await fetchApp('https://gw.test/api/v1/probe');
     expect(route.status).toBe(503);
     expect(route.headers.get('retry-after')).toBe('5');
     expect((await fetchApp('https://gw.test/')).status).toBe(200);
@@ -185,7 +185,7 @@ describe('module failure isolation and route auth', () => {
       modules: [authModule],
       verifyAccessToken: tokenInfo,
     });
-    const call = (headers: Record<string, string>) => app.fetch(new Request('https://gw.test/v1/whoami', { headers }));
+    const call = (headers: Record<string, string>) => app.fetch(new Request('https://gw.test/api/v1/whoami', { headers }));
     expect((await call({})).status).toBe(401);
     expect((await call({ authorization: 'Bearer t', origin: 'https://evil.example' })).status).toBe(403);
     const ok = await call({ authorization: 'Bearer t' });
