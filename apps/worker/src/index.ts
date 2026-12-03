@@ -44,7 +44,12 @@ function appFor(env: Env): Promise<App> {
     throw error;
   });
   const app = skillsPromise.then((skills) => createGatewayApp({ config, skills }));
-  cached = { key, app };
+  const entry = { key, app };
+  // A failed build clears only its own cache entry, never one a later request already rebuilt.
+  app.catch(() => {
+    if (cached === entry) cached = undefined;
+  });
+  cached = entry;
   return app;
 }
 
@@ -54,7 +59,6 @@ export default {
     try {
       app = await appFor(env);
     } catch (error) {
-      cached = undefined;
       // Startup covers configuration parsing and loading skills; both retry on the next request.
       console.error('gateway startup error', error instanceof Error ? error.message : 'unknown');
       return Response.json(

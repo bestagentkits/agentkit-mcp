@@ -78,7 +78,7 @@ function parseOrigins(value: string | undefined): string[] {
     } catch {
       throw new Error(`ALLOWED_ORIGINS entries must be origins like https://app.example (got ${entry})`);
     }
-    if (url.origin === 'null' || url.pathname !== '/' || url.search || url.hash || url.username) {
+    if (url.origin === 'null' || url.pathname !== '/' || url.search || url.hash || url.username || url.password) {
       throw new Error(`ALLOWED_ORIGINS entries must be bare origins like https://app.example (got ${entry})`);
     }
     return url.origin;
