@@ -10,6 +10,7 @@ import { callTool } from '../../upstream/upstream-client.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
+import { consumeToolCall } from './rate-limit.js';
 import { describeFailure, recordFailure, targetFor } from './upstream-ops.js';
 
 const CallInput = z
@@ -61,8 +62,15 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
     (input) =>
       guarded(async () => {
         const ctx = await load();
+        const rateLimited = await consumeToolCall(ctx, principal);
+        if (rateLimited) return rateLimited;
+        // `payload` is recorded only when the deployment opts in (GatewayModuleOptions.recordAuditPayloads).
         const audit = (event: Omit<AuditEvent, 'action'>) =>
-          ctx.audit.record(principal, { action: 'gateway.tool.invoke', ...event });
+          ctx.audit.record(principal, {
+            action: 'gateway.tool.invoke',
+            payload: { arguments: input.arguments },
+            ...event,
+          });
         const connection = await enabledServer(ctx, owner, input.server);
         if (isToolResult(connection)) {
           await audit({ outcome: 'denied', target: input.server, detail: { reason: 'server_not_found' } });
