@@ -1,0 +1,40 @@
+import type { AuthInfo, ServerContext } from '@modelcontextprotocol/server';
+import { McpServer } from '@modelcontextprotocol/server';
+import { principalOf } from './auth/verifier.js';
+import type { GatewayConfig } from './config.js';
+import { createSkillsExtension, type SkillProvider } from './skills/skill-provider.js';
+import { registerDiagnosticsTools } from './tools/diagnostics-tools.js';
+import { registerSkillCompatTools } from './tools/skill-compat-tools.js';
+
+export const SERVER_NAME = 'agentkit-mcp';
+
+export const SERVER_INSTRUCTIONS = [
+  'AgentKit MCP is a capability gateway: it serves agent skills (Skills over MCP) and, when enabled, tools from connected MCP servers.',
+  'Call server_info first to see enabled modules and your granted scopes.',
+  'Hosts with native skills support use skills/list and resources/read; other hosts use skills_search and skills_read.',
+].join(' ');
+
+export interface ServerDeps {
+  config: GatewayConfig;
+  skills: SkillProvider;
+}
+
+/** Context the HTTP handler passes to the per-request factory. */
+export interface FactoryContext {
+  authInfo?: AuthInfo | undefined;
+}
+
+const principalFromContext = (ctx: unknown) => principalOf((ctx as ServerContext | undefined)?.http?.authInfo);
+
+/** Build one MCP server instance. Called once per HTTP request (stateless). */
+export function buildMcpServer(deps: ServerDeps, ctx: FactoryContext = {}): McpServer {
+  const server = new McpServer(
+    { name: SERVER_NAME, title: 'AgentKit MCP', version: deps.config.version },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
+  const principal = principalOf(ctx.authInfo);
+  createSkillsExtension(deps.skills, principalFromContext).attach(server);
+  registerDiagnosticsTools(server, { config: deps.config, principal });
+  registerSkillCompatTools(server, { skills: deps.skills, principal });
+  return server;
+}

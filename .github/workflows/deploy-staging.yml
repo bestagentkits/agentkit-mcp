@@ -1,0 +1,52 @@
+name: Deploy staging
+
+# Deploys dev to https://staging.mcp.agentkit.best after CI passes. Runs only when the
+# repository has CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets; otherwise maintainers
+# deploy with `pnpm deploy:staging`. There is no production deploy workflow.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Skip when Cloudflare credentials are not configured
+        id: creds
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Cloudflare secrets are not configured; staging deploys run from a maintainer machine."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.creds.outputs.skip != 'true'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        if: steps.creds.outputs.skip != 'true'
+      - uses: actions/setup-node@v4
+        if: steps.creds.outputs.skip != 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.creds.outputs.skip != 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.creds.outputs.skip != 'true'
+        env:
+          GITHUB_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: pnpm deploy:staging && pnpm smoke:staging

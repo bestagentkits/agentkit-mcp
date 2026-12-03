@@ -1,0 +1,31 @@
+{
+  "name": "agentkit-mcp",
+  "private": true,
+  "version": "0.0.0-development",
+  "description": "Open-source, self-hostable Universal Capability Gateway for AI agents: Skills over MCP and MCP over MCP.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@9.15.5",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --parallel typecheck",
+    "test": "pnpm -r test",
+    "test:changed": "node scripts/test-changed.mjs",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "build": "pnpm -r build",
+    "deploy:staging": "node scripts/deploy-staging.mjs",
+    "smoke:staging": "node scripts/smoke.mjs https://staging.mcp.agentkit.best/mcp"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "^24.10.1",
+    "conventional-changelog-conventionalcommits": "10.4.1",
+    "semantic-release": "26.0.1",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}
