@@ -23,6 +23,11 @@ export interface SqlDatabase {
 
 export interface Migration {
   id: string;
+  /**
+   * Ids this migration was recorded under before it was renumbered. A database that recorded one
+   * of them already has the schema, so the migration is only recorded under its current id.
+   */
+  formerIds?: string[];
   statements: string[];
 }
 
@@ -145,8 +150,31 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    // Upstream connection health columns, pending OAuth flows and per-owner OAuth clients.
-    id: '0003_upstream_oauth_and_health',
+    // Scheduled catalog refresh bookkeeping: a stored stale mark, a claim lease so overlapping runs
+    // never refresh one connection twice, the last attempt for fair ordering and the consecutive
+    // failure count for backoff. A separate table (not new connection columns) keeps every
+    // statement idempotent for concurrent migrations. No index on `upstream_connections`: the due
+    // selection orders by an expression over both tables, so SQLite scans the (per-owner capped)
+    // connections either way, and an index would only add write cost.
+    id: '0003_catalog_refresh_schedule',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS catalog_refresh_state (
+        connection_id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        stale_since INTEGER,
+        lease_until INTEGER,
+        attempted_at INTEGER,
+        failures INTEGER NOT NULL DEFAULT 0
+      )`,
+    ],
+  },
+  {
+    // Upstream connection health columns, pending OAuth flows and per-owner OAuth clients. Ordered
+    // after the catalog refresh table, which deployed databases already have. Its ALTER statements
+    // are not idempotent on their own; the atomic batch plus the applied-id check below make a
+    // concurrent or repeated apply safe, and a database that recorded it under its earlier id skips it.
+    id: '0004_upstream_oauth_and_health',
+    formerIds: ['0003_upstream_oauth_and_health'],
     statements: [
       'ALTER TABLE upstream_connections ADD COLUMN last_success_at INTEGER',
       'ALTER TABLE upstream_connections ADD COLUMN last_error_code TEXT',
@@ -206,6 +234,13 @@ async function migrate(db: SqlDatabase): Promise<void> {
   const done = new Set(results.map((row) => row.id));
   for (const migration of MIGRATIONS) {
     if (done.has(migration.id)) continue;
+    if (migration.formerIds?.some((id) => done.has(id))) {
+      await db
+        .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
+        .bind(migration.id, Date.now())
+        .run();
+      continue;
+    }
     try {
       await db.batch([
         ...migration.statements.map((sql) => db.prepare(sql)),

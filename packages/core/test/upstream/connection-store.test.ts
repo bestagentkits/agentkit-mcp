@@ -229,6 +229,17 @@ describe('connection store', () => {
     expect(await rotated.getCredential('alice', a.id)).toEqual(keyA);
   });
 
+  it('leaves an old-key credential sealed as it is when re-sealing is turned off', async () => {
+    const a = await store.add('alice', { name: 'keep', url: URL_A, credential: keyA });
+    const rotated = createConnectionStore(db, createCredentialVault(await parseKeyring({ k1, k2: randomKey() }, 'k2')));
+    expect(await rotated.getCredential('alice', a.id, { reseal: false })).toEqual(keyA);
+    const row = await db
+      .prepare('SELECT key_id FROM upstream_credentials WHERE connection_id = ?')
+      .bind(a.id)
+      .first<{ key_id: string }>();
+    expect(row?.key_id).toBe('k1');
+  });
+
   it('replaces a credential and updates the auth type', async () => {
     const a = await store.add('alice', { name: 'swap', url: URL_A, credential: { type: 'none' } });
     const headers = { type: 'headers' as const, headers: { 'X-One': '1', 'X-Two': '2' } };

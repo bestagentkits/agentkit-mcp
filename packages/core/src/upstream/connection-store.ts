@@ -360,20 +360,27 @@ export function createConnectionStore(
       if (columns.length === 0) throw new ConnectionStoreError('invalid_update', 'nothing to update');
       columns.push(['updated_at', at]);
       const assignments = columns.map(([column]) => `${column} = ?`).join(', ');
-      const result = await db
-        .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ?`)
+      // RETURNING reads the updated row in the same statement (one D1 query, not two).
+      const row = await db
+        .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ? RETURNING *`)
         .bind(...columns.map(([, value]) => value), owner, id)
-        .run();
-      return result.meta.changes > 0 ? get(owner, id) : null;
+        .first<ConnectionRow>();
+      return row ? toConnection(row) : null;
     },
 
     /**
      * Decrypt the connection's credential. A credential sealed with an old key is re-encrypted with
-     * the current key in place, so rotation completes as connections are used. An `oauth` grant is
-     * renewed first when its access token is about to expire, or when the upstream rejected it
-     * (status `auth_required`) and it is not brand new.
+     * the current key in place, so rotation completes as connections are used, unless
+     * `read.reseal` is false (a caller with a fixed query budget, such as a scheduled run). An
+     * `oauth` grant is renewed first when its access token is about to expire, or when the upstream
+     * rejected it (status `auth_required`) and it is not brand new; a renewal always stores the
+     * renewed grant.
      */
-    async getCredential(owner: string, id: string): Promise<UpstreamCredential | null> {
+    async getCredential(
+      owner: string,
+      id: string,
+      read: { reseal?: boolean } = {},
+    ): Promise<UpstreamCredential | null> {
       requireOwner(owner);
       const row = await readCredentialRow(owner, id);
       if (!row) return null;
@@ -382,7 +389,7 @@ export function createConnectionStore(
       if (credential.oauth && options.refreshOAuth && needsRefresh(credential.oauth, row.status)) {
         return refreshOnce(owner, id, row, credential);
       }
-      if (vault.needsRotation(envelope)) await reseal(owner, id, row, credential);
+      if (read.reseal !== false && vault.needsRotation(envelope)) await reseal(owner, id, row, credential);
       return credential;
     },
 

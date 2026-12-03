@@ -7,8 +7,13 @@ import {
   createStaticSkillProvider,
   DEFAULT_MODULES,
   type GatewayConfig,
+  type GatewayMaintenanceResult,
   type GatewayPurgeResult,
+  type ModuleServices,
+  PURGE_AUDIT_ROUNDS,
+  PURGE_COUNTER_ROUNDS,
   parseConfig,
+  sqlAuditSink,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
@@ -26,6 +31,13 @@ export interface NodeGateway {
    * module is enabled and available; the server runs it on a timer.
    */
   purgeExpired?: () => Promise<GatewayPurgeResult>;
+  /**
+   * One scheduled maintenance run, the same the Worker cron performs: purge expired data (at the
+   * full purge size, not the Workers Free one), then refresh due upstream catalogs (at most
+   * `SCHEDULED_REFRESH_LIMIT`). Present only when the gateway
+   * module is enabled and available; the server runs it on a timer.
+   */
+  runScheduled?: () => Promise<GatewayMaintenanceResult>;
   /** Closes the database and pooled upstream connections. Call it only after serving stopped. */
   close(): void;
 }
@@ -36,6 +48,10 @@ export interface NodeGatewayOptions {
   /** Receives every tool call's work, so shutdown can wait for calls whose stream was cancelled. */
   trackWork?: (work: Promise<unknown>) => void;
 }
+
+/** Scheduled runs never authenticate a request; module routes are not mounted on this path. */
+const noRequestAuth: ModuleServices['authenticate'] = async () =>
+  Response.json({ error: { code: 'unauthorized', message: 'Not available to scheduled runs' } }, { status: 401 });
 
 function lookupOption(options: NodeGatewayOptions) {
   return options.lookup ? { lookup: options.lookup } : {};
@@ -84,10 +100,21 @@ export async function createNodeGateway(
       ...(options.trackWork ? { trackWork: options.trackWork } : {}),
     });
     const gatewayOn = config.enabledModules.includes(gatewayModule.id) && Boolean(config.dataEncryptionKeys);
+    const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate: noRequestAuth };
     return {
       app,
       config,
-      ...(gatewayOn ? { purgeExpired: () => gatewayModule.purgeExpired(db) } : {}),
+      ...(gatewayOn
+        ? {
+            purgeExpired: () => gatewayModule.purgeExpired(db),
+            // Node has no per-invocation query limit, so the purge keeps its full size.
+            runScheduled: () =>
+              gatewayModule.runScheduled(services, {
+                purgeAuditRounds: PURGE_AUDIT_ROUNDS,
+                purgeCounterRounds: PURGE_COUNTER_ROUNDS,
+              }),
+          }
+        : {}),
       close,
     };
   } catch (error) {

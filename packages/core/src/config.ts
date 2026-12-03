@@ -55,7 +55,15 @@ export interface GatewayConfig {
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
    */
   skillx?: SkillxConfig;
+  /**
+   * `SCHEDULED_REFRESH_LIMIT`: most upstream catalogs one scheduled run refreshes. Absent means the
+   * gateway default, which fits the Workers Free per-invocation budget; raise it on Workers Paid.
+   */
+  scheduledRefreshLimit?: number;
 }
+
+/** Upper bound of `SCHEDULED_REFRESH_LIMIT` (and of the scheduled refresh `limit` option). */
+export const MAX_SCHEDULED_REFRESH_LIMIT = 100;
 
 export interface SkillxConfig {
   /** Bare HTTPS origin of the SkillX registry; defaults to https://skillx.sh. */
@@ -118,6 +126,8 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   }
   const skillx = parseSkillx(env);
   if (skillx) config.skillx = skillx;
+  const refreshLimit = parseScheduledRefreshLimit(env.SCHEDULED_REFRESH_LIMIT);
+  if (refreshLimit !== undefined) config.scheduledRefreshLimit = refreshLimit;
   return config;
 }
 
@@ -188,6 +198,17 @@ function checkKeyring(raw: string, keyId: string | undefined): string | undefine
     throw new Error('DATA_ENCRYPTION_KEY_ID is required when DATA_ENCRYPTION_KEYS holds several keys');
   }
   return keyId;
+}
+
+/** A whole number from 1 to {@link MAX_SCHEDULED_REFRESH_LIMIT}; errors never echo the value. */
+function parseScheduledRefreshLimit(raw: string | undefined): number | undefined {
+  const value = raw?.trim();
+  if (value === undefined || value === '') return undefined;
+  const limit = /^[0-9]{1,4}$/.test(value) ? Number(value) : Number.NaN;
+  if (!(limit >= 1 && limit <= MAX_SCHEDULED_REFRESH_LIMIT)) {
+    throw new Error(`SCHEDULED_REFRESH_LIMIT must be a whole number from 1 to ${MAX_SCHEDULED_REFRESH_LIMIT}`);
+  }
+  return limit;
 }
 
 function parsePositiveInteger(

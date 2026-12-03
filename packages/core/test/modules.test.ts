@@ -116,6 +116,56 @@ describe('schema migrations', () => {
     }
   });
 
+  /** Apply the given migrations by hand and record them under the given ids. */
+  async function applyByHand(db: SqlDatabase, migrations: { id: string; statements: string[] }[]) {
+    await db
+      .prepare('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
+      .run();
+    for (const migration of migrations) {
+      for (const sql of migration.statements) await db.prepare(sql).run();
+      await db.prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, 1)').bind(migration.id).run();
+    }
+  }
+
+  const migration = (id: string) => {
+    const found = MIGRATIONS.find((m) => m.id === id);
+    if (!found) throw new Error(`missing migration ${id}`);
+    return found;
+  };
+
+  it('upgrades a database that already has the catalog refresh table with the OAuth migration', async () => {
+    const db = openNodeSqlite();
+    await applyByHand(db, MIGRATIONS.slice(0, 3));
+    expect(MIGRATIONS[2]?.id).toBe('0003_catalog_refresh_schedule');
+    await ensureSchema(db);
+    const { results } = await db.prepare('SELECT id FROM schema_migrations ORDER BY id').all<{ id: string }>();
+    expect(results.map((r) => r.id)).toEqual(MIGRATIONS.map((m) => m.id));
+    await db.prepare('SELECT last_success_at, last_error_code, last_error_at FROM upstream_connections').all();
+    await db.prepare('SELECT state_hash FROM oauth_flows').all();
+    db.close();
+  });
+
+  it('records the OAuth migration without re-running it on a database that applied it under its earlier id', async () => {
+    const db = openNodeSqlite();
+    const oauth = migration('0004_upstream_oauth_and_health');
+    await applyByHand(db, [
+      ...MIGRATIONS.slice(0, 2),
+      { id: '0003_upstream_oauth_and_health', statements: oauth.statements },
+    ]);
+    // Re-running its ALTER TABLE statements would fail on the existing columns.
+    await expect(ensureSchema(db)).resolves.toBeUndefined();
+    const { results } = await db.prepare('SELECT id FROM schema_migrations ORDER BY id').all<{ id: string }>();
+    expect(results.map((r) => r.id)).toEqual([
+      '0001_gateway_foundation',
+      '0002_rate_limits_audit_retention',
+      '0003_catalog_refresh_schedule',
+      '0003_upstream_oauth_and_health',
+      '0004_upstream_oauth_and_health',
+    ]);
+    await db.prepare('SELECT failures FROM catalog_refresh_state').all();
+    db.close();
+  });
+
   it('still fails a migration that is not applied anywhere', async () => {
     const db = openNodeSqlite();
     const broken: SqlDatabase = {

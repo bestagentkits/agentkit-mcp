@@ -12,6 +12,12 @@
   "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "workers_dev": false,
   "observability": { "enabled": true },
+  // Every 15 minutes: purge expired audit events and rate limit counters, then refresh due upstream
+  // catalogs (the `scheduled` handler in src/index.ts). `triggers` is inheritable, but each
+  // environment repeats it so a deployed schedule is explicit and changes in one reviewed place.
+  // The default refresh limit fits Workers Free; on Workers Paid set the `SCHEDULED_REFRESH_LIMIT`
+  // var (1 to 100) to refresh more catalogs per run (see README).
+  "triggers": { "crons": ["*/15 * * * *"] },
   "vars": {
     "MCP_RESOURCE_URL": "http://127.0.0.1:8787/mcp",
     "OAUTH_ISSUER": "https://staging.agentkit.best",
@@ -27,6 +33,7 @@
       "name": "agentkit-mcp-staging",
       "workers_dev": false,
       "routes": [{ "pattern": "staging.mcp.agentkit.best", "custom_domain": true }],
+      "triggers": { "crons": ["*/15 * * * *"] },
       "vars": {
         "MCP_RESOURCE_URL": "https://staging.mcp.agentkit.best/mcp",
         "OAUTH_ISSUER": "https://staging.agentkit.best",

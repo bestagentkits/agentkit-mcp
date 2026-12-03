@@ -12,7 +12,10 @@ export const SHUTDOWN_GRACE_MS = 8_000;
  * `stop_grace_period` in compose.yaml.
  */
 export const SHUTDOWN_DRAIN_MS = 5_000;
-/** How often the gateway module's expired audit and rate limit data is purged. */
+/**
+ * How often the gateway module's scheduled maintenance runs (as the Worker cron does): expired audit
+ * and rate limit data is purged and due upstream catalogs are refreshed.
+ */
 export const PURGE_INTERVAL_MS = 15 * 60_000;
 
 export interface RunningServer {
@@ -29,7 +32,7 @@ export interface RunningServer {
 export interface StartOptions {
   /** Where non-fatal warnings go; defaults to `console.warn` (stderr). */
   warn?: (message: string) => void;
-  /** Purge interval in ms; defaults to {@link PURGE_INTERVAL_MS} (tests shorten it). */
+  /** Scheduled maintenance interval in ms; defaults to {@link PURGE_INTERVAL_MS} (tests shorten it). */
   purgeIntervalMs?: number;
 }
 
@@ -84,30 +87,35 @@ export async function startNodeServer(
     );
   }
 
-  // Housekeeping for the gateway module: one run at start, then on an interval that never keeps the
-  // process alive. Runs never overlap, and errors are logged by name only.
-  let purging: Promise<void> | undefined;
-  const purge = () => {
-    if (!gateway.purgeExpired || purging) return;
-    purging = gateway
-      .purgeExpired()
+  // Scheduled maintenance for the gateway module, the same run the Worker cron makes (purge, then
+  // catalog refresh): one run at start, then on an interval that never keeps the process alive.
+  // Runs never overlap, and errors are logged by name only.
+  let maintaining: Promise<void> | undefined;
+  const maintain = () => {
+    if (!gateway.runScheduled || maintaining) return;
+    maintaining = gateway
+      .runScheduled()
       .then(
-        () => undefined,
-        (error: unknown) => warn(`agentkit-mcp purge of expired gateway data failed: ${errorName(error)}`),
+        (result) => {
+          if (result.failed.length > 0) {
+            warn(`agentkit-mcp scheduled gateway maintenance failed: ${result.failed.join(', ')}`);
+          }
+        },
+        (error: unknown) => warn(`agentkit-mcp scheduled gateway maintenance failed: ${errorName(error)}`),
       )
       .finally(() => {
-        purging = undefined;
+        maintaining = undefined;
       });
   };
-  const purgeTimer = gateway.purgeExpired
-    ? setInterval(purge, startOptions.purgeIntervalMs ?? PURGE_INTERVAL_MS)
+  const maintenanceTimer = gateway.runScheduled
+    ? setInterval(maintain, startOptions.purgeIntervalMs ?? PURGE_INTERVAL_MS)
     : undefined;
-  purgeTimer?.unref();
-  purge();
+  maintenanceTimer?.unref();
+  maintain();
 
   let closing: Promise<void> | undefined;
   const close = () => {
-    clearInterval(purgeTimer);
+    clearInterval(maintenanceTimer);
     closing ??= new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if ('closeAllConnections' in server) server.closeAllConnections();
@@ -116,19 +124,24 @@ export async function startNodeServer(
       server.close((error) => {
         clearTimeout(timer);
         // Sockets are gone, but a handler or a tool call whose stream was cancelled may still be
-        // finishing upstream I/O and its audit write; both are counted until they settle.
-        void Promise.all([inFlight.idle(SHUTDOWN_DRAIN_MS), purging]).then(([drained]) => {
-          if (!drained)
-            warn(`agentkit-mcp closed the database with ${inFlight.count} request(s) or tool call(s) still running`);
-          try {
-            gateway.close();
-          } catch (closeError) {
-            reject(closeError);
-            return;
-          }
-          if (error) reject(error);
-          else resolve();
-        });
+        // finishing upstream I/O and its audit write; both are counted until they settle. A
+        // maintenance run gets the same drain window: a catalog refresh can take far longer, and
+        // one cut short only fails its connection's refresh, whose lease then expires on its own.
+        void Promise.all([inFlight.idle(SHUTDOWN_DRAIN_MS), settlesWithin(maintaining, SHUTDOWN_DRAIN_MS)]).then(
+          ([drained, maintained]) => {
+            if (!drained)
+              warn(`agentkit-mcp closed the database with ${inFlight.count} request(s) or tool call(s) still running`);
+            if (!maintained) warn('agentkit-mcp closed the database while scheduled gateway maintenance was running');
+            try {
+              gateway.close();
+            } catch (closeError) {
+              reject(closeError);
+              return;
+            }
+            if (error) reject(error);
+            else resolve();
+          },
+        );
       });
       // Idle keep-alive sockets would otherwise hold the server open until they time out.
       if ('closeIdleConnections' in server) server.closeIdleConnections();
@@ -138,6 +151,19 @@ export async function startNodeServer(
 
   const host = address.family === 'IPv6' ? `[${address.address}]` : address.address;
   return { url: `http://${host}:${address.port}`, port: address.port, close };
+}
+
+/** Resolves `true` once `work` settles (or when there is none), or `false` after `timeoutMs`. */
+function settlesWithin(work: Promise<void> | undefined, timeoutMs: number): Promise<boolean> {
+  if (!work) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    timer.unref();
+    void work.then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
 }
 
 function errorName(error: unknown): string {

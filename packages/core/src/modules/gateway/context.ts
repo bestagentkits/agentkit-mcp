@@ -69,8 +69,11 @@ export interface GatewayContext {
   /** Per-owner rate limits and budgets for tool calls and management changes. */
   rateLimiter: RateLimiter;
   destinationPolicy: DestinationPolicy;
-  /** SSRF-safe fetch for one connection; requests carrying `credentialHeaders` never follow cross-origin redirects. */
-  upstreamFetch(credentialHeaders: readonly string[]): typeof fetch;
+  /**
+   * SSRF-safe fetch for one connection; requests carrying `credentialHeaders` never follow
+   * cross-origin redirects. `options.maxRedirects` lowers the redirect allowance (0 refuses all).
+   */
+  upstreamFetch(credentialHeaders: readonly string[], options?: { maxRedirects?: number }): typeof fetch;
   now: () => number;
 }
 
@@ -153,10 +156,11 @@ async function build(
     }),
     rateLimiter: createRateLimiter(db, { now, rules }),
     destinationPolicy,
-    upstreamFetch: (credentialHeaders) =>
+    upstreamFetch: (credentialHeaders, fetchOptions = {}) =>
       createSafeFetch({
         ...destinationPolicy,
         credentialHeaders,
+        ...(fetchOptions.maxRedirects !== undefined ? { maxRedirects: fetchOptions.maxRedirects } : {}),
         ...(options.fetch ? { fetch: options.fetch } : {}),
       }),
     now,
