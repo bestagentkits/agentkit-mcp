@@ -2,7 +2,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { describe, expect, it } from 'vitest';
 import worker, { API_KEY_HEADER } from '../src/index.js';
 
-const KEY = 'synthetic-fixture-key-0001';
+const KEY = crypto.randomUUID(); // synthetic per run
 const env = { FIXTURE_API_KEY: KEY };
 const fetchWorker = (input: string | URL | Request, init?: RequestInit) => worker.fetch(new Request(input, init), env);
 
