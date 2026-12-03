@@ -128,14 +128,21 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
     return { ...pinned, entry: { ...entry, resources }, files, loadedAt: now() };
   }
 
+  /** When each package last failed, so an outage is retried once per `refreshMs`, not per request. */
+  const failedAt = new Map<string, number>();
+
   async function refresh(): Promise<void> {
     await Promise.all(
       refs.map(async (ref) => {
         const prior = states.get(ref.identity);
         if (prior && now() - prior.loadedAt < refreshMs) return;
+        const failed = failedAt.get(ref.identity);
+        if (failed !== undefined && now() - failed < refreshMs) return;
         try {
           states.set(ref.identity, await resolve(ref));
+          failedAt.delete(ref.identity);
         } catch (err) {
+          failedAt.set(ref.identity, now());
           options.onError?.(ref.identity, err);
           // Only an offline source keeps the previously verified, exact pinned release (contract 10).
           if (!(err instanceof SkillxError && err.fallback)) states.delete(ref.identity);

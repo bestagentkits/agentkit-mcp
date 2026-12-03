@@ -2,7 +2,7 @@ export { type AuditEvent, type AuditSink, logAuditSink, redactDetail, sqlAuditSi
 export { hasScope, SCOPES, type Scope } from './auth/scopes.js';
 export { createTokenVerifier, type Principal, principalOf } from './auth/verifier.js';
 export * from './catalog/index.js';
-export { type AuthMode, type GatewayConfig, isLoopback, parseConfig } from './config.js';
+export { type AuthMode, type GatewayConfig, isLoopback, parseConfig, type SkillxConfig } from './config.js';
 export {
   createGatewayApp,
   type GatewayAppDeps,
@@ -28,6 +28,10 @@ export { DEFAULT_MODULES } from './modules/registry.js';
 export * from './net/index.js';
 export * from './policy/index.js';
 export { BUILTIN_SKILL_FILES } from './skills/builtin-skills.js';
+export {
+  type CompositeSkillProviderOptions,
+  createCompositeSkillProvider,
+} from './skills/composite-skill-provider.js';
 export {
   createSkillsExtension,
   createStaticSkillProvider,

@@ -1,4 +1,9 @@
 /** Runtime-agnostic gateway configuration. Adapters (Workers, Node) build it from their environment. */
+import { normalizeBaseUrl, SKILLX_DEFAULT_BASE_URL } from './skillx/client.js';
+import { checkPublisher, checkReservedAlias } from './skillx/identity.js';
+import { isValidVersion } from './skillx/schema-fields.js';
+import { parsePackageRef } from './skillx/skillx-skill-provider.js';
+
 export type AuthMode = 'required' | 'optional' | 'disabled';
 
 export interface GatewayConfig {
@@ -39,6 +44,18 @@ export interface GatewayConfig {
   upstreamAllowPrivateNetworks: boolean;
   /** `UPSTREAM_REQUIRE_TOOL_APPROVAL`: newly discovered upstream tools stay quarantined until a manager approves them. */
   upstreamRequireToolApproval: boolean;
+  /**
+   * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
+   * Absent when no package is configured. Reads are anonymous, so only public packages are served.
+   */
+  skillx?: SkillxConfig;
+}
+
+export interface SkillxConfig {
+  /** Bare HTTPS origin of the SkillX registry; defaults to https://skillx.sh. */
+  baseUrl: string;
+  /** Exact pins, each `@publisher/slug@<version>@sha256:<releaseDigest>`. */
+  packages: string[];
 }
 
 const AUTH_MODES: readonly AuthMode[] = ['required', 'optional', 'disabled'];
@@ -82,7 +99,52 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   } else if (env.DATA_ENCRYPTION_KEY_ID) {
     throw new Error('DATA_ENCRYPTION_KEY_ID is set but DATA_ENCRYPTION_KEYS is missing');
   }
+  const skillx = parseSkillx(env);
+  if (skillx) config.skillx = skillx;
   return config;
+}
+
+/**
+ * SkillX settings. The SkillX entitlement token would be shared by every caller of the instance, so
+ * it is refused until per-caller entitlement leases exist; without it SkillX serves only public
+ * packages. Packages must be exact version and digest pins so a publisher cannot change what every
+ * caller receives without an operator updating the pin. Errors never echo the token.
+ */
+function parseSkillx(env: Record<string, string | undefined>): SkillxConfig | undefined {
+  if (env.SKILLX_TOKEN) {
+    throw new Error(
+      'SKILLX_TOKEN is not supported: one SkillX token would be shared by every caller, so only public SkillX packages can be served. Remove the secret.',
+    );
+  }
+  const refs = [...new Set(csv(env.SKILLX_PACKAGES))];
+  if (refs.length === 0) {
+    if (env.SKILLX_BASE_URL) throw new Error('SKILLX_BASE_URL is set but SKILLX_PACKAGES is empty');
+    return undefined;
+  }
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeBaseUrl(env.SKILLX_BASE_URL || SKILLX_DEFAULT_BASE_URL).origin;
+  } catch (error) {
+    throw new Error(`SKILLX_BASE_URL is invalid: ${error instanceof Error ? error.message : 'not a URL'}`);
+  }
+  const identities = new Set<string>();
+  for (const ref of refs) {
+    let identity: string;
+    try {
+      const parsed = parsePackageRef(ref);
+      identity = parsed.identity;
+      checkPublisher(identity, 'skillx');
+      checkReservedAlias(identity);
+      if (!parsed.version || !isValidVersion(parsed.version) || !parsed.digest) {
+        throw new Error('needs an exact version and digest: @publisher/slug@<version>@sha256:<releaseDigest>');
+      }
+    } catch (error) {
+      throw new Error(`SKILLX_PACKAGES entry ${ref} is invalid: ${error instanceof Error ? error.message : 'unknown'}`);
+    }
+    if (identities.has(identity)) throw new Error(`SKILLX_PACKAGES pins ${identity} more than once`);
+    identities.add(identity);
+  }
+  return { baseUrl, packages: refs };
 }
 
 /**

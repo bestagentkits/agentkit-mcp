@@ -139,6 +139,22 @@ describe('SkillX skill provider', () => {
     expect(await p.list(undefined)).toHaveLength(0);
   });
 
+  it('retries a failing package once per refresh interval, not on every request', async () => {
+    let now = 0;
+    const stub = registry((url) =>
+      url.pathname.includes('/releases') ? new Response(null, { status: 404 }) : undefined,
+    );
+    const p = provider(stub, { now: () => now, onError: () => {} });
+    expect(await p.list(undefined)).toEqual([]);
+    const afterFirst = stub.calls.length;
+    await p.list(undefined);
+    await p.list(undefined);
+    expect(stub.calls.length).toBe(afterFirst);
+    now += 61_000;
+    await p.list(undefined);
+    expect(stub.calls.length).toBeGreaterThan(afterFirst);
+  });
+
   it('parses package references', () => {
     expect(parsePackageRef('@a/b')).toEqual({ identity: '@a/b' });
     expect(parsePackageRef(`@a/b@1.0.0@sha256:${'0'.repeat(64)}`)).toEqual({
