@@ -71,9 +71,9 @@ only what the code in this repository does today.
       schema that uses `uniqueItems`, arguments whose arrays are all duplicate-free are checked in
       linear time at any size; once any argument array contains duplicates, every argument array is
       capped at 1,000 items (`invalid_arguments` with keyword `size`). A schema outside these
-      bounds, or one using `$dynamicRef`, returns `schema_unsupported`. This is deliberately fail-closed with no opt-out: the gateway never
-      forwards arguments it could not check, so such a tool cannot be called through the gateway
-      until its upstream simplifies the schema.
+      bounds, or one using `$dynamicRef`, returns `schema_unsupported`. This is deliberately
+      fail-closed with no opt-out: the gateway never forwards arguments it could not check, so such
+      a tool cannot be called through the gateway until its upstream simplifies the schema.
     - Everything the upstream sends for one call is capped at `UPSTREAM_MAX_RESULT_BYTES` (2 MiB by
       default), counted as it streams. A larger result is refused with `too_large`, never
       truncated; the tool may still have run upstream, so ask for less data rather than retrying a
