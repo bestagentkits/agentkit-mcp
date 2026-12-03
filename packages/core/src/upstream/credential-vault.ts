@@ -1,4 +1,4 @@
-import { CredentialError, parseCredential, type UpstreamCredential } from './credential.js';
+import { CredentialError, parseStoredCredential, storableCredential, type UpstreamCredential } from './credential.js';
 
 /**
  * AES-256-GCM envelope encryption for upstream credentials, Web Crypto only. Keys come from a
@@ -26,6 +26,13 @@ export interface CredentialBinding {
 export interface CredentialVault {
   encrypt(credential: UpstreamCredential, binding: CredentialBinding): Promise<EncryptedCredential>;
   decrypt(envelope: EncryptedCredential, binding: CredentialBinding): Promise<UpstreamCredential>;
+  /**
+   * Seal arbitrary JSON (for example a pending authorization flow) bound to the owner, the
+   * connection and a `purpose` label. Opening it under any other binding or purpose fails, so a
+   * sealed flow can never be replayed as a credential or against another connection.
+   */
+  sealData(data: unknown, binding: CredentialBinding, purpose: string): Promise<EncryptedCredential>;
+  openData(envelope: EncryptedCredential, binding: CredentialBinding, purpose: string): Promise<unknown>;
   /** True when the envelope was written with a key other than the current one. */
   needsRotation(envelope: EncryptedCredential): boolean;
 }
@@ -34,6 +41,8 @@ const KEY_ID = /^[A-Za-z0-9_.-]{1,64}$/;
 const IV_BYTES = 12;
 const KEY_BYTES = 32;
 const AAD_CONTEXT = 'agentkit-mcp/upstream-credential/v1';
+const AAD_DATA_CONTEXT = 'agentkit-mcp/sealed-data/v1';
+const PURPOSE = /^[a-z][a-z0-9_.-]{0,63}$/;
 
 const keyringError = (message: string) => new CredentialError('invalid_keyring', message);
 
@@ -86,52 +95,62 @@ export async function parseKeyring(raw: unknown, currentKeyId?: string): Promise
   return { currentKeyId: current, keys };
 }
 
-function additionalData({ owner, connectionId }: CredentialBinding): Uint8Array<ArrayBuffer> {
+function requireBinding({ owner, connectionId }: CredentialBinding): void {
   if (!owner || !connectionId) throw new CredentialError('invalid_credential', 'owner and connection id are required');
-  return new TextEncoder().encode(JSON.stringify([AAD_CONTEXT, owner, connectionId]));
+}
+
+function additionalData(binding: CredentialBinding): Uint8Array<ArrayBuffer> {
+  requireBinding(binding);
+  return new TextEncoder().encode(JSON.stringify([AAD_CONTEXT, binding.owner, binding.connectionId]));
+}
+
+function dataAdditionalData(binding: CredentialBinding, purpose: string): Uint8Array<ArrayBuffer> {
+  requireBinding(binding);
+  if (!PURPOSE.test(purpose)) throw new CredentialError('invalid_credential', 'sealed data purpose is invalid');
+  return new TextEncoder().encode(JSON.stringify([AAD_DATA_CONTEXT, purpose, binding.owner, binding.connectionId]));
 }
 
 export function createCredentialVault(keyring: Keyring): CredentialVault {
+  async function seal(value: unknown, aad: Uint8Array<ArrayBuffer>): Promise<EncryptedCredential> {
+    const plaintext = new TextEncoder().encode(JSON.stringify(value));
+    const key = keyring.keys.get(keyring.currentKeyId);
+    if (!key) throw new CredentialError('unknown_key', 'the current encryption key is missing');
+    const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+    const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, plaintext);
+    return { keyId: keyring.currentKeyId, iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(sealed)) };
+  }
+
+  async function open(envelope: EncryptedCredential, aad: Uint8Array<ArrayBuffer>, what: string): Promise<unknown> {
+    const key = keyring.keys.get(envelope.keyId);
+    if (!key) throw new CredentialError('unknown_key', `encryption key "${envelope.keyId}" is not in the keyring`);
+    const iv = fromBase64(envelope.iv);
+    const ciphertext = fromBase64(envelope.ciphertext);
+    if (!iv || iv.length !== IV_BYTES || !ciphertext) {
+      throw new CredentialError('decrypt_failed', `stored ${what} is malformed`);
+    }
+    let plaintext: ArrayBuffer;
+    try {
+      plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, ciphertext);
+    } catch {
+      throw new CredentialError('decrypt_failed', `stored ${what} failed authentication`);
+    }
+    try {
+      return JSON.parse(new TextDecoder().decode(plaintext));
+    } catch {
+      throw new CredentialError('decrypt_failed', `stored ${what} is not valid JSON`);
+    }
+  }
+
   return {
-    async encrypt(credential, binding) {
-      const plaintext = new TextEncoder().encode(JSON.stringify(parseCredential(credential)));
-      const key = keyring.keys.get(keyring.currentKeyId);
-      if (!key) throw new CredentialError('unknown_key', 'the current encryption key is missing');
-      const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-      const sealed = await crypto.subtle.encrypt(
-        { name: 'AES-GCM', iv, additionalData: additionalData(binding) },
-        key,
-        plaintext,
-      );
-      return { keyId: keyring.currentKeyId, iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(sealed)) };
-    },
+    encrypt: (credential, binding) => seal(storableCredential(credential), additionalData(binding)),
 
     async decrypt(envelope, binding) {
-      const key = keyring.keys.get(envelope.keyId);
-      if (!key) throw new CredentialError('unknown_key', `encryption key "${envelope.keyId}" is not in the keyring`);
-      const iv = fromBase64(envelope.iv);
-      const ciphertext = fromBase64(envelope.ciphertext);
-      if (!iv || iv.length !== IV_BYTES || !ciphertext) {
-        throw new CredentialError('decrypt_failed', 'stored credential is malformed');
-      }
-      let plaintext: ArrayBuffer;
-      try {
-        plaintext = await crypto.subtle.decrypt(
-          { name: 'AES-GCM', iv, additionalData: additionalData(binding) },
-          key,
-          ciphertext,
-        );
-      } catch {
-        throw new CredentialError('decrypt_failed', 'stored credential failed authentication');
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(new TextDecoder().decode(plaintext));
-      } catch {
-        throw new CredentialError('decrypt_failed', 'stored credential is not valid JSON');
-      }
-      return parseCredential(parsed);
+      return parseStoredCredential(await open(envelope, additionalData(binding), 'credential'));
     },
+
+    sealData: (data, binding, purpose) => seal(data, dataAdditionalData(binding, purpose)),
+
+    openData: (envelope, binding, purpose) => open(envelope, dataAdditionalData(binding, purpose), 'data'),
 
     needsRotation: (envelope) => envelope.keyId !== keyring.currentKeyId,
   };

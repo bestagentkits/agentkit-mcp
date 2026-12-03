@@ -118,6 +118,27 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS policies_owner ON policies (owner)',
     ],
   },
+  {
+    id: '0002_upstream_oauth_and_health',
+    statements: [
+      'ALTER TABLE upstream_connections ADD COLUMN last_success_at INTEGER',
+      'ALTER TABLE upstream_connections ADD COLUMN last_error_code TEXT',
+      'ALTER TABLE upstream_connections ADD COLUMN last_error_at INTEGER',
+      // Pending upstream OAuth authorizations: only the state's hash is stored; the payload is sealed.
+      `CREATE TABLE IF NOT EXISTS oauth_flows (
+        state_hash TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS oauth_flows_owner ON oauth_flows (owner)',
+      'CREATE INDEX IF NOT EXISTS oauth_flows_expires ON oauth_flows (expires_at)',
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();

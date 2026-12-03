@@ -17,6 +17,11 @@ export interface UpstreamConnection {
   serverInfo: Record<string, unknown> | null;
   lastError: string | null;
   lastRefreshedAt: number | null;
+  /** When an upstream operation last succeeded (Unix ms). */
+  lastSuccessAt: number | null;
+  /** Machine-readable code of the most recent failure, kept after a later success for diagnosis. */
+  lastErrorCode: string | null;
+  lastErrorAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -27,10 +32,17 @@ export interface NewConnection {
   credential: UpstreamCredential;
 }
 
+/**
+ * A partial update. Health timestamps are maintained by the store: moving to `connected` records a
+ * success, moving to `error` or `auth_required` records a failure with `lastErrorCode` (or, when the
+ * caller gives none, the status itself as the code). A `lastErrorCode` without a status records a
+ * failure that leaves the status alone, such as an abandoned re-authorization.
+ */
 export interface ConnectionUpdate {
   status?: ConnectionStatus;
   enabled?: boolean;
   lastError?: string | null;
+  lastErrorCode?: string;
   negotiatedVersion?: string | null;
   serverInfo?: Record<string, unknown> | null;
   lastRefreshedAt?: number | null;
@@ -51,6 +63,7 @@ export class ConnectionStoreError extends Error {
 export const CONNECTION_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const STATUSES: readonly ConnectionStatus[] = ['pending', 'connected', 'auth_required', 'error'];
 const MAX_LAST_ERROR = 500;
+const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const MAX_SERVER_INFO_BYTES = 16_384;
 
 export interface ConnectionRow {
@@ -80,6 +93,9 @@ export function toConnection(row: ConnectionRow): UpstreamConnection {
     serverInfo,
     lastError: (row.last_error as string | null) ?? null,
     lastRefreshedAt: (row.last_refreshed_at as number | null) ?? null,
+    lastSuccessAt: (row.last_success_at as number | null) ?? null,
+    lastErrorCode: (row.last_error_code as string | null) ?? null,
+    lastErrorAt: (row.last_error_at as number | null) ?? null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
@@ -89,11 +105,20 @@ export function requireOwner(owner: string): void {
   if (typeof owner !== 'string' || owner.length === 0) throw new Error('owner is required');
 }
 
-export function updateColumns(patch: ConnectionUpdate): [string, SqlValue][] {
+export function updateColumns(patch: ConnectionUpdate, at: number): [string, SqlValue][] {
   const columns: [string, SqlValue][] = [];
+  if (patch.lastErrorCode !== undefined && !ERROR_CODE.test(patch.lastErrorCode)) {
+    throw new ConnectionStoreError('invalid_update', 'invalid error code');
+  }
   if (patch.status !== undefined) {
     if (!STATUSES.includes(patch.status)) throw new ConnectionStoreError('invalid_update', 'unknown status');
     columns.push(['status', patch.status]);
+    if (patch.status === 'connected') columns.push(['last_success_at', at]);
+    if (patch.status === 'error' || patch.status === 'auth_required') {
+      columns.push(['last_error_at', at], ['last_error_code', patch.lastErrorCode ?? patch.status]);
+    }
+  } else if (patch.lastErrorCode !== undefined) {
+    columns.push(['last_error_code', patch.lastErrorCode], ['last_error_at', at]);
   }
   if (patch.enabled !== undefined) columns.push(['enabled', patch.enabled ? 1 : 0]);
   if (patch.lastError !== undefined) columns.push(['last_error', patch.lastError?.slice(0, MAX_LAST_ERROR) ?? null]);

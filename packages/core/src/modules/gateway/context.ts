@@ -8,6 +8,7 @@ import { type ApprovalService, createApprovalService } from '../../policy/approv
 import type { SqlDatabase } from '../../store/sql.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
+import { createOAuthService, type OAuthService } from '../../upstream/oauth-service.js';
 import type { ModuleServices } from '../module.js';
 
 /** Options for {@link createGatewayModule}. Production uses the defaults. */
@@ -34,6 +35,8 @@ export interface GatewayContext {
   connections: ConnectionStore;
   catalog: Catalog;
   approvals: ApprovalService;
+  /** Upstream OAuth: discovery, authorization flows, refresh and revocation. */
+  oauth: OAuthService;
   destinationPolicy: DestinationPolicy;
   /** SSRF-safe fetch for one connection; requests carrying `credentialHeaders` never follow cross-origin redirects. */
   upstreamFetch(credentialHeaders: readonly string[]): typeof fetch;
@@ -83,11 +86,21 @@ async function build(services: ModuleServices, options: GatewayModuleOptions): P
   const keyring = await parseKeyring(config.dataEncryptionKeys, config.dataEncryptionKeyId);
   const now = options.now ?? Date.now;
   const destinationPolicy = destinationPolicyFor(config, options.resolver ?? createDohResolver());
+  const vault = createCredentialVault(keyring);
+  const oauth = createOAuthService({
+    db,
+    vault,
+    policy: destinationPolicy,
+    now,
+    publicOrigin: new URL(config.resourceUrl).origin,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  });
   return {
     db,
     config,
     audit: services.audit,
-    connections: createConnectionStore(db, createCredentialVault(keyring), now),
+    connections: createConnectionStore(db, vault, now, { refreshOAuth: oauth.refresh }),
+    oauth,
     catalog: createCatalog(db, now),
     approvals: createApprovalService(db, {
       now,

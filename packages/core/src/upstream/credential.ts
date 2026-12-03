@@ -1,13 +1,22 @@
+import { type OAuthGrant, parseOAuthGrant } from './oauth-grant.js';
+
 /**
  * Upstream credential shape and validation. A credential is a set of HTTP headers the gateway
  * sends to one upstream MCP server. Values are secrets: they are never logged, echoed in errors or
  * returned to callers; only header names are ever described.
+ *
+ * An `oauth` credential holds a grant from the upstream's authorization server. Its only header is
+ * `Authorization: Bearer <access token>`, derived from the grant whenever the credential is parsed,
+ * so the header can never disagree with the stored token. It is created by the authorization flow,
+ * never accepted from a request body.
  */
-export type CredentialType = 'none' | 'api_key' | 'headers';
+export type CredentialType = 'none' | 'api_key' | 'headers' | 'oauth';
 
 export interface UpstreamCredential {
   type: CredentialType;
   headers?: Record<string, string>;
+  /** Present exactly when `type` is `oauth`. */
+  oauth?: OAuthGrant;
 }
 
 /** Safe-to-show summary of a credential: its type and header names, never values. */
@@ -103,13 +112,33 @@ function validateHeaders(raw: unknown): Record<string, string> {
 }
 
 /**
- * Validate untrusted input (API body or decrypted plaintext) into a credential. `none` carries no
- * headers, `api_key` exactly one, `headers` one or more.
+ * Validate untrusted input from an API body into a credential. `none` carries no headers, `api_key`
+ * exactly one, `headers` one or more. `oauth` is refused: those credentials only come from the
+ * authorization flow, so a caller can never plant tokens or a token endpoint of their choosing.
  */
 export function parseCredential(raw: unknown): UpstreamCredential {
+  if (typeof raw === 'object' && raw !== null && (raw as { type?: unknown }).type === 'oauth') {
+    throw invalid(
+      'an "oauth" credential is created by authorizing the connection; call POST /api/v1/connections/{id}/oauth/start',
+    );
+  }
+  return parseStoredCredential(raw);
+}
+
+/**
+ * Validate a credential written by the gateway itself (decrypted plaintext, or a grant the
+ * authorization flow just obtained). Accepts every type, including `oauth`.
+ */
+export function parseStoredCredential(raw: unknown): UpstreamCredential {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw invalid('credential must be an object');
-  const { type, headers, ...rest } = raw as Record<string, unknown>;
+  const { type, headers, oauth, ...rest } = raw as Record<string, unknown>;
   if (Object.keys(rest).length > 0) throw invalid('credential has unknown fields');
+  if (type === 'oauth') {
+    // Headers are derived, so a stored copy is ignored rather than trusted.
+    const grant = parseOAuthGrant(oauth, invalid);
+    return { type, oauth: grant, headers: { Authorization: `Bearer ${grant.accessToken}` } };
+  }
+  if (oauth !== undefined) throw invalid('only an "oauth" credential carries a grant');
   if (type === 'none') {
     if (headers !== undefined && Object.keys(validateHeaders(headers)).length > 0) {
       throw invalid('a "none" credential cannot carry headers');
@@ -124,11 +153,23 @@ export function parseCredential(raw: unknown): UpstreamCredential {
   return { type, headers: validated };
 }
 
+/** The plaintext the vault seals: an `oauth` credential stores its grant, not the derived header. */
+export function storableCredential(credential: UpstreamCredential): Record<string, unknown> {
+  const parsed = parseStoredCredential(credential);
+  if (parsed.type === 'oauth') return { type: 'oauth', oauth: parsed.oauth };
+  return parsed.type === 'none' ? { type: 'none' } : { type: parsed.type, headers: parsed.headers };
+}
+
 export function describeCredential(credential: UpstreamCredential): CredentialDescription {
   return { type: credential.type, headerNames: Object.keys(credential.headers ?? {}) };
 }
 
 /** Every secret value in a credential, for scrubbing upstream-supplied text before it is surfaced. */
 export function credentialSecrets(credential: UpstreamCredential): string[] {
-  return Object.values(credential.headers ?? {}).filter((value) => value.length >= 4);
+  const grant = credential.oauth;
+  const values = [
+    ...Object.values(credential.headers ?? {}),
+    ...(grant ? [grant.accessToken, grant.refreshToken, grant.client.secret] : []),
+  ];
+  return values.filter((value): value is string => typeof value === 'string' && value.length >= 4);
 }

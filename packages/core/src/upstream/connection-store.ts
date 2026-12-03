@@ -10,8 +10,11 @@ import {
   type UpstreamConnection,
   updateColumns,
 } from './connection-model.js';
-import { parseCredential, type UpstreamCredential } from './credential.js';
-import type { CredentialVault } from './credential-vault.js';
+import { parseCredential, parseStoredCredential, type UpstreamCredential } from './credential.js';
+import type { CredentialVault, EncryptedCredential } from './credential-vault.js';
+import type { OAuthGrant } from './oauth-grant.js';
+import { OAuthFlowError } from './oauth-http.js';
+import { UpstreamError } from './upstream-error.js';
 import { redactUpstreamUrl, UpstreamUrlError } from './upstream-url.js';
 
 export {
@@ -24,12 +27,44 @@ export {
   type UpstreamConnection,
 } from './connection-model.js';
 
+/** Renews an OAuth grant at its authorization server (the OAuth service's `refresh`). */
+export type OAuthRefresher = (grant: OAuthGrant) => Promise<OAuthGrant>;
+
+export interface ConnectionStoreOptions {
+  /** Enables refreshing `oauth` credentials before expiry and after the upstream rejected them. */
+  refreshOAuth?: OAuthRefresher;
+}
+
+/** An access token this close to expiry is renewed before use. */
+export const OAUTH_REFRESH_SKEW_MS = 60_000;
+/**
+ * After the upstream rejected a token, it is renewed on next use only if it is older than this, so a
+ * freshly issued token the upstream refuses (wrong scope, revoked consent) does not hammer the
+ * authorization server on every call.
+ */
+export const OAUTH_REJECTED_MIN_AGE_MS = 60_000;
+
+interface CredentialRow {
+  key_id: string;
+  iv: string;
+  ciphertext: string;
+  status: string;
+}
+
 /**
  * Per-owner storage for upstream MCP connections and their encrypted credentials. Every query is
  * filtered by `owner`, so two people who connect the same URL get separate rows and credentials,
  * and one owner can never read, change or delete another's connection by id.
  */
-export function createConnectionStore(db: SqlDatabase, vault: CredentialVault, now: () => number = Date.now) {
+export function createConnectionStore(
+  db: SqlDatabase,
+  vault: CredentialVault,
+  now: () => number = Date.now,
+  options: ConnectionStoreOptions = {},
+) {
+  /** In-flight refreshes per connection, so concurrent calls in one runtime share one refresh. */
+  const refreshing = new Map<string, Promise<UpstreamCredential>>();
+
   async function get(owner: string, id: string): Promise<UpstreamConnection | null> {
     requireOwner(owner);
     const row = await db
@@ -48,10 +83,14 @@ export function createConnectionStore(db: SqlDatabase, vault: CredentialVault, n
     return row ? toConnection(row) : null;
   }
 
-  /** Replace the credential (and the connection's auth type). Returns false when the owner has no such id. */
+  /**
+   * Replace the credential (and the connection's auth type). Accepts every type, including an
+   * `oauth` grant from the authorization flow; API input is validated by `parseCredential` first.
+   * Returns false when the owner has no such id.
+   */
   async function setCredential(owner: string, id: string, input: UpstreamCredential): Promise<boolean> {
     requireOwner(owner);
-    const credential = parseCredential(input);
+    const credential = parseStoredCredential(input);
     if (!(await get(owner, id))) return false;
     const sealed = await vault.encrypt(credential, { owner, connectionId: id });
     const at = now();
@@ -70,6 +109,111 @@ export function createConnectionStore(db: SqlDatabase, vault: CredentialVault, n
         .bind(credential.type, at, owner, id),
     ]);
     return true;
+  }
+
+  async function readCredentialRow(owner: string, id: string): Promise<CredentialRow | null> {
+    return db
+      .prepare(
+        `SELECT c.key_id, c.iv, c.ciphertext, u.status FROM upstream_credentials c
+         JOIN upstream_connections u ON u.id = c.connection_id AND u.owner = c.owner
+         WHERE c.owner = ? AND c.connection_id = ?`,
+      )
+      .bind(owner, id)
+      .first<CredentialRow>();
+  }
+
+  const envelopeOf = (row: CredentialRow): EncryptedCredential => ({
+    keyId: row.key_id,
+    iv: row.iv,
+    ciphertext: row.ciphertext,
+  });
+
+  function needsRefresh(grant: OAuthGrant, status: string): boolean {
+    if (!grant.refreshToken) return false;
+    const at = now();
+    if (grant.expiresAt !== undefined && grant.expiresAt - at <= OAUTH_REFRESH_SKEW_MS) return true;
+    return status === 'auth_required' && at - grant.obtainedAt >= OAUTH_REJECTED_MIN_AGE_MS;
+  }
+
+  /**
+   * Seal `credential` over the row that was read, only if the row still holds what was read
+   * (compare and swap). Returns false when a concurrent writer replaced it first.
+   */
+  async function reseal(
+    owner: string,
+    id: string,
+    row: CredentialRow,
+    credential: UpstreamCredential,
+  ): Promise<boolean> {
+    const sealed = await vault.encrypt(credential, { owner, connectionId: id });
+    const result = await db
+      .prepare(
+        `UPDATE upstream_credentials SET key_id = ?, iv = ?, ciphertext = ?
+         WHERE owner = ? AND connection_id = ? AND key_id = ? AND iv = ? AND ciphertext = ?`,
+      )
+      .bind(sealed.keyId, sealed.iv, sealed.ciphertext, owner, id, row.key_id, row.iv, row.ciphertext)
+      .run();
+    return result.meta.changes > 0;
+  }
+
+  /** The credential a concurrent writer stored after `row` was read, if any. */
+  async function replacedSince(owner: string, id: string, row: CredentialRow): Promise<UpstreamCredential | null> {
+    const latest = await readCredentialRow(owner, id);
+    if (!latest || (latest.iv === row.iv && latest.ciphertext === row.ciphertext)) return null;
+    return vault.decrypt(envelopeOf(latest), { owner, connectionId: id });
+  }
+
+  function refreshOnce(
+    owner: string,
+    id: string,
+    row: CredentialRow,
+    credential: UpstreamCredential,
+  ): Promise<UpstreamCredential> {
+    const key = `${owner}\n${id}`;
+    let pending = refreshing.get(key);
+    if (!pending) {
+      pending = refreshGrant(owner, id, row, credential).finally(() => refreshing.delete(key));
+      refreshing.set(key, pending);
+    }
+    return pending;
+  }
+
+  /**
+   * Renew the grant and store it race-safely. If another writer (a concurrent refresh elsewhere, a
+   * new authorization) replaced the credential meanwhile, theirs wins and is returned. A refresh
+   * token the server rejects (`invalid_grant`) is dropped so it is not retried on every call; the
+   * connection then needs a new authorization.
+   */
+  async function refreshGrant(
+    owner: string,
+    id: string,
+    row: CredentialRow,
+    credential: UpstreamCredential,
+  ): Promise<UpstreamCredential> {
+    const grant = credential.oauth as OAuthGrant;
+    const refresh = options.refreshOAuth as OAuthRefresher;
+    let renewed: OAuthGrant;
+    try {
+      renewed = await refresh(grant);
+    } catch (error) {
+      const replaced = await replacedSince(owner, id, row);
+      if (replaced) return replaced;
+      const expired = grant.expiresAt !== undefined && grant.expiresAt <= now();
+      if (error instanceof OAuthFlowError && error.code === 'invalid_grant') {
+        const { refreshToken: _dropped, ...rest } = grant;
+        await reseal(owner, id, row, { type: 'oauth', oauth: rest });
+        throw new UpstreamError(
+          'auth_required',
+          'The upstream authorization can no longer be renewed; authorize the connection again',
+        );
+      }
+      if (!expired) return credential;
+      const reason = error instanceof OAuthFlowError ? error.message : 'the authorization server failed';
+      throw new UpstreamError('transport_error', `Could not renew the upstream access token: ${reason}`);
+    }
+    const next = parseStoredCredential({ type: 'oauth', oauth: renewed });
+    if (await reseal(owner, id, row, next)) return next;
+    return (await replacedSince(owner, id, row)) ?? next;
   }
 
   return {
@@ -134,9 +278,10 @@ export function createConnectionStore(db: SqlDatabase, vault: CredentialVault, n
     /** Apply a partial update. Returns the updated connection, or null when the owner has no such id. */
     async update(owner: string, id: string, patch: ConnectionUpdate): Promise<UpstreamConnection | null> {
       requireOwner(owner);
-      const columns = updateColumns(patch);
+      const at = now();
+      const columns = updateColumns(patch, at);
       if (columns.length === 0) throw new ConnectionStoreError('invalid_update', 'nothing to update');
-      columns.push(['updated_at', now()]);
+      columns.push(['updated_at', at]);
       const assignments = columns.map(([column]) => `${column} = ?`).join(', ');
       const result = await db
         .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ?`)
@@ -147,29 +292,52 @@ export function createConnectionStore(db: SqlDatabase, vault: CredentialVault, n
 
     /**
      * Decrypt the connection's credential. A credential sealed with an old key is re-encrypted with
-     * the current key in place, so rotation completes as connections are used.
+     * the current key in place, so rotation completes as connections are used. An `oauth` grant is
+     * renewed first when its access token is about to expire, or when the upstream rejected it
+     * (status `auth_required`) and it is not brand new.
      */
     async getCredential(owner: string, id: string): Promise<UpstreamCredential | null> {
       requireOwner(owner);
-      const row = await db
-        .prepare('SELECT key_id, iv, ciphertext FROM upstream_credentials WHERE owner = ? AND connection_id = ?')
-        .bind(owner, id)
-        .first<{ key_id: string; iv: string; ciphertext: string }>();
+      const row = await readCredentialRow(owner, id);
       if (!row) return null;
-      const envelope = { keyId: row.key_id, iv: row.iv, ciphertext: row.ciphertext };
+      const envelope = envelopeOf(row);
       const credential = await vault.decrypt(envelope, { owner, connectionId: id });
-      if (vault.needsRotation(envelope)) {
-        // Re-seal only if the row still holds what was read, so a concurrent replacement wins.
-        const sealed = await vault.encrypt(credential, { owner, connectionId: id });
-        await db
-          .prepare(
-            `UPDATE upstream_credentials SET key_id = ?, iv = ?, ciphertext = ?
-             WHERE owner = ? AND connection_id = ? AND key_id = ? AND iv = ? AND ciphertext = ?`,
-          )
-          .bind(sealed.keyId, sealed.iv, sealed.ciphertext, owner, id, row.key_id, row.iv, row.ciphertext)
-          .run();
+      if (credential.oauth && options.refreshOAuth && needsRefresh(credential.oauth, row.status)) {
+        return refreshOnce(owner, id, row, credential);
       }
+      if (vault.needsRotation(envelope)) await reseal(owner, id, row, credential);
       return credential;
+    },
+
+    /**
+     * Decrypt the credential as stored: no refresh and no re-sealing. For read-only views and for
+     * revoking a grant that is about to be replaced or deleted.
+     */
+    async peekCredential(owner: string, id: string): Promise<UpstreamCredential | null> {
+      requireOwner(owner);
+      const row = await readCredentialRow(owner, id);
+      return row ? vault.decrypt(envelopeOf(row), { owner, connectionId: id }) : null;
+    },
+
+    /**
+     * Renew the connection's OAuth grant now, after the upstream rejected its access token. Returns
+     * false when the connection has no refreshable grant or the renewal failed; the failure is left
+     * for the next upstream call to report.
+     */
+    async refreshOAuth(owner: string, id: string): Promise<boolean> {
+      requireOwner(owner);
+      if (!options.refreshOAuth) return false;
+      const row = await readCredentialRow(owner, id);
+      if (!row) return false;
+      const credential = await vault.decrypt(envelopeOf(row), { owner, connectionId: id });
+      if (!credential.oauth?.refreshToken) return false;
+      try {
+        const renewed = await refreshOnce(owner, id, row, credential);
+        return renewed.oauth?.accessToken !== credential.oauth.accessToken;
+      } catch (error) {
+        if (error instanceof UpstreamError) return false;
+        throw error;
+      }
     },
 
     setCredential,
@@ -185,6 +353,7 @@ export function createConnectionStore(db: SqlDatabase, vault: CredentialVault, n
         db.prepare('DELETE FROM upstream_credentials WHERE owner = ? AND connection_id = ?').bind(owner, id),
         db.prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ?').bind(owner, id),
         db.prepare('DELETE FROM approvals WHERE owner = ? AND connection_id = ?').bind(owner, id),
+        db.prepare('DELETE FROM oauth_flows WHERE owner = ? AND connection_id = ?').bind(owner, id),
         db
           .prepare(
             `DELETE FROM policies WHERE owner = ? AND (
