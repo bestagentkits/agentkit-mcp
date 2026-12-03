@@ -102,6 +102,28 @@ jobs:
             # Concurrent first runs on dev and main may race; an existing tag is fine.
             git push origin refs/tags/v0.0.0 || git ls-remote --exit-code --tags origin refs/tags/v0.0.0
           fi
+      # semantic-release records a prerelease's channel in a refs/notes/semantic-release-<tag> ref
+      # pushed after the tag. If that push fails, the tag exists without its note, every later run
+      # computes the same version again and dies at `git tag` ("already exists"), and no GitHub
+      # release is created. Restore the note (and the missing release) for any beta tag on this
+      # branch before releasing. Published tags are never moved or deleted.
+      - name: Restore missing prerelease channel notes
+        if: github.ref == 'refs/heads/dev'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git fetch origin '+refs/notes/*:refs/notes/*'
+          for tag in $(git tag --merged HEAD --list 'v*-beta.*'); do
+            ref="refs/notes/semantic-release-$tag"
+            git show-ref --verify --quiet "$ref" && continue
+            echo "::warning::Restoring the missing beta channel note for $tag"
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              notes --ref "semantic-release-$tag" add -f -m '{"channels":["beta"]}' "$tag"
+            git push origin "$ref"
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --verify-tag --prerelease --generate-notes --title "$tag"
+            fi
+          done
       - name: semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
