@@ -15,6 +15,8 @@ export interface FakeUpstreamOptions {
   loopCursor?: boolean;
   /** Milliseconds to stall before answering tools/call `slow`. */
   slowMs?: number;
+  /** Called when tools/call `hang` sees its request signal abort (cancellation reached the upstream). */
+  onHangAborted?: () => void;
   /** Replace the synthetic tool list; read on every tools/list so tests can simulate drift. */
   tools?: () => Array<{
     name: string;
@@ -44,8 +46,38 @@ function buildServer(options: FakeUpstreamOptions): Server {
     const tools = Array.from({ length: end - start }, (_, i) => tool(start + i));
     return end < toolCount ? { tools, nextCursor: options.loopCursor ? 'same' : String(end) } : { tools };
   });
-  server.setRequestHandler('tools/call', async (request) => {
+  server.setRequestHandler('tools/call', async (request, ctx) => {
     const { name, arguments: args } = request.params;
+    if (name === 'big') return { content: [{ type: 'text', text: 'x'.repeat(Number(args?.bytes ?? 0)) }] };
+    if (name === 'progress') {
+      const progressToken = ctx.mcpReq._meta?.progressToken;
+      if (progressToken !== undefined) {
+        // Increasing updates, one stale repeat that must be dropped, and a message leaking the key.
+        for (const [progress, message] of [
+          [1, 'starting'],
+          [1, 'repeat'],
+          [2, `using ${API_KEY}\nnow`],
+          [3, 'done'],
+        ] as const) {
+          await ctx.mcpReq.notify({
+            method: 'notifications/progress',
+            params: { progressToken, progress, total: 3, message },
+          });
+        }
+      }
+      return { content: [{ type: 'text', text: 'progressed' }] };
+    }
+    if (name === 'hang') {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 5000);
+        ctx.mcpReq.signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          options.onHangAborted?.();
+          resolve();
+        });
+      });
+      return { content: [{ type: 'text', text: 'hung' }] };
+    }
     if (name === 'echo') return { content: [{ type: 'text', text: String(args?.text ?? '') }] };
     if (name === 'fails') return { content: [{ type: 'text', text: 'tool failed' }], isError: true };
     if (name === 'leaky') throw new Error(`upstream saw header ${API_KEY}`);

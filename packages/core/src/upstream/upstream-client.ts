@@ -9,7 +9,7 @@ import {
   type Tool,
 } from '@modelcontextprotocol/client';
 import { credentialSecrets, type UpstreamCredential } from './credential.js';
-import { classifyUpstreamError, type ResponseObservation, UpstreamError } from './upstream-error.js';
+import { classifyUpstreamError, type ResponseObservation, scrubUpstreamText, UpstreamError } from './upstream-error.js';
 
 /**
  * Client for one upstream Streamable HTTP MCP server. Each operation opens a fresh session,
@@ -28,7 +28,29 @@ export interface UpstreamTarget {
 export interface CallOptions {
   /** Overall deadline for connect plus the operation. */
   timeoutMs?: number;
+  /** Caller cancellation; aborting it aborts the in-flight upstream HTTP request. */
   signal?: AbortSignal;
+}
+
+/** One progress update relayed from the upstream, already validated and scrubbed. */
+export interface UpstreamProgress {
+  progress: number;
+  total?: number;
+  message?: string;
+}
+
+export interface ToolCallOptions extends CallOptions {
+  /**
+   * Cap on every byte the upstream sends during the call (handshake, notifications and the result),
+   * counted as the bodies stream. Past it the call is refused with `too_large`; nothing is truncated.
+   */
+  maxResultBytes?: number;
+  /**
+   * Receives the upstream's progress notifications for this call. When set, a progress token is sent
+   * upstream. Only strictly increasing, finite progress values are passed on, at most
+   * `MAX_RELAYED_PROGRESS` times per call.
+   */
+  onProgress?: (progress: UpstreamProgress) => void;
 }
 
 export interface ListLimits extends CallOptions {
@@ -62,7 +84,11 @@ export const UPSTREAM_DEFAULTS = {
   maxPages: 50,
   maxTools: 1000,
   maxBytes: 4 * 1024 * 1024,
+  maxResultBytes: 2 * 1024 * 1024,
 } as const;
+
+/** Progress notifications relayed per tool call; later ones are dropped. */
+export const MAX_RELAYED_PROGRESS = 1000;
 
 const DEFAULT_CLIENT_INFO: Implementation = { name: 'agentkit-mcp-gateway', version: '1.0.0' };
 
@@ -74,15 +100,70 @@ interface Operation {
   enterToolCall: () => void;
 }
 
+/**
+ * Counts response bytes across one operation. Past the cap it errors the stream and aborts the whole
+ * operation, so the pending request settles at once and at most one chunk past the cap is held.
+ */
+class ByteBudget {
+  private used = 0;
+  exceeded = false;
+  readonly controller = new AbortController();
+  constructor(readonly maxBytes: number) {}
+
+  private overflow(): UpstreamError {
+    this.exceeded = true;
+    this.controller.abort();
+    return tooLargeResult(this.maxBytes);
+  }
+
+  /** Wrap a response so its body counts against the budget. */
+  cap(response: Response): Response {
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > this.maxBytes - this.used) {
+      response.body?.cancel().catch(() => undefined);
+      throw this.overflow();
+    }
+    if (!response.body) return response;
+    const counted = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform: (chunk, controller) => {
+          this.used += chunk.byteLength;
+          if (this.used > this.maxBytes) controller.error(this.overflow());
+          else controller.enqueue(chunk);
+        },
+      }),
+    );
+    return new Response(counted, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
+}
+
+function tooLargeResult(maxBytes: number): UpstreamError {
+  return new UpstreamError(
+    'too_large',
+    `Upstream result exceeded ${maxBytes} bytes and was discarded; the tool may still have run. ` +
+      'Ask for less data, for example with paging or filters.',
+  );
+}
+
 async function withUpstream<T>(
   target: UpstreamTarget,
-  options: CallOptions,
+  options: CallOptions & { maxResponseBytes?: number },
   run: (op: Operation) => Promise<T>,
 ): Promise<{ session: UpstreamSession; value: T }> {
   const timeoutMs = options.timeoutMs ?? UPSTREAM_DEFAULTS.timeoutMs;
   const startedAt = Date.now();
   const deadline = AbortSignal.timeout(timeoutMs);
-  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  const budget = options.maxResponseBytes === undefined ? undefined : new ByteBudget(options.maxResponseBytes);
+  const signals = [
+    deadline,
+    ...(options.signal ? [options.signal] : []),
+    ...(budget ? [budget.controller.signal] : []),
+  ];
+  const signal = signals.length === 1 ? deadline : AbortSignal.any(signals);
   const observed: ResponseObservation = {};
   const upstreamFetch = target.fetch;
   const guardedFetch: FetchLike = async (input, init) => {
@@ -92,7 +173,7 @@ async function withUpstream<T>(
     });
     observed.status = response.status;
     observed.challenged = response.headers.has('www-authenticate');
-    return response;
+    return budget ? budget.cap(response) : response;
   };
   const headers = { ...(target.credential.type === 'none' ? {} : (target.credential.headers ?? {})) };
   const transport = new StreamableHTTPClientTransport(new URL(target.url), {
@@ -116,6 +197,7 @@ async function withUpstream<T>(
     const value = await run({ client, signal, remainingMs, enterToolCall: () => (toolCall = true) });
     return { session, value };
   } catch (error) {
+    if (budget?.exceeded) throw tooLargeResult(budget.maxBytes);
     throw classifyUpstreamError(error, {
       toolCall,
       deadline,
@@ -180,19 +262,51 @@ export async function listAllTools(target: UpstreamTarget, limits: ListLimits = 
 }
 
 /**
+ * Turn the caller's progress callback into the SDK's: drop non-finite or non-increasing values, scrub
+ * credentials and control characters from the message, and stop after `MAX_RELAYED_PROGRESS` updates.
+ */
+function progressRelay(
+  onProgress: (progress: UpstreamProgress) => void,
+  secrets: readonly string[],
+): (progress: { progress: number; total?: number; message?: string }) => void {
+  let last = Number.NEGATIVE_INFINITY;
+  let relayed = 0;
+  return (update) => {
+    if (relayed >= MAX_RELAYED_PROGRESS) return;
+    if (!Number.isFinite(update.progress) || update.progress <= last) return;
+    last = update.progress;
+    relayed += 1;
+    const progress: UpstreamProgress = { progress: update.progress };
+    if (typeof update.total === 'number' && Number.isFinite(update.total)) progress.total = update.total;
+    if (typeof update.message === 'string') progress.message = scrubUpstreamText(update.message, secrets);
+    onProgress(progress);
+  };
+}
+
+/**
  * Invoke one upstream tool and return its raw result. A result with `isError: true` is returned,
- * not thrown; a JSON-RPC error from `tools/call` becomes `tool_error`.
+ * not thrown; a JSON-RPC error from `tools/call` becomes `tool_error`. Everything the upstream sends
+ * is capped at `maxResultBytes` (default `UPSTREAM_DEFAULTS.maxResultBytes`); an oversized result is
+ * refused with `too_large`, never truncated, because a cut JSON-RPC message or `structuredContent`
+ * cannot be presented as a faithful result. Aborting `signal` aborts the upstream HTTP request.
  */
 export async function callTool(
   target: UpstreamTarget,
   call: { name: string; arguments?: Record<string, unknown> },
-  options: CallOptions = {},
+  options: ToolCallOptions = {},
 ): Promise<CallToolResult> {
-  const { value } = await withUpstream(target, options, (op) => {
+  const maxResultBytes = options.maxResultBytes ?? UPSTREAM_DEFAULTS.maxResultBytes;
+  if (!Number.isSafeInteger(maxResultBytes) || maxResultBytes <= 0) {
+    throw new RangeError('maxResultBytes must be a positive integer');
+  }
+  const onprogress = options.onProgress
+    ? progressRelay(options.onProgress, credentialSecrets(target.credential))
+    : undefined;
+  const { value } = await withUpstream(target, { ...options, maxResponseBytes: maxResultBytes }, (op) => {
     op.enterToolCall();
     return op.client.callTool(
       { name: call.name, arguments: call.arguments ?? {} },
-      { signal: op.signal, timeout: op.remainingMs() },
+      { signal: op.signal, timeout: op.remainingMs(), ...(onprogress ? { onprogress } : {}) },
     );
   });
   return value;

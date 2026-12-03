@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createSafeFetch } from '../../src/net/index.js';
 import {
   callTool,
@@ -8,6 +8,7 @@ import {
   UpstreamError,
   type UpstreamTarget,
 } from '../../src/upstream/index.js';
+import { UPSTREAM_DEFAULTS, type UpstreamProgress } from '../../src/upstream/upstream-client.js';
 import {
   API_KEY,
   API_KEY_HEADER,
@@ -125,6 +126,77 @@ describe('upstream client', () => {
     expect((await failure(pending)).code).toBe('cancelled');
     const aborted = AbortSignal.abort();
     expect((await failure(testConnection(target, { signal: aborted }))).code).toBe('cancelled');
+  });
+});
+
+describe('upstream client: result cap, cancellation and progress', () => {
+  it('passes a result under the cap and refuses one over it without truncating', async () => {
+    const { target } = setup();
+    const small = await callTool(target, { name: 'big', arguments: { bytes: 1000 } }, { maxResultBytes: 64 * 1024 });
+    expect((small.content[0] as { text: string }).text).toHaveLength(1000);
+    const error = await failure(
+      callTool(target, { name: 'big', arguments: { bytes: 200_000 } }, { maxResultBytes: 64 * 1024 }),
+    );
+    expect(error.code).toBe('too_large');
+    expect(error.message).toContain(`${64 * 1024} bytes`);
+    expect(error.message).toContain('may still have run');
+  });
+
+  it('caps by default and counts streamed bytes even without a Content-Length', async () => {
+    const { target } = setup();
+    const error = await failure(callTool(target, { name: 'big', arguments: { bytes: 3 * 1024 * 1024 } }));
+    expect(error.code).toBe('too_large');
+    expect(error.message).toContain(String(UPSTREAM_DEFAULTS.maxResultBytes));
+    // A body that streams past the cap is cut as it flows: the chunked fetch below never declares a length.
+    const upstream = createFakeUpstream({ requiredKey: API_KEY });
+    let streamed = 0;
+    const chunked = async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await upstream.fetch(input, init);
+      if (!response.body) return response;
+      const headers = new Headers(response.headers);
+      headers.delete('content-length');
+      const counting = response.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            streamed += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+        }),
+      );
+      return new Response(counting, { status: response.status, headers });
+    };
+    const target2: UpstreamTarget = { url: UPSTREAM_URL, credential: apiKey, fetch: chunked };
+    const cut = await failure(
+      callTool(target2, { name: 'big', arguments: { bytes: 500_000 } }, { maxResultBytes: 10_000 }),
+    );
+    expect(cut.code).toBe('too_large');
+    expect(streamed).toBeGreaterThan(10_000);
+  });
+
+  it('rejects a non-positive cap', async () => {
+    const { target } = setup();
+    await expect(callTool(target, { name: 'echo' }, { maxResultBytes: 0 })).rejects.toBeInstanceOf(RangeError);
+  });
+
+  it('propagates caller cancellation to the upstream request', async () => {
+    let aborted = false;
+    const { target } = setup({ onHangAborted: () => (aborted = true) });
+    const controller = new AbortController();
+    const pending = callTool(target, { name: 'hang' }, { signal: controller.signal });
+    setTimeout(() => controller.abort(), 100);
+    expect((await failure(pending)).code).toBe('cancelled');
+    await vi.waitFor(() => expect(aborted).toBe(true), { timeout: 2000 });
+  });
+
+  it('relays increasing progress with scrubbed messages', async () => {
+    const { target } = setup();
+    const updates: UpstreamProgress[] = [];
+    const result = await callTool(target, { name: 'progress' }, { onProgress: (p) => updates.push(p) });
+    expect(result.content).toEqual([{ type: 'text', text: 'progressed' }]);
+    expect(updates.map((u) => u.progress)).toEqual([1, 2, 3]);
+    expect(updates[0]).toEqual({ progress: 1, total: 3, message: 'starting' });
+    expect(updates[1]?.message).toBe('using [redacted] now');
+    expect(JSON.stringify(updates)).not.toContain(API_KEY);
   });
 });
 
