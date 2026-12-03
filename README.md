@@ -50,6 +50,70 @@ only what the code in this repository does today.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
     `discover` deny). An approval is single use and is consumed when the call starts, so a call
     whose upstream then fails needs a new approval.
+    - Arguments are checked against the tool's catalogued input schema before any approval or
+      upstream call. The dialect is JSON Schema 2020-12 when `$schema` is absent or names no
+      recognizable draft; draft-04, draft-06 (checked as draft-07), draft-07 and 2019-09 apply
+      when `$schema` names them, and draft-03 or older is refused. A mismatch returns
+      `invalid_arguments` naming the failing argument as a JSON Pointer, for example
+      `"/items/1/name"`, and the failing keyword (never schema text such as `const`, `enum` or
+      pattern values); it never reaches an approver or the upstream and never uses up an approval.
+    - Some keywords are not asserted, so the upstream remains the authority for them: `format` is
+      treated as an annotation, as 2020-12 specifies, and a `pattern` that is a valid regular
+      expression only without the Unicode flag (for example `\_`) is skipped. A `patternProperties`
+      key of that kind refuses the schema, because skipping it would change what
+      `additionalProperties` covers.
+    - The check is bounded: only local `$ref`s (nothing is ever fetched), limits on schema size,
+      depth, node count, enum length, pattern length (512 characters each, 65,536 in total across
+      a schema's distinct patterns), pattern nesting and repetition counts (at most 1,000 for the
+      minimum of `{m}`, `{m,n}` or `{m,}`, or the maximum of a narrow `{m,n}`; a wide range such
+      as `{0,100000}` is costed per scanned character), and no nested repetition that cannot be
+      proved unambiguous (`(a+)+` is refused, `^[a-z0-9]+(?:-[a-z0-9]+)*$` is not). These checks
+      cover every subschema the validator can evaluate, including one under a vendor keyword that a
+      `$ref` reaches; vendor keywords nothing references are ignored. Preparing a schema (indexing
+      it, compiling and analysing each distinct pattern once, in time linear in its length) is
+      bounded by these limits rather than by the work budget, and the result is cached.
+      Arguments are capped at 20,000 values, 64 levels and 1 MiB serialized. Every validation runs
+      under a fixed work budget: each subschema evaluation, argument read, key listing and string
+      scan is charged, and a call over the budget is refused with `schema_unsupported`
+      (`too_complex`). Measured on Node the budget is roughly 100 ms of validation work at worst.
+      A list of plain objects near the 20,000-value cap fits in it; every `anyOf` or `oneOf`
+      variant is evaluated against each item, so a list checked against a union of N variants
+      reaches the budget at about 1/N of that (a 12-variant union at about 9,000 values), and a
+      larger call can be split. Under a schema that uses `uniqueItems`, arguments whose arrays are all
+      duplicate-free are checked in linear time at any size; once any argument array contains
+      duplicates, the estimated pairwise comparisons (schema nodes using `uniqueItems` times the
+      sum of squared array lengths) are capped at 1,000,000 (`invalid_arguments` with keyword
+      `size`). Each regex match is charged an upper bound on its backtracking before it runs,
+      estimated from the pattern: linear for anchored patterns such as base64, UUID, date, slug,
+      dotted-name or host-name checks, polynomial in the string length when quantifiers can hand
+      characters to each other, even across an optional element, or the pattern is unanchored
+      (`a*b`, `^\d+\.?\d+$`, and a typical email pattern, which really is quadratic on a run of
+      dots), and exponential for ambiguous repeated groups (`(a|a)*`); a counted repetition is
+      charged its count on every attempt (`a{999}b` unanchored is 999 steps per start), so such a
+      match on a long string is refused instead of run. The estimate is a static analysis built never to
+      underestimate the backtracking degree, checked against measured V8 growth; the runtime's CPU
+      limit stays the backstop (Workers Free has no configurable `cpu_ms`). A
+      schema outside these bounds, or one using `$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`,
+      `$recursiveAnchor` or a reference cycle that never consumes the arguments, returns
+      `schema_unsupported`. This is deliberately fail-closed with no opt-out: the gateway never
+      forwards arguments it could not check, so such a tool cannot be called through the gateway
+      until its upstream simplifies the schema.
+    - Everything the upstream sends for one call is capped at `UPSTREAM_MAX_RESULT_BYTES` (2 MiB by
+      default), counted as it streams. A larger result is refused with `too_large`, never
+      truncated; the tool may still have run upstream, so ask for less data rather than retrying a
+      write.
+    - Cancellation: when the caller's HTTP request is closed or aborted, the upstream request is
+      aborted too, for streamed (SSE) and plain JSON responses alike; the Worker enables
+      `enable_request_signal` so a disconnect reaches the request signal. Because serving is
+      stateless, a `notifications/cancelled` sent as a separate request reaches a fresh server
+      instance and cannot cancel a call in flight; close the request instead.
+    - Progress: when the caller sends a `progressToken`, upstream `notifications/progress` are relayed
+      on the caller's response stream: only increasing values, at most 1000 per call and one per
+      100 ms (a burst is coalesced to its latest update), `total` only when it is at least the
+      progress and does not shrink, and messages stripped of control, zero-width, bidi and Unicode
+      tag characters first and then of credentials (also percent-encoded, base64 or base64url, and
+      the decoded user and password of a Basic credential). A caller that forces
+      plain JSON responses gets no mid-call progress, only the result.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
     quarantined until the owner approves the new version. Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
@@ -140,6 +204,7 @@ Configuration (Worker vars or environment):
 | `DATA_ENCRYPTION_KEY_ID`          | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)                                                                                             |
 | `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                                                                                                               |
 | `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                                                                                                              |
+| `UPSTREAM_MAX_RESULT_BYTES`       | Bytes one `mcp_call_tool` result may use: whole bytes, 1 to 33554432 (32 MiB), default 2097152 (2 MiB)                                                                                              |
 | `SKILLX_PACKAGES`                 | SkillX packages served next to the built-in skills, comma separated, each an exact pin `@publisher/slug@<version>@sha256:<releaseDigest>`; unset serves only the built-ins                          |
 | `SKILLX_BASE_URL`                 | SkillX registry origin (bare `https://` public DNS name; IP literals, single-label and private-use names such as `.internal` are refused); defaults to `https://skillx.sh`; needs `SKILLX_PACKAGES` |
 | `SKILLX_TOKEN`                    | Refused: one token would be shared by every caller, so only public SkillX packages are served until per-caller leases exist                                                                         |

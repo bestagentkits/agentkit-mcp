@@ -8,8 +8,9 @@ import {
   StreamableHTTPClientTransport,
   type Tool,
 } from '@modelcontextprotocol/client';
+import { DEFAULT_UPSTREAM_MAX_RESULT_BYTES } from '../config.js';
 import { credentialSecrets, type UpstreamCredential } from './credential.js';
-import { classifyUpstreamError, type ResponseObservation, UpstreamError } from './upstream-error.js';
+import { classifyUpstreamError, type ResponseObservation, scrubUpstreamText, UpstreamError } from './upstream-error.js';
 
 /**
  * Client for one upstream Streamable HTTP MCP server. Each operation opens a fresh session,
@@ -28,7 +29,33 @@ export interface UpstreamTarget {
 export interface CallOptions {
   /** Overall deadline for connect plus the operation. */
   timeoutMs?: number;
+  /** Caller cancellation; aborting it aborts the in-flight upstream HTTP request. */
   signal?: AbortSignal;
+}
+
+/** One progress update relayed from the upstream, already validated and scrubbed. */
+export interface UpstreamProgress {
+  progress: number;
+  total?: number;
+  message?: string;
+}
+
+export interface ToolCallOptions extends CallOptions {
+  /**
+   * Cap on every byte the upstream sends during the call (handshake, notifications and the result),
+   * counted as the bodies stream. Past it the call is refused with `too_large`; nothing is truncated.
+   */
+  maxResultBytes?: number;
+  /**
+   * Receives the upstream's progress notifications for this call. When set, a progress token is sent
+   * upstream. Only strictly increasing, finite progress values are passed on, at most
+   * `MAX_RELAYED_PROGRESS` times per call and at most once per `progressIntervalMs` (a burst is
+   * coalesced to its latest update). `total` is passed on only when it is finite, at least
+   * `progress`, and not smaller than the last total passed on.
+   */
+  onProgress?: (progress: UpstreamProgress) => void;
+  /** Minimum milliseconds between relayed progress updates; default `PROGRESS_INTERVAL_MS`. */
+  progressIntervalMs?: number;
 }
 
 export interface ListLimits extends CallOptions {
@@ -62,7 +89,14 @@ export const UPSTREAM_DEFAULTS = {
   maxPages: 50,
   maxTools: 1000,
   maxBytes: 4 * 1024 * 1024,
+  maxResultBytes: DEFAULT_UPSTREAM_MAX_RESULT_BYTES,
 } as const;
+
+/** Progress notifications relayed per tool call; later ones are dropped. */
+export const MAX_RELAYED_PROGRESS = 1000;
+
+/** Default minimum spacing of relayed progress updates. */
+export const PROGRESS_INTERVAL_MS = 100;
 
 const DEFAULT_CLIENT_INFO: Implementation = { name: 'agentkit-mcp-gateway', version: '1.0.0' };
 
@@ -74,15 +108,70 @@ interface Operation {
   enterToolCall: () => void;
 }
 
+/**
+ * Counts response bytes across one operation. Past the cap it errors the stream and aborts the whole
+ * operation, so the pending request settles at once and at most one chunk past the cap is held.
+ */
+class ByteBudget {
+  private used = 0;
+  exceeded = false;
+  readonly controller = new AbortController();
+  constructor(readonly maxBytes: number) {}
+
+  private overflow(): UpstreamError {
+    this.exceeded = true;
+    this.controller.abort();
+    return tooLargeResult(this.maxBytes);
+  }
+
+  /** Wrap a response so its body counts against the budget. */
+  cap(response: Response): Response {
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > this.maxBytes - this.used) {
+      response.body?.cancel().catch(() => undefined);
+      throw this.overflow();
+    }
+    if (!response.body) return response;
+    const counted = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform: (chunk, controller) => {
+          this.used += chunk.byteLength;
+          if (this.used > this.maxBytes) controller.error(this.overflow());
+          else controller.enqueue(chunk);
+        },
+      }),
+    );
+    return new Response(counted, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
+}
+
+function tooLargeResult(maxBytes: number): UpstreamError {
+  return new UpstreamError(
+    'too_large',
+    `Upstream result exceeded ${maxBytes} bytes and was discarded; the tool may still have run. ` +
+      'Ask for less data, for example with paging or filters.',
+  );
+}
+
 async function withUpstream<T>(
   target: UpstreamTarget,
-  options: CallOptions,
+  options: CallOptions & { maxResponseBytes?: number },
   run: (op: Operation) => Promise<T>,
 ): Promise<{ session: UpstreamSession; value: T }> {
   const timeoutMs = options.timeoutMs ?? UPSTREAM_DEFAULTS.timeoutMs;
   const startedAt = Date.now();
   const deadline = AbortSignal.timeout(timeoutMs);
-  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  const budget = options.maxResponseBytes === undefined ? undefined : new ByteBudget(options.maxResponseBytes);
+  const signals = [
+    deadline,
+    ...(options.signal ? [options.signal] : []),
+    ...(budget ? [budget.controller.signal] : []),
+  ];
+  const signal = signals.length === 1 ? deadline : AbortSignal.any(signals);
   const observed: ResponseObservation = {};
   const upstreamFetch = target.fetch;
   const guardedFetch: FetchLike = async (input, init) => {
@@ -92,7 +181,7 @@ async function withUpstream<T>(
     });
     observed.status = response.status;
     observed.challenged = response.headers.has('www-authenticate');
-    return response;
+    return budget ? budget.cap(response) : response;
   };
   const headers = { ...(target.credential.type === 'none' ? {} : (target.credential.headers ?? {})) };
   const transport = new StreamableHTTPClientTransport(new URL(target.url), {
@@ -116,6 +205,7 @@ async function withUpstream<T>(
     const value = await run({ client, signal, remainingMs, enterToolCall: () => (toolCall = true) });
     return { session, value };
   } catch (error) {
+    if (budget?.exceeded) throw tooLargeResult(budget.maxBytes);
     throw classifyUpstreamError(error, {
       toolCall,
       deadline,
@@ -180,20 +270,94 @@ export async function listAllTools(target: UpstreamTarget, limits: ListLimits = 
 }
 
 /**
+ * Turn the caller's progress callback into the SDK's: drop non-finite or non-increasing values, keep
+ * `total` only when it is consistent, scrub credentials and hidden characters from the message,
+ * relay at most once per `intervalMs` (the latest update of a burst is delivered when the interval
+ * ends), and stop after `MAX_RELAYED_PROGRESS` updates. `settle` delivers a still pending update
+ * when the call ends, so the caller always sees the latest progress before the result.
+ */
+function progressRelay(
+  onProgress: (progress: UpstreamProgress) => void,
+  secrets: readonly string[],
+  intervalMs: number,
+): { onprogress: (progress: { progress: number; total?: number; message?: string }) => void; settle: () => void } {
+  let last = Number.NEGATIVE_INFINITY;
+  let lastTotal = Number.NEGATIVE_INFINITY;
+  let relayed = 0;
+  let lastSentAt = Number.NEGATIVE_INFINITY;
+  let pending: UpstreamProgress | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const send = (progress: UpstreamProgress) => {
+    if (relayed >= MAX_RELAYED_PROGRESS) return;
+    relayed += 1;
+    lastSentAt = Date.now();
+    if (progress.total !== undefined) lastTotal = progress.total;
+    onProgress(progress);
+  };
+  const flush = () => {
+    timer = undefined;
+    const next = pending;
+    pending = undefined;
+    if (next) send(next);
+  };
+  const onprogress = (update: { progress: number; total?: number; message?: string }) => {
+    if (relayed >= MAX_RELAYED_PROGRESS) return;
+    if (!Number.isFinite(update.progress) || update.progress <= last) return;
+    last = update.progress;
+    const progress: UpstreamProgress = { progress: update.progress };
+    const total = update.total;
+    if (typeof total === 'number' && Number.isFinite(total) && total >= update.progress && total >= lastTotal) {
+      progress.total = total;
+    }
+    if (typeof update.message === 'string') progress.message = scrubUpstreamText(update.message, secrets);
+    const wait = lastSentAt + intervalMs - Date.now();
+    if (wait <= 0 && timer === undefined) {
+      send(progress);
+      return;
+    }
+    pending = progress;
+    timer ??= setTimeout(flush, Math.max(0, wait));
+  };
+  const settle = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    flush();
+  };
+  return { onprogress, settle };
+}
+
+/**
  * Invoke one upstream tool and return its raw result. A result with `isError: true` is returned,
- * not thrown; a JSON-RPC error from `tools/call` becomes `tool_error`.
+ * not thrown; a JSON-RPC error from `tools/call` becomes `tool_error`. Everything the upstream sends
+ * is capped at `maxResultBytes` (default `UPSTREAM_DEFAULTS.maxResultBytes`); an oversized result is
+ * refused with `too_large`, never truncated, because a cut JSON-RPC message or `structuredContent`
+ * cannot be presented as a faithful result. Aborting `signal` aborts the upstream HTTP request.
  */
 export async function callTool(
   target: UpstreamTarget,
   call: { name: string; arguments?: Record<string, unknown> },
-  options: CallOptions = {},
+  options: ToolCallOptions = {},
 ): Promise<CallToolResult> {
-  const { value } = await withUpstream(target, options, (op) => {
-    op.enterToolCall();
-    return op.client.callTool(
-      { name: call.name, arguments: call.arguments ?? {} },
-      { signal: op.signal, timeout: op.remainingMs() },
-    );
-  });
-  return value;
+  const maxResultBytes = options.maxResultBytes ?? UPSTREAM_DEFAULTS.maxResultBytes;
+  if (!Number.isSafeInteger(maxResultBytes) || maxResultBytes <= 0) {
+    throw new RangeError('maxResultBytes must be a positive integer');
+  }
+  const intervalMs = options.progressIntervalMs ?? PROGRESS_INTERVAL_MS;
+  if (!Number.isFinite(intervalMs) || intervalMs < 0) {
+    throw new RangeError('progressIntervalMs must be a non-negative number');
+  }
+  const relay = options.onProgress
+    ? progressRelay(options.onProgress, credentialSecrets(target.credential), intervalMs)
+    : undefined;
+  try {
+    const { value } = await withUpstream(target, { ...options, maxResponseBytes: maxResultBytes }, (op) => {
+      op.enterToolCall();
+      return op.client.callTool(
+        { name: call.name, arguments: call.arguments ?? {} },
+        { signal: op.signal, timeout: op.remainingMs(), ...(relay ? { onprogress: relay.onprogress } : {}) },
+      );
+    });
+    return value;
+  } finally {
+    relay?.settle();
+  }
 }
