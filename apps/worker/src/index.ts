@@ -79,7 +79,11 @@ interface WaitUntil {
   waitUntil(promise: Promise<unknown>): void;
 }
 
-/** The context of a request this isolate is serving; any live one can keep a background refresh alive. */
+/**
+ * The context of the request this isolate started most recently. Concurrent requests may hand a
+ * refresh to another live request's context, which keeps the isolate alive just as well; the
+ * provider ignores a `waitUntil` that throws because that request already ended.
+ */
 let liveContext: WaitUntil | undefined;
 
 type App = ReturnType<typeof createGatewayApp>;

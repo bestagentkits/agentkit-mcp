@@ -190,6 +190,15 @@ describe('SkillX skill provider', () => {
     expect(await p.list(undefined)).toHaveLength(1);
   });
 
+  it('still lists when the refresh hook throws', async () => {
+    const p = provider(registry(), {
+      onRefresh: () => {
+        throw new Error('request already ended');
+      },
+    });
+    expect(await p.list(undefined)).toHaveLength(1);
+  });
+
   it('parses package references', () => {
     expect(parsePackageRef('@a/b')).toEqual({ identity: '@a/b' });
     expect(parsePackageRef(`@a/b@1.0.0@sha256:${'0'.repeat(64)}`)).toEqual({

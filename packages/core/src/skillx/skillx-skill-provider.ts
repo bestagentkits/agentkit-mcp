@@ -180,7 +180,11 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
         }),
       };
       inflight = entry;
-      options.onRefresh?.(entry.promise);
+      try {
+        options.onRefresh?.(entry.promise);
+      } catch {
+        // Keeping the refresh alive is best effort; a failing hook must not fail the listing.
+      }
     }
     const { promise, startedAt } = inflight;
     // Wait at most until this refresh's deadline, then serve what is already verified.
