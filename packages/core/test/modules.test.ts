@@ -185,7 +185,8 @@ describe('module failure isolation and route auth', () => {
       modules: [authModule],
       verifyAccessToken: tokenInfo,
     });
-    const call = (headers: Record<string, string>) => app.fetch(new Request('https://gw.test/api/v1/whoami', { headers }));
+    const call = (headers: Record<string, string>) =>
+      app.fetch(new Request('https://gw.test/api/v1/whoami', { headers }));
     expect((await call({})).status).toBe(401);
     expect((await call({ authorization: 'Bearer t', origin: 'https://evil.example' })).status).toBe(403);
     const ok = await call({ authorization: 'Bearer t' });
