@@ -126,8 +126,9 @@ const noRequestAuth: ModuleServices['authenticate'] = async () =>
 /**
  * One cron run: purge expired audit events and rate limit counters, then refresh due upstream
  * catalogs (when the gateway module is enabled), at most `SCHEDULED_REFRESH_LIMIT` of them. Bounded
- * by the gateway's per-run limits, and safe to overlap with a slow previous run. Throws after both steps when one failed, so the invocation
- * shows as failed in Workers Observability; errors are logged by name only.
+ * by the gateway's per-run limits, and safe to overlap with a slow previous run. Throws after both
+ * steps when one failed, so the invocation shows as failed in Workers Observability; errors are
+ * logged by name only.
  */
 async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
   if (!env.DB) {
@@ -155,8 +156,10 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
 }
 
 export default {
-  async scheduled(event: ScheduledEvent, env: Env, ctx: WaitUntil): Promise<void> {
-    ctx.waitUntil(runMaintenance(env, event.scheduledTime));
+  // Awaited rather than handed to waitUntil, so a failed run rejects the handler itself and the
+  // invocation is unambiguously marked failed.
+  async scheduled(event: ScheduledEvent, env: Env): Promise<void> {
+    await runMaintenance(env, event.scheduledTime);
   },
 
   async fetch(request: Request, env: Env, ctx?: WaitUntil): Promise<Response> {

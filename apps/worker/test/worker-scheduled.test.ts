@@ -16,22 +16,16 @@ const baseEnv: Env = {
   DATA_ENCRYPTION_KEYS: KEYRING,
 };
 
-/** A Workers execution context that records every promise handed to `waitUntil`. */
-function executionContext() {
-  const pending: Promise<unknown>[] = [];
-  return { pending, waitUntil: vi.fn((promise: Promise<unknown>) => void pending.push(promise)) };
-}
+const EVENT = { scheduledTime: NOW, cron: '*/15 * * * *' };
 
 afterEach(() => vi.restoreAllMocks());
 
 describe('worker scheduled handler', () => {
-  it('runs maintenance under waitUntil and purges expired audit events', async () => {
+  it('runs maintenance before the handler resolves and purges expired audit events', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const db = openNodeSqlite();
     // Create the schema the way a first request would, then seed an expired and a recent event.
-    const ctx = executionContext();
-    await worker.scheduled({ scheduledTime: NOW, cron: '*/15 * * * *' }, { ...baseEnv, DB: db }, ctx);
-    await Promise.all(ctx.pending);
+    await worker.scheduled(EVENT, { ...baseEnv, DB: db });
     await db.batch([
       db
         .prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES ('old', ?, 'test', 'success')")
@@ -39,11 +33,8 @@ describe('worker scheduled handler', () => {
       db.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES ('new', ?, 'test', 'success')").bind(NOW),
     ]);
 
-    const run = executionContext();
-    await worker.scheduled({ scheduledTime: NOW, cron: '*/15 * * * *' }, { ...baseEnv, DB: db }, run);
+    await worker.scheduled(EVENT, { ...baseEnv, DB: db });
 
-    expect(run.waitUntil).toHaveBeenCalledTimes(1);
-    await Promise.all(run.pending);
     const { results } = await db
       .prepare("SELECT id FROM audit_events WHERE action = 'test' ORDER BY id")
       .all<{ id: string }>();
@@ -57,34 +48,24 @@ describe('worker scheduled handler', () => {
 
   it('skips quietly without a database binding', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const ctx = executionContext();
-    await worker.scheduled({ scheduledTime: NOW, cron: '*/15 * * * *' }, baseEnv, ctx);
-    expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
-    await expect(Promise.all(ctx.pending)).resolves.toBeDefined();
+    await expect(worker.scheduled(EVENT, baseEnv)).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledWith('scheduled maintenance skipped: no DB binding');
   });
 
   it('fails the invocation without leaking values when the configuration is invalid', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const ctx = executionContext();
-    await worker.scheduled(
-      { scheduledTime: NOW, cron: '*/15 * * * *' },
-      { ...baseEnv, MCP_RESOURCE_URL: 'not a url', DB: openNodeSqlite() },
-      ctx,
-    );
-    await expect(Promise.all(ctx.pending)).rejects.toThrow('could not parse the configuration');
+    // The handler itself rejects, so the invocation is marked failed.
+    await expect(
+      worker.scheduled(EVENT, { ...baseEnv, MCP_RESOURCE_URL: 'not a url', DB: openNodeSqlite() }),
+    ).rejects.toThrow('could not parse the configuration');
     expect(JSON.stringify(error.mock.calls)).not.toContain('not a url');
   });
 
   it('fails the invocation without echoing an invalid SCHEDULED_REFRESH_LIMIT', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const ctx = executionContext();
-    await worker.scheduled(
-      { scheduledTime: NOW, cron: '*/15 * * * *' },
-      { ...baseEnv, SCHEDULED_REFRESH_LIMIT: '7777', DB: openNodeSqlite() },
-      ctx,
-    );
-    await expect(Promise.all(ctx.pending)).rejects.toThrow('could not parse the configuration');
+    await expect(
+      worker.scheduled(EVENT, { ...baseEnv, SCHEDULED_REFRESH_LIMIT: '7777', DB: openNodeSqlite() }),
+    ).rejects.toThrow('could not parse the configuration');
     expect(JSON.stringify(error.mock.calls)).toContain('SCHEDULED_REFRESH_LIMIT');
     expect(JSON.stringify(error.mock.calls)).not.toContain('7777');
   });
