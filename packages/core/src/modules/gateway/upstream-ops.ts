@@ -108,6 +108,7 @@ export async function recordFailure(
   const updated = await ctx.connections.update(connection.owner, connection.id, {
     status: failure.code === 'auth_required' ? 'auth_required' : 'error',
     lastError: failure.message,
+    lastErrorCode: failure.code,
   });
   return updated ?? connection;
 }
@@ -141,7 +142,10 @@ export interface RefreshOptions extends CallOptions {
   leaseUntil?: number;
   /**
    * Most upstream HTTP requests this refresh may make (the scheduled run's per-connection budget).
-   * Set, it also refuses redirects and skips re-sealing an old-key credential. A refresh that fails
+   * Set, it also refuses redirects and skips re-sealing an old-key credential. An `oauth` grant
+   * that is expired or about to expire is still renewed first, outside this allowance: one token
+   * request to the grant's token endpoint (redirects refused) and the write that stores the
+   * renewed grant. A renewal refused for good moves the connection to `auth_required`. A refresh that fails
    * because a request was refused fails with `budget_exceeded`: the connection's status is left
    * alone, since the upstream itself did not fail, and the reason is shown as its `lastError`.
    */
@@ -192,7 +196,10 @@ export async function refreshConnection(
         ? SCHEDULED_TOO_LARGE
         : undefined;
     if (limit) {
-      const updated = await ctx.connections.update(connection.owner, connection.id, { lastError: limit.message });
+      const updated = await ctx.connections.update(connection.owner, connection.id, {
+        lastError: limit.message,
+        lastErrorCode: limit.code,
+      });
       outcome = { ok: false, connection: updated ?? connection, error: limit };
     } else {
       const failure = describeFailure(error);

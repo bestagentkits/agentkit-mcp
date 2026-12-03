@@ -298,6 +298,8 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
     registrations,
     requests,
     upstreamAuth,
+    /** Issue an access and refresh token pair directly, as a completed authorization would. */
+    issueTokens: (clientId: string, resource = OAUTH_UPSTREAM_URL) => issue(clientId, resource),
     /** Every token value the server ever issued, to prove none leaks. */
     issuedTokens: () => [...everIssued],
     /** Invalidate every refresh token server-side (a revoked consent). */

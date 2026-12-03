@@ -11,6 +11,13 @@ import type { GatewayContext } from './context.js';
 export function diagnosticHint(connection: UpstreamConnection): string | null {
   const base = `/api/v1/connections/${connection.id}`;
   if (!connection.enabled) return `The connection is disabled; enable it with PATCH ${base} {"enabled": true}`;
+  // A scheduled limit keeps the status (connected or pending) and records why the cron could not
+  // read the catalog, so it outranks the status-only hints.
+  const scheduledLimit =
+    connection.lastError !== null && ['budget_exceeded', 'too_large'].includes(connection.lastErrorCode ?? '');
+  if (scheduledLimit && (connection.status === 'connected' || connection.status === 'pending')) {
+    return `The scheduled refresh cannot read this upstream within its limits; refresh it manually with POST ${base}/refresh`;
+  }
   if (connection.status === 'connected') return null;
   if (connection.status === 'pending') return `The connection has not been checked yet; run POST ${base}/test`;
   switch (connection.lastErrorCode ?? connection.status) {

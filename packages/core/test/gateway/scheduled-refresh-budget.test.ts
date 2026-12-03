@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
 import { parseConfig } from '../../src/config.js';
+import { diagnosticHint } from '../../src/modules/gateway/connection-health.js';
 import { contextLoader } from '../../src/modules/gateway/context.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { SCHEDULED_REFRESH_DEFAULTS } from '../../src/modules/gateway/scheduled-refresh.js';
@@ -11,6 +12,7 @@ import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import { parseCredential } from '../../src/upstream/credential.js';
+import { AS_ISSUER, createFakeOAuth, OAUTH_UPSTREAM_URL } from '../upstream/fake-oauth.js';
 import { API_KEY, createFakeUpstream } from '../upstream/fake-upstream.js';
 import { CREDENTIAL, defaultTools, KEYRING } from './gateway-harness.js';
 
@@ -63,7 +65,8 @@ function dohAnswer(url: URL): Response {
   return Response.json({ Status: 0, Answer: [{ type: type === 'AAAA' ? 28 : 1, data }] });
 }
 
-type Upstream = 'healthy' | 'paginating' | 'redirecting';
+/** `oauth` holds an expired access token to renew; `oauth_revoked` one whose renewal is refused. */
+type Upstream = 'healthy' | 'paginating' | 'redirecting' | 'oauth' | 'oauth_revoked';
 
 /**
  * One cron run in the worst queue state: more due connections than the limit, alternating between
@@ -83,10 +86,13 @@ async function worstCaseRun(owner0: Upstream) {
       return dohAnswer(new URL(String(input)));
     },
   });
+  const oauth = createFakeOAuth({ now: NOW });
+  const oauthHosts = new Set([new URL(OAUTH_UPSTREAM_URL).hostname, new URL(AS_ISSUER).hostname]);
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     fetches.upstream += 1;
     const request = new Request(input, init);
     const url = new URL(request.url);
+    if (oauthHosts.has(url.hostname)) return oauth.fetch(request);
     // An ordinary same-origin trailing-slash redirect.
     if (redirecting.has(url.hostname) && url.pathname === '/mcp') {
       return new Response(null, { status: 307, headers: { location: `${url.origin}/mcp/` } });
@@ -120,13 +126,32 @@ async function worstCaseRun(owner0: Upstream) {
         : createFakeUpstream({ requiredKey: API_KEY, tools: () => defaultTools() }),
     );
     if (kind === 'redirecting') redirecting.add(host);
+    const oauthKind = kind === 'oauth' || kind === 'oauth_revoked';
     const added = await setup.connections.add(owner, {
       name: `u${i}`,
-      url: `https://${host}/mcp`,
+      url: oauthKind ? OAUTH_UPSTREAM_URL : `https://${host}/mcp`,
       credential: parseCredential(CREDENTIAL),
     });
+    if (oauthKind) {
+      // A grant whose access token has expired, so the scheduled refresh must renew it first.
+      const tokens = oauth.issueTokens('budget-client');
+      await setup.connections.setCredential(owner, added.id, {
+        type: 'oauth',
+        oauth: {
+          issuer: AS_ISSUER,
+          tokenEndpoint: `${AS_ISSUER}/token`,
+          resource: OAUTH_UPSTREAM_URL,
+          client: { id: 'budget-client', authMethod: 'none', registration: 'dynamic' },
+          accessToken: tokens.access,
+          refreshToken: tokens.refresh,
+          expiresAt: NOW - 1,
+          obtainedAt: NOW - DAY,
+        },
+      });
+    }
     ids.set(added.id, owner);
   }
+  if (owner0 === 'oauth_revoked') oauth.revokeAllRefreshTokens();
   await markCatalogStale(raw, 'owner-gone', 'removed-connection', NOW - DAY);
   const insert = raw.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES (?, ?, 'test', 'success')");
   const payload = raw.prepare("INSERT INTO audit_payloads (event_id, at, payload) VALUES (?, ?, '{}')");
@@ -146,7 +171,7 @@ async function worstCaseRun(owner0: Upstream) {
   const { db, counter } = countingDatabase(raw);
   const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate };
   const result = await createGatewayModule(options).runScheduled(services, { now: NOW });
-  return { raw, setup, ids, result, counter, fetches };
+  return { raw, setup, ids, result, counter, fetches, oauth };
 }
 
 function expectWithinFreeLimits(counter: { calls: number }, fetches: { upstream: number; doh: number }) {
@@ -167,6 +192,56 @@ async function refreshEvents(raw: SqlDatabase, ids: Map<string, string>) {
 }
 
 describe('scheduled maintenance budget', () => {
+  it('renews an expired OAuth grant within the budget and refreshes with the new token', async () => {
+    const { raw, setup, ids, result, counter, fetches, oauth } = await worstCaseRun('oauth');
+
+    expectWithinFreeLimits(counter, fetches);
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2, failed: 0 });
+    // The renewal costs one D1 write and one token request (with its two DNS lookups).
+    expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
+      d1: 10 + 7 * 2 + 1,
+      upstream: 4 * 2 + 1,
+      doh: 2 * (4 * 2 + 1),
+    });
+    expect(oauth.tokenRequests.map((form) => form.get('grant_type'))).toEqual(['refresh_token']);
+    expect(await refreshEvents(raw, ids)).toEqual(
+      expect.arrayContaining([
+        { owner: 'owner-0', outcome: 'success', code: undefined },
+        { owner: 'owner-1', outcome: 'success', code: undefined },
+      ]),
+    );
+    // Exactly the refreshed connection now holds a renewed grant; the others were never touched.
+    const expiries = await Promise.all(
+      [...ids]
+        .filter(([, owner]) => owner === 'owner-0')
+        .map(async ([id]) => (await setup.connections.peekCredential('owner-0', id))?.oauth?.expiresAt ?? 0),
+    );
+    expect(expiries.filter((expiry) => expiry > NOW)).toHaveLength(1);
+  });
+
+  it('moves a connection whose renewal is refused with invalid_grant to auth_required', async () => {
+    const { raw, setup, ids, result, counter, fetches } = await worstCaseRun('oauth_revoked');
+
+    expectWithinFreeLimits(counter, fetches);
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 1, failed: 1 });
+    expect(await refreshEvents(raw, ids)).toEqual(
+      expect.arrayContaining([
+        { owner: 'owner-0', outcome: 'error', code: 'auth_required' },
+        { owner: 'owner-1', outcome: 'success', code: undefined },
+      ]),
+    );
+    const statuses = await Promise.all(
+      [...ids].map(async ([id, owner]) => ({ owner, connection: await setup.connections.get(owner, id) })),
+    );
+    const failed = statuses.filter(({ connection }) => connection?.status === 'auth_required');
+    expect(failed.map(({ owner, connection }) => [owner, connection?.lastErrorCode])).toEqual([
+      ['owner-0', 'auth_required'],
+    ]);
+    // The refused refresh token is dropped, so it is not presented again.
+    const credential = await setup.connections.peekCredential('owner-0', failed[0]?.connection?.id ?? '');
+    expect(credential?.oauth?.refreshToken).toBeUndefined();
+  });
+
   it('keeps the default run within the Workers Free per-invocation D1 query and subrequest limits', async () => {
     const { result, counter, fetches } = await worstCaseRun('healthy');
 
@@ -216,6 +291,13 @@ describe('scheduled maintenance budget', () => {
         if (connection?.lastError) shown.push({ owner, lastError: connection.lastError });
       }
       expect(shown).toEqual([{ owner: 'owner-0', lastError: BUDGET_EXCEEDED.message }]);
+      // Its health names the code and tells the owner to refresh it by hand.
+      for (const [id, owner] of ids) {
+        const connection = await setup.connections.get(owner, id);
+        if (!connection?.lastError) continue;
+        expect(connection.lastErrorCode).toBe('budget_exceeded');
+        expect(diagnosticHint(connection)).toContain(`/api/v1/connections/${id}/refresh`);
+      }
       // The over-budget connection backs off like any failure.
       const { results } = await raw
         .prepare('SELECT owner, failures FROM catalog_refresh_state WHERE failures > 0')

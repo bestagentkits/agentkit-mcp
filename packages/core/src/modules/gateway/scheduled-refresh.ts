@@ -2,6 +2,7 @@ import type { Principal } from '../../auth/verifier.js';
 import { claimCatalogRefresh, purgeOrphanedRefreshState, releaseCatalogRefresh } from '../../catalog/refresh-state.js';
 import { MAX_SCHEDULED_REFRESH_LIMIT } from '../../config.js';
 import { type ConnectionRow, toConnection, type UpstreamConnection } from '../../upstream/connection-model.js';
+import { OAUTH_TIMEOUT_MS } from '../../upstream/oauth-http.js';
 import type { GatewayContext } from './context.js';
 import { auditRefresh, refreshConnection } from './upstream-ops.js';
 
@@ -32,9 +33,23 @@ import { auditRefresh, refreshConnection } from './upstream-ops.js';
  * catalog read, catalog batch, connection update, bookkeeping, audit) and 3 × `maxRequests`
  * outbound fetches (each request plus its DNS-over-HTTPS A and AAAA lookups), whatever its upstream
  * does. An upstream that needs more requests (more pages, a redirect) fails with `budget_exceeded`,
- * and one that sends more bytes fails with `too_large`; either backs off. On Workers Free an
- * invocation may make 50 external subrequests (the fetches) and, separately, 50 D1 queries; the
- * default `limit` and `maxRequests` fit both.
+ * and one that sends more bytes fails with `too_large`; either backs off.
+ *
+ * OAuth renewal: an `oauth` connection whose access token is expired or about to expire is renewed
+ * before listing, outside the upstream request allowance, because otherwise the cron could never
+ * refresh a connection with short-lived tokens. A renewal makes exactly one token request to the
+ * grant's stored token endpoint (redirects refused, so 3 outbound fetches with its DNS lookups)
+ * and one write storing the renewed grant. Only a concurrent writer racing it costs more, at most
+ * 6 further D1 queries (the race-safe store retries 3 times, then reads the winner), so an OAuth
+ * connection costs at most 14 D1 queries and 15 outbound fetches. A renewal the authorization
+ * server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`,
+ * as a manual refresh does. A token the upstream rejects with 401 is not renewed and retried within
+ * the run (that would double the request allowance): the connection moves to `auth_required`, and
+ * its next use renews it.
+ *
+ * On Workers Free an invocation may make 50 external subrequests (the fetches) and, separately, 50
+ * D1 queries. A run adds 10 D1 queries of its own, so at the default `limit` of 2 it makes at most
+ * 38 D1 queries and 30 fetches even when both connections renew an OAuth grant under a race.
  *
  * Connections are refreshed one at a time, so a run holds at most one claim: if the platform kills
  * the invocation (a CPU or memory limit), only the connection in flight is charged with the failure
@@ -72,6 +87,18 @@ const BOUNDS = {
  * run; a larger catalog fails fast with `too_large`, charged to its own connection.
  */
 export const SCHEDULED_MAX_RESPONSE_BYTES = 1024 * 1024;
+
+/**
+ * Extra time an `oauth` connection may need before listing: one token request, bounded by the
+ * OAuth client's own timeout. Counted in its lease and when deciding whether it still fits before
+ * the run deadline.
+ */
+const OAUTH_RENEWAL_ALLOWANCE_MS = OAUTH_TIMEOUT_MS;
+
+/** The time one connection may take in a scheduled refresh, renewal included. */
+function connectionBudgetMs(run: Resolved, connection: UpstreamConnection): number {
+  return run.timeoutMs + (connection.authType === 'oauth' ? OAUTH_RENEWAL_ALLOWANCE_MS : 0);
+}
 
 /** Extra lease time past the per-connection budget, covering credential decryption and the catalog write. */
 const LEASE_MARGIN_MS = 60_000;
@@ -196,7 +223,7 @@ async function refreshOne(
 ): Promise<ConnectionResult> {
   // The lease starts at the claim, so a connection claimed late in the run gets its full budget.
   const claimedAt = ctx.now();
-  const leaseUntil = claimedAt + run.timeoutMs + LEASE_MARGIN_MS;
+  const leaseUntil = claimedAt + connectionBudgetMs(run, connection) + LEASE_MARGIN_MS;
   // The claim re-checks ownership, enabled and auth state, so a connection the owner disabled,
   // removed or must re-authenticate since the selection is skipped without another read.
   if (!(await claimCatalogRefresh(ctx.db, connection.owner, connection.id, claimedAt, leaseUntil))) return 'skipped';
@@ -244,7 +271,7 @@ export async function refreshStaleCatalogs(
   totals.selected = due.length;
   // Sequential on purpose: one claim in flight at a time (see the module comment).
   for (const connection of due) {
-    if (ctx.now() + run.timeoutMs > deadline) {
+    if (ctx.now() + connectionBudgetMs(run, connection) > deadline) {
       totals.deferred += 1;
       continue;
     }
