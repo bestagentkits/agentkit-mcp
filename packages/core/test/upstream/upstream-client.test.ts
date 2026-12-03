@@ -370,6 +370,9 @@ describe('scrubUpstreamText', () => {
     expect(scrubUpstreamText(text, [secret])).toBe('a [redacted] b [redacted] c [redacted] d [redacted]');
     const hidden = 'x\u0085y\u2028z\u2029w\u202ev\u2066u\u200bt\ufeffs\u009fr';
     expect(scrubUpstreamText(hidden, [])).toBe('x y z w v u t s r');
+    // Tag characters smuggle invisible ASCII; variation selectors, joiners and soft hyphens hide text.
+    const smuggled = `a\u{e0049}\u{e0047}\u{e007f}b\ufe0fc\u{e0100}d\u2060e\u2064f\u00adg\u180eh`;
+    expect(scrubUpstreamText(smuggled, [])).toBe('a b c d e f g h');
   });
 });
 

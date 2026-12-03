@@ -47,12 +47,20 @@ export interface ClassifyContext {
 const MAX_UPSTREAM_TEXT = 200;
 
 /**
- * Characters that can hide or reorder text for a reader or a model: C0 and C1 controls, zero-width
- * characters and marks (U+200B-U+200F), line and paragraph separators (U+2028, U+2029), bidi
- * embeddings and overrides (U+202A-U+202E), bidi isolates (U+2066-U+2069) and the BOM (U+FEFF).
+ * Characters that can hide or reorder text for a reader or a model: C0 and C1 controls, the soft
+ * hyphen (U+00AD), the Mongolian vowel separator (U+180E), zero-width characters and marks
+ * (U+200B-U+200F), line and paragraph separators (U+2028, U+2029), bidi embeddings and overrides
+ * (U+202A-U+202E), the word joiner and invisible operators (U+2060-U+2064), bidi isolates
+ * (U+2066-U+2069), variation selectors (U+FE00-U+FE0F, U+E0100-U+E01EF), the BOM (U+FEFF) and
+ * Unicode tag characters (U+E0000-U+E007F), which can smuggle invisible ASCII.
  */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point.
-const HIDDEN_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/gu;
+const HIDDEN_CHARACTERS = new RegExp(
+  // Built from a string: variation selectors are combining characters, which a class literal flags
+  // as misleading even though matching them alone is exactly the intent here.
+  '(?:[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff\\u{e0000}-\\u{e007f}]' +
+    '|[\\ufe00-\\ufe0f]|[\\u{e0100}-\\u{e01ef}])+',
+  'gu',
+);
 
 function base64Utf8(value: string): string {
   let binary = '';
@@ -60,20 +68,35 @@ function base64Utf8(value: string): string {
   return btoa(binary);
 }
 
-/** A credential value and the encoded forms it commonly travels in (URL-encoded, base64). */
-function secretForms(secret: string): string[] {
-  const base64 = base64Utf8(secret);
-  const forms = [secret, encodeURIComponent(secret), base64, base64.replace(/=+$/, '')];
-  // Longest first, so a shorter form never splits a longer one before it is redacted.
-  return [...new Set(forms)].filter((form) => form.length >= 4).sort((a, b) => b.length - a.length);
+/**
+ * Every credential value with the encoded forms it commonly travels in (URL-encoded, base64),
+ * longest first so a shorter form never splits a longer one before it is redacted.
+ */
+function secretForms(secrets: readonly string[]): string[] {
+  const forms = new Set<string>();
+  for (const secret of secrets) {
+    const base64 = base64Utf8(secret);
+    for (const form of [secret, encodeURIComponent(secret), base64, base64.replace(/=+$/, '')]) forms.add(form);
+  }
+  return [...forms].filter((form) => form.length >= 4).sort((a, b) => b.length - a.length);
 }
+
+/**
+ * Encoded forms per secrets list. Callers pass one list per call (a connection's credential values)
+ * to every string they scrub, so the forms are computed once per call, not once per string.
+ */
+const formsCache = new WeakMap<readonly string[], string[]>();
 
 /** Replace every occurrence of each credential value, also URL-encoded or base64, with `[redacted]`. */
 export function stripSecrets(text: string, secrets: readonly string[]): string {
-  let scrubbed = text;
-  for (const secret of secrets) {
-    for (const form of secretForms(secret)) scrubbed = scrubbed.split(form).join('[redacted]');
+  if (secrets.length === 0) return text;
+  let forms = formsCache.get(secrets);
+  if (!forms) {
+    forms = secretForms(secrets);
+    formsCache.set(secrets, forms);
   }
+  let scrubbed = text;
+  for (const form of forms) scrubbed = scrubbed.split(form).join('[redacted]');
   return scrubbed;
 }
 

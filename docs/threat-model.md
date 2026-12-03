@@ -198,12 +198,12 @@ Controls today: titles and descriptions capped at ingest and again on output
 fingerprint drift quarantine; optional quarantine of every new tool until approved
 (`UPSTREAM_REQUIRE_TOOL_APPROVAL`); non-read calls need a human approval of the exact call, so an
 injected instruction cannot complete a write alone; results are size-capped
-(`UPSTREAM_MAX_RESULT_BYTES`); relayed progress messages are scrubbed of control, zero-width and
-bidi characters; and argument-validation refusals name only the failing keyword and argument path,
-never schema text such as `const`, `enum` or pattern values
+(`UPSTREAM_MAX_RESULT_BYTES`); relayed progress messages are scrubbed of control, zero-width,
+bidi and Unicode tag characters; and argument-validation refusals name only the failing keyword
+and argument path, never schema text such as `const`, `enum` or pattern values
 ([`schema-validate.ts`](../packages/core/src/modules/gateway/schema-validate.ts)). **Open:**
-sanitizing or labelling upstream text and results, and provenance or trust fields. Hinted read-only tools still
-run without approval, so an injected chain of read calls can exfiltrate what those tools return.
+sanitizing or labelling upstream text and results, and provenance or trust fields. Hinted
+read-only tools still run without approval, so an injected chain of read calls can exfiltrate what those tools return.
 
 ### Credential sealing
 

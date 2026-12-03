@@ -77,8 +77,8 @@ only what the code in this repository does today.
       on the caller's response stream: only increasing values, at most 1000 per call and one per
       100 ms (a burst is coalesced to its latest update), `total` only when it is at least the
       progress and does not shrink, and messages scrubbed of credentials (also URL-encoded or
-      base64) and of control, zero-width and bidi characters. A caller that forces plain JSON responses gets no mid-call progress,
-      only the result.
+      base64) and of control, zero-width, bidi and Unicode tag characters. A caller that forces
+      plain JSON responses gets no mid-call progress, only the result.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
     quarantined until the owner approves the new version. Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
