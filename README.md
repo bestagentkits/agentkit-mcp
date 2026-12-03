@@ -54,12 +54,14 @@ only what the code in this repository does today.
       `additionalProperties` covers.
     - The check is bounded: only local `$ref`s (nothing is ever fetched), limits on schema size,
       depth, node count, enum length and pattern length, no nested unbounded quantifiers in
-      patterns, and a work budget on reference resolution. These checks cover every subschema a
-      reference can reach, including ones under vendor keywords. Arguments are capped at 20,000
-      values, 64 levels and 1 MiB serialized; under a schema that uses `uniqueItems`, an array that
-      contains duplicates is capped at 1,000 items (arrays without duplicates are checked in linear
-      time at any size). A schema outside these bounds, or one using `$dynamicRef`, returns
-      `schema_unsupported`. This is deliberately fail-closed with no opt-out: the gateway never
+      patterns, and a work budget on reference resolution that grows with the arguments (1,000
+      plus 4 per argument value, so a list of referenced models is not refused for its length).
+      These checks cover every subschema a reference can reach, including ones under vendor
+      keywords. Arguments are capped at 20,000 values, 64 levels and 1 MiB serialized. Under a
+      schema that uses `uniqueItems`, arguments whose arrays are all duplicate-free are checked in
+      linear time at any size; once any argument array contains duplicates, every argument array is
+      capped at 1,000 items (`invalid_arguments` with keyword `size`). A schema outside these
+      bounds, or one using `$dynamicRef`, returns `schema_unsupported`. This is deliberately fail-closed with no opt-out: the gateway never
       forwards arguments it could not check, so such a tool cannot be called through the gateway
       until its upstream simplifies the schema.
     - Everything the upstream sends for one call is capped at `UPSTREAM_MAX_RESULT_BYTES` (2 MiB by

@@ -111,6 +111,43 @@ describe('validateArguments: every reachable subschema is checked', () => {
   });
 });
 
+describe('validateArguments: draft-07 dependencies', () => {
+  const draft7 = 'http://json-schema.org/draft-07/schema#';
+
+  it('keeps a dependency on a property named like a keyword', () => {
+    const schema = { $schema: draft7, type: 'object', dependencies: { format: ['level'] } };
+    expect(validateArguments(schema, { format: 'x' })).toMatchObject({
+      code: 'invalid_arguments',
+      keyword: 'dependencies',
+    });
+    expect(validateArguments(schema, { format: 'x', level: 1 })).toEqual({ ok: true });
+  });
+
+  it('accepts dependency names that would be invalid as keyword values', () => {
+    const schema = { $schema: draft7, type: 'object', dependencies: { pattern: ['flags'], enum: ['x'], $ref: ['y'] } };
+    expect(validateArguments(schema, { pattern: 'a', flags: 'g', enum: 1, x: 1, $ref: 1, y: 1 })).toEqual({ ok: true });
+    expect(validateArguments(schema, { pattern: 'a' })).toMatchObject({ keyword: 'dependencies' });
+  });
+
+  it('still checks dependency subschemas and refuses a reference to the dependencies map', () => {
+    const unsafe = {
+      $schema: draft7,
+      type: 'object',
+      dependencies: { a: { properties: { b: { pattern: '(a+)+' } } } },
+    };
+    expect(validateArguments(unsafe, {})).toMatchObject({ reason: 'unsafe_pattern' });
+    const named = { $schema: draft7, type: 'object', dependencies: { properties: { pattern: '(a+)+' } } };
+    expect(validateArguments(named, {})).toMatchObject({ reason: 'unsafe_pattern' });
+    const pointed = {
+      $schema: draft7,
+      type: 'object',
+      properties: { s: { $ref: '#/dependencies' } },
+      dependencies: { pattern: ['x'] },
+    };
+    expect(validateArguments(pointed, { s: 'a' })).toMatchObject({ reason: 'invalid_schema' });
+  });
+});
+
 describe('validateArguments: format, dialects and regex flags', () => {
   it('never asserts format, so no format regex runs on caller input', () => {
     const url = { type: 'object', properties: { u: { type: 'string', format: 'url' } } };
@@ -193,6 +230,39 @@ describe('validateArguments: argument bounds', () => {
     expect(validateArguments(schema, { a: list })).toMatchObject({ path: '/a', keyword: 'size' });
     // Without uniqueItems in the schema the same array is fine.
     expect(validateArguments({ type: 'object' }, { a: list })).toEqual({ ok: true });
+  });
+
+  it('refuses a long unique array when another array has duplicates, without comparing pairwise', () => {
+    const schema = { type: 'object', properties: { b: { type: 'array', uniqueItems: true } } };
+    const big = Array.from({ length: 19_990 }, (_, i) => i);
+    let check: unknown;
+    expect(elapsed(() => (check = validateArguments(schema, { b: big, x: [1, 1] })))).toBeLessThan(200);
+    expect(check).toMatchObject({ code: 'invalid_arguments', path: '/b', keyword: 'size' });
+    // Without the duplicate elsewhere the same array is checked in linear time and accepted.
+    expect(validateArguments(schema, { b: big })).toEqual({ ok: true });
+  });
+
+  it('accepts long lists of referenced models, as Pydantic emits for list[Model]', () => {
+    const schema = {
+      type: 'object',
+      properties: { rows: { type: 'array', items: { $ref: '#/$defs/Row' } } },
+      required: ['rows'],
+      $defs: {
+        Row: {
+          type: 'object',
+          properties: { id: { type: 'integer' }, tag: { anyOf: [{ $ref: '#/$defs/Tag' }, { type: 'null' }] } },
+        },
+        Tag: { type: 'object', properties: { name: { type: 'string' } } },
+      },
+    };
+    const plain = Array.from({ length: 1_001 }, (_, i) => ({ id: i }));
+    expect(validateArguments(schema, { rows: plain })).toEqual({ ok: true });
+    const many = Array.from({ length: 5_000 }, (_, i) => ({ id: i }));
+    expect(validateArguments(schema, { rows: many })).toEqual({ ok: true });
+    const nested = Array.from({ length: 1_001 }, (_, i) => ({ id: i, tag: i % 2 ? { name: 'x' } : null }));
+    expect(validateArguments(schema, { rows: nested })).toEqual({ ok: true });
+    nested[700] = { id: 700, tag: { name: 7 } } as unknown as (typeof nested)[number];
+    expect(validateArguments(schema, { rows: nested })).toMatchObject({ path: '/rows/700/tag/name', keyword: 'type' });
   });
 
   it('reports an argument key with an unpaired surrogate as an argument error', () => {
