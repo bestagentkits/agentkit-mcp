@@ -145,8 +145,9 @@ only what the code in this repository does today.
     grant's token endpoint (redirects refused, so 3 fetches with its DNS lookups) under the
     connection's refresh lease: one D1 write takes the lease and one stores the renewed grant and
     releases it. While another runtime holds the lease the run waits at most twice for 1 s (4 D1
-    queries), then uses the grant that runtime stored, takes the free lease, or fails the
-    connection with `timeout`; a re-authorization racing the store costs at most 4 more. So an
+    queries), then uses the grant that runtime stored, takes the free lease, or defers the
+    connection to the next run without changing its status, error or backoff (`renewalBusy` in the
+    run's totals); a re-authorization racing the store costs at most 4 more. So an
     OAuth connection costs at most 17 D1 queries and 15 fetches, and at the default limit a run
     makes at most 44 D1 queries and 30 fetches. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
     queries count separately against D1's own limit of 50 queries per invocation on Free (and the
@@ -253,7 +254,9 @@ only what the code in this repository does today.
     `unauthorized_client` drops the refresh token and asks for a new authorization; the test result
     and health view say which. A renewal is serialized across runtimes by a 30-second lease on
     the credential row, so two runtimes never present the same refresh token (which servers with
-    refresh token reuse detection treat as theft). A token the upstream rejects is renewed once:
+    refresh token reuse detection treat as theft); a request that waits out the lease without
+    seeing the renewed grant answers the retryable `renewal_busy` (`503` with `Retry-After` from
+    the refresh route) and changes nothing. A token the upstream rejects is renewed once:
     the connection is marked with the rejected grant and moves to `auth_required`, its next use
     renews that grant and later uses do not, and a successful call or test moves it back to
     `connected`. A grant renewed while its connection was being deleted is revoked. Grants are revoked (RFC 7009, when the server

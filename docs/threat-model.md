@@ -310,7 +310,9 @@ access. A renewal therefore first takes a 30-second lease on the credential row
 (`refresh_lease_until`, one conditional `UPDATE`) and only its holder calls the token endpoint. A
 runtime that finds the lease taken waits briefly (at most twice for 1 s), re-reads the row and uses
 the grant the holder stored; if none appears it takes the lease once free, or gives up with
-`timeout` and never presents the old refresh token ([`connection-store.ts`](../packages/core/src/upstream/connection-store.ts)).
+`renewal_busy` and never presents the old refresh token. Giving up is not a failure of the
+connection: an interactive call answers a retryable error and the scheduled refresh defers the
+connection without changing its status, error or backoff ([`connection-store.ts`](../packages/core/src/upstream/connection-store.ts)).
 Storing the renewed grant or replacing the credential clears the lease. **Residual risk:** a holder
 that stalls past 30 seconds (the token request is bounded at 15) loses its lease, and a second
 runtime may then present the same refresh token. A refresh

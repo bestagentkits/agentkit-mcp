@@ -11,6 +11,8 @@ export type UpstreamErrorCode =
   | 'blocked_destination'
   | 'transport_error'
   | 'timeout'
+  /** Another runtime holds the connection's OAuth refresh lease; nothing failed, retry shortly. */
+  | 'renewal_busy'
   | 'cancelled'
   | 'protocol_error'
   | 'too_large'

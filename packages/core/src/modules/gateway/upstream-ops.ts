@@ -100,6 +100,18 @@ export function describeFailure(error: unknown): OpFailure {
 }
 
 /**
+ * Whether the operation stopped only because another runtime is renewing the connection's OAuth
+ * grant (see `renewal_busy`). Nothing is wrong with the connection, so such a failure changes no
+ * status, error or backoff; the caller retries shortly.
+ */
+export function isRenewalBusy(failure: OpFailure): boolean {
+  return failure.code === 'renewal_busy';
+}
+
+/** Seconds to wait before retrying after `renewal_busy`: the holder's token request is bounded. */
+export const RENEWAL_BUSY_RETRY_AFTER_S = 5;
+
+/**
  * Record a failed upstream operation on the connection and return the updated row. `used` is the
  * credential the operation sent: when the upstream rejected an OAuth grant, that grant is recorded
  * as the rejected one, so only it is renewed on the next use (one write either way).
@@ -142,6 +154,7 @@ export async function testUpstream(
     return { ok: true, connection: updated ?? connection };
   } catch (error) {
     const failure = describeFailure(error);
+    if (isRenewalBusy(failure)) return { ok: false, connection, error: failure };
     return { ok: false, connection: await recordFailure(ctx, connection, failure, target?.credential), error: failure };
   }
 }
@@ -173,7 +186,8 @@ export interface RefreshOptions extends CallOptions {
  *
  * Success clears the stored stale mark (unless a newer one arrived meanwhile) and the failure
  * count; failure sets the mark and counts the failure, so the scheduled refresh retries the
- * connection with backoff instead of waiting for the age limit.
+ * connection with backoff instead of waiting for the age limit. A refresh stopped by `renewal_busy`
+ * records nothing and leaves a scheduler lease for its caller to release.
  */
 export async function refreshConnection(
   ctx: GatewayContext,
@@ -214,6 +228,9 @@ export async function refreshConnection(
       outcome = { ok: false, connection: updated ?? connection, error: limit };
     } else {
       const failure = describeFailure(error);
+      // Another runtime is renewing the grant: nothing is recorded, not even the refresh attempt,
+      // so the connection keeps its status and backoff. A scheduled caller releases its own lease.
+      if (isRenewalBusy(failure)) return { ok: false, connection, error: failure };
       outcome = {
         ok: false,
         connection: await recordFailure(ctx, connection, failure, target?.credential),

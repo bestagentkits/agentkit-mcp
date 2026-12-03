@@ -18,7 +18,7 @@ import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { type ApiEnv, apiError, parseBody, readCappedText } from './rest-helpers.js';
-import { auditRefresh, refreshConnection, testUpstream } from './upstream-ops.js';
+import { auditRefresh, isRenewalBusy, refreshConnection, testUpstream } from './upstream-ops.js';
 import { connectionView } from './views.js';
 
 /**
@@ -252,6 +252,7 @@ function callbackPrincipal(owner: string): Principal {
 async function finishConnection(gateway: GatewayContext, principal: Principal, connection: UpstreamConnection) {
   const test = await testUpstream(gateway, connection);
   if (!test.ok) {
+    if (isRenewalBusy(test.error)) return test;
     const updated = await gateway.connections.update(connection.owner, connection.id, {
       lastErrorCode: test.error.code,
     });

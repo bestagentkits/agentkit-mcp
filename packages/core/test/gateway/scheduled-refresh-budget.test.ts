@@ -43,7 +43,10 @@ type Upstream = 'healthy' | 'paginating' | 'redirecting' | 'oauth' | 'oauth_revo
  * than one run purges, and an orphaned bookkeeping row. Counts every D1 call, upstream fetch and
  * DNS-over-HTTPS lookup.
  */
-async function worstCaseRun(owner0: Upstream, contention: { owner1?: Upstream; leaseHeld?: boolean } = {}) {
+async function worstCaseRun(
+  owner0: Upstream,
+  contention: { owner1?: Upstream; leaseHeld?: boolean; leaseKept?: boolean } = {},
+) {
   const raw = openNodeSqlite();
   await ensureSchema(raw);
   const fetches = { upstream: 0, doh: 0 };
@@ -75,7 +78,7 @@ async function worstCaseRun(owner0: Upstream, contention: { owner1?: Upstream; l
   let pauses = 0;
   const sleep = async () => {
     pauses += 1;
-    if (pauses % OAUTH_LEASE_WAITS !== 0) return;
+    if (contention.leaseKept || pauses % OAUTH_LEASE_WAITS !== 0) return;
     // Only the connection this run has claimed, so the next one still finds its lease held.
     await raw
       .prepare(
@@ -230,6 +233,37 @@ describe('scheduled maintenance budget', () => {
     // reads and a final read, instead of one write): 7 + 4 + 1 + 5 = 17 queries per connection.
     expect(counter.calls + 2 * 4).toBe(10 + 2 * 17);
     expect(10 + 2 * 17).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+  });
+
+  it('defers a connection whose grant another runtime keeps renewing, leaving its state alone', async () => {
+    const { raw, setup, ids, result, counter, fetches, oauth, pauses } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      leaseHeld: true,
+      leaseKept: true,
+    });
+
+    expectWithinFreeLimits(counter, fetches);
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 0, failed: 0, deferred: 2, renewalBusy: 2 });
+    expect(pauses()).toBe(2 * OAUTH_LEASE_WAITS);
+    // Nothing was sent: no token request, no upstream request.
+    expect(oauth.tokenRequests).toHaveLength(0);
+    expect(fetches.upstream).toBe(0);
+    // No status, error, refresh audit or backoff change; the claims are undone and both stay due.
+    for (const [id, owner] of ids) {
+      const connection = await setup.connections.get(owner, id);
+      expect(connection).toMatchObject({ status: 'pending', lastError: null, lastErrorCode: null });
+    }
+    expect(await refreshEvents(raw, ids)).toEqual([]);
+    const { results: state } = await raw
+      .prepare('SELECT failures, attempted_at, lease_until, stale_since FROM catalog_refresh_state WHERE owner <> ?')
+      .bind('owner-gone')
+      .all<{ failures: number; attempted_at: number | null; lease_until: number | null }>();
+    expect(state).toHaveLength(2);
+    for (const row of state)
+      expect(row).toEqual({ failures: 0, attempted_at: null, lease_until: null, stale_since: null });
+    // Per connection: the claim, the credential read, a refused lease and a re-read before each
+    // pause and once more after the last, and the write undoing the claim.
+    expect(counter.calls).toBe(10 + 2 * (1 + 1 + 2 * (OAUTH_LEASE_WAITS + 1) + 1));
   });
 
   it('moves a connection whose renewal is refused with invalid_grant to auth_required', async () => {

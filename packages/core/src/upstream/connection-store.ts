@@ -358,7 +358,7 @@ export function createConnectionStore(
       }
       if (pauses >= OAUTH_LEASE_WAITS) {
         throw new UpstreamError(
-          'timeout',
+          'renewal_busy',
           'Another request is still renewing the upstream authorization; try again in a few seconds',
         );
       }

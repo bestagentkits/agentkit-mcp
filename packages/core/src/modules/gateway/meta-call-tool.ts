@@ -12,7 +12,13 @@ import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits
 import { enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
 import { consumeToolCall } from './rate-limit.js';
 import { validateArguments } from './schema-validate.js';
-import { describeFailure, recordFailure, targetFor } from './upstream-ops.js';
+import {
+  describeFailure,
+  isRenewalBusy,
+  RENEWAL_BUSY_RETRY_AFTER_S,
+  recordFailure,
+  targetFor,
+} from './upstream-ops.js';
 
 const CallInput = z
   .object({
@@ -247,7 +253,12 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
             target,
             detail: { ...detail, code: failure.code, durationMs: Date.now() - startedAt },
           });
-          return toolError(failure.code, failure.message);
+          return isRenewalBusy(failure)
+            ? toolError(failure.code, failure.message, 'Repeat the call in a few seconds; nothing was sent upstream.', {
+                retryable: true,
+                retryAfterSeconds: RENEWAL_BUSY_RETRY_AFTER_S,
+              })
+            : toolError(failure.code, failure.message);
         }
       }),
   );

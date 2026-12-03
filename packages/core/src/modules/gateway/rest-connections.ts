@@ -15,7 +15,9 @@ import { revokeConnectionGrant } from './rest-oauth.js';
 import {
   auditRefresh,
   describeFailure,
+  isRenewalBusy,
   type OpFailure,
+  RENEWAL_BUSY_RETRY_AFTER_S,
   type RefreshOutcome,
   refreshConnection,
   testUpstream,
@@ -96,11 +98,13 @@ async function withRenewal<T extends TestOutcome | RefreshOutcome>(
   if (!outcome.ok && outcome.error.code === 'auth_required' && connection.authType === 'oauth') {
     const renewal = await gateway.connections.refreshOAuth(connection.owner, connection.id);
     if (renewal.renewed) outcome = await run(outcome.connection);
-    else if (renewal.failure?.code === 'auth_required') {
+    else if (renewal.failure?.code === 'auth_required' || renewal.failure?.code === 'renewal_busy') {
       outcome = { ...outcome, error: describeFailure(renewal.failure) };
     }
   }
-  if (!outcome.ok) return { ...outcome, connection: await noteFailure(gateway, outcome.connection, outcome.error) };
+  // Another runtime renewing the grant is not the connection's error: nothing is recorded.
+  if (!outcome.ok && !isRenewalBusy(outcome.error))
+    return { ...outcome, connection: await noteFailure(gateway, outcome.connection, outcome.error) };
   return outcome;
 }
 
@@ -272,8 +276,11 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       refreshConnection(c.var.gateway, current),
     );
     await auditRefresh(c.var.gateway, c.var.principal, outcome);
-    return outcome.ok
-      ? c.json({ connection: connectionView(outcome.connection), catalog: outcome.summary })
-      : c.json({ error: outcome.error.code, message: outcome.error.message }, 502);
+    if (outcome.ok) return c.json({ connection: connectionView(outcome.connection), catalog: outcome.summary });
+    if (isRenewalBusy(outcome.error)) {
+      c.header('Retry-After', String(RENEWAL_BUSY_RETRY_AFTER_S));
+      return c.json({ error: outcome.error.code, message: outcome.error.message }, 503);
+    }
+    return c.json({ error: outcome.error.code, message: outcome.error.message }, 502);
   });
 }

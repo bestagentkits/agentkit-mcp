@@ -374,7 +374,7 @@ describe('connection store: OAuth refresh', () => {
     // Expired while the holder's lease still runs: wait, then give up without presenting the token.
     shared.clock.now += 20_000;
     await expect(other.getCredential('u1', shared.id)).rejects.toSatisfy(
-      (error) => error instanceof UpstreamError && error.code === 'timeout',
+      (error) => error instanceof UpstreamError && error.code === 'renewal_busy',
     );
     expect({ presented, pauses }).toEqual({ presented: 0, pauses: OAUTH_LEASE_WAITS });
   });

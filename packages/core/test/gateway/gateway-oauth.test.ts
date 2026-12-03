@@ -22,7 +22,11 @@ async function setup(options: FakeOAuthOptions = {}) {
   const db = openNodeSqlite();
   // Every query the gateway makes is counted; direct queries on `db` in the tests are not.
   const { db: counted, counter } = countingDatabase(db);
-  const module = createGatewayModule({ fetch: as.fetch, resolver: stubResolver, now: () => clock.now });
+  // Waits for another runtime's refresh lease advance the test clock instead of sleeping.
+  const sleep = async (ms: number) => {
+    clock.now += ms;
+  };
+  const module = createGatewayModule({ fetch: as.fetch, resolver: stubResolver, now: () => clock.now, sleep });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
     { db: counted, modules: [module] },
@@ -728,6 +732,46 @@ describe('upstream OAuth: refresh and revocation', () => {
     const health = (await h.api('GET', `/connections/${id}/health`)).json.health;
     expect(health).toMatchObject({ status: 'connected', lastError: null, hint: null });
     await h.expectNoTokenLeak();
+  });
+
+  it('answers a retryable renewal_busy while another runtime renews, changing nothing', async () => {
+    const h = await setup({ expiresIn: 120 });
+    const id = await h.authorized();
+    h.clock.now += 180_000;
+    // Another runtime holds the refresh lease for longer than this one waits.
+    await h.db
+      .prepare('UPDATE upstream_credentials SET refresh_lease_until = ? WHERE connection_id = ?')
+      .bind(h.clock.now + 30_000, id)
+      .run();
+    const before = (await h.api('GET', `/connections/${id}/health`)).json.health;
+    const tokenRequests = h.as.tokenRequests.length;
+
+    const agent = await connectClient(h.fetchApp, await h.token('mcp:discover mcp:invoke', 'user-1', 'agent'));
+    const called = payload(
+      await agent.callTool({ name: 'mcp_call_tool', arguments: { server: 'secure', tool: 'whoami' } }),
+    );
+    expect(called.error).toMatchObject({ code: 'renewal_busy', retryable: true, retryAfterSeconds: 5 });
+    const refreshed = await h.api('POST', `/connections/${id}/refresh`);
+    expect(refreshed.status).toBe(503);
+    expect(refreshed.headers.get('retry-after')).toBe('5');
+    expect(refreshed.json.error).toBe('renewal_busy');
+    const tested = await h.api('POST', `/connections/${id}/test`);
+    expect(tested.json).toMatchObject({ ok: false, error: 'renewal_busy' });
+
+    expect(h.as.tokenRequests).toHaveLength(tokenRequests);
+    const after = (await h.api('GET', `/connections/${id}/health`)).json.health;
+    expect(after).toMatchObject({
+      status: before.status,
+      lastError: before.lastError,
+      lastErrorCode: before.lastErrorCode,
+    });
+    expect(after.status).toBe('connected');
+    const state = await h.db
+      .prepare('SELECT failures, stale_since FROM catalog_refresh_state WHERE connection_id = ?')
+      .bind(id)
+      .first<{ failures: number; stale_since: number | null }>();
+    expect(state?.failures ?? 0).toBe(0);
+    expect(state?.stale_since ?? null).toBeNull();
   });
 
   it('drops a refresh token the server rejects and asks for a new authorization', async () => {

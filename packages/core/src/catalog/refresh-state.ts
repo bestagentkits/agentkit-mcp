@@ -137,6 +137,29 @@ export async function claimCatalogRefresh(
 }
 
 /**
+ * Undo a scheduled claim that refreshed nothing because the connection was busy elsewhere (another
+ * runtime was renewing its OAuth grant): release the lease and restore the failure count and the
+ * attempt time from before the claim (`priorAttemptedAt`), so the connection keeps its place and
+ * backoff. One statement; a newer claim by another run is left alone.
+ */
+export async function deferCatalogRefresh(
+  db: SqlDatabase,
+  owner: string,
+  connectionId: string,
+  leaseUntil: number,
+  priorAttemptedAt: number | null,
+) {
+  if (!owner || !connectionId) throw new Error('owner and connection id are required');
+  await db
+    .prepare(
+      `UPDATE catalog_refresh_state SET lease_until = NULL, failures = MAX(failures - 1, 0), attempted_at = ?
+       WHERE owner = ? AND connection_id = ? AND lease_until = ?`,
+    )
+    .bind(priorAttemptedAt, owner, connectionId, leaseUntil)
+    .run();
+}
+
+/**
  * Forget a connection's consecutive refresh failures, so the scheduler stops backing it off: its
  * owner fixed it (replaced the credential, re-enabled it) or it answered a test again. The stale
  * mark is kept, so a catalog that is not current stays due on the next run.
