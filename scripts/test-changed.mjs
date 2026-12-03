@@ -3,7 +3,7 @@
 // BASE (default origin/dev) plus every package that depends on them. Root-level or unknown
 // changes (lockfile, tsconfig, CI, scripts) fall back to the full suite.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const base = process.env.BASE_REF || 'origin/dev';
@@ -12,9 +12,9 @@ const changed = execFileSync('git', ['diff', '--name-only', `${base}...HEAD`], {
   .filter(Boolean);
 
 const packages = [];
-for (const group of ['packages', 'apps']) {
+for (const group of ['packages', 'apps', 'test']) {
   for (const dir of readdirSync(group, { withFileTypes: true })) {
-    if (!dir.isDirectory()) continue;
+    if (!dir.isDirectory() || !existsSync(join(group, dir.name, 'package.json'))) continue;
     const manifest = JSON.parse(readFileSync(join(group, dir.name, 'package.json'), 'utf8'));
     const deps = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });
     packages.push({ dir: `${group}/${dir.name}`, name: manifest.name, deps });
