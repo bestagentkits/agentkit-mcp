@@ -24,6 +24,18 @@ only what the code in this repository does today.
 - **AgentKit OAuth resource server**: RFC 9728 protected resource metadata, local JWT verification
   against the issuer JWKS with exact issuer and audience (RFC 8707), `401` challenges that start the
   host's sign-in. Tokens are never forwarded upstream.
+- **MCP over MCP gateway** (`MODULES=gateway`, on in staging): each signed-in user connects their own
+  upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
+  every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
+  and metadata addresses refused, credentialed cross-origin redirects refused). Agents use five
+  meta-tools instead of loading every upstream tool:
+  - `mcp_list_servers`, `mcp_search_tools` (BM25), `mcp_list_tools`, `mcp_get_tool` need `mcp:discover`;
+  - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
+    return `approval_required`, and a different client of the owner approves the exact call once.
+  - Tools whose definition changes upstream are quarantined until the owner approves the new version.
+- **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
+  `connections` (CRUD, `refresh`, `tools` with enable and approve), `approvals` (list, decide) and
+  `policies` (user, connection and tool level allow, deny or approval rules).
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter; one portable core (`packages/core`) using Web-standard APIs only.
 
@@ -39,12 +51,13 @@ Then call `server_info` to see the protocol versions, enabled modules and your g
 
 ## Repository layout
 
-| Path            | Purpose                                                                   |
-| --------------- | ------------------------------------------------------------------------- |
-| `packages/core` | Portable gateway core: config, auth, MCP server factory, skills, HTTP app |
-| `apps/worker`   | Cloudflare Workers adapter and `wrangler.jsonc` (staging only)            |
-| `scripts/`      | Staging deploy guard, live smoke test, blast-radius test runner           |
-| `docs/adr/`     | Architecture decisions                                                    |
+| Path                    | Purpose                                                                   |
+| ----------------------- | ------------------------------------------------------------------------- |
+| `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app |
+| `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging only)            |
+| `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests         |
+| `scripts/`              | Staging deploy guard, live smoke test, blast-radius test runner           |
+| `docs/adr/`             | Architecture decisions                                                    |
 
 ## Develop
 
@@ -59,15 +72,21 @@ pnpm --filter @agentkit-mcp/worker dev   # local Worker on http://127.0.0.1:8787
 
 Configuration (Worker vars or environment):
 
-| Variable           | Meaning                                                                                                 |
-| ------------------ | ------------------------------------------------------------------------------------------------------- |
-| `MCP_RESOURCE_URL` | Public MCP endpoint; also the OAuth audience this instance accepts                                      |
-| `OAUTH_ISSUER`     | AgentKit authorization server, e.g. `https://agentkit.best`                                             |
-| `OAUTH_JWKS_URL`   | Optional JWKS override; defaults to `<issuer>/.well-known/jwks.json`                                    |
-| `AUTH_MODE`        | `required` (default), `optional` (anonymous public capabilities) or `disabled` (loopback only)          |
-| `ALLOWED_HOSTS`    | Extra Host header values to accept (comma separated); browser origins for them go in `ALLOWED_ORIGINS`  |
-| `ALLOWED_ORIGINS`  | Extra browser origins allowed to call `/mcp`, e.g. `https://app.example` (comma separated, `*` for any) |
-| `DEPLOY_ENV`       | Label shown by diagnostics                                                                              |
+| Variable                          | Meaning                                                                                                     |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `MCP_RESOURCE_URL`                | Public MCP endpoint; also the OAuth audience this instance accepts                                          |
+| `OAUTH_ISSUER`                    | AgentKit authorization server, e.g. `https://agentkit.best`                                                 |
+| `OAUTH_JWKS_URL`                  | Optional JWKS override; defaults to `<issuer>/.well-known/jwks.json`                                        |
+| `AUTH_MODE`                       | `required` (default), `optional` (anonymous public capabilities) or `disabled` (loopback only)              |
+| `ALLOWED_HOSTS`                   | Extra Host header values to accept (comma separated); browser origins for them go in `ALLOWED_ORIGINS`      |
+| `ALLOWED_ORIGINS`                 | Extra browser origins allowed to call `/mcp`, e.g. `https://app.example` (comma separated, `*` for any)     |
+| `DEPLOY_ENV`                      | Label shown by diagnostics                                                                                  |
+| `MODULES`                         | Optional modules to enable, e.g. `gateway`; skills are always on                                            |
+| `DB`                              | D1 binding (Worker) holding connections, catalog, approvals, policies and audit; the schema migrates itself |
+| `DATA_ENCRYPTION_KEYS`            | Secret. JSON keyring `{"<id>": "<base64 32-byte key>"}` sealing upstream credentials                        |
+| `DATA_ENCRYPTION_KEY_ID`          | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)     |
+| `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                       |
+| `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                      |
 
 ## Release and deploy
 
@@ -80,6 +99,8 @@ Configuration (Worker vars or environment):
   release only follows a fully green push.
 - `pnpm deploy:staging` deploys to `staging.mcp.agentkit.best` and refuses any other route.
   `pnpm smoke:staging` checks the live endpoint with a real MCP client.
+- `LIVE_FIXTURE_URL=<fixture>/mcp LIVE_FIXTURE_KEY="$(cat <key file>)" pnpm --filter @agentkit-mcp/core exec vitest run test/live`
+  runs the gateway end to end against the deployed fixture upstream over the real network.
 
 ## Licensing boundary
 
