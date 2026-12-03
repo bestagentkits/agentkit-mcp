@@ -26,7 +26,9 @@ caller's token.
 | Data encryption keyring                                    | Worker secret `DATA_ENCRYPTION_KEYS` ([`config.ts`](../packages/core/src/config.ts))                                                           | The instance operator                      |
 | Upstream tool catalog, fingerprints, approved fingerprints | `catalog_tools` ([`catalog-store.ts`](../packages/core/src/catalog/catalog-store.ts))                                                          | Upstream server (content), user (approval) |
 | Policies and approvals                                     | `policies`, `approvals` ([`evaluate.ts`](../packages/core/src/policy/evaluate.ts), [`approvals.ts`](../packages/core/src/policy/approvals.ts)) | The user                                   |
-| Audit events                                               | `audit_events` or runtime logs ([`audit.ts`](../packages/core/src/audit/audit.ts))                                                             | The instance operator                      |
+| Audit events | `audit_events` or runtime logs ([`audit.ts`](../packages/core/src/audit/audit.ts)); metadata only, kept 90 days by default | The instance operator |
+| Recorded call arguments (opt-in) | `audit_payloads`, only when the embedder sets `recordAuditPayloads`; redacted and capped at 8 KiB ([`audit.ts`](../packages/core/src/audit/audit.ts)) | The calling user (content), instance operator (retention) |
+| Rate limit counters | `rate_limit_counters`: owner, bucket, window and count, no request content ([`rate-limit.ts`](../packages/core/src/modules/gateway/rate-limit.ts)) | The instance operator |
 | Bundled example skills                                     | Built into the image ([`builtin-skills.ts`](../packages/core/src/skills/builtin-skills.ts))                                                    | This repository (Apache-2.0, public)       |
 | SkillX packages                                            | Fetched and verified per read ([`skillx/`](../packages/core/src/skillx/)); not wired into the Worker                                           | SkillX registry and its signing key        |
 
@@ -74,7 +76,7 @@ Status: **Mitigated** (control in code with tests), **Partial**, or **Open**.
 | E: reaching a capability without its scope    | Gateway meta-tools are registered per request only when the scope is held ([`modules/gateway/index.ts`](../packages/core/src/modules/gateway/index.ts))                                                  | Mitigated                                            |
 | E: skills read without `skills:read`          | `skills:read` is advertised but no code path checks it; every caller, including anonymous in `optional` mode, reads the bundled skills                                                                   | **Open** (no exposure while only public skills ship) |
 | I: verbose errors                             | Generic 500 body; logs carry error names only ([`http-app.ts`](../packages/core/src/http-app.ts))                                                                                                        | Mitigated                                            |
-| D: request flooding, expensive calls          | No per-principal rate limit or budget                                                                                                                                                                    | **Open**                                             |
+| D: request flooding, expensive calls | Per-owner fixed-window limit and daily budget on `mcp_call_tool` (60 per minute, 5,000 per UTC day), counted in the database so it holds across isolates; refusals answer `rate_limited` with `retryAfter` and are audited once per window ([`rate-limit.ts`](../packages/core/src/modules/gateway/rate-limit.ts), [`limits.ts`](../packages/core/src/modules/gateway/limits.ts)). Discovery tools, skills and `/mcp` as a whole are not throttled | Partial: tool calls only |
 | D: issuer key outage turns into sign-in loops | 503 with `Retry-After` instead of 401 ([`http-app.ts`](../packages/core/src/http-app.ts))                                                                                                                | Mitigated                                            |
 
 ### B2: management client to gateway
@@ -86,9 +88,9 @@ Status: **Mitigated** (control in code with tests), **Partial**, or **Open**.
 | E: agent approves its own call                             | Decider must be a different OAuth client than the requester ([`approvals.ts`](../packages/core/src/policy/approvals.ts))                                                                                                               | Partial: see separation of duties     |
 | E: cross-user access by id                                 | Every query is scoped to the token subject; identity is never caller-supplied ([`connection-store.ts`](../packages/core/src/upstream/connection-store.ts))                                                                             | Mitigated                             |
 | T: approving a tool definition other than the one reviewed | Tool approval requires the reviewed `fingerprint` ([`rest-tools.ts`](../packages/core/src/modules/gateway/rest-tools.ts))                                                                                                              | Mitigated                             |
-| R: unattributed changes                                    | Every change and refusal is audited with subject and client id ([`audit.ts`](../packages/core/src/audit/audit.ts))                                                                                                                     | Partial: no retention or purge policy |
+| R: unattributed changes | Every change and refusal is audited with subject and client id; repeated identical refusals (a full rate limit window, separation of duties for one client) are recorded once per minute ([`audit.ts`](../packages/core/src/audit/audit.ts), [`rest-helpers.ts`](../packages/core/src/modules/gateway/rest-helpers.ts)) | Mitigated |
 | I: credential echo                                         | Views show credential type and header names only; validation errors name fields, never values ([`views.ts`](../packages/core/src/modules/gateway/views.ts), [`rest-helpers.ts`](../packages/core/src/modules/gateway/rest-helpers.ts)) | Mitigated                             |
-| D: storage exhaustion                                      | Per-owner caps and a 64 KiB body cap ([`limits.ts`](../packages/core/src/modules/gateway/limits.ts), [`rest-helpers.ts`](../packages/core/src/modules/gateway/rest-helpers.ts))                                                        | Mitigated; rate limits **Open**       |
+| D: storage exhaustion | Per-owner caps, a 64 KiB body cap, and a per-owner limit and daily budget on management changes (30 per minute, 1,000 per UTC day, `429 rate_limited` with `Retry-After`) ([`limits.ts`](../packages/core/src/modules/gateway/limits.ts), [`rest-helpers.ts`](../packages/core/src/modules/gateway/rest-helpers.ts), [`rest-routes.ts`](../packages/core/src/modules/gateway/rest-routes.ts)) | Mitigated for changes; reads are not throttled |
 | S: cross-site requests from a browser                      | Origin check on module routes ([`http-app.ts`](../packages/core/src/http-app.ts) `authenticateRoute`)                                                                                                                                  | Mitigated                             |
 
 ### B3: gateway to authorization server
@@ -129,6 +131,9 @@ Status: **Mitigated** (control in code with tests), **Partial**, or **Open**.
 | T: approval race or replay                  | Each state change is one conditional `UPDATE ... RETURNING`; approvals are single use and expire ([`approvals.ts`](../packages/core/src/policy/approvals.ts))                       | Mitigated |
 | D: storage outage takes skills down         | Module tools drop and module routes answer 503; skills keep serving ([`http-app.ts`](../packages/core/src/http-app.ts))                                                             | Mitigated |
 | R: audit loss                               | Audit write failures are logged and never fail the request                                                                                                                          | Accepted  |
+| I: audit retained forever | Retention option (90 days by default) and a bounded purge, `purgeExpiredGatewayData`, which also removes ended rate limit counters ([`modules/gateway/index.ts`](../packages/core/src/modules/gateway/index.ts)). No caller is wired yet: until a Worker cron runs it, `audit_events`, `audit_payloads` and `rate_limit_counters` grow without bound. Runtime log sinks are outside the purge | Partial: purge exists, cron not wired |
+| I: recorded arguments hold secrets | Off by default. When an embedder opts in, payloads lose sensitive keys, the connection's own stored credential values, bearer, basic and JWT-shaped tokens and URL secrets, and are capped at 8 KiB. Redaction is pattern-based, so a secret under an innocuous key in an unrecognized shape is still stored | Partial: opt-in only, redaction is best effort |
+| D: limiter outage or bypass | The limiter fails closed: a database error answers 500 or `internal_error`, never an unmetered call ([`rate-limit.ts`](../packages/core/src/modules/gateway/rate-limit.ts)) | Mitigated |
 
 ### B7: gateway to SkillX
 
@@ -218,11 +223,11 @@ Each is unmitigated today and has work in flight or awaits an owner decision:
 
 - upstream OAuth and per-user consent;
 - argument validation against the upstream `inputSchema`, and a tool-result size cap;
-- per-principal rate limits and call budgets;
+- rate limits on discovery tools, skills and management reads (tool calls and management changes are limited);
 - periodic catalog refresh and `list_changed` handling;
 - sanitizing or labelling upstream text;
 - enforcing `skills:read`, or declaring skills public in the [auth contract](auth-contract.md);
-- audit retention, purge and opt-in payload recording;
+- a scheduled caller for the audit and rate limit purge (the purge exists; until a cron runs it, audit rows and counters grow without bound);
 - token revocation before expiry;
 - per-caller SkillX entitlement (signed leases);
 - network-layer egress controls for a Node deployment.

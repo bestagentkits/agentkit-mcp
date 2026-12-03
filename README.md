@@ -59,12 +59,21 @@ only what the code in this repository does today.
   - Per-owner rate limits and daily budgets (UTC days), counted in the database so they hold across
     Worker isolates: 60 `mcp_call_tool` calls per minute and 5,000 per day, and 30 management changes
     per minute and 1,000 per day. Past a limit the API answers `429 rate_limited` with `Retry-After`
-    and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. Embedders tune
-    or disable them with the `rateLimits` option of `createGatewayModule`.
-  - Refused requests and every gateway decision are audited with error codes, never credentials or
-    argument values. Audit events are kept for 90 days by default (`auditRetentionDays`); a scheduled
-    job removes older ones with `purgeExpiredGatewayData` (the Worker cron does not call it yet). Recording call arguments is off by default; the
-    `recordAuditPayloads` option turns it on, with sensitive keys redacted and payloads capped at 8 KiB.
+    and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. Every call that
+    reaches the limiter counts, including a management change that then fails validation (`400`,
+    `404`, `409`) and a tool call the gateway then refuses or answers with `approval_required`, so
+    repeating an approved call uses a second call. A call refused by the limit itself, by scope or
+    by separation of duties does not count. Discovery tools and reads are not limited. Embedders tune or disable the
+    limits with the `rateLimits` option of `createGatewayModule`.
+  - Refused requests and every gateway decision are audited with error codes, never credentials.
+    Argument values are left out unless the embedder sets `recordAuditPayloads`: then arguments are
+    stored in `audit_payloads` with sensitive keys, the connection's own credential values, bearer,
+    basic and JWT-shaped tokens and URL secrets redacted, capped at 8 KiB. Redaction is pattern-based
+    and best effort, so turn it on only with the consent of the people whose calls are recorded. A
+    log sink writes payloads to runtime logs, which the purge cannot reach.
+  - Audit events and payloads are kept for 90 days by default (`auditRetentionDays`). A scheduled
+    job removes older rows and ended rate limit counters with `purgeExpiredGatewayData`; the Worker
+    cron does not call it yet, so these tables grow until it does.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter; one portable core (`packages/core`) using Web-standard APIs only.
 

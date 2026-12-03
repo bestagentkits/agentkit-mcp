@@ -32,8 +32,13 @@ self-declared, and an upstream can change a tool after the user reviewed it.
 6. **Single-use approvals bound to the exact call:** owner, requesting client, connection, tool,
    fingerprint and argument digest, with an expiry; consumed when the call starts
    ([`approvals.ts`](../../packages/core/src/policy/approvals.ts)).
-7. **No retries of tool calls**, and every outcome is audited without argument values
+7. **No retries of tool calls**, and every outcome is audited. Argument values are left out unless
+   the embedder opts in with `recordAuditPayloads`; recorded arguments are redacted, capped and
+   kept in `audit_payloads` apart from the metadata
    ([`audit.ts`](../../packages/core/src/audit/audit.ts)).
+8. **Per-owner limits on invocation:** each `mcp_call_tool` call consumes a per-minute limit and a
+   daily budget counted in the database, so the limit holds across stateless isolates
+   ([`rate-limit.ts`](../../packages/core/src/modules/gateway/rate-limit.ts)).
 
 ## Rejected alternatives
 
