@@ -129,6 +129,10 @@ jobs:
           prerelease=$(printf '%s\n' "$config" | sed -n 1p)
           note=$(printf '%s\n' "$config" | sed -n 2p)
           git fetch origin '+refs/notes/*:refs/notes/*'
+          # One paginated listing instead of a request per tag. A published prerelease tag without a
+          # GitHub release is always restored: every published tag is expected to have a release, so
+          # a maintainer who removes a release must also delete its tag.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
           for tag in $(git tag --merged HEAD --list "v*-$prerelease.*"); do
             ref="refs/notes/semantic-release-$tag"
             if ! git show-ref --verify --quiet "$ref" && ! git notes --ref semantic-release show "$tag" >/dev/null 2>&1; then
@@ -137,7 +141,7 @@ jobs:
                 notes --ref "semantic-release-$tag" add -f -m "$note" "$tag"
               git push origin "$ref"
             fi
-            if ! gh release view "$tag" >/dev/null 2>&1; then
+            if ! printf '%s\n' "$releases" | grep -Fxq -- "$tag"; then
               echo "::warning::Creating the missing GitHub release for $tag"
               gh release create "$tag" --verify-tag --prerelease --generate-notes --title "$tag"
             fi
