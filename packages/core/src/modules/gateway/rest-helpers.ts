@@ -105,16 +105,16 @@ export async function readBody<T extends z.ZodType>(c: Context, schema: T): Prom
 /**
  * Separation of duties: a management change is refused when the caller's token can also invoke
  * tools, so an agent cannot lift or undo the controls on its own calls. The first refusal per
- * subject, client and minute is audited.
+ * subject, client, HTTP method and minute is audited.
  * Returns null when the caller may proceed.
  */
 export async function refuseIfInvoker(c: ApiContext, action: string, target?: string): Promise<Response | null> {
   const { gateway, principal } = c.var;
   if (!hasScope(principal, SCOPES.mcpInvoke)) return null;
-  // Audited once per client and window: a token that keeps retrying cannot flood the audit table.
+  // Audited once per client, method and window: a token that keeps retrying cannot flood the audit table.
   const first = await gateway.rateLimiter.firstInWindow(
     principal.subject,
-    `refusal:separation_of_duties:${principal.clientId}`,
+    `refusal:separation_of_duties:${principal.clientId}:${c.req.method}`,
     REFUSAL_AUDIT_WINDOW_MS,
   );
   if (first) {

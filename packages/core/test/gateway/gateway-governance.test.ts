@@ -61,8 +61,9 @@ describe('gateway: separation of duties', () => {
         .prepare("SELECT action FROM audit_events WHERE outcome = 'denied' AND detail LIKE '%separation_of_duties%'")
         .all<{ action: string }>()
     ).results.map((r) => r.action);
-    // Eight refusals, one audit row: repeats from the same client within a minute write nothing.
-    expect(refusals).toEqual(['gateway.api.post']);
+    // Eight refusals, one audit row per HTTP method: repeats of the same method from the same client
+    // within a minute write nothing.
+    expect([...refusals].sort()).toEqual(['gateway.api.delete', 'gateway.api.patch', 'gateway.api.post']);
 
     // A management-only token of the same owner (another client) still decides.
     const decided = await h.api('POST', `/approvals/${pending.approvalId}/decision`, h.manager, {

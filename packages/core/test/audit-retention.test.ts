@@ -13,6 +13,7 @@ import type { Principal } from '../src/auth/verifier.js';
 import { createGatewayModule, purgeExpiredGatewayData } from '../src/modules/gateway/index.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase } from '../src/store/sql.js';
+import { credentialSecrets } from '../src/upstream/credential.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 3);
@@ -231,6 +232,28 @@ describe('audit payloads', () => {
       text: 'my key is [redacted]',
       'k-[redacted]': 1,
     });
+  });
+
+  it('keeps a __proto__ key as an ordinary entry', () => {
+    const payload = JSON.parse('{"__proto__":{"polluted":true},"ok":1}');
+    const out = redactPayload(payload) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(out)).toBeNull();
+    expect(Object.hasOwn(out, '__proto__')).toBe(true);
+    expect(JSON.parse(JSON.stringify(out))).toEqual(payload);
+  });
+
+  it('scrubs a credential that straddles the length cap', () => {
+    const secret = 'synthetic-straddling-key-0002';
+    const text = `${'a'.repeat(MAX_AUDIT_PAYLOAD_BYTES - 5)}${secret}`;
+    const out = redactPayload({ text }, [secret]) as { text: string };
+    expect(out.text).not.toContain(secret.slice(0, 5));
+    expect(out.text.endsWith('[truncated]')).toBe(true);
+  });
+
+  it('strips the token of a stored scheme credential on its own', () => {
+    const token = 'synthetic-bare-token-0003';
+    const secrets = credentialSecrets({ type: 'api_key', headers: { authorization: `Bearer ${token}` } });
+    expect(redactPayload({ note: `echo ${token}` }, secrets)).toEqual({ note: 'echo [redacted]' });
   });
 
   it('bounds the work for very wide payloads', () => {

@@ -66,13 +66,21 @@ function redactUrlInText(match: string): string {
   }
 }
 
-/** Scrub credential-shaped values out of one string, after capping its length. */
+/**
+ * Scrub credential-shaped values out of one string, then cap its length. Scrubbing first means a
+ * secret that straddles the cut cannot survive as a prefix; the string is pre-trimmed to a bounded
+ * multiple of the cap so the scrub costs bounded work, and anything past the pre-trim is dropped by
+ * the final cap anyway.
+ */
 function redactText(text: string, secrets: readonly string[]): string {
-  const capped = text.length > MAX_AUDIT_PAYLOAD_BYTES ? `${text.slice(0, MAX_AUDIT_PAYLOAD_BYTES)}${TRUNCATED}` : text;
-  return stripSecrets(capped, secrets)
+  const bounded = text.length > MAX_AUDIT_PAYLOAD_BYTES * 4 ? text.slice(0, MAX_AUDIT_PAYLOAD_BYTES * 4) : text;
+  const scrubbed = stripSecrets(bounded, secrets)
     .replace(JWT_SHAPE, REDACTED)
     .replace(SCHEME_CREDENTIAL, (_match, scheme: string) => `${scheme} ${REDACTED}`)
     .replace(URL_IN_TEXT, redactUrlInText);
+  return scrubbed.length > MAX_AUDIT_PAYLOAD_BYTES || bounded.length < text.length
+    ? `${scrubbed.slice(0, MAX_AUDIT_PAYLOAD_BYTES)}${TRUNCATED}`
+    : scrubbed;
 }
 
 /**
@@ -98,7 +106,8 @@ export function redactPayload(value: unknown, secrets: readonly string[] = []): 
       if (node.length > MAX_PAYLOAD_ENTRIES) items.push(`${TRUNCATED} ${node.length - MAX_PAYLOAD_ENTRIES} more`);
       return items;
     }
-    const out: Record<string, unknown> = {};
+    // A null prototype keeps keys such as `__proto__` as ordinary entries instead of dropping them.
+    const out: Record<string, unknown> = Object.create(null);
     let seen = 0;
     for (const key in node) {
       if (!Object.hasOwn(node, key)) continue;

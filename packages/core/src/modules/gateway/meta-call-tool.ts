@@ -81,7 +81,11 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
         // Only a tool the caller could discover can be called: the same filter as search and listing.
         const hidden = tool ? await hiddenReason(ctx, owner, tool) : 'tool_not_found';
         if (!tool || hidden) {
-          await audit({ outcome: 'denied', target, detail: { reason: hidden ?? 'tool_not_found' } });
+          await audit({
+            outcome: 'denied',
+            target,
+            detail: { connectionId: connection.id, reason: hidden ?? 'tool_not_found' },
+          });
           return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
         }
         const detail = { connectionId: connection.id, tool: tool.name, fingerprint: tool.fingerprint };
