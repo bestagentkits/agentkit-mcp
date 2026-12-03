@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   BUILTIN_SKILL_FILES,
@@ -33,6 +33,8 @@ export interface NodeGateway {
 export interface NodeGatewayOptions {
   /** DNS lookup behind the connect-time address check of outbound requests (tests stub it). */
   lookup?: BaseLookup;
+  /** Receives every tool call's work, so shutdown can wait for calls whose stream was cancelled. */
+  trackWork?: (work: Promise<unknown>) => void;
 }
 
 function lookupOption(options: NodeGatewayOptions) {
@@ -74,7 +76,13 @@ export async function createNodeGateway(
   };
   try {
     if (databasePath !== ':memory:') restrictSidecarFiles(databasePath);
-    const app = createGatewayApp({ config, skills, db, modules });
+    const app = createGatewayApp({
+      config,
+      skills,
+      db,
+      modules,
+      ...(options.trackWork ? { trackWork: options.trackWork } : {}),
+    });
     const gatewayOn = config.enabledModules.includes(gatewayModule.id) && Boolean(config.dataEncryptionKeys);
     return {
       app,
@@ -123,13 +131,33 @@ const FILE_MODE = 0o600;
 function prepareDatabaseFile(path: string): void {
   const dir = dirname(path);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: DIR_MODE });
-  closeSync(openSync(path, 'a', FILE_MODE));
-  chmodSync(path, FILE_MODE);
+  restrictFile(path, constants.O_CREAT);
 }
 
 /** Tightens WAL sidecar files left behind by an earlier run that predates owner-only permissions. */
 function restrictSidecarFiles(path: string): void {
   for (const suffix of ['-wal', '-shm']) {
-    if (existsSync(`${path}${suffix}`)) chmodSync(`${path}${suffix}`, FILE_MODE);
+    if (existsSync(`${path}${suffix}`)) restrictFile(`${path}${suffix}`, 0);
+  }
+}
+
+/**
+ * Opens `path` without following a symlink and sets owner-only permissions on the opened file, so
+ * the mode change can never land on a symlink's target. A symlink at `path` is refused.
+ */
+function restrictFile(path: string, extraFlags: number): void {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW | extraFlags, FILE_MODE);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
+      throw new Error('DATABASE_PATH and its -wal and -shm files must not be symlinks');
+    }
+    throw error;
+  }
+  try {
+    fchmodSync(fd, FILE_MODE);
+  } finally {
+    closeSync(fd);
   }
 }

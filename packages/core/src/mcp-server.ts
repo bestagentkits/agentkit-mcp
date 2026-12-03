@@ -23,6 +23,12 @@ export const SERVER_INSTRUCTIONS = [
 export interface ServerDeps {
   config: GatewayConfig;
   skills: SkillProvider;
+  /**
+   * Receives every tool call's work as it starts. A streamed (SSE) response can end before its tool
+   * call does, so a runtime that closes shared resources on shutdown (the Node adapter's database)
+   * uses this to wait for calls whose response was already cancelled.
+   */
+  trackWork?: (work: Promise<unknown>) => void;
 }
 
 /** A module's resolved state on this instance, shown by server_info. */
@@ -51,6 +57,7 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     { name: SERVER_NAME, title: 'AgentKit MCP', version: deps.config.version },
     { instructions: SERVER_INSTRUCTIONS },
   );
+  if (deps.trackWork) trackToolCalls(server, deps.trackWork);
   const principal = principalOf(ctx.authInfo);
   // Every skills path below reads through this one scope-checking provider.
   const skills = requireSkillsRead(deps.skills);
@@ -68,4 +75,20 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     if (state.enabled) state.module.registerTools?.(server, runtime.services, principal);
   }
   return server;
+}
+
+/** Hands each tool callback's settled-or-not promise to `track` before the SDK sees it. */
+function trackToolCalls(server: McpServer, track: (work: Promise<unknown>) => void): void {
+  const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
+  server.registerTool = ((...args: unknown[]) => {
+    const callback = args.at(-1);
+    if (typeof callback === 'function') {
+      args[args.length - 1] = (...callArgs: unknown[]) => {
+        const work = Promise.resolve().then(() => callback(...callArgs));
+        track(work.catch(() => undefined));
+        return work;
+      };
+    }
+    return register(...args);
+  }) as typeof server.registerTool;
 }

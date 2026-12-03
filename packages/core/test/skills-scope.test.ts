@@ -229,3 +229,19 @@ describe('skills:read enforcement over MCP', () => {
     expect(res.headers.get('www-authenticate')).toContain('scope="skills:read"');
   });
 });
+
+describe('tool call tracking', () => {
+  it('hands every tool call to trackWork and leaves its result unchanged', async () => {
+    const tracked: Promise<unknown>[] = [];
+    const { fetchApp, issuer } = await createTestApp({}, { trackWork: (work) => tracked.push(work) });
+    const token = await issuer.sign({ scope: 'skills:read' });
+    const client = await connectClient(fetchApp, token);
+    const info = await client.callTool({ name: 'server_info', arguments: {} });
+    expect(info.isError).toBeFalsy();
+    const search = await client.callTool({ name: 'skills_search', arguments: { query: 'commit' } });
+    expect(search.isError).toBeFalsy();
+    await client.close();
+    expect(tracked).toHaveLength(2);
+    await expect(Promise.all(tracked)).resolves.toHaveLength(2);
+  });
+});

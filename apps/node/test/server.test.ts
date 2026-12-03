@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -180,6 +180,21 @@ describe('Node server', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')('refuses a database path or sidecar that is a symlink', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
+    tempDirs.push(dir);
+    const target = join(dir, 'elsewhere');
+    writeFileSync(target, '', { mode: 0o644 });
+    const linked = join(dir, 'linked.db');
+    symlinkSync(target, linked);
+    await expect(createNodeGateway({ ...BASE_ENV, DATABASE_PATH: linked })).rejects.toThrow(/must not be symlinks/);
+    const path = join(dir, 'gateway.db');
+    writeFileSync(path, '', { mode: 0o600 });
+    symlinkSync(target, `${path}-wal`);
+    await expect(createNodeGateway({ ...BASE_ENV, DATABASE_PATH: path })).rejects.toThrow(/must not be symlinks/);
+    expect(statSync(target).mode & 0o777).toBe(0o644);
+  });
+
   it.skipIf(process.platform === 'win32')('tightens an existing world-readable database file', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
     tempDirs.push(dir);
@@ -264,6 +279,33 @@ describe('DATA_ENCRYPTION_KEYS_FILE', () => {
 });
 
 describe('in-flight request tracking', () => {
+  it('keeps a held tool call counted after its streamed response is cancelled', async () => {
+    const tracker = createInFlightTracker();
+    let finishWork: () => void = () => {};
+    const work = new Promise<void>((resolve) => {
+      finishWork = resolve;
+    });
+    const streaming = tracker.track(() => {
+      tracker.hold(work);
+      return new Response(new ReadableStream({ pull: () => new Promise<void>(() => {}) }), { status: 200 });
+    });
+    const response = await streaming(new Request('http://127.0.0.1/'));
+    await response.body?.cancel();
+    expect(tracker.count).toBe(1);
+    expect(await tracker.idle(20)).toBe(false);
+    const idle = tracker.idle(1_000);
+    finishWork();
+    expect(await idle).toBe(true);
+    expect(tracker.count).toBe(0);
+  });
+
+  it('releases held work that rejects', async () => {
+    const tracker = createInFlightTracker();
+    tracker.hold(Promise.reject(new Error('upstream failed')));
+    expect(tracker.count).toBe(1);
+    expect(await tracker.idle(1_000)).toBe(true);
+  });
+
   it('counts a request until its handler settles and its body is consumed', async () => {
     const tracker = createInFlightTracker();
     let release: () => void = () => {};

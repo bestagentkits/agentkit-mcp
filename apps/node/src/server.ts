@@ -54,8 +54,8 @@ export async function startNodeServer(
         'Use AUTH_MODE=optional or required, or bind to 127.0.0.1.',
     );
   }
-  const gateway = await createNodeGateway(env);
   const inFlight = createInFlightTracker();
+  const gateway = await createNodeGateway(env, { trackWork: (work) => inFlight.hold(work) });
   let server: Server;
   let address: AddressInfo;
   try {
@@ -115,9 +115,11 @@ export async function startNodeServer(
       timer.unref();
       server.close((error) => {
         clearTimeout(timer);
-        // Sockets are gone, but a handler may still be finishing upstream I/O and its audit write.
+        // Sockets are gone, but a handler or a tool call whose stream was cancelled may still be
+        // finishing upstream I/O and its audit write; both are counted until they settle.
         void Promise.all([inFlight.idle(SHUTDOWN_DRAIN_MS), purging]).then(([drained]) => {
-          if (!drained) warn(`agentkit-mcp closed the database with ${inFlight.count} request(s) still running`);
+          if (!drained)
+            warn(`agentkit-mcp closed the database with ${inFlight.count} request(s) or tool call(s) still running`);
           try {
             gateway.close();
           } catch (closeError) {
