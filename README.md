@@ -41,7 +41,12 @@ only what the code in this repository does today.
     `discover` deny). An approval is single use and is consumed when the call starts, so a call
     whose upstream then fails needs a new approval.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
-    quarantined until the owner approves the new version. Upstream titles are capped at 200
+    quarantined until the owner approves the new version. A Worker cron (every 15 minutes) refreshes
+    catalogs older than an hour or marked stale by a failed refresh, oldest first and at most 10 per
+    run, through the same drift check; embedders call `refreshStaleCatalogs` or the module's
+    `runScheduled` from their own timer. Upstream `notifications/tools/list_changed` is not observed
+    (each upstream operation is a short session), so changes surface on the next scheduled or manual
+    refresh. Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
   `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
@@ -62,8 +67,8 @@ only what the code in this repository does today.
     and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. Embedders tune
     or disable them with the `rateLimits` option of `createGatewayModule`.
   - Refused requests and every gateway decision are audited with error codes, never credentials or
-    argument values. Audit events are kept for 90 days by default (`auditRetentionDays`); a scheduled
-    job removes older ones with `purgeExpiredGatewayData` (the Worker cron does not call it yet). Recording call arguments is off by default; the
+    argument values. Audit events are kept for 90 days by default (`auditRetentionDays`); the Worker
+    cron removes older ones with `purgeExpiredGatewayData`. Recording call arguments is off by default; the
     `recordAuditPayloads` option turns it on, with sensitive keys redacted and payloads capped at 8 KiB.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter; one portable core (`packages/core`) using Web-standard APIs only.

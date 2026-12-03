@@ -116,7 +116,7 @@ Status: **Mitigated** (control in code with tests), **Partial**, or **Open**.
 | Threat                                                  | Mitigation                                                                                                                                                                                                                                                           | Status                                                                   |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | T: prompt injection via tool descriptions               | See [Prompt injection](#prompt-injection-from-upstream-content)                                                                                                                                                                                                      | Partial                                                                  |
-| T: silent tool redefinition (rug pull)                  | Fingerprint over every model-visible field; drift quarantines the tool and invalidates approvals bound to the old fingerprint ([`fingerprint.ts`](../packages/core/src/catalog/fingerprint.ts), [`catalog-store.ts`](../packages/core/src/catalog/catalog-store.ts)) | Mitigated; drift is seen only on refresh (no periodic refresh, **Open**) |
+| T: silent tool redefinition (rug pull)                  | Fingerprint over every model-visible field; drift quarantines the tool and invalidates approvals bound to the old fingerprint ([`fingerprint.ts`](../packages/core/src/catalog/fingerprint.ts), [`catalog-store.ts`](../packages/core/src/catalog/catalog-store.ts)) | Mitigated; seen on refresh (15-minute cron); `list_changed` not observed |
 | E: self-declared "read-only" tool runs without approval | Annotations can only raise risk; `readOnlyHint` alone gives `read` marked `hinted` ([`risk.ts`](../packages/core/src/policy/risk.ts))                                                                                                                                | Partial: hinted reads still run automatically by default                 |
 
 ### B6: gateway to storage and secrets
@@ -219,7 +219,7 @@ Each is unmitigated today and has work in flight or awaits an owner decision:
 - upstream OAuth and per-user consent;
 - argument validation against the upstream `inputSchema`, and a tool-result size cap;
 - per-principal rate limits and call budgets;
-- periodic catalog refresh and `list_changed` handling;
+- reacting to upstream `notifications/tools/list_changed` (periodic refresh exists; the per-operation upstream session never observes the signal);
 - sanitizing or labelling upstream text;
 - enforcing `skills:read`, or declaring skills public in the [auth contract](auth-contract.md);
 - audit retention, purge and opt-in payload recording;
