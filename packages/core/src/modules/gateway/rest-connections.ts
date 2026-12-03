@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
@@ -152,6 +153,10 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         return refuse(c, action, missing, id);
       }
       connection = (await gateway.connections.get(principal.subject, id)) ?? connection;
+    }
+    // The owner fixed the connection, so earlier failures no longer back off the scheduled refresh.
+    if (credential || body.data.enabled === true) {
+      await resetRefreshFailures(gateway.db, principal.subject, id);
     }
     await gateway.audit.record(principal, {
       action,

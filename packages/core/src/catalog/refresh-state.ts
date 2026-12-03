@@ -11,10 +11,12 @@ import type { SqlDatabase } from '../store/sql.js';
  *   runs never refresh one connection twice at once. An expired lease is free to claim.
  * - `attempted_at`: start of the last scheduled attempt, success or failure. The scheduler orders
  *   by it so a failing upstream rotates behind the others instead of starving them.
- * - `failures`: consecutive failed refreshes, reset by a success. A scheduled claim counts the
- *   attempt as failed up front, so a run killed mid-refresh (by a platform limit or an eviction)
- *   still backs off; a manual failure counts on settle. The scheduler backs off exponentially on
- *   it so a dead upstream is not retried every run.
+ * - `failures`: consecutive failed refreshes, reset by a successful refresh or connection test and
+ *   when the owner replaces the credential or re-enables the connection. A scheduled claim counts
+ *   the attempt as failed up front, so a run killed mid-refresh (by a platform limit or an
+ *   eviction) still backs off; a manual failure counts on settle, unless a scheduled claim that
+ *   already counted is in flight. The scheduler backs off exponentially on it so a dead upstream is
+ *   not retried every run.
  *
  * Every write is filtered on `owner`, like every other gateway table.
  */
@@ -52,9 +54,11 @@ export interface RefreshSettlement {
 /**
  * Record a finished refresh in one statement. Success clears the stale mark (unless it is newer
  * than `startedAt`) and the failure count. Failure marks the catalog stale; a manual failure also
- * counts the failure and stamps `attempted_at`, as a scheduled claim does, so backoff measures from
- * the latest attempt of either kind. Either way the caller's own lease is released, and a newer
- * claim by another run is left alone.
+ * stamps `attempted_at` and counts the failure, as a scheduled claim does, so backoff measures from
+ * the latest attempt of either kind; while a scheduled claim is in flight (its lease outlasts
+ * `startedAt`) that claim has already counted the attempt, so the manual failure does not count it
+ * again. Either way the caller's own lease is released, and a newer claim by another run is left
+ * alone.
  */
 export async function settleCatalogRefresh(
   db: SqlDatabase,
@@ -94,7 +98,9 @@ export async function settleCatalogRefresh(
     .prepare(
       `INSERT INTO catalog_refresh_state (connection_id, owner, stale_since, attempted_at, failures) VALUES (?, ?, ?, ?, 1)
        ON CONFLICT (connection_id) DO UPDATE
-         SET ${markStale}, attempted_at = excluded.attempted_at, failures = catalog_refresh_state.failures + 1
+         SET ${markStale}, attempted_at = excluded.attempted_at,
+           failures = CASE WHEN catalog_refresh_state.lease_until > excluded.attempted_at
+             THEN catalog_refresh_state.failures ELSE catalog_refresh_state.failures + 1 END
        WHERE catalog_refresh_state.owner = excluded.owner`,
     )
     .bind(connectionId, owner, settlement.startedAt, settlement.startedAt)
@@ -128,6 +134,19 @@ export async function claimCatalogRefresh(
     .bind(leaseUntil, at, owner, connectionId, at)
     .run();
   return result.meta.changes > 0;
+}
+
+/**
+ * Forget a connection's consecutive refresh failures, so the scheduler stops backing it off: its
+ * owner fixed it (replaced the credential, re-enabled it) or it answered a test again. The stale
+ * mark is kept, so a catalog that is not current stays due on the next run.
+ */
+export async function resetRefreshFailures(db: SqlDatabase, owner: string, connectionId: string) {
+  if (!owner || !connectionId) throw new Error('owner and connection id are required');
+  await db
+    .prepare('UPDATE catalog_refresh_state SET failures = 0 WHERE owner = ? AND connection_id = ? AND failures <> 0')
+    .bind(owner, connectionId)
+    .run();
 }
 
 /** Release a claim taken with {@link claimCatalogRefresh}; a newer claim by another run is left alone. */
