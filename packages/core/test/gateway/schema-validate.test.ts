@@ -336,6 +336,47 @@ describe('validateArguments: regex backtracking', () => {
     timed(withPattern('\\d+'), { s: 'x'.repeat(900_000) }).toMatchObject({ keyword: 'pattern' });
   });
 
+  it('charges a quantifier pair separated only by an optional element', () => {
+    timed(withPattern('^\\d+\\.?\\d+$'), { s: `${'1'.repeat(200_000)}x` }).toMatchObject({ reason: 'too_complex' });
+    timed(withPattern('^[a-z]+_?[a-z]+$'), { s: `${'a'.repeat(200_000)}!` }).toMatchObject({ reason: 'too_complex' });
+    timed(withPattern('^\\w+\\s?\\w+$'), { s: `${'a'.repeat(200_000)}!` }).toMatchObject({ reason: 'too_complex' });
+    timed(withPattern('^a+b?a+b?a+$'), { s: `${'a'.repeat(20_000)}!` }).toMatchObject({ reason: 'too_complex' });
+    expect(validateArguments(withPattern('^\\d+\\.?\\d+$'), { s: '12.5' })).toEqual({ ok: true });
+    expect(validateArguments(withPattern('^a+b?a+b?a+$'), { s: `${'a'.repeat(100)}!` })).toMatchObject({
+      keyword: 'pattern',
+    });
+  });
+
+  it('accepts separator patterns with a repeated group and keeps them linear', () => {
+    const cases: Array<[string, string, string]> = [
+      ['^[a-z0-9]+(?:-[a-z0-9]+)*$', 'my-tool-name', `${'a-'.repeat(400_000)}!`],
+      ['^[a-z]+(\\.[a-z]+)*$', 'com.example.app', `${'a.'.repeat(400_000)}!`],
+      ['^(?:[a-z0-9-]+\\.)+[a-z]{2,}$', 'api.example.com', `${'a.'.repeat(400_000)}!`],
+      ['^\\d+(\\.\\d+)?$', '3.14', `${'1'.repeat(800_000)}.`],
+    ];
+    for (const [pattern, valid, attack] of cases) {
+      expect(validateArguments(withPattern(pattern), { s: valid })).toEqual({ ok: true });
+      timed(withPattern(pattern), { s: attack }).toMatchObject({ code: 'invalid_arguments', keyword: 'pattern' });
+    }
+    // A nested repetition that is not provably unambiguous is still refused outright.
+    expect(validateArguments(withPattern('^(?:[a-z]+-?)+$'), { s: 'a' })).toMatchObject({ reason: 'unsafe_pattern' });
+  });
+
+  it('prepares a deeply nested pattern quickly and bounds total pattern analysis', () => {
+    const deep = `${'('.repeat(255)}a${')'.repeat(255)}`;
+    expect(elapsed(() => expect(validateArguments(withPattern(deep), { s: 'a' })).toEqual({ ok: true }))).toBeLessThan(
+      100,
+    );
+    const many = (count: number) => ({
+      type: 'object',
+      properties: Object.fromEntries(
+        Array.from({ length: count }, (_, i) => [`p${i}`, { type: 'string', pattern: `^${i}${'[a-z]-'.repeat(80)}$` }]),
+      ),
+    });
+    expect(elapsed(() => expect(validateArguments(many(130), {})).toEqual({ ok: true }))).toBeLessThan(500);
+    expect(validateArguments(many(140), {})).toMatchObject({ code: 'schema_unsupported', reason: 'too_complex' });
+  });
+
   it('charges patternProperties and propertyNames patterns by key length', () => {
     const key = 'a'.repeat(200_000);
     timed({ type: 'object', patternProperties: { 'a*b': {} } }, { [key]: 1 }).toMatchObject({ reason: 'too_complex' });

@@ -1,5 +1,5 @@
 import { dereference, type Schema, type SchemaDraft, validate } from '@cfworker/json-schema';
-import { matchUnits, type RegexCost, regexCost } from './regex-cost.js';
+import { matchUnits, type RegexCost, RegexTooComplex, regexCost } from './regex-cost.js';
 
 /**
  * Bounded validation of `mcp_call_tool` arguments against an upstream tool's catalogued
@@ -40,8 +40,11 @@ import { matchUnits, type RegexCost, regexCost } from './regex-cost.js';
  * Every `pattern` match and every super-linear `patternProperties` match is charged an upper bound
  * on its backtracking (see `regex-cost.ts`: polynomial in the string or key length, or exponential
  * for ambiguous repeated groups) before it runs, so `a*b` or `^a*a*b` on a long string is refused
- * instead of matched, while anchored linear patterns stay linear. That bound comes from a
- * conservative static analysis of the pattern, not from the engine itself. Wall clocks do not advance
+ * instead of matched, while anchored linear patterns stay linear. That bound comes from a static
+ * analysis of the pattern built never to underestimate the degree, not from the engine itself.
+ * Preparing a schema is outside the budget but bounded by the schema limits: indexing is linear in
+ * the schema size, and each distinct pattern is compiled and analysed once, in time linear in its
+ * length, up to `maxPatternChars` in total; prepared schemas are cached. Wall clocks do not advance
  * during synchronous code on Workers, so these step and size bounds are what holds in every runtime;
  * the Worker CPU limit is the backstop.
  *
@@ -61,6 +64,11 @@ export interface SchemaLimits {
   maxEnumValues: number;
   /** Characters in any `pattern` or `patternProperties` key. */
   maxPatternLength: number;
+  /**
+   * Total characters of the distinct patterns one schema may contain; each is compiled and analysed
+   * once when the schema is prepared, in time linear in its length.
+   */
+  maxPatternChars: number;
   /** Work units one validation may spend (see `VISIT_UNITS` for the scale). */
   maxWorkUnits: number;
   /** JSON nesting depth of the arguments. */
@@ -83,6 +91,7 @@ export const SCHEMA_LIMITS: Readonly<SchemaLimits> = Object.freeze({
   maxSchemaNodes: 10_000,
   maxEnumValues: 1_000,
   maxPatternLength: 512,
+  maxPatternChars: 65_536,
   maxWorkUnits: 1_000_000,
   maxArgumentDepth: 64,
   maxArgumentNodes: 20_000,
@@ -224,9 +233,10 @@ function unboundedQuantifierAt(pattern: string, i: number): number {
 
 /**
  * Whether a pattern applies an unbounded quantifier to a group that itself contains one, such as
- * `(a+)+` or `(\w*\s?)*` (bounded counts like `(\d{1,3}\.){3}` are fine). A heuristic: it does not
- * catch every super-linear regex (overlapping alternations, for example); the work budget charges
- * the others by their estimated backtracking (see `regex-cost.ts`).
+ * `(a+)+` or `(?:-[a-z]+)*` (bounded counts like `(\d{1,3}\.){3}` are not). Such a pattern is refused
+ * only when `regex-cost.ts` cannot prove its repetitions unambiguous: a slug pattern like
+ * `^[a-z]+(?:-[a-z]+)*$` is linear and accepted, `(a+)+` is refused. Other super-linear patterns
+ * are charged their estimated backtracking by the work budget.
  */
 export function hasNestedQuantifier(pattern: string): boolean {
   const groups: boolean[] = [];
@@ -269,22 +279,54 @@ function compiles(pattern: string, flags: string): boolean {
   }
 }
 
+/** Regex analyses for one schema compilation: each distinct pattern once, under a total size cap. */
+interface PatternAnalyses {
+  /** Cost of each distinct pattern, or `null` when it compiles only without the `u` flag. */
+  costs: Map<string, RegexCost | null>;
+  /** Characters of the distinct patterns analysed so far. */
+  chars: number;
+}
+
 /**
- * Check one regex the validator would compile. Returns `false` when the pattern is valid only
- * without the `u` flag the validator uses, so it cannot be asserted as written.
+ * Check one regex the validator would compile and analyse its backtracking cost. Returns `false`
+ * when the pattern is valid only without the `u` flag the validator uses, so it cannot be asserted
+ * as written.
  */
-function checkPattern(pattern: unknown, limits: SchemaLimits): boolean {
+function checkPattern(pattern: unknown, limits: SchemaLimits, analyses: PatternAnalyses): boolean {
   if (typeof pattern !== 'string') throw new SchemaRefused('invalid_schema', 'A pattern is not a string');
   if (pattern.length > limits.maxPatternLength) {
     throw new SchemaRefused('unsafe_pattern', `A pattern is longer than ${limits.maxPatternLength} characters`);
   }
+  const known = analyses.costs.get(pattern);
+  if (known !== undefined) return known !== null;
+  analyses.chars += pattern.length;
+  if (analyses.chars > limits.maxPatternChars) {
+    throw new SchemaRefused(
+      'too_complex',
+      `The input schema's distinct patterns are longer than ${limits.maxPatternChars} characters in total`,
+    );
+  }
   if (!compiles(pattern, 'u')) {
-    if (compiles(pattern, '')) return false;
+    if (compiles(pattern, '')) {
+      analyses.costs.set(pattern, null);
+      return false;
+    }
     throw new SchemaRefused('invalid_schema', 'A pattern is not a valid regular expression');
   }
-  if (hasNestedQuantifier(pattern)) {
-    throw new SchemaRefused('unsafe_pattern', 'A pattern nests unbounded quantifiers');
+  let cost: RegexCost;
+  try {
+    cost = regexCost(pattern);
+  } catch (error) {
+    if (error instanceof RegexTooComplex) {
+      throw new SchemaRefused('unsafe_pattern', 'A pattern is too long or too deeply nested to analyse');
+    }
+    throw error;
   }
+  // A nested repetition the analysis cannot prove unambiguous backtracks exponentially on short input.
+  if (cost.exponent === Number.POSITIVE_INFINITY && hasNestedQuantifier(pattern)) {
+    throw new SchemaRefused('unsafe_pattern', 'A pattern nests unbounded quantifiers ambiguously');
+  }
+  analyses.costs.set(pattern, cost);
   return true;
 }
 
@@ -308,14 +350,19 @@ function checkSubschema(value: unknown): void {
  * are shape-checked here and inspected as their own reachable entries, so this never recurses.
  * Returns whether the node asserts `uniqueItems`.
  */
-function checkNode(node: Record<string, unknown>, limits: SchemaLimits, stripUniqueItems: boolean): boolean {
+function checkNode(
+  node: Record<string, unknown>,
+  limits: SchemaLimits,
+  stripUniqueItems: boolean,
+  analyses: PatternAnalyses,
+): boolean {
   for (const [keyword, value] of Object.entries(node)) {
     if (UNSUPPORTED_KEYWORDS.has(keyword)) {
       throw new SchemaRefused('unsupported_keyword', `${keyword} is not supported`);
     }
     if (keyword === '$ref') checkReference(keyword, value);
     else if (keyword === 'pattern') {
-      if (!checkPattern(value, limits)) delete node.pattern;
+      if (!checkPattern(value, limits, analyses)) delete node.pattern;
     } else if (keyword === 'enum') {
       if (!Array.isArray(value)) throw new SchemaRefused('invalid_schema', 'enum is not an array');
       if (value.length > limits.maxEnumValues) {
@@ -330,7 +377,7 @@ function checkNode(node: Record<string, unknown>, limits: SchemaLimits, stripUni
     } else if (SUBSCHEMA_MAP.has(keyword)) {
       if (!isObject(value)) throw new SchemaRefused('invalid_schema', `${keyword} is not an object`);
       for (const [name, item] of Object.entries(value)) {
-        if (keyword === 'patternProperties' && !checkPattern(name, limits)) {
+        if (keyword === 'patternProperties' && !checkPattern(name, limits, analyses)) {
           throw new SchemaRefused(
             'invalid_schema',
             'A patternProperties key is not a valid regular expression with the Unicode flag',
@@ -591,16 +638,10 @@ interface NodeMatches {
 /** Whether a regex can cost more than the linear scan every string keyword is already charged. */
 const superLinear = (cost: RegexCost): boolean => cost.exponent > 1 || cost.factor > 1;
 
-/** The node's charged regexes, analysing each distinct pattern once per compilation. */
-function nodeMatches(node: Record<string, unknown>, costs: Map<string, RegexCost>): NodeMatches | undefined {
-  const costOf = (pattern: string): RegexCost => {
-    let cost = costs.get(pattern);
-    if (!cost) {
-      cost = regexCost(pattern);
-      costs.set(pattern, cost);
-    }
-    return cost;
-  };
+/** The node's charged regexes, from the analyses `checkNode` made of every reachable pattern. */
+function nodeMatches(node: Record<string, unknown>, costs: Map<string, RegexCost | null>): NodeMatches | undefined {
+  // Every reachable pattern was analysed; the fallback only keeps the charge sound if one was not.
+  const costOf = (pattern: string): RegexCost => costs.get(pattern) ?? regexCost(pattern);
   const pattern = typeof node.pattern === 'string' ? costOf(node.pattern) : undefined;
   const keys = isObject(node.patternProperties)
     ? Object.keys(node.patternProperties).map(costOf).filter(superLinear)
@@ -633,18 +674,18 @@ function compile(serialized: string, limits: SchemaLimits, stripUniqueItems: boo
   const lookup = dereference(schema);
   const { schemas, maps } = reachableSchemas(schema, lookup);
   let uniqueItemsNodes = 0;
+  const analyses: PatternAnalyses = { costs: new Map(), chars: 0 };
   for (const node of schemas) {
     // A keyword map evaluated as a schema would read property names as keywords (and lose a
     // property named `format` when that keyword is dropped below).
     if (maps.has(node)) throw new SchemaRefused('invalid_schema', 'A $ref points at a keyword map, not a schema');
-    if (checkNode(node, limits, stripUniqueItems)) uniqueItemsNodes += 1;
+    if (checkNode(node, limits, stripUniqueItems, analyses)) uniqueItemsNodes += 1;
   }
   const depths = sameInstanceDepths(schemas, lookup);
-  const costs = new Map<string, RegexCost>();
   let maxChain = 0;
   let matchesKeys = false;
   for (const [node, chain] of depths) {
-    const matches = nodeMatches(node, costs);
+    const matches = nodeMatches(node, analyses.costs);
     if (matches && matches.keys.length > 0) matchesKeys = true;
     instrument(node, chain, matches);
     maxChain = Math.max(maxChain, chain);

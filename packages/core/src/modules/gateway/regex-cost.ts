@@ -2,44 +2,60 @@
  * An upper bound on the backtracking work of one regular-expression match, so the argument validator
  * can charge a `pattern` or `patternProperties` match to its work budget before running it.
  *
- * V8's engine backtracks. With the `u` flag and no `m` flag, a match of a string of length n costs
- * at most about `factor * n^exponent` steps, where:
+ * V8's engine backtracks depth first. With the `u` flag and no other flag, matching a string of
+ * length n from one start position costs at most about `factor * n^d` steps, computed right to left
+ * over the pattern from what each element hands back when the rest of the pattern fails:
  *
- * - each unbounded quantifier (`*`, `+`, `{n,}`, or a bounded one with a wide range) in a chain of
- *   quantifiers that can hand characters to each other adds 1 to the exponent; a mandatory element
- *   whose characters the chain cannot match ends the chain, so `^[^@]+@[^@]+$` stays linear while
- *   `^a*a*b` and `.*x.*y` do not;
- * - a pattern not anchored by a leading `^` in every top-level alternative is tried at every start
- *   position, which adds 1 more;
- * - a narrow variable quantifier (`?`, `{1,3}`) in a chain multiplies the factor by its range;
- * - an unbounded group whose alternatives or optional parts can match the same text (`(a|a)*`,
- *   `(a?a)+`) can backtrack exponentially and is costed as `2^n`.
+ * - A variable element (`x*`, `x+`, `x{2,}`, a wide `x{m,n}`) gives back up to n characters, one at
+ *   a time. If no character it can give back can start the rest (`^[^@]+@`, `^\d+$`), each give-back
+ *   fails at once and the element only adds a linear scan. Otherwise every give-back reruns the rest,
+ *   so the element multiplies the rest's cost by n: `^a*a*b` is quadratic, and so is `^\d+\.?\d+$`,
+ *   because the optional `\.?` can match nothing and hand the second `\d+` a digit.
+ * - A narrow variable element (`x?`, `x{1,3}`) or a choice between alternatives that can start with
+ *   the same character multiplies the rest's cost by its number of choices instead.
+ * - A repeated group whose iterations can each be matched only one way (alternatives start with
+ *   different characters, nothing inside hands characters to what follows it) scans linearly; its
+ *   exits multiply the rest like a variable element unless every alternative has a mandatory
+ *   character the rest of the pattern can never match (`^(?:[a-z0-9-]+\.)+[a-z]{2,}$`), which keeps
+ *   each rerun of the rest inside one iteration. A wide repetition of any other group (`(a|a)*`,
+ *   `(a?a)+`) is costed as exponential, `base^n`.
+ * - A lookaround runs its own match at each position it is reached, so everything before it that
+ *   can give characters back reruns it.
  *
- * Trailing optional elements, and a trailing unbounded quantifier that needs only one character,
- * never cause backtracking (the match succeeds as soon as the rest matches), so they are ignored:
- * `\d+` and `[a-z]+` are linear even unanchored. A pattern that cannot be parsed here is costed as
- * if every unbounded quantifier in it formed one chain.
+ * A pattern not anchored by a leading `^` in every top-level alternative is tried at every start
+ * position, which multiplies by n once more. Optional elements at the end of a top-level alternative,
+ * and the repetition of a final variable single-character element, run only on the path that
+ * succeeds, so they are counted once instead of per start or per give-back (`\d+` is linear even
+ * unanchored).
  *
- * The analysis is deliberately conservative (it may overestimate, never knowingly underestimate);
- * patterns with nested unbounded quantifiers never reach it, because the validator refuses them.
+ * Characters are abstracted to sample code points (all of ASCII and a few others) plus one symbol for
+ * every other code point and one for the start and end of input. Membership is exact on the samples
+ * and over-approximated for the rest, so sets overlap here whenever they can overlap in the engine;
+ * every rule above only gets more expensive when sets overlap more, so the result never
+ * underestimates. A pattern this reader cannot parse is costed as unboundedly exponential.
  */
 export interface RegexCost {
   /** Polynomial degree of the work in the matched length; `Infinity` for exponential backtracking. */
   exponent: number;
-  /** Constant multiplier from narrow variable quantifiers in a chain. */
+  /** Constant multiplier: choices that rerun the rest, times a per-step allowance for pattern size. */
   factor: number;
+  /** Paths per matched character when `exponent` is `Infinity`; 1 otherwise. */
+  base: number;
 }
 
-/** Variable quantifiers wider than this are treated as unbounded. */
-const NARROW_RANGE = 16;
-/** Factors are capped here; a larger one is already far beyond any budget at a useful length. */
-const MAX_FACTOR = 1e9;
+/** A pattern too long or too deeply nested to analyse in bounded time. */
+export class RegexTooComplex extends Error {}
 
-/**
- * Sample code points standing for character classes: all of ASCII plus a few representatives of
- * Latin-1, other scripts, separators and astral characters. Two sets overlap when they share a
- * sample; sets built from ranges and negations are conservative over these samples.
- */
+/** Variable quantifiers with more choices than this are treated as unbounded. */
+const NARROW_RANGE = 16;
+/** Factors and bases are capped here; either is already far beyond any budget at length 1. */
+const MAX_FACTOR = 1e12;
+/** Longest pattern analysed; the validator's own cap is far lower. */
+const MAX_PATTERN_LENGTH = 4096;
+/** Deepest group nesting analysed; analysis recursion is proportional to it. */
+export const MAX_NESTING = 256;
+
+/** Sample code points: all of ASCII plus representatives of Latin-1, separators, CJK and astral. */
 const SAMPLES: readonly number[] = [
   ...Array.from({ length: 128 }, (_, i) => i),
   0xa0,
@@ -50,43 +66,169 @@ const SAMPLES: readonly number[] = [
   0xfeff,
   0x1f600,
 ];
-type CharSet = readonly boolean[];
+const SAMPLE_INDEX = new Map(SAMPLES.map((code, i) => [code, i]));
+/** Symbol for every code point that is not a sample. */
+const OTHER = SAMPLES.length;
+/** Symbol for the start or end of the input, so `^` and `$` alternatives are seen to overlap. */
+const EDGE = OTHER + 1;
+const WORDS = Math.ceil((EDGE + 1) / 32);
 
-const setOf = (test: (code: number) => boolean): CharSet => SAMPLES.map(test);
-const NONE: CharSet = setOf(() => false);
-const ANY: CharSet = setOf(() => true);
+/** A set of abstract symbols as a bitset. */
+type CharSet = readonly number[];
+
+function withBits(indices: Iterable<number>): CharSet {
+  const words = new Array<number>(WORDS).fill(0);
+  for (const index of indices) words[index >>> 5] = (words[index >>> 5] as number) | (1 << (index & 31));
+  return words;
+}
+function sampleSet(test: (code: number) => boolean, other: boolean): CharSet {
+  const indices = SAMPLES.flatMap((code, i) => (test(code) ? [i] : []));
+  return withBits(other ? [...indices, OTHER] : indices);
+}
+const union = (a: CharSet, b: CharSet): CharSet => a.map((word, i) => word | (b[i] as number));
+const overlaps = (a: CharSet, b: CharSet): boolean => a.some((word, i) => (word & (b[i] as number)) !== 0);
+
+const EMPTY: CharSet = withBits([]);
+/** Every character (not the input edge). */
+const ANY: CharSet = sampleSet(() => true, true);
+/** Every symbol, for constructs that may look at anything. */
+const ALL: CharSet = union(ANY, withBits([EDGE]));
+const SAMPLE_MASK: CharSet = sampleSet(() => true, false);
+const EDGE_SET: CharSet = withBits([EDGE]);
+/** The complement: exact on the samples, and other code points may be in it. */
+const negate = (a: CharSet): CharSet =>
+  union(
+    a.map((word, i) => ~word & (SAMPLE_MASK[i] as number)),
+    withBits([OTHER]),
+  );
+
 const LINE_TERMINATORS = new Set([0x0a, 0x0d, 0x2028, 0x2029]);
-const DOT: CharSet = setOf((code) => !LINE_TERMINATORS.has(code));
-const DIGIT: CharSet = setOf((code) => code >= 0x30 && code <= 0x39);
-const WORD: CharSet = setOf((code) => /\w/u.test(String.fromCodePoint(code)));
-const SPACE: CharSet = setOf((code) => /\s/u.test(String.fromCodePoint(code)));
-const union = (a: CharSet, b: CharSet): CharSet => a.map((value, i) => value || (b[i] as boolean));
-const negate = (a: CharSet): CharSet => a.map((value) => !value);
-const overlaps = (a: CharSet, b: CharSet): boolean => a.some((value, i) => value && b[i]);
-const single = (code: number): CharSet => setOf((sample) => sample === code);
-/** A code point outside the samples still overlaps anything that matches "other" characters. */
-const literal = (code: number): CharSet => (SAMPLES.includes(code) ? single(code) : setOf((s) => s > 0x7f));
+const DOT = sampleSet((code) => !LINE_TERMINATORS.has(code), true);
+const DIGIT = sampleSet((code) => code >= 0x30 && code <= 0x39, false);
+/** Without the `i` flag `\w` is ASCII only. */
+const WORD = sampleSet((code) => /\w/u.test(String.fromCodePoint(code)), false);
+/** `\s` also matches non-sample spaces (U+1680, U+2000..U+200A, U+3000, ...). */
+const SPACE = sampleSet((code) => /\s/u.test(String.fromCodePoint(code)), true);
 
+function literal(code: number): CharSet {
+  const index = SAMPLE_INDEX.get(code);
+  return withBits([index ?? OTHER]);
+}
+
+/** Samples in `[lo, hi]`, plus "other" when the range holds any code point that is not a sample. */
+function range(lo: number, hi: number): CharSet {
+  const inside = SAMPLES.filter((code) => code >= lo && code <= hi).length;
+  return sampleSet((code) => code >= lo && code <= hi, hi - lo + 1 > inside);
+}
+
+const propertyCache = new Map<string, CharSet>();
+/** A Unicode property escape, exact on the samples (the validator already compiled the pattern). */
+function property(source: string): CharSet {
+  let set = propertyCache.get(source);
+  if (!set) {
+    let test: RegExp;
+    try {
+      test = new RegExp(`^${source}$`, 'u');
+    } catch {
+      throw new ParseFailure();
+    }
+    set = sampleSet((code) => test.test(String.fromCodePoint(code)), true);
+    propertyCache.set(source, set);
+  }
+  return set;
+}
+
+/** What a node can consume, which characters it can start with, and whether it can match empty. */
+interface Info {
+  chars: CharSet;
+  first: CharSet;
+  nullable: boolean;
+  /** Whether it can read past what it consumes (a lookaround or a backreference). */
+  reads: boolean;
+}
+
+interface Sequence {
+  elements: Element[];
+  info: Info;
+}
 type Atom =
-  | { kind: 'set'; set: CharSet; code?: number }
-  | { kind: 'group'; alternatives: Element[][]; lookaround: boolean }
-  | { kind: 'start' }
-  | { kind: 'assert' }
+  | { kind: 'set'; set: CharSet }
+  | { kind: 'group'; alternatives: Sequence[]; look: 'ahead' | 'behind' | undefined; info: Info }
+  | { kind: 'edge'; start: boolean }
+  | { kind: 'boundary' }
   | { kind: 'backref' };
 interface Element {
   atom: Atom;
   min: number;
   max: number;
+  info: Info;
 }
 
 class ParseFailure extends Error {}
 
-/** A recursive-descent reader for the `u`-flag regex syntax the validator already compiled. */
+const SET_INFO = (set: CharSet): Info => ({ chars: set, first: set, nullable: false, reads: false });
+
+function atomInfo(atom: Atom): Info {
+  switch (atom.kind) {
+    case 'set':
+      return SET_INFO(atom.set);
+    case 'group':
+      return atom.info;
+    case 'edge':
+      return { chars: EMPTY, first: EDGE_SET, nullable: false, reads: false };
+    case 'boundary':
+      return { chars: EMPTY, first: EMPTY, nullable: true, reads: false };
+    case 'backref':
+      return { chars: ANY, first: ALL, nullable: true, reads: true };
+  }
+}
+
+function elementInfo(atom: Atom, min: number, max: number): Info {
+  if (max === 0) return { chars: EMPTY, first: EMPTY, nullable: true, reads: false };
+  const info = atomInfo(atom);
+  return min === 0 ? { ...info, nullable: true } : info;
+}
+
+function sequenceInfo(elements: Element[]): Info {
+  let chars = EMPTY;
+  let first = EMPTY;
+  let nullable = true;
+  let reads = false;
+  for (const element of elements) {
+    chars = union(chars, element.info.chars);
+    if (nullable) first = union(first, element.info.first);
+    nullable = nullable && element.info.nullable;
+    reads = reads || element.info.reads;
+  }
+  return { chars, first, nullable, reads };
+}
+
+function alternativesInfo(alternatives: Sequence[]): Info {
+  return alternatives.reduce<Info>(
+    (acc, { info }) => ({
+      chars: union(acc.chars, info.chars),
+      first: union(acc.first, info.first),
+      nullable: acc.nullable || info.nullable,
+      reads: acc.reads || info.reads,
+    }),
+    { chars: EMPTY, first: EMPTY, nullable: false, reads: false },
+  );
+}
+
+const QUANTIFIER = /\{(\d+)(,(\d*))?\}/y;
+const BRACED_HEX = /\{([0-9a-fA-F]+)\}/y;
+const HEX4 = /[0-9a-fA-F]{4}/y;
+const HEX2 = /[0-9a-fA-F]{2}/y;
+
+/** A single-pass recursive-descent reader for the `u`-flag syntax the validator already compiled. */
 class Parser {
   private i = 0;
+  private depth = 0;
+  /** Elements and alternatives read, for the per-step allowance. */
+  weight = 0;
   constructor(private readonly source: string) {}
 
-  parse(): Element[][] {
+  parse(): Sequence[] {
     const alternatives = this.alternatives();
     if (this.i !== this.source.length) throw new ParseFailure();
     return alternatives;
@@ -96,43 +238,52 @@ class Parser {
     return this.source[this.i + offset];
   }
 
-  private alternatives(): Element[][] {
-    const result: Element[][] = [this.sequence()];
+  private sticky(pattern: RegExp): RegExpExecArray | null {
+    pattern.lastIndex = this.i;
+    const match = pattern.exec(this.source);
+    if (match) this.i += match[0].length;
+    return match;
+  }
+
+  private alternatives(): Sequence[] {
+    const result: Sequence[] = [this.sequence()];
     while (this.peek() === '|') {
       this.i += 1;
       result.push(this.sequence());
     }
+    this.weight += result.length;
     return result;
   }
 
-  private sequence(): Element[] {
+  private sequence(): Sequence {
     const elements: Element[] = [];
     while (this.i < this.source.length && this.peek() !== '|' && this.peek() !== ')') {
       const atom = this.atom();
       const [min, max] = this.quantifier();
-      elements.push({ atom, min, max });
+      elements.push({ atom, min, max, info: elementInfo(atom, min, max) });
+      this.weight += 1;
     }
-    return elements;
+    return { elements, info: sequenceInfo(elements) };
   }
 
   private quantifier(): [number, number] {
-    let range: [number, number] = [1, 1];
     const char = this.peek();
-    if (char === '*') range = [0, Number.POSITIVE_INFINITY];
-    else if (char === '+') range = [1, Number.POSITIVE_INFINITY];
-    else if (char === '?') range = [0, 1];
+    let result: [number, number];
+    if (char === '*') result = [0, Number.POSITIVE_INFINITY];
+    else if (char === '+') result = [1, Number.POSITIVE_INFINITY];
+    else if (char === '?') result = [0, 1];
     else if (char === '{') {
-      const match = /^\{(\d+)(,(\d*))?\}/.exec(this.source.slice(this.i));
+      const match = this.sticky(QUANTIFIER);
       if (!match) throw new ParseFailure();
       const min = Number(match[1]);
       const max = match[2] === undefined ? min : match[3] === '' ? Number.POSITIVE_INFINITY : Number(match[3]);
-      this.i += match[0].length;
       if (this.peek() === '?') this.i += 1;
       return [min, max];
-    } else return range;
+    } else return [1, 1];
     this.i += 1;
+    // A lazy quantifier explores the same choices in the other order; the bound is the same.
     if (this.peek() === '?') this.i += 1;
-    return range;
+    return result;
   }
 
   private atom(): Atom {
@@ -141,8 +292,7 @@ class Parser {
     if (char === '[') return { kind: 'set', set: this.characterClass() };
     this.i += 1;
     if (char === '.') return { kind: 'set', set: DOT };
-    if (char === '^') return { kind: 'start' };
-    if (char === '$') return { kind: 'assert' };
+    if (char === '^' || char === '$') return { kind: 'edge', start: char === '^' };
     if (char === '\\') return this.escape(false);
     const code = this.source.codePointAt(this.i - 1) as number;
     if (code > 0xffff) this.i += 1;
@@ -151,17 +301,19 @@ class Parser {
 
   private group(): Atom {
     this.i += 1;
-    let lookaround = false;
+    this.depth += 1;
+    if (this.depth > MAX_NESTING) throw new RegexTooComplex();
+    let look: 'ahead' | 'behind' | undefined;
     if (this.peek() === '?') {
-      const rest = this.source.slice(this.i, this.i + 3);
-      if (rest.startsWith('?:')) this.i += 2;
-      else if (rest.startsWith('?=') || rest.startsWith('?!')) {
+      const next = this.source.slice(this.i, this.i + 3);
+      if (next.startsWith('?:')) this.i += 2;
+      else if (next.startsWith('?=') || next.startsWith('?!')) {
         this.i += 2;
-        lookaround = true;
-      } else if (rest === '?<=' || rest === '?<!') {
+        look = 'ahead';
+      } else if (next === '?<=' || next === '?<!') {
         this.i += 3;
-        lookaround = true;
-      } else if (rest.startsWith('?<')) {
+        look = 'behind';
+      } else if (next.startsWith('?<')) {
         const close = this.source.indexOf('>', this.i);
         if (close < 0) throw new ParseFailure();
         this.i = close + 1;
@@ -170,7 +322,10 @@ class Parser {
     const alternatives = this.alternatives();
     if (this.peek() !== ')') throw new ParseFailure();
     this.i += 1;
-    return { kind: 'group', alternatives, lookaround };
+    this.depth -= 1;
+    // A lookaround consumes nothing but may read anything, so whatever precedes it must rerun it.
+    const info: Info = look ? { chars: ANY, first: ALL, nullable: true, reads: true } : alternativesInfo(alternatives);
+    return { kind: 'group', alternatives, look, info };
   }
 
   /** An escape after its backslash; `inClass` reads `\b` as backspace and refuses references. */
@@ -179,7 +334,6 @@ class Parser {
     if (char === undefined) throw new ParseFailure();
     this.i += 1;
     const set = (value: CharSet): Atom => ({ kind: 'set', set: value });
-    const char1 = (code: number): Atom => ({ kind: 'set', set: literal(code), code });
     switch (char) {
       case 'd':
         return set(DIGIT);
@@ -194,70 +348,84 @@ class Parser {
       case 'S':
         return set(negate(SPACE));
       case 'b':
-        return inClass ? char1(8) : { kind: 'assert' };
+        return inClass ? set(literal(8)) : { kind: 'boundary' };
       case 'B':
-        return { kind: 'assert' };
+        if (inClass) throw new ParseFailure();
+        return { kind: 'boundary' };
       case 'p':
       case 'P': {
         const close = this.source.indexOf('}', this.i);
         if (this.peek() !== '{' || close < 0) throw new ParseFailure();
+        const source = `\\${char}${this.source.slice(this.i, close + 1)}`;
         this.i = close + 1;
-        return set(ANY);
+        return set(property(source));
       }
       case 'k': {
+        if (inClass) throw new ParseFailure();
         const close = this.source.indexOf('>', this.i);
         if (close < 0) throw new ParseFailure();
         this.i = close + 1;
         return { kind: 'backref' };
       }
       case 'u': {
-        const braced = /^\{([0-9a-fA-F]+)\}/.exec(this.source.slice(this.i));
-        if (braced) {
-          this.i += braced[0].length;
-          return char1(Number.parseInt(braced[1] as string, 16));
-        }
-        const hex = /^[0-9a-fA-F]{4}/.exec(this.source.slice(this.i));
+        const braced = this.sticky(BRACED_HEX);
+        if (braced) return set(literal(Number.parseInt(braced[1] as string, 16)));
+        const hex = this.sticky(HEX4);
         if (!hex) throw new ParseFailure();
-        this.i += 4;
-        return char1(Number.parseInt(hex[0], 16));
+        const code = Number.parseInt(hex[0], 16);
+        // A surrogate pair written as two `\u` escapes is one astral code point.
+        if (code >= 0xd800 && code <= 0xdbff && this.source.startsWith('\\u', this.i)) {
+          this.i += 2;
+          const low = this.sticky(HEX4);
+          if (!low) throw new ParseFailure();
+          return set(literal(0x10000 + ((code - 0xd800) << 10) + (Number.parseInt(low[0], 16) - 0xdc00)));
+        }
+        return set(literal(code));
       }
       case 'x': {
-        const hex = /^[0-9a-fA-F]{2}/.exec(this.source.slice(this.i));
+        const hex = this.sticky(HEX2);
         if (!hex) throw new ParseFailure();
-        this.i += 2;
-        return char1(Number.parseInt(hex[0], 16));
+        return set(literal(Number.parseInt(hex[0], 16)));
       }
-      case 'c':
+      case 'c': {
+        const letter = this.peek();
+        if (letter === undefined || !/[A-Za-z]/.test(letter)) throw new ParseFailure();
         this.i += 1;
-        return set(ANY);
+        return set(literal((letter.codePointAt(0) as number) % 32));
+      }
       case 'n':
-        return char1(0x0a);
+        return set(literal(0x0a));
       case 'r':
-        return char1(0x0d);
+        return set(literal(0x0d));
       case 't':
-        return char1(0x09);
+        return set(literal(0x09));
       case 'v':
-        return char1(0x0b);
+        return set(literal(0x0b));
       case 'f':
-        return char1(0x0c);
+        return set(literal(0x0c));
       case '0':
-        return char1(0);
+        return set(literal(0));
       default:
         if (/[1-9]/.test(char)) {
           if (inClass) throw new ParseFailure();
           while (this.peek() !== undefined && /\d/.test(this.peek() as string)) this.i += 1;
           return { kind: 'backref' };
         }
-        return char1(char.codePointAt(0) as number);
+        // With `u` only syntax characters (and `-` in a class) may be escaped; all are ASCII.
+        return set(literal(char.codePointAt(0) as number));
     }
   }
 
+  /** One class member: its set, and its code point when it is a single character. */
   private classMember(): { set: CharSet; code?: number } {
     if (this.peek() === '\\') {
       this.i += 1;
+      const start = this.i;
       const escaped = this.escape(true);
       if (escaped.kind !== 'set') throw new ParseFailure();
-      return escaped.code === undefined ? { set: escaped.set } : { set: escaped.set, code: escaped.code };
+      const text = this.source.slice(start, this.i);
+      if (/^[dDwWsSpP]/.test(text)) return { set: escaped.set };
+      return { set: escaped.set, code: codeOfEscape(text) };
     }
     const code = this.source.codePointAt(this.i) as number;
     this.i += code > 0xffff ? 2 : 1;
@@ -268,7 +436,7 @@ class Parser {
     this.i += 1;
     const negated = this.peek() === '^';
     if (negated) this.i += 1;
-    let set = NONE;
+    let set = EMPTY;
     while (this.peek() !== ']') {
       if (this.peek() === undefined) throw new ParseFailure();
       const from = this.classMember();
@@ -276,13 +444,7 @@ class Parser {
         this.i += 1;
         const to = this.classMember();
         if (from.code === undefined || to.code === undefined) throw new ParseFailure();
-        const [lo, hi] = [from.code, to.code];
-        set = union(
-          set,
-          setOf((code) => code >= lo && code <= hi),
-        );
-        // A range reaching past the samples' ASCII part can contain unsampled characters.
-        if (hi > 0x7f) set = union(set, literal(0x110000));
+        set = union(set, range(from.code, to.code));
       } else set = union(set, from.set);
     }
     this.i += 1;
@@ -290,167 +452,224 @@ class Parser {
   }
 }
 
-/** Work profile of a sequence or a set of alternatives. */
-interface Profile {
-  /** Longest chain of unbounded quantifiers. */
-  k: number;
-  factor: number;
-  exponential: boolean;
-  /** Characters any part can match, and characters the first consumed character can be. */
-  set: CharSet;
-  first: CharSet;
-  /**
-   * Characters an open chain at the end can still take: the next repetition of an enclosing group
-   * starting with one of them could be split from this one in more than one way.
-   */
-  tail: CharSet;
-  /** Whether two alternatives can start with the same character. */
-  ambiguous: boolean;
-}
-
-interface Chain {
-  k: number;
-  factor: number;
-  set: CharSet;
-}
-
-const isWide = (element: Element): boolean => element.max - element.min > NARROW_RANGE;
-const isOpen = (chain: Chain): boolean => chain.k > 0 || chain.factor > 1;
-
-function profileAlternatives(alternatives: Element[][]): Profile {
-  const profiles = alternatives.map(profileSequence);
-  let ambiguous = profiles.some((p) => p.ambiguous);
-  for (let a = 0; a < profiles.length; a++) {
-    for (let b = a + 1; b < profiles.length; b++) {
-      if (overlaps((profiles[a] as Profile).first, (profiles[b] as Profile).first)) ambiguous = true;
-    }
+/** The code point of a single-character escape body (the text after the backslash). */
+function codeOfEscape(text: string): number {
+  const simple: Record<string, number> = { b: 8, n: 0x0a, r: 0x0d, t: 0x09, v: 0x0b, f: 0x0c, '0': 0 };
+  const head = text[0] as string;
+  if (head in simple && text.length === 1) return simple[head] as number;
+  if (head === 'c') return (text.codePointAt(1) as number) % 32;
+  if (head === 'x') return Number.parseInt(text.slice(1), 16);
+  if (head === 'u') {
+    if (text[1] === '{') return Number.parseInt(text.slice(2, -1), 16);
+    const high = Number.parseInt(text.slice(1, 5), 16);
+    if (text.length > 5) return 0x10000 + ((high - 0xd800) << 10) + (Number.parseInt(text.slice(7, 11), 16) - 0xdc00);
+    return high;
   }
-  return {
-    k: Math.max(...profiles.map((p) => p.k)),
-    factor: Math.max(...profiles.map((p) => p.factor)),
-    exponential: profiles.some((p) => p.exponential),
-    set: profiles.reduce((acc, p) => union(acc, p.set), NONE),
-    first: profiles.reduce((acc, p) => union(acc, p.first), NONE),
-    tail: profiles.reduce((acc, p) => union(acc, p.tail), NONE),
-    ambiguous,
-  };
-}
-
-function profileSequence(elements: Element[]): Profile {
-  const best = { k: 0, factor: 1 };
-  const chain: Chain = { k: 0, factor: 1, set: NONE };
-  const totals = { exponential: false, set: NONE, first: NONE, ambiguous: false, firstDone: false };
-  const record = (): void => {
-    if (chain.k > best.k || (chain.k === best.k && chain.factor > best.factor)) {
-      best.k = chain.k;
-      best.factor = chain.factor;
-    }
-  };
-  const reset = (): void => {
-    chain.k = 0;
-    chain.factor = 1;
-    chain.set = NONE;
-  };
-  /** One element that can consume characters from `set` a variable number of times. */
-  const extend = (set: CharSet, unbounded: boolean, range: number): void => {
-    if (isOpen(chain) && overlaps(set, chain.set)) chain.set = union(chain.set, set);
-    else {
-      reset();
-      chain.set = set;
-    }
-    if (unbounded) chain.k += 1;
-    else chain.factor = Math.min(MAX_FACTOR, chain.factor * range);
-    record();
-  };
-  /** A mandatory element: an open chain it cannot be taken from is closed. */
-  const require = (set: CharSet): void => {
-    if (!overlaps(set, chain.set)) reset();
-  };
-  const visit = (element: Element): void => {
-    const { atom, min, max } = element;
-    if (atom.kind === 'start' || atom.kind === 'assert' || atom.kind === 'backref') return;
-    if (atom.kind === 'set') {
-      totals.set = union(totals.set, atom.set);
-      if (!totals.firstDone) totals.first = union(totals.first, atom.set);
-      if (min >= 1) totals.firstDone = true;
-      if (max > min) extend(atom.set, isWide(element), max - min + 1);
-      else if (min >= 1) require(atom.set);
-      return;
-    }
-    const inner = profileAlternatives(atom.alternatives);
-    if (inner.exponential) totals.exponential = true;
-    totals.set = union(totals.set, inner.set);
-    if (atom.lookaround) {
-      // Runs at the current position without consuming: its work adds to the chain's.
-      chain.k += inner.k;
-      chain.factor = Math.min(MAX_FACTOR, chain.factor * inner.factor);
-      record();
-      return;
-    }
-    if (!totals.firstDone) totals.first = union(totals.first, inner.first);
-    if (min === 1 && max === 1 && atom.alternatives.length === 1) {
-      // A plain group is just its contents in sequence.
-      for (const child of atom.alternatives[0] as Element[]) visit(child);
-      return;
-    }
-    if (min >= 1) totals.firstDone = true;
-    if (max > min || max > 1) {
-      // Repetitions that can be split from each other in more than one way backtrack exponentially
-      // once the repetition count is unbounded (`(a|a)*`, `(a?a)+`).
-      const splittable = inner.ambiguous || overlaps(inner.tail, inner.first) || inner.k > 0;
-      if (splittable && isWide(element)) totals.exponential = true;
-    }
-    if (isWide(element)) {
-      extend(inner.set, true, 1);
-      return;
-    }
-    // A bounded group repeats its contents up to `max` times; keep the chain going conservatively.
-    if (!isOpen(chain)) chain.set = NONE;
-    chain.set = union(chain.set, inner.set);
-    chain.k += inner.k * max;
-    chain.factor = Math.min(MAX_FACTOR, chain.factor * inner.factor ** max * (max - min + 1));
-    if (inner.ambiguous) totals.ambiguous = true;
-    record();
-  };
-  for (const element of elements) visit(element);
-  const { firstDone: _firstDone, ...rest } = totals;
-  return { k: best.k, factor: best.factor, ...rest, tail: isOpen(chain) ? chain.set : NONE };
+  return text.codePointAt(0) as number;
 }
 
 /**
- * Drop what cannot cause backtracking at the end of a top-level alternative: optional elements, and
- * the repetition of a final unbounded element that needs at least one character (the match succeeds
- * once it has one).
+ * How an element changes the cost of the rest of the pattern after it. If the rest costs
+ * `f * n^d` steps from one position, the element and the rest cost `f * m * n^max(d + a, b)`.
  */
-function trimTail(elements: Element[]): Element[] {
-  const trimmed = [...elements];
-  while (trimmed.length > 0 && (trimmed.at(-1) as Element).min === 0) trimmed.pop();
-  const last = trimmed.at(-1);
-  if (last && last.atom.kind !== 'start' && last.atom.kind !== 'assert' && last.max > last.min) {
-    trimmed[trimmed.length - 1] = { ...last, max: last.min };
+interface Transform {
+  a: number;
+  b: number;
+  m: number;
+}
+const IDENTITY: Transform = { a: 0, b: 0, m: 1 };
+const capped = (value: number): number => Math.min(MAX_FACTOR, value);
+/** `outer` applied after `inner`: the transform of `outer` followed by `inner`. */
+const compose = (outer: Transform, inner: Transform): Transform => ({
+  a: outer.a + inner.a,
+  b: Math.max(inner.b + outer.a, outer.b),
+  m: capped(outer.m * inner.m),
+});
+const join = (x: Transform, y: Transform): Transform => ({
+  a: Math.max(x.a, y.a),
+  b: Math.max(x.b, y.b),
+  m: Math.max(x.m, y.m),
+});
+/** Degree of a transform applied to a rest that costs a constant. */
+const degreeOf = (t: Transform): number => Math.max(t.a, t.b);
+
+interface Context {
+  /** Inside a lookbehind, which matches right to left: nothing is assumed to be determined. */
+  reverse: boolean;
+  /** Paths per character of the exponential repetitions found; 1 when there are none. */
+  base: number;
+}
+
+const isWide = (min: number, max: number): boolean => max - min > NARROW_RANGE;
+
+/** A variable element over `set`, followed by a rest that can start with `next`. */
+function variable(set: CharSet, min: number, max: number, next: CharSet, context: Context): Transform {
+  const reruns = context.reverse || overlaps(set, next);
+  if (isWide(min, max)) return reruns ? { a: 1, b: 0, m: 1 } : { a: 0, b: 1, m: 1 };
+  return reruns ? { a: 0, b: 0, m: max - min + 1 } : IDENTITY;
+}
+
+function analyseSequence(elements: readonly Element[], next: CharSet, rest: CharSet, context: Context): Transform {
+  let transform = IDENTITY;
+  let follow = next;
+  let after = rest;
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const element = elements[i] as Element;
+    transform = compose(analyseElement(element, follow, after, context), transform);
+    follow = element.info.nullable ? union(element.info.first, follow) : element.info.first;
+    after = union(element.info.chars, after);
   }
-  return trimmed;
+  return transform;
 }
 
-/** Fallback when the pattern cannot be parsed: every unbounded quantifier in one chain, unanchored. */
-function conservativeCost(pattern: string): RegexCost {
-  const unbounded = pattern.match(/[*+]|\{\d+,\d*\}/g)?.length ?? 0;
-  return { exponent: unbounded + 1, factor: 1 };
+/** The choice between `alternatives` (and skipping them, when `skip`), each followed by `next`. */
+function analyseChoice(
+  alternatives: readonly Sequence[],
+  next: CharSet,
+  rest: CharSet,
+  skip: boolean,
+  context: Context,
+): { transform: Transform; ambiguous: boolean } {
+  let transform = IDENTITY;
+  let seen = skip ? next : EMPTY;
+  let ambiguous = false;
+  for (const alternative of alternatives) {
+    transform = join(transform, analyseSequence(alternative.elements, next, rest, context));
+    const starts = alternative.info.nullable ? union(alternative.info.first, next) : alternative.info.first;
+    if (context.reverse || overlaps(starts, seen)) ambiguous = true;
+    seen = union(seen, starts);
+  }
+  const choices = alternatives.length + (skip ? 1 : 0);
+  if (ambiguous) transform = { ...transform, m: capped(transform.m * choices) };
+  return { transform, ambiguous };
 }
 
-/** The backtracking cost profile of `pattern`, compiled with the `u` flag and no other flags. */
+/** Every alternative has a mandatory character that nothing after the group can consume. */
+function confined(alternatives: readonly Sequence[], rest: CharSet): boolean {
+  return alternatives.every((alternative) =>
+    alternative.elements.some(
+      (element) => element.atom.kind === 'set' && element.min >= 1 && !overlaps(element.atom.set, rest),
+    ),
+  );
+}
+
+function analyseRepetition(element: Element, next: CharSet, rest: CharSet, context: Context): Transform {
+  const { min, max } = element;
+  const group = element.atom as Extract<Atom, { kind: 'group' }>;
+  const { first, chars, reads } = group.info;
+  const { transform: body, ambiguous } = analyseChoice(
+    group.alternatives,
+    union(first, next),
+    union(rest, chars),
+    false,
+    context,
+  );
+  const unbounded = max > NARROW_RANGE;
+  if (!context.reverse && !ambiguous && body.a === 0 && body.m === 1) {
+    // Each iteration matches one way. Without lookarounds or references, iterations scan disjoint
+    // spans, so all of them together are a linear scan; otherwise each may read to the end.
+    const scan = unbounded ? (reads ? degreeOf(body) + 1 : Math.max(body.b, 1)) : body.b;
+    const repeats = !unbounded && reads ? max : 1;
+    if (min === max || !overlaps(first, next)) return { a: 0, b: scan, m: repeats };
+    // Giving an iteration back hands its first character to the rest of the pattern.
+    if (confined(group.alternatives, rest)) return { a: 0, b: scan, m: 2 * repeats };
+    if (isWide(min, max)) return { a: 1, b: scan, m: repeats };
+    return { a: 0, b: scan, m: repeats * (max - min + 1) };
+  }
+  if (unbounded) {
+    // Iterations that can be split from each other in more than one way: each matched character
+    // can start a new iteration or continue one, choosing among the body's paths.
+    context.base = capped(context.base * 2 * body.m * 2 ** Math.max(body.a, body.b));
+    return IDENTITY;
+  }
+  let transform: Transform = { ...IDENTITY, m: max - min + 1 };
+  for (let i = 0; i < max; i++) transform = compose(body, transform);
+  return transform;
+}
+
+function analyseElement(element: Element, next: CharSet, rest: CharSet, context: Context): Transform {
+  const { atom, min, max } = element;
+  if (max === 0) return IDENTITY;
+  switch (atom.kind) {
+    case 'edge':
+    case 'boundary':
+      return IDENTITY;
+    case 'backref':
+      // Matches a captured text of any length: costed as a variable run of any character.
+      return variable(ANY, 0, Number.POSITIVE_INFINITY, next, context);
+    case 'set':
+      return min === max ? IDENTITY : variable(atom.set, min, max, next, context);
+    case 'group': {
+      if (atom.look) {
+        // Atomic: it runs to completion where it is reached and is never re-entered by backtracking.
+        const reverse = context.reverse;
+        context.reverse = reverse || atom.look === 'behind';
+        const cost = analyseChoice(atom.alternatives, EMPTY, EMPTY, false, context).transform;
+        context.reverse = reverse;
+        return { a: 0, b: degreeOf(cost), m: cost.m };
+      }
+      if (max <= 1) return analyseChoice(atom.alternatives, next, rest, min === 0, context).transform;
+      return analyseRepetition(element, next, rest, context);
+    }
+  }
+}
+
+/**
+ * One top-level alternative's degree and factor. Trailing optional elements are reached only on
+ * the succeeding path, so they cost once, not per start; neither does the repetition of a final
+ * variable single-character element beyond its minimum.
+ */
+function analyseTop(sequence: Sequence, anchored: boolean, context: Context): { degree: number; factor: number } {
+  let split = sequence.elements.length;
+  while (split > 0 && (sequence.elements[split - 1] as Element).min === 0) split -= 1;
+  const prefix = sequence.elements.slice(0, split);
+  const last = prefix.at(-1);
+  if (last && last.atom.kind === 'set' && last.max > last.min) {
+    prefix[prefix.length - 1] = { ...last, max: last.min };
+  }
+  const head = analyseSequence(prefix, EMPTY, EMPTY, context);
+  const tail = analyseSequence(sequence.elements.slice(split), EMPTY, EMPTY, context);
+  return {
+    degree: Math.max(degreeOf(head) + (anchored ? 0 : 1), degreeOf(tail)),
+    factor: capped(head.m * tail.m),
+  };
+}
+
+const UNBOUNDED: RegexCost = { exponent: Number.POSITIVE_INFINITY, factor: MAX_FACTOR, base: MAX_FACTOR };
+
+/**
+ * The backtracking cost profile of `pattern`, compiled with the `u` flag and no other flags. Runs in
+ * time linear in the pattern length. Throws `RegexTooComplex` past the length or nesting cap.
+ */
 export function regexCost(pattern: string): RegexCost {
-  let alternatives: Element[][];
+  if (pattern.length > MAX_PATTERN_LENGTH) throw new RegexTooComplex();
+  const parser = new Parser(pattern);
+  let alternatives: Sequence[];
   try {
-    alternatives = new Parser(pattern).parse();
-  } catch {
-    return conservativeCost(pattern);
+    alternatives = parser.parse();
+  } catch (error) {
+    if (error instanceof RegexTooComplex) throw error;
+    return UNBOUNDED;
   }
-  const anchored = alternatives.every((sequence) => sequence[0]?.atom.kind === 'start');
-  const profile = profileAlternatives(alternatives.map(trimTail));
-  if (profile.exponential) return { exponent: Number.POSITIVE_INFINITY, factor: profile.factor };
-  if (profile.k === 0) return { exponent: 1, factor: profile.factor };
-  return { exponent: profile.k + (anchored ? 0 : 1), factor: profile.factor };
+  const anchored = alternatives.every((sequence) => {
+    const head = sequence.elements[0];
+    return head !== undefined && head.atom.kind === 'edge' && head.atom.start && head.min >= 1;
+  });
+  const context: Context = { reverse: false, base: 1 };
+  let exponent = 1;
+  let factor = 0;
+  for (const sequence of alternatives) {
+    const cost = analyseTop(sequence, anchored, context);
+    exponent = Math.max(exponent, cost.degree);
+    factor = capped(factor + cost.factor);
+  }
+  // Each step of a match tries up to every element of the pattern; a quarter is a generous average.
+  factor = capped(factor * Math.max(1, Math.ceil(parser.weight / 4)));
+  // Each exponential path may rerun the polynomial rest: (n + 1)^d <= (2^d)^n for every n >= 1.
+  if (context.base > 1) {
+    return { exponent: Number.POSITIVE_INFINITY, factor, base: capped(context.base * 2 ** exponent) };
+  }
+  return { exponent, factor, base: 1 };
 }
 
 /**
@@ -464,10 +683,13 @@ const PATHS_PER_UNIT = 1;
 
 /**
  * Work units one match of a string of `length` code units may cost beyond a linear scan (which the
- * validator charges separately); 0 for a linear pattern without a factor.
+ * validator charges separately); 0 for a linear pattern without a factor. Lengths are counted from 1
+ * so that a pattern whose cost comes from its own size is charged even on an empty string.
  */
 export function matchUnits(cost: RegexCost, length: number): number {
   if (cost.exponent <= 1 && cost.factor <= 1) return 0;
-  if (cost.exponent === Number.POSITIVE_INFINITY) return (cost.factor * 2 ** Math.min(length, 1100)) / PATHS_PER_UNIT;
-  return (cost.factor * length ** cost.exponent) / STEPS_PER_UNIT;
+  if (cost.exponent === Number.POSITIVE_INFINITY) {
+    return (cost.factor * cost.base ** Math.min(length, 1100)) / PATHS_PER_UNIT;
+  }
+  return (cost.factor * (length + 1) ** cost.exponent) / STEPS_PER_UNIT;
 }
