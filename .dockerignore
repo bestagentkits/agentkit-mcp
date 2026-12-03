@@ -1,0 +1,12 @@
+# Keep the build context to sources; never send secrets or local state to the daemon.
+.git
+**/node_modules
+**/dist
+**/.wrangler
+**/coverage
+**/*.log
+**/.env
+**/.env.*
+**/.dev.vars
+data
+plans

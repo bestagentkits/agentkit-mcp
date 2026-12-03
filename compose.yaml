@@ -1,0 +1,38 @@
+# Self-host the gateway with Docker Compose: `docker compose up -d --build`.
+# The port is published on loopback only. For remote clients, put a TLS reverse proxy in front and
+# set MCP_RESOURCE_URL to the public https URL it serves. Put variables in a `.env` file next to
+# this one and never commit it. Empty values count as unset.
+services:
+  agentkit-mcp:
+    build: .
+    image: agentkit-mcp:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${AGENTKIT_MCP_PORT:-8787}:8787"
+    environment:
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-http://127.0.0.1:8787/mcp}
+      OAUTH_ISSUER: ${OAUTH_ISSUER:-https://agentkit.best}
+      OAUTH_JWKS_URL: ${OAUTH_JWKS_URL:-}
+      AUTH_MODE: ${AUTH_MODE:-required}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      DEPLOY_ENV: ${DEPLOY_ENV:-self-hosted}
+      MODULES: ${MODULES:-}
+      DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:-}
+      DATA_ENCRYPTION_KEY_ID: ${DATA_ENCRYPTION_KEY_ID:-}
+      UPSTREAM_REQUIRE_TOOL_APPROVAL: ${UPSTREAM_REQUIRE_TOOL_APPROVAL:-}
+      UPSTREAM_ALLOW_PRIVATE_NETWORKS: ${UPSTREAM_ALLOW_PRIVATE_NETWORKS:-}
+    volumes:
+      - agentkit-mcp-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Longer than the server's own drain window, so SIGTERM finishes before SIGKILL.
+    stop_grace_period: 15s
+
+volumes:
+  agentkit-mcp-data:
