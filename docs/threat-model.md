@@ -279,19 +279,25 @@ and gives dynamically registered and pre-registered clients a callback path uniq
 (`/api/v1/oauth/callback/{key}`), refusing a response on any other path. **Residual risk:** a client
 ID metadata document fixes its redirect URI, so those clients share `/api/v1/oauth/callback`. A
 malicious upstream could then route a victim to an honest server that does not send `iss` and have
-its code sent, with the PKCE verifier, to the attacker's token endpoint; the confirmation code step
-still requires the victim to hand it over.
+its code sent, with the PKCE verifier, to the attacker's token endpoint. In a mix-up the victim is
+the owner, who confirms and redeems their own flow as usual, so the confirmation code step does not
+help here. The only signal is that the confirmation page names the authorization server the flow
+was started for, which differs from the server the owner just approved at.
 
 **Refresh races.** Isolates share no memory, so two can refresh the same grant at once. A refresh
 stores its result only over the row it read (compare and swap). When it loses, it keeps its rotated
 grant if the stored one is just a copy of the grant it renewed from, for example a concurrent
 refresh that saw `invalid_grant` and dropped the refresh token; a genuinely newer grant or another
 credential type wins ([`connection-store.ts`](../packages/core/src/upstream/connection-store.ts)). A
-refresh refused with `invalid_grant` or `invalid_client` drops the refresh token, so it is not
-retried on every call, and a rejected client is forgotten so the next start registers again.
+refresh refused with `invalid_grant`, `invalid_client` or `unauthorized_client` drops the refresh
+token, so it is not retried on every call. A client refused with `invalid_client` is forgotten, but
+only while it is still the stored one, so an old grant cannot take a newer client with it;
+`unauthorized_client` (the client may not use that grant type) keeps the client. A pre-registered
+client is stored only after a code exchange with it succeeds, so a mistyped one is not reused.
 
 **Revocation.** Grants are revoked (RFC 7009, best effort) when the connection is deleted, when its
-credential is replaced, when a grant arrives for a connection deleted mid-exchange, and on
+credential is replaced, when a grant arrives for a connection deleted mid-exchange or
+mid-refresh, and on
 re-authorization with a different issuer or client. Re-authorizing with the same client keeps the
 old grant unrevoked, because many servers end every token of a client and user on any revocation;
 the old refresh token is replaced or lapses.

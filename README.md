@@ -89,9 +89,12 @@ only what the code in this repository does today.
     `prompt=consent`. The client is a pre-registered one (pass `client` in the body once; later
     authorizations at the same server reuse it), else the gateway's client ID metadata document at
     `/api/v1/oauth/client-metadata.json` (public HTTPS origins only), else dynamic registration.
-    Registered clients are kept per owner and authorization server, so re-authorizing or connecting a
-    second server behind it does not register again; a client whose secret expired, or that the
-    server rejects, is registered again.
+    Clients are kept per owner and authorization server, so re-authorizing or connecting a second
+    server behind it does not register again. A pre-registered client is kept only after a code
+    exchange with it succeeds. A dynamic client whose secret expired is registered again. A client
+    the server rejects as unknown (`invalid_client`) is forgotten, and the next start falls back to
+    the metadata document, dynamic registration or `client_required`; pass `client` again for a
+    replaced pre-registered client.
   - Registered clients use a callback unique to the authorization server,
     `/api/v1/oauth/callback/{key}`; the start response returns it as `redirectUri` (register that URI
     for a pre-registered client). Metadata document clients use `/api/v1/oauth/callback`.
@@ -100,7 +103,9 @@ only what the code in this repository does today.
        connection, stored only as a hash next to a sealed payload), the callback path and the RFC 9207
        `iss` are checked. The code is parked, not exchanged, and a page names the connection and the
        authorization server.
-    2. Pressing **Continue** on that page shows a one-time confirmation code (`XXXXX-XXXXX`).
+    2. Pressing **Continue** on that page shows a one-time confirmation code (`XXXXX-XXXXX`). Only
+       the owner ever pastes it, into their own agent or API client; it is never sent to anyone
+       else, and nobody legitimate will ask for it.
     3. The owner submits it with `POST /api/v1/connections/{id}/oauth/complete {"code": "..."}`
        (`mcp:manage` without `mcp:invoke`). The code is exchanged, the grant is stored and the
        connection is tested. Five wrong codes drop the pending authorization.
@@ -108,8 +113,9 @@ only what the code in this repository does today.
     `oauth_start` rate limit bucket, `429 rate_limited` with `Retry-After`, on top of the management
     change limits); both are checked before any request leaves the gateway.
   - Tokens are sealed like any credential. They are refreshed shortly before expiry, and after the
-    upstream rejects them. A refresh refused with `invalid_grant` or `invalid_client` drops the
-    refresh token and asks for a new authorization. Grants are revoked (RFC 7009, when the server
+    upstream rejects them. A refresh refused with `invalid_grant`, `invalid_client` or
+    `unauthorized_client` drops the refresh token and asks for a new authorization; the test result
+    and health view say which. A grant renewed while its connection was being deleted is revoked. Grants are revoked (RFC 7009, when the server
     supports it) on delete, on credential replacement and on re-authorization with a different
     server or client; re-authorizing with the same client keeps the old grant unrevoked, because
     many servers would end the new grant too. A caller can never submit an `oauth` credential
@@ -130,7 +136,9 @@ only what the code in this repository does today.
     screen, but the gateway's confirmation steps still apply.
   - **Residual risk, mix-up without `iss`.** For metadata document clients, whose redirect URI is
     fixed, a malicious upstream could route a victim to an honest server that sends no RFC 9207
-    `iss` and steer its code to the attacker's token endpoint. Registered clients are protected by
+    `iss` and steer its code to the attacker's token endpoint. The owner confirms their own flow
+    here, so the confirmation code does not help; check that the confirmation page names the server
+    you just approved at. Registered clients are protected by
     their per-server callback path, and servers that advertise `iss` are protected by the `iss`
     check.
 - **Test and health**: `POST /api/v1/connections/{id}/test` runs a health check (initialize plus one

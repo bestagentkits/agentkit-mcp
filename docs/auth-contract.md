@@ -174,7 +174,7 @@ document. An `oauth` credential can never be submitted through the API.
 | 429    | `too_many_pending`                                                       | The owner already holds 20 pending OAuth flows                                                                                                |
 | 502    | `discovery_failed`, `client_registration_failed`, `token_request_failed` | The upstream's authorization server could not be used                                                                                         |
 | 502    | `issuer_mismatch`                                                        | Authorization server metadata names another issuer                                                                                            |
-| 502    | `invalid_grant`, `invalid_client`                                        | The authorization server refused the grant or the client; authorize again                                                                     |
+| 502    | `invalid_grant`, `invalid_client`, `unauthorized_client`                 | The authorization server refused the grant or the client, or does not let the client use that grant; authorize again                          |
 | 503    | `temporarily_unavailable`                                                | Issuer keys unreachable; retry                                                                                                                |
 
 The `/mcp` 401 body comes from the SDK's bearer-auth gate; the management API uses the
