@@ -45,6 +45,7 @@ export {
   MAX_POLICIES_PER_OWNER,
   purgeExpiredGatewayData,
   type RateLimitBucket,
+  RateLimitConfigError,
   type RateLimitDecision,
   type RateLimitRule,
   SCHEDULED_REFRESH_DEFAULTS,

@@ -130,5 +130,12 @@ export function describeCredential(credential: UpstreamCredential): CredentialDe
 
 /** Every secret value in a credential, for scrubbing upstream-supplied text before it is surfaced. */
 export function credentialSecrets(credential: UpstreamCredential): string[] {
-  return Object.values(credential.headers ?? {}).filter((value) => value.length >= 4);
+  const secrets = new Set<string>();
+  for (const value of Object.values(credential.headers ?? {})) {
+    secrets.add(value);
+    // `Bearer <token>` is stored whole, but the token alone can be echoed back too.
+    const token = /^[A-Za-z][A-Za-z0-9-]*\s+(\S.*)$/.exec(value)?.[1];
+    if (token) secrets.add(token);
+  }
+  return [...secrets].filter((value) => value.length >= 4);
 }

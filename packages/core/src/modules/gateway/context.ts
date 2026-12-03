@@ -1,4 +1,4 @@
-import { type AuditSink, withoutPayloads } from '../../audit/audit.js';
+import { type AuditSink, redactPayload, withoutPayloads } from '../../audit/audit.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { type GatewayConfig, isLoopback } from '../../config.js';
 import { DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from '../../net/destination-policy.js';
@@ -7,6 +7,7 @@ import { createSafeFetch } from '../../net/safe-fetch.js';
 import { type ApprovalService, createApprovalService } from '../../policy/approvals.js';
 import type { SqlDatabase } from '../../store/sql.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
+import { credentialSecrets } from '../../upstream/credential.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
 import type { ModuleServices } from '../module.js';
 import {
@@ -40,8 +41,15 @@ export interface GatewayModuleOptions {
   /** Days audit events are kept by the purge; defaults to `DEFAULT_AUDIT_RETENTION_DAYS`. */
   auditRetentionDays?: number;
   /**
-   * Record `mcp_call_tool` arguments with the audit event, redacted by key and size-capped. Off by
-   * default: turn it on only with the consent of the people whose calls are recorded.
+   * Record `mcp_call_tool` arguments with the audit event. Off by default: turn it on only with the
+   * consent of the people whose calls are recorded. Recorded arguments lose sensitive keys, the
+   * connection's own stored credential values, bearer, basic and JWT-shaped tokens, and secrets in
+   * URLs, and are capped at 8 KiB; redaction is pattern-based, so it narrows rather than removes the
+   * risk of storing a secret an agent put in an argument.
+   *
+   * With the default SQL sink payloads live in `audit_payloads` and the retention purge removes
+   * them. A log sink (`logAuditSink` or a custom one) writes them to runtime logs instead, which
+   * the purge cannot reach; their retention is the log platform's.
    */
   recordAuditPayloads?: boolean;
 }
@@ -111,11 +119,15 @@ async function build(
   const keyring = await parseKeyring(config.dataEncryptionKeys, config.dataEncryptionKeyId);
   const now = options.now ?? Date.now;
   const destinationPolicy = destinationPolicyFor(config, options.resolver ?? createDohResolver());
+  const connections = createConnectionStore(db, createCredentialVault(keyring), now);
   return {
     db,
     config,
-    audit: options.recordAuditPayloads === true ? services.audit : withoutPayloads(services.audit),
-    connections: createConnectionStore(db, createCredentialVault(keyring), now),
+    audit:
+      options.recordAuditPayloads === true
+        ? stripConnectionSecrets(services.audit, connections)
+        : withoutPayloads(services.audit),
+    connections,
     catalog: createCatalog(db, now),
     approvals: createApprovalService(db, {
       now,
@@ -130,5 +142,30 @@ async function build(
         ...(options.fetch ? { fetch: options.fetch } : {}),
       }),
     now,
+  };
+}
+
+/**
+ * When payloads are recorded, remove the named connection's own stored credential values from them
+ * before any sink sees them, so an agent echoing its upstream key into an argument does not store
+ * it. If the credential cannot be read, the payload is dropped and the event is still recorded.
+ */
+function stripConnectionSecrets(sink: AuditSink, connections: ConnectionStore): AuditSink {
+  return {
+    async record(principal, event) {
+      if (event.payload === undefined) return sink.record(principal, event);
+      const connectionId = event.detail?.connectionId;
+      let secrets: string[] = [];
+      if (principal && typeof connectionId === 'string') {
+        try {
+          const credential = await connections.getCredential(principal.subject, connectionId);
+          if (credential) secrets = credentialSecrets(credential);
+        } catch {
+          const { payload: _unchecked, ...metadata } = event;
+          return sink.record(principal, metadata);
+        }
+      }
+      return sink.record(principal, { ...event, payload: redactPayload(event.payload, secrets) });
+    },
   };
 }

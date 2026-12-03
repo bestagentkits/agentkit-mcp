@@ -54,7 +54,7 @@ only what the code in this repository does today.
     and after about N / (4 × limit) hours beyond that.
   - Run budget: one refreshed connection costs 7 D1 queries and 12 outbound fetches (4 MCP requests,
     each with a DNS-over-HTTPS A and AAAA lookup; each further `tools/list` page adds 3), and a run
-    adds up to 10 D1 queries of its own (schema check, a bounded audit purge, cleanup, selection,
+    adds up to 10 D1 queries of its own (schema check, a bounded purge, cleanup, selection,
     summary). Workers Free allows 50 subrequests per invocation with D1 calls included, so the
     default of 2 uses 48. On Workers Paid set `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var,
     for example `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in
@@ -75,13 +75,22 @@ only what the code in this repository does today.
   - Per-owner rate limits and daily budgets (UTC days), counted in the database so they hold across
     Worker isolates: 60 `mcp_call_tool` calls per minute and 5,000 per day, and 30 management changes
     per minute and 1,000 per day. Past a limit the API answers `429 rate_limited` with `Retry-After`
-    and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. Embedders tune
-    or disable them with the `rateLimits` option of `createGatewayModule`.
-  - Refused requests and every gateway decision are audited with error codes, never credentials or
-    argument values. Audit events are kept for 90 days by default (`auditRetentionDays`); the Worker
-    cron removes older ones before it refreshes catalogs, up to 1,000 events per run (96,000 a day),
-    and a larger backlog continues on later runs. Recording call arguments is off by default; the
-    `recordAuditPayloads` option turns it on, with sensitive keys redacted and payloads capped at 8 KiB.
+    and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. Every call that
+    reaches the limiter counts, including a management change that then fails validation (`400`,
+    `404`, `409`) and a tool call the gateway then refuses or answers with `approval_required`, so
+    repeating an approved call uses a second call. A call refused by the limit itself, by scope or
+    by separation of duties does not count. Discovery tools and reads are not limited. Embedders tune or disable the
+    limits with the `rateLimits` option of `createGatewayModule`.
+  - Refused requests and every gateway decision are audited with error codes, never credentials.
+    Argument values are left out unless the embedder sets `recordAuditPayloads`: then arguments are
+    stored in `audit_payloads` with sensitive keys, the connection's own credential values, bearer,
+    basic and JWT-shaped tokens and URL secrets redacted, capped at 8 KiB. Redaction is pattern-based
+    and best effort, so turn it on only with the consent of the people whose calls are recorded. A
+    log sink writes payloads to runtime logs, which the purge cannot reach.
+  - Audit events and payloads are kept for 90 days by default (`auditRetentionDays`). The Worker
+    cron removes older rows and ended rate limit counters before it refreshes catalogs, up to 1,000
+    events, 1,000 payloads and 500 counters per run (96,000 events a day); a larger backlog
+    continues on later runs. Embedders without the cron call `purgeExpiredGatewayData` themselves.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter; one portable core (`packages/core`) using Web-standard APIs only.
 

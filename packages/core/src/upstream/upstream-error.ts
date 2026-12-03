@@ -46,10 +46,16 @@ export interface ClassifyContext {
 
 const MAX_UPSTREAM_TEXT = 200;
 
-/** Remove credential values and control characters from upstream-supplied text, then truncate. */
-export function scrubUpstreamText(text: string, secrets: readonly string[]): string {
+/** Replace every occurrence of each credential value in `text` with `[redacted]`. */
+export function stripSecrets(text: string, secrets: readonly string[]): string {
   let scrubbed = text;
   for (const secret of secrets) scrubbed = scrubbed.split(secret).join('[redacted]');
+  return scrubbed;
+}
+
+/** Remove credential values and control characters from upstream-supplied text, then truncate. */
+export function scrubUpstreamText(text: string, secrets: readonly string[]): string {
+  let scrubbed = stripSecrets(text, secrets);
   // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point.
   scrubbed = scrubbed.replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
   return scrubbed.length > MAX_UPSTREAM_TEXT ? `${scrubbed.slice(0, MAX_UPSTREAM_TEXT)}...` : scrubbed;

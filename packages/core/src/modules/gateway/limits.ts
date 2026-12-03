@@ -25,6 +25,9 @@ export async function countPendingApprovals(db: SqlDatabase, owner: string, now:
   return row?.n ?? 0;
 }
 
+export const MINUTE_MS = 60_000;
+export const DAY_MS = 24 * 60 * MINUTE_MS;
+
 /** Largest number of `mcp_call_tool` calls one owner may start per minute. */
 export const TOOL_CALLS_PER_MINUTE = 60;
 /** Daily call budget: most `mcp_call_tool` calls one owner may start per UTC day. */
@@ -39,3 +42,16 @@ export const DEFAULT_AUDIT_RETENTION_DAYS = 90;
 /** Bounds for a configured audit retention. */
 export const MIN_AUDIT_RETENTION_DAYS = 1;
 export const MAX_AUDIT_RETENTION_DAYS = 3_650;
+
+/**
+ * Window in which repeated refusals of one kind (a full rate limit window, separation of duties for
+ * one client) are audited once, so a flood of refused requests cannot turn into a flood of writes.
+ */
+export const REFUSAL_AUDIT_WINDOW_MS = MINUTE_MS;
+
+/**
+ * Most statements one purge run issues, kept under the 50-queries-per-invocation limit of D1 on the
+ * Workers Free plan, with room for the schema check: 2 per audit round, 1 per counter round.
+ */
+export const PURGE_AUDIT_ROUNDS = 15;
+export const PURGE_COUNTER_ROUNDS = 5;

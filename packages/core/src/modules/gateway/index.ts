@@ -3,7 +3,14 @@ import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import { contextLoader, type GatewayModuleOptions } from './context.js';
-import { DEFAULT_AUDIT_RETENTION_DAYS, MAX_AUDIT_RETENTION_DAYS, MIN_AUDIT_RETENTION_DAYS } from './limits.js';
+import {
+  DAY_MS,
+  DEFAULT_AUDIT_RETENTION_DAYS,
+  MAX_AUDIT_RETENTION_DAYS,
+  MIN_AUDIT_RETENTION_DAYS,
+  PURGE_AUDIT_ROUNDS,
+  PURGE_COUNTER_ROUNDS,
+} from './limits.js';
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { purgeExpiredRateLimits } from './rate-limit.js';
@@ -28,6 +35,7 @@ export {
 export {
   DEFAULT_RATE_LIMITS,
   type RateLimitBucket,
+  RateLimitConfigError,
   type RateLimitDecision,
   type RateLimiter,
   type RateLimitRule,
@@ -40,14 +48,14 @@ export {
   type ScheduledRefreshResult,
 } from './scheduled-refresh.js';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /**
- * Audit purge rounds (two statements each, up to 500 events and 500 payloads per round) in one
- * scheduled run. Small enough to leave the default catalog refresh inside the Workers Free
- * per-invocation budget; at the 15-minute cron that still removes up to 96,000 events a day.
+ * Purge rounds in one scheduled run: 2 audit rounds (two statements each, up to 500 events and 500
+ * payloads per round) and 1 counter round (up to 500 counters). Small enough to leave the default
+ * catalog refresh inside the Workers Free per-invocation budget; at the 15-minute cron that still
+ * removes up to 96,000 events and 48,000 counters a day, and a larger backlog continues next run.
  */
-export const SCHEDULED_PURGE_ROUNDS = 2;
+export const SCHEDULED_PURGE_AUDIT_ROUNDS = 2;
+export const SCHEDULED_PURGE_COUNTER_ROUNDS = 1;
 
 /** A configured audit retention in whole days, or the default; out-of-range values are refused. */
 export function resolveAuditRetentionDays(days: number | undefined): number {
@@ -68,17 +76,21 @@ export interface GatewayPurgeResult extends AuditPurgeResult {
 /**
  * Housekeeping for a scheduled job (for example a Workers cron trigger): deletes audit events and
  * recorded payloads older than the retention, and rate limit counters whose window has ended.
- * Idempotent; when `complete` is false a backlog remains and the next run continues it.
+ * One run issues at most 2 schema-check queries, 2 × `auditRounds` audit deletes and
+ * `counterRounds` counter deletes (PURGE_AUDIT_ROUNDS and PURGE_COUNTER_ROUNDS, 37 in total, by
+ * default), inside the 50-query D1 Free plan budget. Idempotent; when `complete` is false a
+ * backlog may remain and the next run continues it.
  */
 export async function purgeExpiredGatewayData(
   db: SqlDatabase,
-  options: { now?: number; auditRetentionDays?: number; maxRounds?: number } = {},
+  options: { now?: number; auditRetentionDays?: number; auditRounds?: number; counterRounds?: number } = {},
 ): Promise<GatewayPurgeResult> {
   const retentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
   const now = options.now ?? Date.now();
   await ensureSchema(db);
-  const audit = await purgeAuditBefore(db, now - retentionDays * DAY_MS, options.maxRounds);
-  return { ...audit, rateLimitCountersDeleted: await purgeExpiredRateLimits(db, now) };
+  const audit = await purgeAuditBefore(db, now - retentionDays * DAY_MS, options.auditRounds ?? PURGE_AUDIT_ROUNDS);
+  const counters = await purgeExpiredRateLimits(db, now, options.counterRounds ?? PURGE_COUNTER_ROUNDS);
+  return { ...audit, rateLimitCountersDeleted: counters.deleted, complete: audit.complete && counters.complete };
 }
 
 /** What one scheduled maintenance run did. A step that did not run, or failed, is null. */
@@ -142,7 +154,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.purge = await purgeExpiredGatewayData(db, {
           now,
           auditRetentionDays,
-          maxRounds: SCHEDULED_PURGE_ROUNDS,
+          auditRounds: SCHEDULED_PURGE_AUDIT_ROUNDS,
+          counterRounds: SCHEDULED_PURGE_COUNTER_ROUNDS,
         });
       } catch (error) {
         console.error('scheduled gateway purge failed', error instanceof Error ? error.name : 'unknown');

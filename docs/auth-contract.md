@@ -124,17 +124,28 @@ deployment label, resource URL, issuer and advertised scopes, none of which are 
 
 ## Errors
 
-| Status | Body code                            | Meaning                                                                              |
-| ------ | ------------------------------------ | ------------------------------------------------------------------------------------ |
-| 401    | `invalid_token`                      | Missing, malformed, expired, wrong issuer or wrong audience                          |
-| 403    | `insufficient_scope`                 | Management route without `mcp:manage`; `WWW-Authenticate` names the scope            |
-| 403    | `separation_of_duties`               | Change attempted with a token that also holds `mcp:invoke`                           |
-| 403    | `self_approval`                      | Approval decided by the client that requested it                                     |
-| 403    | `forbidden_host`, `forbidden_origin` | Host or Origin not allowed (on `/mcp` the SDK's Origin validator may shape the body) |
-| 503    | `temporarily_unavailable`            | Issuer keys unreachable; retry                                                       |
+| Status | Body code                            | Meaning                                                                                                                     |
+| ------ | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| 401    | `invalid_token`                      | Missing, malformed, expired, wrong issuer or wrong audience                                                                 |
+| 403    | `insufficient_scope`                 | Management route without `mcp:manage`; `WWW-Authenticate` names the scope                                                   |
+| 403    | `separation_of_duties`               | Change attempted with a token that also holds `mcp:invoke`                                                                  |
+| 403    | `self_approval`                      | Approval decided by the client that requested it                                                                            |
+| 403    | `forbidden_host`, `forbidden_origin` | Host or Origin not allowed (on `/mcp` the SDK's Origin validator may shape the body)                                        |
+| 429    | `rate_limited`                       | Management change over the owner's limit or daily budget; `Retry-After` header and `retryAfter` body field, both in seconds |
+| 503    | `temporarily_unavailable`            | Issuer keys unreachable; retry                                                                                              |
 
 The `/mcp` 401 body comes from the SDK's bearer-auth gate; the management API uses the
 `{error, message}` envelope from [`rest-helpers.ts`](../packages/core/src/modules/gateway/rest-helpers.ts).
+
+`mcp_call_tool` reports its own limit as a tool error, not an HTTP status: `isError: true` with
+`{error: {code: "rate_limited", message, remediation, retryAfter}}`, `retryAfter` in seconds
+([`rate-limit.ts`](../packages/core/src/modules/gateway/rate-limit.ts)). The limits are per token
+subject: `mcp_call_tool` calls and management changes (every method but GET and HEAD) each have a
+per-minute limit and a per-UTC-day budget, with defaults in
+[`limits.ts`](../packages/core/src/modules/gateway/limits.ts). Every call that reaches the limiter
+counts, including a management change that then fails validation and a tool call that is then
+refused by policy or answers `approval_required`; a call refused by the limit itself, by scope or
+by separation of duties does not count.
 
 ## Open items
 

@@ -91,8 +91,8 @@ describe('scheduled maintenance budget', () => {
     );
     const authenticate = async () => new Response(null, { status: 401 });
 
-    // Worst case for one run: more due connections than the limit across several owners, an
-    // audit backlog larger than one run purges, and an orphaned bookkeeping row.
+    // Worst case for one run: more due connections than the limit across several owners, audit,
+    // payload and counter backlogs larger than one run purges, and an orphaned bookkeeping row.
     const setup = await contextLoader(options)({ config, db: raw, audit: sqlAuditSink(raw), authenticate });
     for (let i = 0; i < 9; i++) {
       const host = `u${i}.example`;
@@ -105,7 +105,18 @@ describe('scheduled maintenance budget', () => {
     }
     await markCatalogStale(raw, 'owner-gone', 'removed-connection', NOW - DAY);
     const insert = raw.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES (?, ?, 'test', 'success')");
-    await raw.batch(Array.from({ length: 1_500 }, (_, i) => insert.bind(`old-${i}`, NOW - 400 * DAY)));
+    const payload = raw.prepare("INSERT INTO audit_payloads (event_id, at, payload) VALUES (?, ?, '{}')");
+    await raw.batch(
+      Array.from({ length: 1_500 }, (_, i) => [
+        insert.bind(`old-${i}`, NOW - 400 * DAY),
+        payload.bind(`old-${i}`, NOW - 400 * DAY),
+      ]).flat(),
+    );
+    // Expired rate limit counters past one delete batch.
+    const expiredCounter = raw.prepare(
+      "INSERT INTO rate_limit_counters (owner, bucket, window_ms, window_start, count, expires_at) VALUES ('o', 'tool_call', 60000, ?, 1, ?)",
+    );
+    await raw.batch(Array.from({ length: 600 }, (_, i) => expiredCounter.bind(i, NOW - DAY)));
 
     // A fresh services object, as each cron invocation builds, so schema checks are counted too.
     const { db, counter } = countingDatabase(raw);
@@ -118,7 +129,12 @@ describe('scheduled maintenance budget', () => {
       refreshed: SCHEDULED_REFRESH_DEFAULTS.limit,
       orphansDeleted: 1,
     });
-    expect(result.purge).toMatchObject({ deleted: 1_000, complete: false });
+    expect(result.purge).toMatchObject({
+      deleted: 1_000,
+      payloadsDeleted: 1_000,
+      rateLimitCountersDeleted: 500,
+      complete: false,
+    });
     const subrequests = counter.calls + fetches.upstream + fetches.doh;
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
       d1: 10 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit,
