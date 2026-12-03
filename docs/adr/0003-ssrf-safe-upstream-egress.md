@@ -43,7 +43,11 @@ All upstream traffic goes through one guarded fetch
 
 - **Residual risk:** DNS rebinding between check and connect cannot be closed on Workers. Literal
   and hostname checks, redirect re-validation and network egress controls stay the primary
-  defenses. A Node target should add egress controls at the network layer.
+  defenses there.
+- **Node pins the checked address.** The Node adapter gives the guard an undici-based `fetch` whose
+  connect-time `lookup` applies the same address policy (`isPermittedAddress`), so the connection
+  goes only to an address that passed the check. Network-layer egress rules stay recommended as
+  defense in depth for a self-hosted container.
 - Upstreams on private networks are unsupported on public instances by design.
 - The DoH resolver is an external dependency; when it is unreachable, new upstream requests fail
   closed.

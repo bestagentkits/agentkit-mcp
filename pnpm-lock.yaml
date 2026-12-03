@@ -43,6 +43,25 @@ importers:
         specifier: 4.170.0
         version: 4.170.0(@types/node@24.19.4)(vitest@5.1.2(@types/node@24.19.4)(vite@7.3.8(@types/node@24.19.4)))
 
+  apps/node:
+    dependencies:
+      '@agentkit-mcp/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@hono/node-server':
+        specifier: 2.1.11
+        version: 2.1.11(hono@4.13.23)
+      hono:
+        specifier: 4.13.23
+        version: 4.13.23
+      undici:
+        specifier: 6.29.1
+        version: 6.29.1
+    devDependencies:
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+
   apps/worker:
     dependencies:
       '@agentkit-mcp/core':
@@ -76,6 +95,24 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  test/conformance:
+    devDependencies:
+      '@agentkit-mcp/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@agentkit-mcp/node':
+        specifier: workspace:*
+        version: link:../../apps/node
+      '@agentkit-mcp/worker':
+        specifier: workspace:*
+        version: link:../../apps/worker
+      '@modelcontextprotocol/client':
+        specifier: 2.4.0
+        version: 2.4.0
+      jose:
+        specifier: 6.2.19
+        version: 6.2.19
 
 packages:
 
@@ -388,6 +425,12 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@hono/node-server@2.1.11':
+    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      hono: ^4 || ^5.0.0-0
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -2468,6 +2511,10 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.2':
     optional: true
+
+  '@hono/node-server@2.1.11(hono@4.13.23)':
+    dependencies:
+      hono: 4.13.23
 
   '@img/colour@1.1.0': {}
 

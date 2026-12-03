@@ -1,6 +1,7 @@
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { SkillSource } from '@modelcontextprotocol/server/ext/skills';
 import { SkillsExtension, skillEntry } from '@modelcontextprotocol/server/ext/skills';
+import { hasScope, InsufficientScopeError, SCOPES } from '../auth/scopes.js';
 import type { Principal } from '../auth/verifier.js';
 
 export type SkillEntry = Awaited<ReturnType<typeof skillEntry>>;
@@ -73,14 +74,117 @@ export async function createStaticSkillProvider(
   };
 }
 
+/** Providers already wrapped by {@link requireSkillsRead}, so wrapping twice is a no-op. */
+const GUARDED = new WeakSet<SkillProvider>();
+
+/**
+ * Enforces `skills:read` in front of a provider, so every path that reaches skills (native Skills
+ * over MCP, resources and the compatibility tools) applies the same rule: an authenticated caller
+ * without the scope is refused with {@link InsufficientScopeError} before the provider runs.
+ * Anonymous callers pass through; they reach a server only when `AUTH_MODE` allows anonymous access,
+ * and the provider decides which public skills they see.
+ */
+export function requireSkillsRead(provider: SkillProvider): SkillProvider {
+  if (GUARDED.has(provider)) return provider;
+  const check = (principal: Principal | undefined): void => {
+    if (principal && !hasScope(principal, SCOPES.skillsRead)) throw new InsufficientScopeError(SCOPES.skillsRead);
+  };
+  const guarded: SkillProvider = {
+    async list(principal) {
+      check(principal);
+      return provider.list(principal);
+    },
+    async get(uri, principal) {
+      check(principal);
+      return provider.get(uri, principal);
+    },
+    async read(uri, principal) {
+      check(principal);
+      return provider.read(uri, principal);
+    },
+  };
+  GUARDED.add(guarded);
+  return guarded;
+}
+
+type ChallengeContext = {
+  request: { method: string; params?: Record<string, unknown> | undefined };
+  authInfo?: { scopes: readonly string[] } | undefined;
+};
+type SkillsChallenge = { scopes: [string]; errorDescription: string };
+
+/** Whether a URI names a skill resource. URI schemes are case-insensitive, so `SKILL://` counts. */
+function isSkillUri(uri: unknown): boolean {
+  if (typeof uri !== 'string') return false;
+  try {
+    return new URL(uri).protocol === 'skill:';
+  } catch {
+    return /^\s*skill:/i.test(uri);
+  }
+}
+
+/**
+ * The MCP authorization scope challenge for an operation that needs `skills:read`: an
+ * authenticated caller without it is answered with HTTP 403 and `WWW-Authenticate: Bearer
+ * error="insufficient_scope", scope="skills:read"` before dispatch, so hosts can step up consent.
+ * Anonymous callers get no challenge; the auth gate and `AUTH_MODE` decide those. Usable as the
+ * SDK's per-registration `scopeChallenge` option.
+ */
+export function requireSkillsReadChallenge(context: Pick<ChallengeContext, 'authInfo'>): SkillsChallenge | undefined {
+  const { authInfo } = context;
+  if (!authInfo || authInfo.scopes.includes(SCOPES.skillsRead)) return undefined;
+  return { scopes: [SCOPES.skillsRead], errorDescription: `This operation requires the ${SCOPES.skillsRead} scope` };
+}
+
+/**
+ * {@link requireSkillsReadChallenge} for the native skills protocol: `skills/*` methods and
+ * `resources/read` of `skill://` URIs. The SDK has no per-registration challenge for these, so the
+ * server installs this as its request-level resolver; the compatibility tools use the SDK's
+ * public `scopeChallenge` option instead.
+ */
+export function skillsScopeChallenge(context: ChallengeContext): SkillsChallenge | undefined {
+  const { method, params } = context.request;
+  const native = method.startsWith('skills/') || (method === 'resources/read' && isSkillUri(params?.uri));
+  return native ? requireSkillsReadChallenge(context) : undefined;
+}
+
+/**
+ * Server-defined JSON-RPC error code (implementation range -32000 to -32099) for a refused scope.
+ * Over Streamable HTTP the caller normally gets an HTTP 403 scope challenge first (see
+ * {@link skillsScopeChallenge}); this code answers transports and paths that cannot challenge.
+ */
+export const INSUFFICIENT_SCOPE_ERROR_CODE = -32003;
+
+/** A JSON-RPC error for a refused scope, carrying the same `insufficient_scope` code as the REST API. */
+function toProtocolError(error: unknown): unknown {
+  if (!(error instanceof InsufficientScopeError)) return error;
+  return new ProtocolError(INSUFFICIENT_SCOPE_ERROR_CODE, `${error.message}. ${error.remediation}`, {
+    error: error.code,
+    scope: error.scope,
+  });
+}
+
+/** Run a provider call, translating a refused scope into a protocol error. */
+async function protocolCall<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw toProtocolError(error);
+  }
+}
+
 const PAGE_SIZE = 50;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
-/** Adapt a provider to the SDK's native Skills over MCP extension (SEP-2640). */
-export function createSkillsExtension(provider: SkillProvider, principalFor: (ctx: unknown) => Principal | undefined) {
+/**
+ * Adapt a provider to the SDK's native Skills over MCP extension (SEP-2640). The provider is wrapped
+ * in {@link requireSkillsRead}, so an embedder cannot attach skills without the scope rule.
+ */
+export function createSkillsExtension(skills: SkillProvider, principalFor: (ctx: unknown) => Principal | undefined) {
+  const provider = requireSkillsRead(skills);
   const source: SkillSource = {
     async list({ cursor }, ctx) {
-      const all = await provider.list(principalFor(ctx));
+      const all = await protocolCall(() => provider.list(principalFor(ctx)));
       const start = cursor === undefined ? 0 : /^\d{1,9}$/.test(cursor) ? Number(cursor) : Number.NaN;
       if (!Number.isInteger(start) || start > all.length) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid cursor; restart listing without one');
@@ -89,9 +193,9 @@ export function createSkillsExtension(provider: SkillProvider, principalFor: (ct
       const next = start + PAGE_SIZE;
       return next < all.length ? { skills: page, nextCursor: String(next) } : { skills: page };
     },
-    get: async (uri, ctx) => provider.get(uri, principalFor(ctx)),
+    get: (uri, ctx) => protocolCall(() => provider.get(uri, principalFor(ctx))),
     async read(uri, ctx) {
-      const file = await provider.read(uri, principalFor(ctx));
+      const file = await protocolCall(() => provider.read(uri, principalFor(ctx)));
       if (!file) return undefined;
       try {
         return { text: utf8.decode(file.bytes), mimeType: file.mimeType };

@@ -1,6 +1,5 @@
 import {
   BUILTIN_SKILL_FILES,
-  createCompositeSkillProvider,
   createGatewayApp,
   createStaticSkillProvider,
   type GatewayConfig,
@@ -8,10 +7,9 @@ import {
   type ModuleServices,
   parseConfig,
   type SkillProvider,
-  type SkillxConfig,
   type SqlDatabase,
-  skillx,
   sqlAuditSink,
+  withSkillxSkills,
 } from '@agentkit-mcp/core';
 
 /** Worker bindings. String vars come from wrangler.jsonc; secrets from `wrangler secret`. */
@@ -46,41 +44,6 @@ export interface Env {
 }
 
 const VERSION = '0.0.0-development';
-/**
- * Per-attempt SkillX timeout. A refresh makes several requests in a row, so one refresh can outlast
- * the composite's 5 s listing budget; that request then serves the built-ins, and the refresh keeps
- * running under `ctx.waitUntil` so a later request finds the package loaded.
- */
-const SKILLX_TIMEOUT_MS = 4_000;
-const WARN_INTERVAL_MS = 60_000;
-const lastWarned = new Map<string, number>();
-
-/** A warning that names what failed but never a credential; repeated causes are logged once a minute. */
-function warnOnce(key: string, message: string, error?: unknown): void {
-  const at = Date.now();
-  if (at - (lastWarned.get(key) ?? Number.NEGATIVE_INFINITY) < WARN_INTERVAL_MS) return;
-  lastWarned.set(key, at);
-  const detail = error instanceof skillx.SkillxError ? error.message : error instanceof Error ? error.name : undefined;
-  console.warn(message, ...(detail ? [detail] : []));
-}
-
-/** Built-ins first, so they win every URI collision; SkillX failures degrade to the built-ins. */
-function withSkillx(builtin: SkillProvider, settings: SkillxConfig | undefined): SkillProvider {
-  if (!settings) return builtin;
-  const client = new skillx.SkillxClient({ baseUrl: settings.baseUrl, timeoutMs: SKILLX_TIMEOUT_MS });
-  const remote = skillx.createSkillxSkillProvider({
-    client,
-    packages: settings.packages,
-    onRefresh: (refresh) => liveContext?.waitUntil(refresh),
-    onError: (identity, error) => warnOnce(`package:${identity}`, `SkillX package ${identity} is unavailable`, error),
-  });
-  return createCompositeSkillProvider({
-    providers: [builtin, remote],
-    onError: (_index, error) =>
-      warnOnce('source', 'SkillX skills are unavailable; serving built-in skills and retrying later', error),
-    onShadowed: (uri) => warnOnce(`shadow:${uri}`, `SkillX skill ${uri} is hidden by a built-in skill`),
-  });
-}
 
 /** The part of the Workers execution context this adapter uses. */
 interface WaitUntil {
@@ -131,7 +94,12 @@ function appFor(env: Env): Promise<App> {
     throw error;
   });
   const app = skillsPromise.then((builtin) =>
-    createGatewayApp({ config, skills: withSkillx(builtin, config.skillx), db }),
+    createGatewayApp({
+      config,
+      // SkillX refreshes outlive the request that started them; keep the isolate alive for them.
+      skills: withSkillxSkills(builtin, config.skillx, { onRefresh: (refresh) => liveContext?.waitUntil(refresh) }),
+      db,
+    }),
   );
   const entry = { key, app };
   // A failed build clears only its own cache entry, never one a later request already rebuilt.

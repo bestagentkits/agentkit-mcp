@@ -4,6 +4,7 @@ import {
   assertPublicUrl,
   DEFAULT_DENIED_HOST_SUFFIXES,
   type DestinationPolicy,
+  isPermittedAddress,
   REDACTED,
   redactUrl,
   type SafeFetchErrorCode,
@@ -227,4 +228,26 @@ describe('redactUrl', () => {
   it('never echoes invalid input', () => {
     expect(redactUrl('token=secret-value')).toBe('[invalid url]');
   });
+});
+
+describe('isPermittedAddress', () => {
+  it.each(['93.184.216.34', '2606:4700::1111', '[2606:4700::1111]'])('allows the public address %s', (address) => {
+    expect(isPermittedAddress(address, {})).toBe(true);
+  });
+
+  it.each(['127.0.0.1', '10.0.0.5', '192.168.1.1', '::1', 'fd00::1'])(
+    'refuses %s unless private networks are allowed',
+    (address) => {
+      expect(isPermittedAddress(address, {})).toBe(false);
+      expect(isPermittedAddress(address, { allowPrivateNetworks: true })).toBe(true);
+    },
+  );
+
+  it.each(['169.254.169.254', 'fe80::1', '0.0.0.0', '224.0.0.1', 'not-an-ip', '::ffff:169.254.169.254'])(
+    'always refuses %s',
+    (address) => {
+      expect(isPermittedAddress(address, {})).toBe(false);
+      expect(isPermittedAddress(address, { allowPrivateNetworks: true })).toBe(false);
+    },
+  );
 });

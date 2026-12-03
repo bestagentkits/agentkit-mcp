@@ -57,6 +57,17 @@ function permits(cls: HostClass, policy: DestinationPolicy): boolean {
   return false;
 }
 
+/**
+ * Whether a resolved IP address is an allowed connection target under `policy`: the same rule
+ * {@link assertPublicDestination} applies to DNS answers. Runtimes that control their own sockets
+ * (the Node adapter) check the address they actually connect to with it, which closes the gap
+ * between the DNS check and the connection. Malformed addresses are refused.
+ */
+export function isPermittedAddress(address: string, policy: Pick<DestinationPolicy, 'allowPrivateNetworks'>): boolean {
+  const cls = classifyIp(address.replace(/^\[|\]$/g, ''));
+  return cls !== null && permits(cls, policy);
+}
+
 function parseUrl(input: string | URL): URL {
   try {
     return new URL(input);

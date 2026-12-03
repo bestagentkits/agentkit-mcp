@@ -23,3 +23,20 @@ export type Scope = (typeof SCOPES)[keyof typeof SCOPES];
 export function hasScope(principal: Principal | undefined, scope: Scope): principal is Principal {
   return principal?.scopes.includes(scope) === true;
 }
+
+/**
+ * Thrown when an authenticated caller lacks the scope an operation needs. Anonymous callers never
+ * raise it: what they may see is decided by `AUTH_MODE` and by each provider's public content.
+ */
+export class InsufficientScopeError extends Error {
+  override name = 'InsufficientScopeError';
+  readonly code = 'insufficient_scope';
+  constructor(readonly scope: Scope) {
+    super(`This operation requires the ${scope} scope`);
+  }
+
+  /** What the caller should do next. */
+  get remediation(): string {
+    return `Sign in again and approve the ${this.scope} scope.`;
+  }
+}
