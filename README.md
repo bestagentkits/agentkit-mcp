@@ -21,6 +21,10 @@ only what the code in this repository does today.
 - **Native Skills over MCP** (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`
   and digest-verified `resources/read`, plus compatibility tools (`skills_search`,
   `skills_list_available`, `skills_read`) for hosts without native skills support.
+- **SkillX packages** (`SKILLX_PACKAGES`, off by default): pinned public packages from the SkillX
+  registry are served next to the built-in skills, with signed-manifest digests checked on every
+  read. Built-in skills win any URI collision, and a SkillX outage leaves the built-ins serving while
+  the packages are retried later.
 - **AgentKit OAuth resource server**: RFC 9728 protected resource metadata, local JWT verification
   against the issuer JWKS with exact issuer and audience (RFC 8707), `401` challenges that start the
   host's sign-in. Tokens are never forwarded upstream.
@@ -90,21 +94,24 @@ pnpm --filter @agentkit-mcp/worker dev   # local Worker on http://127.0.0.1:8787
 
 Configuration (Worker vars or environment):
 
-| Variable                          | Meaning                                                                                                     |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `MCP_RESOURCE_URL`                | Public MCP endpoint; also the OAuth audience this instance accepts                                          |
-| `OAUTH_ISSUER`                    | AgentKit authorization server, e.g. `https://agentkit.best`                                                 |
-| `OAUTH_JWKS_URL`                  | Optional JWKS override; defaults to `<issuer>/.well-known/jwks.json`                                        |
-| `AUTH_MODE`                       | `required` (default), `optional` (anonymous public capabilities) or `disabled` (loopback only)              |
-| `ALLOWED_HOSTS`                   | Extra Host header values to accept (comma separated); browser origins for them go in `ALLOWED_ORIGINS`      |
-| `ALLOWED_ORIGINS`                 | Extra browser origins allowed to call `/mcp`, e.g. `https://app.example` (comma separated, `*` for any)     |
-| `DEPLOY_ENV`                      | Label shown by diagnostics                                                                                  |
-| `MODULES`                         | Optional modules to enable, e.g. `gateway`; skills are always on                                            |
-| `DB`                              | D1 binding (Worker) holding connections, catalog, approvals, policies and audit; the schema migrates itself |
-| `DATA_ENCRYPTION_KEYS`            | Secret. JSON keyring `{"<id>": "<base64 32-byte key>"}` sealing upstream credentials                        |
-| `DATA_ENCRYPTION_KEY_ID`          | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)     |
-| `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                       |
-| `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                      |
+| Variable                          | Meaning                                                                                                                                                                                             |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_RESOURCE_URL`                | Public MCP endpoint; also the OAuth audience this instance accepts                                                                                                                                  |
+| `OAUTH_ISSUER`                    | AgentKit authorization server, e.g. `https://agentkit.best`                                                                                                                                         |
+| `OAUTH_JWKS_URL`                  | Optional JWKS override; defaults to `<issuer>/.well-known/jwks.json`                                                                                                                                |
+| `AUTH_MODE`                       | `required` (default), `optional` (anonymous public capabilities) or `disabled` (loopback only)                                                                                                      |
+| `ALLOWED_HOSTS`                   | Extra Host header values to accept (comma separated); browser origins for them go in `ALLOWED_ORIGINS`                                                                                              |
+| `ALLOWED_ORIGINS`                 | Extra browser origins allowed to call `/mcp`, e.g. `https://app.example` (comma separated, `*` for any)                                                                                             |
+| `DEPLOY_ENV`                      | Label shown by diagnostics                                                                                                                                                                          |
+| `MODULES`                         | Optional modules to enable, e.g. `gateway`; skills are always on                                                                                                                                    |
+| `DB`                              | D1 binding (Worker) holding connections, catalog, approvals, policies and audit; the schema migrates itself                                                                                         |
+| `DATA_ENCRYPTION_KEYS`            | Secret. JSON keyring `{"<id>": "<base64 32-byte key>"}` sealing upstream credentials                                                                                                                |
+| `DATA_ENCRYPTION_KEY_ID`          | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)                                                                                             |
+| `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                                                                                                               |
+| `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                                                                                                              |
+| `SKILLX_PACKAGES`                 | SkillX packages served next to the built-in skills, comma separated, each an exact pin `@publisher/slug@<version>@sha256:<releaseDigest>`; unset serves only the built-ins                          |
+| `SKILLX_BASE_URL`                 | SkillX registry origin (bare `https://` public DNS name; IP literals, single-label and private-use names such as `.internal` are refused); defaults to `https://skillx.sh`; needs `SKILLX_PACKAGES` |
+| `SKILLX_TOKEN`                    | Refused: one token would be shared by every caller, so only public SkillX packages are served until per-caller leases exist                                                                         |
 
 ## Release and deploy
 

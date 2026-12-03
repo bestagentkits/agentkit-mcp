@@ -43,6 +43,11 @@ describe('SkillX base URL', () => {
     'https://127.0.0.1',
     'https://[fd00::5]',
     'https://localhost',
+    'https://registry',
+    'https://skillx.internal',
+    'https://registry.corp.internal.',
+    'https://nas.home.arpa',
+    'https://printer.local',
     'not a url',
   ])('refuses %s', (base) => {
     expect(() => normalizeBaseUrl(base)).toThrow(SkillxError);
