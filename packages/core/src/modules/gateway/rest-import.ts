@@ -1,8 +1,9 @@
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
 import * as z from 'zod/v4';
-import { assertPublicDestination } from '../../net/destination-policy.js';
+import { assertPublicDestination, type DestinationPolicy } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
-import { CONNECTION_NAME, ConnectionStoreError } from '../../upstream/connection-model.js';
+import { CONNECTION_NAME, type UpstreamConnection } from '../../upstream/connection-model.js';
+import type { AddResult } from '../../upstream/connection-store.js';
 import {
   type CredentialDescription,
   CredentialError,
@@ -12,7 +13,7 @@ import {
 } from '../../upstream/credential.js';
 import { redactUpstreamUrl, UpstreamUrlError } from '../../upstream/upstream-url.js';
 import type { GatewayContext } from './context.js';
-import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
+import { MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, parseBody } from './rest-helpers.js';
 
 /**
@@ -21,8 +22,13 @@ import { type ApiEnv, apiError, parseBody } from './rest-helpers.js';
  * stdio entries are refused with a reason because the gateway never runs commands. Header values are
  * sealed by the credential vault like any other credential and are never echoed: the preview names
  * headers only. The plan is recomputed on apply, so a client-side preview is never trusted.
+ *
+ * Sized for the Workers Free per-invocation limits (50 external subrequests, 50 D1 queries): each
+ * distinct host is resolved once per request (two DNS-over-HTTPS lookups), so 20 entries cost at
+ * most 40 lookups, and apply writes every new connection in one transaction. Its D1 queries are a
+ * fixed handful plus one audit event per created connection, 26 at the cap.
  */
-export const MAX_IMPORT_ENTRIES = 50;
+export const MAX_IMPORT_ENTRIES = 20;
 const MAX_SOURCE_NAME = 100;
 
 const ImportBody = z
@@ -106,8 +112,29 @@ const refuse = (item: ImportItem, reason: string, message: string): Planned => (
   item: { ...item, action: 'refuse', reason, message },
 });
 
+/**
+ * The destination policy with DNS answers shared across one request, so entries on one host cost a
+ * single lookup. A failed lookup is shared too: every entry on that host is refused the same way.
+ */
+function perRequestPolicy(policy: DestinationPolicy): DestinationPolicy {
+  const { resolver } = policy;
+  if (!resolver) return policy;
+  const answers = new Map<string, ReturnType<typeof resolver>>();
+  return {
+    ...policy,
+    resolver: (host) => {
+      let answer = answers.get(host);
+      if (!answer) {
+        answer = resolver(host);
+        answers.set(host, answer);
+      }
+      return answer;
+    },
+  };
+}
+
 /** Plan one entry without the cross-entry checks (names, limits). */
-async function planEntry(gateway: GatewayContext, key: string, raw: unknown): Promise<Planned> {
+async function planEntry(policy: DestinationPolicy, key: string, raw: unknown): Promise<Planned> {
   const item: ImportItem = { source: displaySource(key), name: connectionNameFor(key), action: 'create', warnings: [] };
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return refuse(item, 'invalid_entry', 'The entry is not an object');
@@ -155,7 +182,7 @@ async function planEntry(gateway: GatewayContext, key: string, raw: unknown): Pr
     );
   }
   try {
-    await assertPublicDestination(rawUrl, gateway.destinationPolicy);
+    await assertPublicDestination(rawUrl, policy);
   } catch (error) {
     if (error instanceof SafeFetchError) return refuse(item, error.code, error.message);
     throw error;
@@ -197,12 +224,14 @@ async function planEntry(gateway: GatewayContext, key: string, raw: unknown): Pr
 /** The full plan: per-entry checks, then name collisions and the per-owner connection limit. */
 async function plan(gateway: GatewayContext, owner: string, config: unknown, only?: readonly string[]) {
   const entries = serverEntries(config).filter(([key]) => !only || only.includes(key));
-  const existing = new Set((await gateway.connections.list(owner)).map((connection) => connection.name));
-  let room = MAX_CONNECTIONS_PER_OWNER - (await countConnections(gateway.db, owner));
+  const connections = await gateway.connections.list(owner);
+  const existing = new Set(connections.map((connection) => connection.name));
+  let room = MAX_CONNECTIONS_PER_OWNER - connections.length;
+  const policy = perRequestPolicy(gateway.destinationPolicy);
   const seen = new Set<string>();
   const planned: Planned[] = [];
   for (const [key, raw] of entries) {
-    let next = await planEntry(gateway, key, raw);
+    let next = await planEntry(policy, key, raw);
     const name = next.create?.name;
     if (name && existing.has(name)) {
       next = {
@@ -230,6 +259,50 @@ async function plan(gateway: GatewayContext, owner: string, config: unknown, onl
 function summary(items: readonly ImportItem[]) {
   const count = (action: ImportItem['action']) => items.filter((item) => item.action === action).length;
   return { create: count('create'), skip: count('skip'), refuse: count('refuse') };
+}
+
+/**
+ * Answer an apply whose write failed. The connections are written in one transaction, so normally
+ * none landed; the owner's connections are read again to say exactly which planned ones exist, and
+ * the outcome is audited with those counts. A failed re-read reports that it is unknown.
+ */
+async function failedApply(c: Context<ApiEnv>, planned: readonly Planned[], error: unknown) {
+  const { gateway, principal } = c.var;
+  console.error('connection import failed', error instanceof Error ? error.name : 'unknown');
+  let present: Map<string, UpstreamConnection> | null = null;
+  try {
+    present = new Map((await gateway.connections.list(principal.subject)).map((row) => [row.name, row]));
+  } catch {
+    // Reported as unknown below.
+  }
+  const items = planned.map(({ item, create }): ImportItem => {
+    if (!create) return item;
+    const landed = present?.get(create.name);
+    if (landed) return { ...item, id: landed.id, url: landed.url };
+    return {
+      ...item,
+      action: 'refuse',
+      reason: 'import_failed',
+      message: present
+        ? 'Not created; apply the import again'
+        : 'Unknown whether it was created; list your connections',
+    };
+  });
+  const totals = summary(items);
+  await gateway.audit.record(principal, {
+    action: 'gateway.connection.import',
+    outcome: 'error',
+    detail: { ...totals, reason: 'import_failed', ...(present ? {} : { landedUnknown: true }) },
+  });
+  return c.json(
+    {
+      error: 'import_failed',
+      message: 'The import could not be written; the items say which connections exist. Apply it again to finish.',
+      items,
+      summary: totals,
+    },
+    503,
+  );
 }
 
 export function registerImportRoutes(api: Hono<ApiEnv>): void {
@@ -263,30 +336,35 @@ export function registerImportRoutes(api: Hono<ApiEnv>): void {
       await gateway.audit.record(principal, { action, outcome: 'denied', detail: { reason: 'invalid_config' } });
       return apiError(c, 400, 'invalid_config', error.message);
     }
+    const creates = planned.filter((entry) => entry.create);
+    let added: AddResult[];
+    try {
+      added = await gateway.connections.addMany(
+        principal.subject,
+        creates.map((entry) => entry.create as NonNullable<Planned['create']>),
+      );
+    } catch (error) {
+      return failedApply(c, planned, error);
+    }
+    const results = new Map(creates.map((entry, index) => [entry, added[index]]));
     const items: ImportItem[] = [];
-    for (const { item, create } of planned) {
-      if (!create) {
+    for (const entry of planned) {
+      const { item, create } = entry;
+      const result = results.get(entry);
+      if (!create || !result) {
         items.push(item);
-        continue;
-      }
-      try {
-        const created = await gateway.connections.add(principal.subject, create);
+      } else if (result.ok) {
         await gateway.audit.record(principal, {
           action: 'gateway.connection.add',
           outcome: 'success',
-          target: created.id,
+          target: result.connection.id,
           detail: { source: 'import', authType: create.credential.type },
         });
-        items.push({ ...item, id: created.id, url: created.url });
-      } catch (error) {
-        if (!(error instanceof ConnectionStoreError)) throw error;
-        // Lost a race with a concurrent add, or the store refused it: report, never echo values.
-        items.push({
-          ...item,
-          action: error.code === 'name_taken' ? 'skip' : 'refuse',
-          reason: error.code,
-          message: error.message,
-        });
+        items.push({ ...item, id: result.connection.id, url: result.connection.url });
+      } else {
+        // Lost a race with a concurrent add, or the owner reached the limit: report, never echo values.
+        const { code, message } = result.error;
+        items.push({ ...item, action: code === 'name_taken' ? 'skip' : 'refuse', reason: code, message });
       }
     }
     const totals = summary(items);

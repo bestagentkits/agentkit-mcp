@@ -10,54 +10,22 @@ import { BUDGET_EXCEEDED } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
+import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
 import { OAUTH_LEASE_WAITS } from '../../src/upstream/connection-store.js';
 import { parseCredential } from '../../src/upstream/credential.js';
 import { AS_ISSUER, createFakeOAuth, OAUTH_UPSTREAM_URL } from '../upstream/fake-oauth.js';
 import { API_KEY, createFakeUpstream } from '../upstream/fake-upstream.js';
-import { CREDENTIAL, defaultTools, KEYRING } from './gateway-harness.js';
+import {
+  CREDENTIAL,
+  countingDatabase,
+  defaultTools,
+  FREE_D1_QUERIES_PER_INVOCATION,
+  FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION,
+  KEYRING,
+} from './gateway-harness.js';
 
-/**
- * Workers Free allows 50 external subrequests per invocation: every fetch, including each
- * DNS-over-HTTPS lookup. D1 queries count separately, against D1's own limit of 50 queries per
- * invocation on Free (and the 1,000 internal-service subrequests); a `batch()` is one D1 query.
- */
-const FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION = 50;
-const FREE_D1_QUERIES_PER_INVOCATION = 50;
 const NOW = Date.UTC(2026, 11, 3, 12);
 const DAY = 24 * 60 * 60_000;
-
-/** Counts every D1 call (`run`, `all`, `first`, `batch`) made through the wrapped database. */
-function countingDatabase(inner: SqlDatabase) {
-  const counter = { calls: 0, statements: [] as string[] };
-  const wrap = (statement: SqlStatement): SqlStatement & { inner: SqlStatement } => ({
-    inner: statement,
-    bind: (...values) => wrap(statement.bind(...values)),
-    first: () => {
-      counter.calls += 1;
-      return statement.first();
-    },
-    all: () => {
-      counter.calls += 1;
-      return statement.all();
-    },
-    run: () => {
-      counter.calls += 1;
-      return statement.run();
-    },
-  });
-  const db: SqlDatabase = {
-    prepare: (sql) => {
-      counter.statements.push(sql.replace(/\s+/g, ' ').trim());
-      return wrap(inner.prepare(sql));
-    },
-    batch: (statements) => {
-      counter.calls += 1;
-      return inner.batch(statements.map((statement) => (statement as ReturnType<typeof wrap>).inner));
-    },
-  };
-  return { db, counter };
-}
 
 /** A DNS-over-HTTPS answer with one public address per record type. */
 function dohAnswer(url: URL): Response {

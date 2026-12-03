@@ -1,6 +1,7 @@
 import type { Client } from '@modelcontextprotocol/client';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
 import { connectClient, createTestApp } from '../helpers.js';
 import { API_KEY, API_KEY_HEADER, createFakeUpstream, UPSTREAM_URL } from '../upstream/fake-upstream.js';
 
@@ -26,6 +27,45 @@ export const defaultTools = (): ToolDef[] => [
     annotations: { readOnlyHint: true },
   },
 ];
+
+/**
+ * Workers Free allows 50 external subrequests per invocation: every fetch, including each
+ * DNS-over-HTTPS lookup. D1 queries count separately, against D1's own limit of 50 queries per
+ * invocation on Free (and the 1,000 internal-service subrequests); a `batch()` is one D1 query.
+ */
+export const FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION = 50;
+export const FREE_D1_QUERIES_PER_INVOCATION = 50;
+/** Counts every D1 call (`run`, `all`, `first`, `batch`) made through the wrapped database. */
+export function countingDatabase(inner: SqlDatabase) {
+  const counter = { calls: 0, statements: [] as string[] };
+  const wrap = (statement: SqlStatement): SqlStatement & { inner: SqlStatement } => ({
+    inner: statement,
+    bind: (...values) => wrap(statement.bind(...values)),
+    first: () => {
+      counter.calls += 1;
+      return statement.first();
+    },
+    all: () => {
+      counter.calls += 1;
+      return statement.all();
+    },
+    run: () => {
+      counter.calls += 1;
+      return statement.run();
+    },
+  });
+  const db: SqlDatabase = {
+    prepare: (sql) => {
+      counter.statements.push(sql.replace(/\s+/g, ' ').trim());
+      return wrap(inner.prepare(sql));
+    },
+    batch: (statements) => {
+      counter.calls += 1;
+      return inner.batch(statements.map((statement) => (statement as ReturnType<typeof wrap>).inner));
+    },
+  };
+  return { db, counter };
+}
 
 /** Stub DNS: `rebind.test` resolves to the metadata address, everything else to a public one. */
 export const stubResolver = async (host: string) => (host === 'rebind.test' ? ['169.254.169.254'] : ['93.184.216.34']);

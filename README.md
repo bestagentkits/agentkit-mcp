@@ -276,7 +276,12 @@ only what the code in this repository does today.
     variables and private destinations, each with a reason;
   - redacts credential-like query values with a warning;
   - previews header names only;
-  - seals header values in the vault.
+  - seals header values in the vault;
+  - takes at most 20 entries, sized for the Workers Free per-invocation limits: each distinct host is
+    resolved once per request (2 DNS-over-HTTPS lookups), so a preview or apply makes at most 40
+    external fetches, and apply writes every new connection in one transaction (6 D1 queries plus
+    one audit event per created connection, 26 at the cap). If that write fails, apply answers
+    `503 import_failed` with the items saying which connections exist, and audits the outcome.
 
   New connections start `pending`; check each with `.../test`.
 

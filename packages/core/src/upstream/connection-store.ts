@@ -30,6 +30,12 @@ export {
 /** Renews an OAuth grant of `owner` at its authorization server (the OAuth service's `refresh`). */
 export type OAuthRefresher = (grant: OAuthGrant, owner: string) => Promise<OAuthGrant>;
 
+/** One entry of {@link ConnectionStore.addMany}: the new connection, or why it was not added. */
+export type AddResult = { ok: true; connection: UpstreamConnection } | { ok: false; error: ConnectionStoreError };
+
+/** Most connections one {@link ConnectionStore.addMany} call adds (D1 binds at most 100 values per query). */
+export const MAX_ADD_BATCH = 49;
+
 /** The result of renewing a grant on demand; `failure` says why a renewal was refused. */
 export interface OAuthRenewal {
   renewed: boolean;
@@ -397,61 +403,90 @@ export function createConnectionStore(
     return storeRenewed(owner, id, row, grant, parseStoredCredential({ type: 'oauth', oauth: renewed }));
   }
 
-  return {
-    async add(owner: string, input: NewConnection): Promise<UpstreamConnection> {
-      requireOwner(owner);
-      if (typeof input.name !== 'string' || !CONNECTION_NAME.test(input.name)) {
-        throw new ConnectionStoreError('invalid_name', 'name must match ^[a-z][a-z0-9_-]{0,31}$');
-      }
-      let url: string;
-      try {
-        ({ url } = redactUpstreamUrl(input.url));
-      } catch (error) {
-        if (error instanceof UpstreamUrlError) throw new ConnectionStoreError('invalid_url', error.message);
-        throw error;
-      }
-      const credential = parseCredential(input.credential);
-      if (await getByName(owner, input.name)) {
-        throw new ConnectionStoreError('name_taken', `a connection named "${input.name}" already exists`);
-      }
-      const id = crypto.randomUUID();
-      const at = now();
-      const sealed = await vault.encrypt(credential, { owner, connectionId: id });
-      const limit = options.maxConnections ?? Number.MAX_SAFE_INTEGER;
-      try {
-        // The count and the insert run in one transaction, so concurrent adds (a create racing an
-        // import) cannot pass the limit together; the credential row follows only an inserted row.
-        await db.batch([
-          db
-            .prepare(
-              `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at)
-               SELECT ?, ?, ?, ?, ?, 'pending', 1, ?, ?
-               WHERE (SELECT COUNT(*) FROM upstream_connections WHERE owner = ?) < ?`,
-            )
-            .bind(id, owner, input.name, url, credential.type, at, at, owner, limit),
-          db
-            .prepare(
-              `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
-               SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)`,
-            )
-            .bind(id, owner, sealed.keyId, sealed.iv, sealed.ciphertext, at, owner, id),
-        ]);
-      } catch (error) {
-        // Lost a race with a concurrent add of the same name.
-        if (error instanceof Error && /UNIQUE/i.test(error.message)) {
-          throw new ConnectionStoreError('name_taken', `a connection named "${input.name}" already exists`);
+  /**
+   * Add connections in one transaction, in order, and read back which landed: two queries however
+   * many there are (at most 49 at once, to stay within D1's 100 bound parameters per query). Each
+   * insert is conditional, so a name that is taken (an existing connection, or a concurrent add) and
+   * an owner already at the connection limit are reported per entry instead of failing the rest.
+   * Invalid input (name, URL, credential) throws before anything is written.
+   */
+  async function addMany(owner: string, inputs: readonly NewConnection[]): Promise<AddResult[]> {
+    requireOwner(owner);
+    if (inputs.length > MAX_ADD_BATCH)
+      throw new ConnectionStoreError('invalid_update', `at most ${MAX_ADD_BATCH} at once`);
+    if (inputs.length === 0) return [];
+    const at = now();
+    const limit = options.maxConnections ?? Number.MAX_SAFE_INTEGER;
+    const prepared = await Promise.all(
+      inputs.map(async (input) => {
+        if (typeof input.name !== 'string' || !CONNECTION_NAME.test(input.name)) {
+          throw new ConnectionStoreError('invalid_name', 'name must match ^[a-z][a-z0-9_-]{0,31}$');
         }
-        throw error;
-      }
-      const created = await get(owner, id);
-      if (!created) {
-        throw new ConnectionStoreError(
-          'limit_reached',
-          `You already have ${limit} connections, the most allowed; delete one first`,
-        );
-      }
-      return created;
+        let url: string;
+        try {
+          ({ url } = redactUpstreamUrl(input.url));
+        } catch (error) {
+          if (error instanceof UpstreamUrlError) throw new ConnectionStoreError('invalid_url', error.message);
+          throw error;
+        }
+        const credential = parseCredential(input.credential);
+        const id = crypto.randomUUID();
+        const sealed = await vault.encrypt(credential, { owner, connectionId: id });
+        return { id, name: input.name, url, credential, sealed };
+      }),
+    );
+    // Each count and insert runs in the one transaction, so concurrent adds (a create racing an
+    // import) cannot pass the limit together; a credential row follows only an inserted connection.
+    await db.batch(
+      prepared.flatMap(({ id, name, url, credential, sealed }) => [
+        db
+          .prepare(
+            `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at)
+             SELECT ?, ?, ?, ?, ?, 'pending', 1, ?, ?
+             WHERE (SELECT COUNT(*) FROM upstream_connections WHERE owner = ?) < ?
+             ON CONFLICT (owner, name) DO NOTHING`,
+          )
+          .bind(id, owner, name, url, credential.type, at, at, owner, limit),
+        db
+          .prepare(
+            `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
+             SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)`,
+          )
+          .bind(id, owner, sealed.keyId, sealed.iv, sealed.ciphertext, at, owner, id),
+      ]),
+    );
+    const marks = prepared.map(() => '?').join(', ');
+    const { results } = await db
+      .prepare(`SELECT * FROM upstream_connections WHERE owner = ? AND (id IN (${marks}) OR name IN (${marks}))`)
+      .bind(owner, ...prepared.map((entry) => entry.id), ...prepared.map((entry) => entry.name))
+      .all<ConnectionRow>();
+    const byId = new Map(results.map((row) => [row.id as string, row]));
+    const names = new Set(results.map((row) => row.name as string));
+    return prepared.map(({ id, name }): AddResult => {
+      const row = byId.get(id);
+      if (row) return { ok: true, connection: toConnection(row) };
+      return {
+        ok: false,
+        error: names.has(name)
+          ? new ConnectionStoreError('name_taken', `a connection named "${name}" already exists`)
+          : new ConnectionStoreError(
+              'limit_reached',
+              `You already have ${limit} connections, the most allowed; delete one first`,
+            ),
+      };
+    });
+  }
+
+  return {
+    /** Add one connection; throws `name_taken` or `limit_reached` when it cannot be added. */
+    async add(owner: string, input: NewConnection): Promise<UpstreamConnection> {
+      const [result] = await addMany(owner, [input]);
+      if (!result) throw new Error('no add result');
+      if (!result.ok) throw result.error;
+      return result.connection;
     },
+
+    addMany,
 
     async list(owner: string): Promise<UpstreamConnection[]> {
       requireOwner(owner);

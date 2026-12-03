@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { connectionNameFor } from '../../src/modules/gateway/rest-import.js';
+import { connectionNameFor, MAX_IMPORT_ENTRIES } from '../../src/modules/gateway/rest-import.js';
 import { API_KEY, API_KEY_HEADER, UPSTREAM_URL } from '../upstream/fake-upstream.js';
 import { auditRows, countRows, createGatewayHarness } from './gateway-harness.js';
 
@@ -95,7 +95,9 @@ describe('MCP config import', () => {
     expect((await h.api('POST', '/connections/import/preview', manager, { config: '{' })).json.error).toBe(
       'invalid_config',
     );
-    const many = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`s${i}`, { url: UPSTREAM_URL }]));
+    const many = Object.fromEntries(
+      Array.from({ length: MAX_IMPORT_ENTRIES + 1 }, (_, i) => [`s${i}`, { url: UPSTREAM_URL }]),
+    );
     expect((await h.api('POST', '/connections/import/apply', manager, { config: { mcpServers: many } })).status).toBe(
       400,
     );
