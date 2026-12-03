@@ -37,6 +37,11 @@ export const TOOL_CALLS_PER_DAY = 5_000;
 export const API_MUTATIONS_PER_MINUTE = 30;
 /** Upstream OAuth authorizations one owner may start per hour; each start may contact a third party. */
 export const OAUTH_STARTS_PER_HOUR = 30;
+/**
+ * Requests one client address may send per minute to the unauthenticated OAuth callback routes
+ * (opening the callback, pressing confirm). One authorization needs two.
+ */
+export const OAUTH_CALLBACKS_PER_MINUTE = 20;
 /** Daily budget of management API changes per owner. */
 export const API_MUTATIONS_PER_DAY = 1_000;
 

@@ -1,5 +1,6 @@
 import type { AddressInfo } from 'node:net';
-import { serve } from '@hono/node-server';
+import { type Http2Bindings, type HttpBindings, serve } from '@hono/node-server';
+import { rememberClientAddress } from './client-address.js';
 import { createNodeGateway } from './gateway.js';
 import { createInFlightTracker } from './in-flight.js';
 import { isLoopbackBind, parseNodeOptions, withoutEmptyValues } from './options.js';
@@ -64,9 +65,13 @@ export async function startNodeServer(
   try {
     ({ server, address } = await new Promise<{ server: Server; address: AddressInfo }>((resolve, reject) => {
       // Keep the platform Request/Response: the MCP SDK and the core build standard ones.
+      const handle = inFlight.track((request) => gateway.app.fetch(request));
       const created = serve(
         {
-          fetch: inFlight.track((request) => gateway.app.fetch(request)),
+          fetch: (request, bindings: HttpBindings | Http2Bindings) => {
+            rememberClientAddress(request, bindings.incoming.socket.remoteAddress);
+            return handle(request);
+          },
           port: options.port,
           hostname: options.hostname,
           overrideGlobalObjects: false,

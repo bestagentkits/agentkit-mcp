@@ -5,7 +5,7 @@ import type { Principal } from '../../auth/verifier.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { isOpaqueValue, isScope, OAUTH_LIMITS, type OAuthGrant } from '../../upstream/oauth-grant.js';
-import { OAuthFlowError, type OAuthFlowErrorCode } from '../../upstream/oauth-http.js';
+import { OAuthFlowError, type OAuthFlowErrorCode, sha256Base64Url } from '../../upstream/oauth-http.js';
 import {
   gatewayClientMetadata,
   OAUTH_CALLBACK_PATH,
@@ -261,6 +261,31 @@ async function finishConnection(gateway: GatewayContext, principal: Principal, c
 
 const MAX_FORM_BYTES = 4096;
 
+/**
+ * Meter one request to the unauthenticated callback routes against its client address (hashed, so
+ * the counter table holds no address). Returns the page to send when refused. Fails closed: when
+ * the limit cannot be checked, the request is refused too.
+ */
+async function callbackLimited(c: Context, gateway: GatewayContext): Promise<Response | null> {
+  let retryAfter = 60;
+  try {
+    const address = gateway.clientAddress(c.req.raw)?.trim();
+    const key = address ? `ip:${(await sha256Base64Url(`oauth-callback\n${address}`)).slice(0, 22)}` : 'ip:unknown';
+    const decision = await gateway.rateLimiter.checkAndConsume(key, 'oauth_callback');
+    if (decision.ok) return null;
+    retryAfter = decision.retryAfter;
+  } catch (error) {
+    console.error('oauth callback rate limit failed', error instanceof Error ? error.name : 'unknown');
+  }
+  c.header('Retry-After', String(retryAfter));
+  return page(
+    c,
+    429,
+    'Too many requests',
+    'Too many authorization requests from this network; wait a minute and try again.',
+  );
+}
+
 /** Public routes: the authorization callback (both steps) and the client ID metadata document. */
 export function registerOAuthPublicRoutes(
   app: Hono,
@@ -288,6 +313,8 @@ export function registerOAuthPublicRoutes(
   const callback = async (c: Context) => {
     const gateway = await gatewayOrPage(c);
     if (gateway instanceof Response) return gateway;
+    const limited = await callbackLimited(c, gateway);
+    if (limited) return limited;
     const url = new URL(c.req.url);
     const result = await gateway.oauth.callback(url.pathname, url.searchParams);
     if (!result.ok) {
@@ -327,6 +354,8 @@ export function registerOAuthPublicRoutes(
   const confirm = async (c: Context) => {
     const gateway = await gatewayOrPage(c);
     if (gateway instanceof Response) return gateway;
+    const limited = await callbackLimited(c, gateway);
+    if (limited) return limited;
     const text = await readCappedText(c.req.raw, MAX_FORM_BYTES);
     const form = new URLSearchParams(text ?? '');
     const result = await gateway.oauth.confirm(form.get('state') ?? '', form.get('nonce') ?? '');

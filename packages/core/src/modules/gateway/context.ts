@@ -59,6 +59,18 @@ export interface GatewayModuleOptions {
    * timer. Tests inject one that does not wait.
    */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * The client's network address, which keys the rate limit of the unauthenticated OAuth callback
+   * routes. Defaults to Cloudflare's `CF-Connecting-IP` header, which only Cloudflare can set; a
+   * runtime not behind Cloudflare passes its own (the Node adapter passes the socket's address).
+   * Requests without a known address share one limit.
+   */
+  clientAddress?: (request: Request) => string | undefined;
+}
+
+/** The default {@link GatewayModuleOptions.clientAddress}: Cloudflare's connecting address. */
+export function cloudflareClientAddress(request: Request): string | undefined {
+  return request.headers.get('cf-connecting-ip') ?? undefined;
 }
 
 /** Everything a gateway tool or route needs, built once per runtime. */
@@ -80,6 +92,8 @@ export interface GatewayContext {
    */
   upstreamFetch(credentialHeaders: readonly string[], options?: { maxRedirects?: number }): typeof fetch;
   now: () => number;
+  /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
+  clientAddress(request: Request): string | undefined;
 }
 
 export class GatewayUnavailableError extends Error {
@@ -170,6 +184,7 @@ async function build(
         ...(options.fetch ? { fetch: options.fetch } : {}),
       }),
     now,
+    clientAddress: options.clientAddress ?? cloudflareClientAddress,
   };
 }
 

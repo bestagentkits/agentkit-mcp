@@ -207,6 +207,20 @@ describe('Node server', () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
+  it('limits the OAuth callback per socket address and ignores a client-sent CF-Connecting-IP', async () => {
+    const server = await start({ MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING });
+    const statuses: number[] = [];
+    for (let i = 0; i < 21; i += 1) {
+      const res = await fetch(`${server.url}/api/v1/oauth/callback?state=${'a'.repeat(43)}&code=x`, {
+        headers: { host: '127.0.0.1:8787', 'cf-connecting-ip': `203.0.113.${i}` },
+      });
+      await res.body?.cancel();
+      statuses.push(res.status);
+    }
+    expect(statuses.slice(0, 20).every((status) => status === 400)).toBe(true);
+    expect(statuses[20]).toBe(429);
+  });
+
   it('refuses AUTH_MODE=disabled on a non-loopback bind address', async () => {
     const error = await startNodeServer({ ...BASE_ENV, AUTH_MODE: 'disabled', AGENTKIT_MCP_HOST: '0.0.0.0' }).catch(
       (e: unknown) => e,

@@ -17,6 +17,7 @@ import {
   withSkillxSkills,
 } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
+import { clientAddressOf } from './client-address.js';
 import { parseNodeOptions, withoutEmptyValues } from './options.js';
 import { type BaseLookup, createPinnedFetch } from './pinned-egress.js';
 
@@ -81,7 +82,7 @@ export async function createNodeGateway(
     { allowPrivateNetworks: config.upstreamAllowPrivateNetworks },
     lookupOption(options),
   );
-  const gatewayModule = createGatewayModule({ fetch: egress.fetch });
+  const gatewayModule = createGatewayModule({ fetch: egress.fetch, clientAddress: clientAddressOf });
   const modules = DEFAULT_MODULES.map((module) => (module.id === gatewayModule.id ? gatewayModule : module));
   if (databasePath !== ':memory:') prepareDatabaseFile(databasePath);
   const db = openNodeSqlite(databasePath);

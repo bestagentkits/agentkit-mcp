@@ -395,6 +395,34 @@ describe('upstream OAuth: discovery and the authorization code flow', () => {
     expect((await noIss.complete(other, code)).status).toBe(200);
   });
 
+  it('limits the unauthenticated callback routes per client address, keyed by a hash, failing closed', async () => {
+    const h = await setup();
+    const hit = (address: string, method = 'GET') =>
+      h.fetchApp(`${CALLBACK}?state=${'a'.repeat(43)}&code=x`, {
+        method,
+        headers: { 'cf-connecting-ip': address, 'content-type': 'application/x-www-form-urlencoded' },
+        ...(method === 'POST' ? { body: `state=${'a'.repeat(43)}&nonce=${'b'.repeat(43)}` } : {}),
+      });
+    for (let i = 0; i < 20; i += 1) expect((await hit('203.0.113.7', i % 2 ? 'POST' : 'GET')).status).toBe(400);
+    const refused = await hit('203.0.113.7');
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get('retry-after')).toMatch(/^\d+$/);
+    expect(await refused.text()).toContain('Too many');
+    // Another address keeps its own allowance; the next window starts over.
+    expect((await hit('198.51.100.9')).status).toBe(400);
+    h.clock.now += 60_000;
+    expect((await hit('203.0.113.7', 'POST')).status).toBe(400);
+    // Only hashes of the address are stored.
+    const { results } = await h.db
+      .prepare("SELECT owner FROM rate_limit_counters WHERE bucket = 'oauth_callback'")
+      .all<{ owner: string }>();
+    expect(results.length).toBeGreaterThan(0);
+    expect(JSON.stringify(results)).not.toMatch(/203\.0|198\.51/);
+    // When the limit cannot be checked, the request is refused, not let through unmetered.
+    await h.db.prepare('DROP TABLE rate_limit_counters').run();
+    expect((await hit('192.0.2.1')).status).toBe(429);
+  });
+
   it('finds metadata by well-known probing when the challenge has no hint', async () => {
     const h = await setup({ noChallengeHint: true });
     const id = (await h.addConnection()).json.connection.id as string;

@@ -9,16 +9,25 @@ import {
   DAY_MS,
   HOUR_MS,
   MINUTE_MS,
+  OAUTH_CALLBACKS_PER_MINUTE,
   OAUTH_STARTS_PER_HOUR,
   PURGE_COUNTER_ROUNDS,
   TOOL_CALLS_PER_DAY,
   TOOL_CALLS_PER_MINUTE,
 } from './limits.js';
 
-/** What a limit counts: `mcp_call_tool` calls, management API changes, or upstream OAuth starts. */
-export type RateLimitBucket = 'tool_call' | 'api_mutation' | 'oauth_start';
+/**
+ * What a limit counts: `mcp_call_tool` calls, management API changes or upstream OAuth starts per
+ * owner, or requests to the unauthenticated OAuth callback routes per client address.
+ */
+export type RateLimitBucket = 'tool_call' | 'api_mutation' | 'oauth_start' | 'oauth_callback';
 
-export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = ['tool_call', 'api_mutation', 'oauth_start'];
+export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
+  'tool_call',
+  'api_mutation',
+  'oauth_start',
+  'oauth_callback',
+];
 
 /** At most `limit` consumptions per owner in each fixed, epoch-aligned window of `windowMs`. */
 export interface RateLimitRule {
@@ -40,6 +49,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
   ],
   // Each start may discover and register at a third-party authorization server.
   oauth_start: [{ windowMs: HOUR_MS, limit: OAUTH_STARTS_PER_HOUR }],
+  // Keyed by a hash of the client address: anyone can reach these routes, and each costs D1 reads.
+  oauth_callback: [{ windowMs: MINUTE_MS, limit: OAUTH_CALLBACKS_PER_MINUTE }],
 };
 
 const MIN_WINDOW_MS = 1_000;
@@ -272,6 +283,7 @@ export function rateLimitMessage(refusal: RateLimitRefusal): string {
     tool_call: 'tool calls',
     api_mutation: 'management changes',
     oauth_start: 'OAuth authorization starts',
+    oauth_callback: 'OAuth callback requests from one address',
   }[refusal.bucket];
   return `Rate limit reached: at most ${refusal.limit} ${what} per ${describeWindow(refusal.windowMs)}; retry after ${refusal.retryAfter} s`;
 }
