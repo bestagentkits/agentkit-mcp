@@ -31,8 +31,9 @@ only what the code in this repository does today.
   credentialed cross-origin redirects refused). Agents use six
   meta-tools instead of loading every upstream tool:
   - `mcp_list_servers`, `mcp_search_tools` (BM25), `mcp_list_tools`, `mcp_get_tool` need `mcp:discover`;
-  - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the same secret-free view as
-    `GET /api/v1/connections/{id}/health`, with a hint naming the exact REST route to fix it. It is
+  - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the secret-free view of
+    `GET /api/v1/connections/{id}/health` without its free-text error message (which may quote the
+    upstream), with the error code and a hint naming the exact REST route to fix it. It is
     read-only: it never contacts the upstream, refreshes a token or changes state, so a person still
     makes every fix through the management API;
   - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
@@ -64,27 +65,58 @@ only what the code in this repository does today.
     returns the URL to open in a browser. Discovery follows the upstream's `401` challenge, RFC 9728
     protected resource metadata and RFC 8414 or OpenID Connect metadata, all through the SSRF-safe
     fetch.
-  - The flow is an authorization code flow with PKCE S256 and an RFC 8707 `resource`. The client is
-    a pre-registered one (pass `client` in the body), else the gateway's client ID metadata document
-    at `/api/v1/oauth/client-metadata.json` (public HTTPS origins only), else dynamic registration.
-  - The authorization server redirects to `/api/v1/oauth/callback`. There the single-use, 10-minute
-    `state` (bound to the owner and connection, stored only as a hash next to a sealed payload) and
-    the RFC 9207 `iss` are checked before the code is exchanged.
+  - The flow is an authorization code flow with PKCE S256, an RFC 8707 `resource` and
+    `prompt=consent`. The client is a pre-registered one (pass `client` in the body once; later
+    authorizations at the same server reuse it), else the gateway's client ID metadata document at
+    `/api/v1/oauth/client-metadata.json` (public HTTPS origins only), else dynamic registration.
+    Registered clients are kept per owner and authorization server, so re-authorizing or connecting a
+    second server behind it does not register again; a client whose secret expired, or that the
+    server rejects, is registered again.
+  - Registered clients use a callback unique to the authorization server,
+    `/api/v1/oauth/callback/{key}`; the start response returns it as `redirectUri` (register that URI
+    for a pre-registered client). Metadata document clients use `/api/v1/oauth/callback`.
+  - Completing takes three steps, and tokens are stored only after the last one:
+    1. The browser returns to the callback. The single-use, 10-minute `state` (bound to the owner and
+       connection, stored only as a hash next to a sealed payload), the callback path and the RFC 9207
+       `iss` are checked. The code is parked, not exchanged, and a page names the connection and the
+       authorization server.
+    2. Pressing **Continue** on that page shows a one-time confirmation code (`XXXXX-XXXXX`).
+    3. The owner submits it with `POST /api/v1/connections/{id}/oauth/complete {"code": "..."}`
+       (`mcp:manage` without `mcp:invoke`). The code is exchanged, the grant is stored and the
+       connection is tested. Five wrong codes drop the pending authorization.
+  - Each owner may hold 20 pending authorizations (`429 too_many_pending`) and start 30 per hour
+    (`429 rate_limited`); both are checked before any request leaves the gateway.
   - Tokens are sealed like any credential. They are refreshed shortly before expiry, and after the
-    upstream rejects them. They are revoked (RFC 7009, when the server supports it) on delete,
-    credential replacement and re-authorization. A caller can never submit an `oauth` credential
+    upstream rejects them. A refresh refused with `invalid_grant` or `invalid_client` drops the
+    refresh token and asks for a new authorization. Grants are revoked (RFC 7009, when the server
+    supports it) on delete, on credential replacement and on re-authorization with a different
+    server or client; re-authorizing with the same client keeps the old grant unrevoked, because
+    many servers would end the new grant too. A caller can never submit an `oauth` credential
     directly, and tokens never appear in responses, logs or audit.
-  - **Residual risk, consent steering**: the callback carries no gateway token, so the `state` alone
-    authorizes it. Anyone who obtains a still-valid authorization URL could get a victim to approve
-    it, attaching the victim's upstream account to the owner's connection. The URL is returned only
-    to the owner, works once and expires after 10 minutes, and the upstream's consent screen names
-    the client. Treat the URL as a secret. Binding it to a browser session would need a session layer
-    the gateway does not have.
+  - **Threat: an owner targeting someone else.** On a multi-user gateway the attacker is another
+    gateway user. They start an authorization on their own connection and send the URL to a victim,
+    hoping the victim approves it so the victim's upstream account lands on the attacker's
+    connection. With a metadata document the client is the same for every gateway user, so the
+    consent screen cannot tell them apart. The gateway therefore never stores tokens from the
+    browser alone:
+    - `prompt=consent` asks the server to show its consent screen even for an approved client;
+    - the confirmation page warns the visitor not to continue a link someone sent them;
+    - the confirmation code is shown only to the browser that approved;
+    - only the owner, through the authenticated API, can redeem that code.
+  - **Residual risk.** A victim who approves, continues past the warning and then hands the
+    confirmation code to the attacker still attaches their account, which is a deliberate act the
+    page warns against. An authorization server that ignores `prompt=consent` may skip its own
+    screen, but the gateway's confirmation steps still apply.
+  - **Residual risk, mix-up without `iss`.** For metadata document clients, whose redirect URI is
+    fixed, a malicious upstream could route a victim to an honest server that sends no RFC 9207
+    `iss` and steer its code to the attacker's token endpoint. Registered clients are protected by
+    their per-server callback path, and servers that advertise `iss` are protected by the `iss`
+    check.
 - **Test and health**: `POST /api/v1/connections/{id}/test` runs a health check (initialize plus one
   `tools/list` page; it never calls a tool or changes the catalog) and renews an OAuth grant once
-  after a `401`. `GET /api/v1/connections/{id}/health` reports status, last success, last error code
-  and time, an OAuth summary (issuer, scope, expiry, whether it can be refreshed) and a next-step hint.
-  Neither route returns a secret.
+  after a `401`. `GET /api/v1/connections/{id}/health` reports status, last success, last error code,
+  message and time, an OAuth summary (issuer, scope, expiry, whether it can be refreshed) and a
+  next-step hint. Neither route returns a secret.
 - **Config import**: `POST /api/v1/connections/import/preview` takes an MCP client config
   (`{"mcpServers": {...}}`, or VS Code's `{"servers": {...}}`) and lists what would be created.
   `.../import/apply` re-plans on the server and creates the connections; `only` selects entries by
