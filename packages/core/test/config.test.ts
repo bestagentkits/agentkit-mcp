@@ -40,6 +40,33 @@ describe('parseConfig', () => {
   });
 });
 
+describe('parseConfig SCHEDULED_REFRESH_LIMIT', () => {
+  it('leaves the limit to the gateway default when unset or empty', () => {
+    expect(parseConfig(base, { version: '1' }).scheduledRefreshLimit).toBeUndefined();
+    expect(
+      parseConfig({ ...base, SCHEDULED_REFRESH_LIMIT: ' ' }, { version: '1' }).scheduledRefreshLimit,
+    ).toBeUndefined();
+  });
+
+  it('parses a whole number from 1 to 100', () => {
+    expect(parseConfig({ ...base, SCHEDULED_REFRESH_LIMIT: '1' }, { version: '1' }).scheduledRefreshLimit).toBe(1);
+    expect(parseConfig({ ...base, SCHEDULED_REFRESH_LIMIT: ' 50 ' }, { version: '1' }).scheduledRefreshLimit).toBe(50);
+    expect(parseConfig({ ...base, SCHEDULED_REFRESH_LIMIT: '100' }, { version: '1' }).scheduledRefreshLimit).toBe(100);
+  });
+
+  it('refuses other values without echoing them', () => {
+    for (const value of ['0', '101', '2.5', '-3', '1e2', 'ten', '0x10', '99999']) {
+      let message = '';
+      try {
+        parseConfig({ ...base, SCHEDULED_REFRESH_LIMIT: value }, { version: '1' });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toBe('SCHEDULED_REFRESH_LIMIT must be a whole number from 1 to 100');
+    }
+  });
+});
+
 describe('parseConfig SkillX settings', () => {
   const PIN = `@publisher/review-guardrails@1.2.0@sha256:${'a'.repeat(64)}`;
 

@@ -11,7 +11,14 @@ export {
 export { hasScope, SCOPES, type Scope } from './auth/scopes.js';
 export { createTokenVerifier, type Principal, principalOf } from './auth/verifier.js';
 export * from './catalog/index.js';
-export { type AuthMode, type GatewayConfig, isLoopback, parseConfig, type SkillxConfig } from './config.js';
+export {
+  type AuthMode,
+  type GatewayConfig,
+  isLoopback,
+  MAX_SCHEDULED_REFRESH_LIMIT,
+  parseConfig,
+  type SkillxConfig,
+} from './config.js';
 export {
   createGatewayApp,
   type GatewayAppDeps,
@@ -40,7 +47,6 @@ export {
   type RateLimitBucket,
   type RateLimitDecision,
   type RateLimitRule,
-  refreshStaleCatalogs,
   SCHEDULED_REFRESH_DEFAULTS,
   SCHEDULER_CLIENT_ID,
   type ScheduledRefreshOptions,
