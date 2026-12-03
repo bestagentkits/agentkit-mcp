@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { Principal } from '../auth/verifier.js';
 import type { GatewayConfig } from '../config.js';
+import type { ModuleState } from '../mcp-server.js';
 import { jsonResult } from './tool-results.js';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25'] as const;
@@ -26,9 +27,9 @@ const HealthOutput = z.object({ status: z.enum(['ok', 'degraded']), checkedAt: z
 
 export function registerDiagnosticsTools(
   server: McpServer,
-  deps: { config: GatewayConfig; principal: Principal | undefined },
+  deps: { config: GatewayConfig; principal: Principal | undefined; modules: readonly ModuleState[] },
 ) {
-  const { config, principal } = deps;
+  const { config, principal, modules } = deps;
   server.registerTool(
     'server_info',
     {
@@ -52,7 +53,7 @@ export function registerDiagnosticsTools(
         protocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
         modules: [
           { id: 'skills', enabled: true, status: 'native Skills over MCP plus compatibility tools' },
-          { id: 'gateway', enabled: false, status: 'MCP over MCP module not enabled on this instance' },
+          ...modules.map((state) => ({ id: state.module.id, enabled: state.enabled, status: state.status })),
         ],
         principal: principal
           ? { subject: principal.subject, clientId: principal.clientId, scopes: principal.scopes }

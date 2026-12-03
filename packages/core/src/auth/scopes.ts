@@ -1,0 +1,22 @@
+import type { Principal } from './verifier.js';
+
+/**
+ * OAuth scopes this gateway understands. A scope is advertised in protected resource metadata
+ * only once the module that enforces it is enabled.
+ */
+export const SCOPES = {
+  /** Read skills (native Skills over MCP and the compatibility tools). */
+  skillsRead: 'skills:read',
+  /** Search and inspect the caller's authorized upstream tool catalog. */
+  mcpDiscover: 'mcp:discover',
+  /** Invoke an authorized, enabled upstream tool. */
+  mcpInvoke: 'mcp:invoke',
+  /** Manage upstream connections, tool enablement and approvals. Never a default scope. */
+  mcpManage: 'mcp:manage',
+} as const;
+
+export type Scope = (typeof SCOPES)[keyof typeof SCOPES];
+
+export function hasScope(principal: Principal | undefined, scope: Scope): principal is Principal {
+  return principal?.scopes.includes(scope) === true;
+}

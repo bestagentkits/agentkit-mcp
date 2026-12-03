@@ -6,13 +6,47 @@ import {
   requireBearerAuth,
 } from '@modelcontextprotocol/server';
 import { Hono } from 'hono';
+import { type AuditSink, logAuditSink, sqlAuditSink } from './audit/audit.js';
+import { SCOPES } from './auth/scopes.js';
 import { createTokenVerifier, TokenVerificationUnavailableError } from './auth/verifier.js';
 import type { GatewayConfig } from './config.js';
-import { buildMcpServer, type ServerDeps } from './mcp-server.js';
+import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps } from './mcp-server.js';
+import type { GatewayModule, ModuleServices } from './modules/module.js';
+import { ensureSchema, type SqlDatabase } from './store/sql.js';
 
 export interface GatewayAppDeps extends ServerDeps {
   /** Override token verification (tests). Defaults to JWKS verification against the configured issuer. */
   verifyAccessToken?: (token: string) => Promise<AuthInfo>;
+  /** Database binding (D1 on Workers, SQLite on Node). Modules that need state are unavailable without it. */
+  db?: SqlDatabase;
+  /** Audit sink; defaults to the database when bound, else structured log lines. */
+  audit?: AuditSink;
+  /** Every module this build ships. Each runs only when listed in `MODULES` and available. */
+  modules?: readonly GatewayModule[];
+}
+
+/** Resolve module state once per app. Unknown ids in `MODULES` are a configuration error. */
+export function resolveRuntime(deps: GatewayAppDeps): ResolvedRuntime {
+  const { config } = deps;
+  const registry = deps.modules ?? [];
+  const known = new Set(registry.map((module) => module.id));
+  const unknown = config.enabledModules.filter((id) => !known.has(id));
+  if (unknown.length > 0) throw new Error(`MODULES names unknown modules: ${unknown.join(', ')}`);
+  const services: ModuleServices = {
+    config,
+    db: deps.db,
+    audit: deps.audit ?? (deps.db ? sqlAuditSink(deps.db) : logAuditSink),
+  };
+  const modules: ModuleState[] = registry.map((module) => {
+    if (!config.enabledModules.includes(module.id)) {
+      return { module, enabled: false, status: 'not enabled on this instance' };
+    }
+    const availability = module.available(services);
+    return availability.ok
+      ? { module, enabled: true, status: module.description }
+      : { module, enabled: false, status: `unavailable: ${availability.reason}` };
+  });
+  return { services, modules };
 }
 
 /**
@@ -30,7 +64,8 @@ export function isAllowedHost(request: Request, allowedHosts: readonly string[])
   return allowedHosts.includes(hostname);
 }
 
-export const SUPPORTED_SCOPES = ['skills:read'] as const;
+/** Scopes enforced with every module disabled. */
+export const SUPPORTED_SCOPES = [SCOPES.skillsRead] as const;
 
 const MCP_CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
@@ -59,13 +94,13 @@ export function protectedResourceMetadataUrl(config: GatewayConfig): string {
   return `${url.origin}/.well-known/oauth-protected-resource${url.pathname === '/' ? '' : url.pathname}`;
 }
 
-export function protectedResourceMetadata(config: GatewayConfig) {
+export function protectedResourceMetadata(config: GatewayConfig, scopes: readonly string[] = SUPPORTED_SCOPES) {
   return {
     resource: config.resourceUrl,
     authorization_servers: [config.issuer],
     bearer_methods_supported: ['header'],
     // Only scopes this build enforces are advertised; new scopes are added with the tools that check them.
-    scopes_supported: [...SUPPORTED_SCOPES],
+    scopes_supported: [...scopes],
     resource_name: 'AgentKit MCP',
     resource_documentation: 'https://github.com/bestagentkits/agentkit-mcp',
   };
@@ -111,7 +146,11 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     return result;
   }
   const mcpPath = new URL(config.resourceUrl).pathname;
-  const handler = createMcpHandler((ctx) => buildMcpServer(deps, { authInfo: ctx?.authInfo }), {
+  const runtime = resolveRuntime(deps);
+  const advertisedScopes = [
+    ...new Set([...SUPPORTED_SCOPES, ...runtime.modules.filter((m) => m.enabled).flatMap((m) => m.module.scopes)]),
+  ];
+  const handler = createMcpHandler((ctx) => buildMcpServer(deps, runtime, { authInfo: ctx?.authInfo }), {
     legacy: 'stateless',
   });
 
@@ -125,6 +164,15 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     c.header('X-Content-Type-Options', 'nosniff');
   });
 
+  // Apply schema migrations before any request that can reach a module.
+  const { db } = runtime.services;
+  if (db && runtime.modules.some((m) => m.enabled)) {
+    app.use('*', async (c, next) => {
+      if (c.req.path !== '/healthz') await ensureSchema(db);
+      await next();
+    });
+  }
+
   app.get('/healthz', (c) =>
     c.json({
       status: 'ok',
@@ -137,7 +185,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   const metadata = (c: { json: (v: unknown) => Response; header: (k: string, v: string) => void }) => {
     c.header('Access-Control-Allow-Origin', '*');
     c.header('Cache-Control', 'public, max-age=300');
-    return c.json(protectedResourceMetadata(config));
+    return c.json(protectedResourceMetadata(config, advertisedScopes));
   };
   app.get(new URL(resourceMetadataUrl).pathname, metadata);
   app.get('/.well-known/oauth-protected-resource', metadata);
@@ -173,6 +221,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     for (const [key, value] of Object.entries(cors)) headers.set(key, value);
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   });
+
+  for (const state of runtime.modules) {
+    if (state.enabled) state.module.registerRoutes?.(app, runtime.services);
+  }
 
   app.get('/', (c) =>
     c.json({
