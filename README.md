@@ -110,7 +110,7 @@ Configuration (Worker vars or environment):
 | `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                                                                                      |
 | `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                                                                                     |
 | `SKILLX_PACKAGES`                 | SkillX packages served next to the built-in skills, comma separated, each an exact pin `@publisher/slug@<version>@sha256:<releaseDigest>`; unset serves only the built-ins |
-| `SKILLX_BASE_URL`                 | SkillX registry origin (bare `https://` DNS host); defaults to `https://skillx.sh`; needs `SKILLX_PACKAGES`                                                                |
+| `SKILLX_BASE_URL`                 | SkillX registry origin (bare `https://` public DNS name; IP literals, single-label and private-use names such as `.internal` are refused); defaults to `https://skillx.sh`; needs `SKILLX_PACKAGES`                                                                |
 | `SKILLX_TOKEN`                    | Refused: one token would be shared by every caller, so only public SkillX packages are served until per-caller leases exist                                                |
 
 ## Release and deploy

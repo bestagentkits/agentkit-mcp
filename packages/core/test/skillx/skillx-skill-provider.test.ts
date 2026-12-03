@@ -155,6 +155,20 @@ describe('SkillX skill provider', () => {
     expect(stub.calls.length).toBeGreaterThan(afterFirst);
   });
 
+  it('abandons a refresh that never settles once its deadline passes', async () => {
+    let now = 0;
+    let hang = true;
+    const stub = registry((url) =>
+      hang && url.pathname.includes('/releases') ? new Promise<never>(() => {}) : undefined,
+    );
+    const p = provider(stub, { now: () => now, refreshDeadlineMs: 20, onError: () => {} });
+    // A cancelled runtime fetch leaves the shared refresh pending forever; callers stop waiting at the deadline.
+    expect(await p.list(undefined)).toEqual([]);
+    hang = false;
+    now += 20;
+    expect(await p.list(undefined)).toHaveLength(1);
+  });
+
   it('parses package references', () => {
     expect(parsePackageRef('@a/b')).toEqual({ identity: '@a/b' });
     expect(parsePackageRef(`@a/b@1.0.0@sha256:${'0'.repeat(64)}`)).toEqual({

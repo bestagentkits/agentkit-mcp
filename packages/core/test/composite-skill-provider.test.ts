@@ -135,9 +135,9 @@ describe('composite skill provider', () => {
     expect(calls).toBe(2);
   });
 
-  it('skips a source that throws and keeps serving the others', async () => {
+  it('skips a source that throws, even synchronously, and keeps serving the others', async () => {
     const broken: SkillProvider = {
-      list: async () => {
+      list: () => {
         throw new Error('boom');
       },
       get: async () => undefined,
@@ -145,9 +145,20 @@ describe('composite skill provider', () => {
     };
     const onError = vi.fn();
     const composite = createCompositeSkillProvider({ providers: [await builtins(), broken], onError });
-    expect(await composite.get('skill://conventional-commits/SKILL.md', undefined)).toBeDefined();
+    expect((await composite.list(undefined)).map((e) => e.uri)).toContain('skill://conventional-commits/SKILL.md');
+    expect(await composite.get('skill://missing/SKILL.md', undefined)).toBeUndefined();
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError.mock.calls[0]?.[1]).toBeInstanceOf(Error);
+  });
+
+  it('answers get and read for a built-in without listing later sources', async () => {
+    const later = vi.fn(() => new Promise<never>(() => {}));
+    const hanging: SkillProvider = { list: later, get: async () => undefined, read: async () => undefined };
+    const composite = createCompositeSkillProvider({ providers: [await builtins(), hanging], listTimeoutMs: 60_000 });
+    const uri = 'skill://conventional-commits/SKILL.md';
+    expect((await composite.get(uri, undefined))?.uri).toBe(uri);
+    expect((await composite.read(uri, undefined))?.bytes.length).toBeGreaterThan(0);
+    expect(later).not.toHaveBeenCalled();
   });
 
   it('passes the caller through so a source can hide entries per principal', async () => {

@@ -32,6 +32,12 @@ export interface SkillxSkillProviderOptions {
   cacheMaxBytes?: number;
   /** Per-caller gate. Hidden packages are refused by get and read too. Defaults to allowing all. */
   isAllowed?: (principal: Principal | undefined, identity: string) => boolean | Promise<boolean>;
+  /**
+   * Longest a shared refresh is awaited before it is abandoned and a new one starts; defaults to 30 s.
+   * A runtime may cancel a refresh's I/O when the request that started it ends (Cloudflare Workers),
+   * leaving its promise pending forever, so later requests must never wait on it indefinitely.
+   */
+  refreshDeadlineMs?: number;
   /** Called when a package cannot be served; the error message never carries a credential. */
   onError?: (identity: string, error: unknown) => void;
   now?: () => number;
@@ -76,7 +82,8 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
   const now = options.now ?? Date.now;
   const cache = new DigestCache(options.cacheMaxBytes ?? 64 * 1024 * 1024);
   const states = new Map<string, PackageState>();
-  let inflight: Promise<void> | undefined;
+  const refreshDeadlineMs = options.refreshDeadlineMs ?? 30_000;
+  let inflight: { promise: Promise<void>; startedAt: number } | undefined;
 
   type Pinned = Pick<PackageState, 'identity' | 'release' | 'locked'>;
 
@@ -152,10 +159,26 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
   }
 
   async function ensureLoaded(): Promise<void> {
-    inflight ??= refresh().finally(() => {
-      inflight = undefined;
+    if (!inflight || now() - inflight.startedAt >= refreshDeadlineMs) {
+      const entry = {
+        startedAt: now(),
+        promise: refresh().finally(() => {
+          if (inflight === entry) inflight = undefined;
+        }),
+      };
+      inflight = entry;
+    }
+    const { promise, startedAt } = inflight;
+    // Wait at most until this refresh's deadline, then serve what is already verified.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, startedAt + refreshDeadlineMs - now()));
     });
-    await inflight;
+    try {
+      await Promise.race([promise, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function allowed(principal: Principal | undefined, identity: string): Promise<boolean> {

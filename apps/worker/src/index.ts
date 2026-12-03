@@ -38,8 +38,11 @@ export interface Env {
 }
 
 const VERSION = '0.0.0-development';
-/** Per-attempt SkillX timeout; a slow registry must not hold skills requests for the 2-minute default. */
-const SKILLX_TIMEOUT_MS = 10_000;
+/**
+ * Per-attempt SkillX timeout, below the composite's 5 s listing budget so one stalled attempt cannot
+ * outlive the request that waits for it; the composite then serves the built-ins and retries later.
+ */
+const SKILLX_TIMEOUT_MS = 4_000;
 const WARN_INTERVAL_MS = 60_000;
 const lastWarned = new Map<string, number>();
 
@@ -120,7 +123,8 @@ export default {
       app = await appFor(env);
     } catch (error) {
       // Startup covers configuration parsing and loading skills; both retry on the next request.
-      console.error('gateway startup error', error instanceof Error ? error.message : 'unknown');
+      // Only the error class: a configuration message can quote an environment value.
+      console.error('gateway startup error', error instanceof Error ? error.name : 'unknown');
       return Response.json(
         {
           error: {

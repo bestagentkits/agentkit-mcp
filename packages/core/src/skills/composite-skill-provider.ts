@@ -7,6 +7,8 @@
  *
  * A source that throws or does not list within `listTimeoutMs` is skipped for `cooldownMs` and then
  * tried again, so a remote outage degrades to the remaining sources instead of failing the request.
+ * `get` and `read` consult the sources in order and stop at the first owner, so a skill served by an
+ * earlier source is answered without listing the later ones.
  */
 import type { Principal } from '../auth/verifier.js';
 import type { SkillEntry, SkillFileContent, SkillProvider } from './skill-provider.js';
@@ -62,7 +64,8 @@ export function createCompositeSkillProvider(options: CompositeSkillProviderOpti
     const timeout = new Promise<'timeout'>((resolve) => {
       timer = setTimeout(() => resolve('timeout'), listTimeoutMs);
     });
-    const listing = provider.list(principal);
+    // A provider that throws synchronously is a failed source too, not a failed request.
+    const listing = Promise.resolve().then(() => provider.list(principal));
     try {
       const outcome = await Promise.race([listing, timeout]);
       if (outcome === 'timeout') {
@@ -80,30 +83,55 @@ export function createCompositeSkillProvider(options: CompositeSkillProviderOpti
     }
   }
 
+  /** Adds a source's entries to `owned` unless an earlier owner overlaps them; returns the ones added. */
+  function claim(owned: Owned[], entries: readonly SkillEntry[], index: number): Owned[] {
+    const added: Owned[] = [];
+    for (const entry of entries) {
+      const base = baseOf(entry.uri);
+      if (owned.some((o) => overlaps(o.base, base))) {
+        if (!reportedShadows.has(entry.uri)) {
+          reportedShadows.add(entry.uri);
+          options.onShadowed?.(entry.uri, index);
+        }
+        continue;
+      }
+      const item = { entry, base, index };
+      owned.push(item);
+      added.push(item);
+    }
+    return added;
+  }
+
   async function merged(principal: Principal | undefined): Promise<Owned[]> {
     const lists = await Promise.all(providers.map((_, index) => listOne(index, principal)));
     const owned: Owned[] = [];
     lists.forEach((entries, index) => {
-      for (const entry of entries) {
-        const base = baseOf(entry.uri);
-        if (owned.some((o) => overlaps(o.base, base))) {
-          if (!reportedShadows.has(entry.uri)) {
-            reportedShadows.add(entry.uri);
-            options.onShadowed?.(entry.uri, index);
-          }
-          continue;
-        }
-        owned.push({ entry, base, index });
-      }
+      claim(owned, entries, index);
     });
     return owned;
   }
 
+  /**
+   * Walks the sources in precedence order and stops at the first owned skill that matches, so a
+   * lookup answered by an earlier source (a built-in) never waits for a later, remote one.
+   */
+  async function firstOwner(
+    principal: Principal | undefined,
+    match: (o: Owned) => boolean,
+  ): Promise<Owned | undefined> {
+    const owned: Owned[] = [];
+    for (let index = 0; index < providers.length; index++) {
+      const found = claim(owned, await listOne(index, principal), index).find(match);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
   return {
     list: async (principal) => (await merged(principal)).map((o) => o.entry),
-    get: async (uri, principal) => (await merged(principal)).find((o) => o.entry.uri === uri)?.entry,
+    get: async (uri, principal) => (await firstOwner(principal, (o) => o.entry.uri === uri))?.entry,
     async read(uri, principal): Promise<SkillFileContent | undefined> {
-      const owner = (await merged(principal)).find((o) => uri.startsWith(o.base));
+      const owner = await firstOwner(principal, (o) => uri.startsWith(o.base));
       return owner ? providers[owner.index]?.read(uri, principal) : undefined;
     },
   };
