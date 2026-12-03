@@ -97,14 +97,14 @@ management API to read only ([ADR 0005](adr/0005-separation-of-duties.md)).
 
 ### MCP endpoint (`/mcp`)
 
-| Operation                                                                | Scope needed   | Notes                                                                                                                                                   |
-| ------------------------------------------------------------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server_info`, `server_health`                                           | None           | Diagnostics ([`diagnostics-tools.ts`](../packages/core/src/tools/diagnostics-tools.ts))                                                                 |
-| `skills/list`, `skills/get`, `resources/read` on `skill://`              | `skills:read`  | Native Skills over MCP ([`skill-provider.ts`](../packages/core/src/skills/skill-provider.ts))                                                           |
-| `skills_search`, `skills_list_available`, `skills_read`                  | `skills:read`  | Compatibility tools ([`skill-compat-tools.ts`](../packages/core/src/tools/skill-compat-tools.ts))                                                       |
-| `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`, `mcp_get_tool` | `mcp:discover` | [`meta-discovery-tools.ts`](../packages/core/src/modules/gateway/meta-discovery-tools.ts)                                                               |
-| `mcp_diagnose`                                                           | `mcp:discover` | Read-only health of one connection, without the free-text error ([`meta-diagnose-tool.ts`](../packages/core/src/modules/gateway/meta-diagnose-tool.ts)) |
-| `mcp_call_tool`                                                          | `mcp:invoke`   | Plus policy, fingerprint and single-use approval checks                                                                                                 |
+| Operation                                                                | Scope needed   | Notes                                                                                                                                                                                            |
+| ------------------------------------------------------------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `server_info`, `server_health`                                           | None           | Diagnostics ([`diagnostics-tools.ts`](../packages/core/src/tools/diagnostics-tools.ts))                                                                                                          |
+| `skills/list`, `skills/get`, `resources/read` on `skill://`              | `skills:read`  | Native Skills over MCP ([`skill-provider.ts`](../packages/core/src/skills/skill-provider.ts))                                                                                                    |
+| `skills_search`, `skills_list_available`, `skills_read`                  | `skills:read`  | Compatibility tools ([`skill-compat-tools.ts`](../packages/core/src/tools/skill-compat-tools.ts))                                                                                                |
+| `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`, `mcp_get_tool` | `mcp:discover` | [`meta-discovery-tools.ts`](../packages/core/src/modules/gateway/meta-discovery-tools.ts)                                                                                                        |
+| `mcp_diagnose`                                                           | `mcp:discover` | Read-only health of one connection, without the free-text error and with only the number of OAuth scopes ([`meta-diagnose-tool.ts`](../packages/core/src/modules/gateway/meta-diagnose-tool.ts)) |
+| `mcp_call_tool`                                                          | `mcp:invoke`   | Plus policy, fingerprint and single-use approval checks                                                                                                                                          |
 
 Anonymous callers hold no scope, so they never see a gateway tool.
 
@@ -133,11 +133,11 @@ deployment label, resource URL, issuer and advertised scopes, none of which are 
 With the gateway module enabled, three more public routes serve upstream OAuth
 ([`rest-oauth.ts`](../packages/core/src/modules/gateway/rest-oauth.ts)):
 
-| Route                                                               | Purpose                                                                                                                                                   |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/oauth/client-metadata.json`                            | The gateway's client ID metadata document; only on a public HTTPS origin, else `404`                                                                      |
-| `GET /api/v1/oauth/callback` and `GET /api/v1/oauth/callback/{key}` | The authorization server's redirect target. Authorized by the single-use state alone; parks the code and renders a confirmation page. Never stores tokens |
-| `POST` to the same callback paths                                   | The confirmation page's form (state plus a nonce shown only to that browser). Renders the one-time confirmation code. Never stores tokens                 |
+| Route                                                               | Purpose                                                                                                                                                                                                |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/v1/oauth/client-metadata.json`                            | The gateway's client ID metadata document; only on a public HTTPS origin, else `404`                                                                                                                   |
+| `GET /api/v1/oauth/callback` and `GET /api/v1/oauth/callback/{key}` | The authorization server's redirect target. Authorized by the single-use state alone; parks the code and renders a confirmation page. Never stores tokens. Rate limited per client address (see below) |
+| `POST` to the same callback paths                                   | The confirmation page's form (state plus a nonce shown only to that browser). Renders the one-time confirmation code. Never stores tokens                                                              |
 
 ### Upstream OAuth
 
@@ -159,6 +159,18 @@ The callback path is `/api/v1/oauth/callback/{key}` (unique to the issuer) for d
 registered and pre-registered clients, and `/api/v1/oauth/callback` for a client ID metadata
 document. An `oauth` credential can never be submitted through the API.
 
+One start makes at most 10 outbound requests (probe, metadata, registration), and each metadata
+fetch follows at most one redirect; a start that needs more answers `discovery_failed`. The
+callback routes (both steps) allow 20 requests per minute per client address (rate limit bucket
+`oauth_callback`, keyed by a hash of the address: `CF-Connecting-IP` on Workers, the socket
+address on Node). Past it, or when the limit cannot be checked, they answer a `429` page with
+`Retry-After`.
+
+A failed authorization leaves the connection's status alone and records why as its `lastErrorCode`,
+shown by the health route and `mcp_diagnose`: `authorization_denied` when the person declined (or
+the authorization server answered with an error) at the authorization server, or one of the flow
+codes below.
+
 ## Errors
 
 | Status | Body code                                                                | Meaning                                                                                                                                                                                                                                    |
@@ -169,6 +181,7 @@ document. An `oauth` credential can never be submitted through the API.
 | 403    | `self_approval`                                                          | Approval decided by the client that requested it                                                                                                                                                                                           |
 | 403    | `forbidden_host`, `forbidden_origin`                                     | Host or Origin not allowed (on `/mcp` the SDK's Origin validator may shape the body)                                                                                                                                                       |
 | 400    | `invalid_state`                                                          | OAuth flow or confirmation code unknown, expired, already used or wrong                                                                                                                                                                    |
+| 400    | `blocked_destination`                                                    | `oauth/start`: the upstream, a metadata hint or a discovered authorization server endpoint is not an allowed destination (private, loopback or metadata address, or a refused name)                                                        |
 | 404    | `not_found`                                                              | No such connection for this owner (also when it was deleted during an OAuth exchange)                                                                                                                                                      |
 | 409    | `limit_reached`                                                          | Per-owner cap reached (connections, policies, pending approvals)                                                                                                                                                                           |
 | 409    | `client_required`                                                        | The authorization server offers neither client ID metadata documents nor dynamic registration; the message names the redirect URI to register                                                                                              |
@@ -179,6 +192,7 @@ document. An `oauth` credential can never be submitted through the API.
 | 502    | `issuer_mismatch`                                                        | Authorization server metadata names another issuer                                                                                                                                                                                         |
 | 502    | `invalid_grant`, `invalid_client`, `unauthorized_client`                 | The authorization server refused the grant or the client, or does not let the client use that grant; authorize again                                                                                                                       |
 | 503    | `temporarily_unavailable`                                                | Issuer keys unreachable; retry                                                                                                                                                                                                             |
+| 503    | `import_failed`                                                          | `connections/import/apply` could not write the import; `items` says which connections exist and `summary` counts them. Apply it again to finish                                                                                            |
 
 The `/mcp` 401 body comes from the SDK's bearer-auth gate; the management API uses the
 `{error, message}` envelope from [`rest-helpers.ts`](../packages/core/src/modules/gateway/rest-helpers.ts).

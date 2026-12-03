@@ -142,10 +142,13 @@ only what the code in this repository does today.
     (schema check, a bounded purge, cleanup, selection, summary). At the default limit of 2 a run
     makes at most 24 D1 queries and 24 fetches. An `oauth` connection whose access token is expired
     or about to expire is renewed first, outside the 4-request allowance: one token request to the
-    grant's token endpoint (redirects refused, so 3 fetches with its DNS lookups) and one D1 write,
-    or at most 7 D1 queries when a concurrent writer races it. So an OAuth connection costs at most
-    14 D1 queries and 15 fetches, and at the default limit a run makes at most 38 D1 queries and 30
-    fetches. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
+    grant's token endpoint (redirects refused, so 3 fetches with its DNS lookups) under the
+    connection's refresh lease: one D1 write takes the lease and one stores the renewed grant and
+    releases it. While another runtime holds the lease the run waits at most twice for 1 s (4 D1
+    queries), then uses the grant that runtime stored, takes the free lease, or fails the
+    connection with `timeout`; a re-authorization racing the store costs at most 4 more. So an
+    OAuth connection costs at most 17 D1 queries and 15 fetches, and at the default limit a run
+    makes at most 44 D1 queries and 30 fetches. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
     queries count separately against D1's own limit of 50 queries per invocation on Free (and the
     1,000 internal-service subrequests), so the default fits both. A renewal the authorization
     server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;
@@ -163,7 +166,7 @@ only what the code in this repository does today.
     `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var, for example
     `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
     50 refreshes up to about 200 catalogs an hour when upstreams answer quickly. A run starts no
-    connection whose 10 s budget (25 s for an OAuth connection, which allows 15 s for the renewal)
+    connection whose 10 s budget (27 s for an OAuth connection, which allows 17 s for the lease waits and the renewal)
     would end past its 5-minute deadline, so slow upstreams (10 s each)
     limit one run to about 30 connections and defer the rest, unclaimed, to the next run.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
@@ -232,11 +235,24 @@ only what the code in this repository does today.
        connection is tested. Five wrong codes drop the pending authorization.
   - Each owner may hold 20 pending authorizations (`429 too_many_pending`) and start 30 per hour (the
     `oauth_start` rate limit bucket, `429 rate_limited` with `Retry-After`, on top of the management
-    change limits); both are checked before any request leaves the gateway.
+    change limits); both are checked before any request leaves the gateway, and the pending limit
+    is enforced inside the insert, so concurrent starts cannot exceed it. One start makes at most
+    10 outbound requests (discovery, metadata and registration; each metadata fetch follows at
+    most 1 redirect), so with its DNS lookups it fits the Workers Free limit of 50 external
+    fetches; a server that needs more fails with `discovery_failed`.
+  - The unauthenticated callback and confirm routes are limited to 20 requests per minute per client
+    address (`429 rate_limited` with `Retry-After`), keyed by a hash of the address; a limiter
+    error refuses the request. The Worker reads the address from `cf-connecting-ip`, the Node
+    adapter from the socket, never from a client-supplied header.
   - Tokens are sealed like any credential. They are refreshed shortly before expiry, and after the
     upstream rejects them. A refresh refused with `invalid_grant`, `invalid_client` or
     `unauthorized_client` drops the refresh token and asks for a new authorization; the test result
-    and health view say which. A grant renewed while its connection was being deleted is revoked. Grants are revoked (RFC 7009, when the server
+    and health view say which. A renewal is serialized across runtimes by a 30-second lease on
+    the credential row, so two runtimes never present the same refresh token (which servers with
+    refresh token reuse detection treat as theft). A token the upstream rejects is renewed once:
+    the connection is marked with the rejected grant and moves to `auth_required`, its next use
+    renews that grant and later uses do not, and a successful call or test moves it back to
+    `connected`. A grant renewed while its connection was being deleted is revoked. Grants are revoked (RFC 7009, when the server
     supports it) on delete, on credential replacement and on re-authorization with a different
     server or client; re-authorizing with the same client keeps the old grant unrevoked, because
     many servers would end the new grant too. A caller can never submit an `oauth` credential
@@ -416,6 +432,10 @@ OAuth audience) and keep the proxy's `Host` header. Back up the volume together 
   `pnpm smoke:staging` checks the live endpoint with a real MCP client.
 - `LIVE_FIXTURE_URL=<fixture>/mcp LIVE_FIXTURE_KEY="$(cat <key file>)" pnpm --filter @agentkit-mcp/core exec vitest run test/live`
   runs the gateway end to end against the deployed fixture upstream over the real network.
+- Rolling back: migrations only add tables and columns, so an older build runs on a newer database.
+  A build from before upstream OAuth does not know the `oauth` credential type, though, so every
+  `oauth` connection fails on use there until it is deleted and re-added with another credential
+  type, or the gateway is upgraded again.
 
 ## Licensing boundary
 
