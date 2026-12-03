@@ -138,11 +138,12 @@ export function createConnectionStore(db: SqlDatabase, vault: CredentialVault, n
       if (columns.length === 0) throw new ConnectionStoreError('invalid_update', 'nothing to update');
       columns.push(['updated_at', now()]);
       const assignments = columns.map(([column]) => `${column} = ?`).join(', ');
-      const result = await db
-        .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ?`)
+      // RETURNING reads the updated row in the same statement (one D1 query, not two).
+      const row = await db
+        .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ? RETURNING *`)
         .bind(...columns.map(([, value]) => value), owner, id)
-        .run();
-      return result.meta.changes > 0 ? get(owner, id) : null;
+        .first<ConnectionRow>();
+      return row ? toConnection(row) : null;
     },
 
     /**
