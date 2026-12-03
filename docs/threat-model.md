@@ -113,11 +113,11 @@ Status: **Mitigated** (control in code with tests), **Partial**, or **Open**.
 
 ### B5: upstream content to the model
 
-| Threat                                                  | Mitigation                                                                                                                                                                                                                                                           | Status                                                                   |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| T: prompt injection via tool descriptions               | See [Prompt injection](#prompt-injection-from-upstream-content)                                                                                                                                                                                                      | Partial                                                                  |
-| T: silent tool redefinition (rug pull)                  | Fingerprint over every model-visible field; drift quarantines the tool and invalidates approvals bound to the old fingerprint ([`fingerprint.ts`](../packages/core/src/catalog/fingerprint.ts), [`catalog-store.ts`](../packages/core/src/catalog/catalog-store.ts)) | Mitigated; seen on refresh (15-minute cron); `list_changed` not observed |
-| E: self-declared "read-only" tool runs without approval | Annotations can only raise risk; `readOnlyHint` alone gives `read` marked `hinted` ([`risk.ts`](../packages/core/src/policy/risk.ts))                                                                                                                                | Partial: hinted reads still run automatically by default                 |
+| Threat                                                  | Mitigation                                                                                                                                                                                                                                                           | Status                                                                            |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| T: prompt injection via tool descriptions               | See [Prompt injection](#prompt-injection-from-upstream-content)                                                                                                                                                                                                      | Partial                                                                           |
+| T: silent tool redefinition (rug pull)                  | Fingerprint over every model-visible field; drift quarantines the tool and invalidates approvals bound to the old fingerprint ([`fingerprint.ts`](../packages/core/src/catalog/fingerprint.ts), [`catalog-store.ts`](../packages/core/src/catalog/catalog-store.ts)) | Partial: detected on refresh; see [Drift detection bound](#drift-detection-bound) |
+| E: self-declared "read-only" tool runs without approval | Annotations can only raise risk; `readOnlyHint` alone gives `read` marked `hinted` ([`risk.ts`](../packages/core/src/policy/risk.ts))                                                                                                                                | Partial: hinted reads still run automatically by default                          |
 
 ### B6: gateway to storage and secrets
 
@@ -212,6 +212,28 @@ by a different OAuth client of the same user than the one that requested it
 client, not a human. A user who gives one agent tokens for two clients lets it approve itself.
 Approval surfaces should be operated only by a person.
 
+## Drift detection bound
+
+A redefined upstream tool is quarantined only when its catalog is next read. `list_changed` is not
+observed, so detection rests on the 15-minute Worker cron
+([`scheduled-refresh.ts`](../packages/core/src/modules/gateway/scheduled-refresh.ts)) and manual
+refreshes. A catalog is due once it is an hour old or marked stale by a failed refresh, and each run
+refreshes at most `SCHEDULED_REFRESH_LIMIT` connections (default 2), so the instance refreshes
+4 × limit catalogs an hour. **Residual risk:** with N enabled connections, a change is detected
+within about max(1 h, N / (4 × limit) h) + 15 min: about 1 h 15 min up to 8 connections at the
+default, and proportionally later beyond that. Selection takes each owner's oldest due connection in
+turn, so one owner's backlog cannot delay another owner by more than one slot per run, and a failing
+upstream backs off up to a day, during which its catalog is not re-read.
+
+The default limit is sized for the Workers Free budget of 50 subrequests per invocation (D1 calls
+included): each refreshed connection costs 7 D1 queries and 12 fetches (4 MCP requests, each with a
+DNS-over-HTTPS A and AAAA lookup), and a run adds up to 10 D1 queries, so the default run uses 48. A
+test asserts it stays within that budget
+([`scheduled-refresh-budget.test.ts`](../packages/core/test/gateway/scheduled-refresh-budget.test.ts)).
+The audit purge runs first and is bounded, so retention does not depend on the refresh fitting.
+Operators on Workers Paid raise `SCHEDULED_REFRESH_LIMIT` (up to 100) to shorten the bound. Free
+cron runs also have a 10 ms CPU limit, which has not been measured on workerd.
+
 ## Open gaps
 
 Each is unmitigated today and has work in flight or awaits an owner decision:
@@ -219,7 +241,7 @@ Each is unmitigated today and has work in flight or awaits an owner decision:
 - upstream OAuth and per-user consent;
 - argument validation against the upstream `inputSchema`, and a tool-result size cap;
 - per-principal rate limits and call budgets;
-- reacting to upstream `notifications/tools/list_changed` (periodic refresh exists; the per-operation upstream session never observes the signal);
+- reacting to upstream `notifications/tools/list_changed` (periodic refresh exists, with the [detection bound](#drift-detection-bound) above; the per-operation upstream session never observes the signal);
 - sanitizing or labelling upstream text;
 - enforcing `skills:read`, or declaring skills public in the [auth contract](auth-contract.md);
 - audit retention, purge and opt-in payload recording;

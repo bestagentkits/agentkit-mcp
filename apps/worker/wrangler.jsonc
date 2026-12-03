@@ -9,9 +9,11 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "observability": { "enabled": true },
-  // Every 15 minutes: refresh due upstream catalogs and purge expired audit events and rate limit
-  // counters (the `scheduled` handler in src/index.ts). `triggers` is inheritable, but each
+  // Every 15 minutes: purge expired audit events and rate limit counters, then refresh due upstream
+  // catalogs (the `scheduled` handler in src/index.ts). `triggers` is inheritable, but each
   // environment repeats it so a deployed schedule is explicit and changes in one reviewed place.
+  // The default refresh limit fits Workers Free; on Workers Paid set the `SCHEDULED_REFRESH_LIMIT`
+  // var (1 to 100) to refresh more catalogs per run (see README).
   "triggers": { "crons": ["*/15 * * * *"] },
   "vars": {
     "MCP_RESOURCE_URL": "http://127.0.0.1:8787/mcp",

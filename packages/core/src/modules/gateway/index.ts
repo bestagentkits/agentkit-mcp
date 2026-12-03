@@ -34,7 +34,6 @@ export {
 } from './rate-limit.js';
 export { MAX_BODY_BYTES } from './rest-helpers.js';
 export {
-  refreshStaleCatalogs,
   SCHEDULED_REFRESH_DEFAULTS,
   SCHEDULER_CLIENT_ID,
   type ScheduledRefreshOptions,
@@ -42,6 +41,13 @@ export {
 } from './scheduled-refresh.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Audit purge rounds (two statements each, up to 500 events and 500 payloads per round) in one
+ * scheduled run. Small enough to leave the default catalog refresh inside the Workers Free
+ * per-invocation budget; at the 15-minute cron that still removes up to 96,000 events a day.
+ */
+export const SCHEDULED_PURGE_ROUNDS = 2;
 
 /** A configured audit retention in whole days, or the default; out-of-range values are refused. */
 export function resolveAuditRetentionDays(days: number | undefined): number {
@@ -66,12 +72,12 @@ export interface GatewayPurgeResult extends AuditPurgeResult {
  */
 export async function purgeExpiredGatewayData(
   db: SqlDatabase,
-  options: { now?: number; auditRetentionDays?: number } = {},
+  options: { now?: number; auditRetentionDays?: number; maxRounds?: number } = {},
 ): Promise<GatewayPurgeResult> {
   const retentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
   const now = options.now ?? Date.now();
   await ensureSchema(db);
-  const audit = await purgeAuditBefore(db, now - retentionDays * DAY_MS);
+  const audit = await purgeAuditBefore(db, now - retentionDays * DAY_MS, options.maxRounds);
   return { ...audit, rateLimitCountersDeleted: await purgeExpiredRateLimits(db, now) };
 }
 
@@ -88,9 +94,10 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
   purgeExpired(db: SqlDatabase): Promise<GatewayPurgeResult>;
   /**
    * One scheduled maintenance run for a runtime timer (the Workers cron trigger, or a Node
-   * interval): refresh due catalogs when the module is enabled and available on this instance, then
-   * purge expired audit events and rate limit counters whenever a database is bound. A failing step
-   * never skips the other.
+   * interval): purge expired audit events and rate limit counters whenever a database is bound,
+   * then refresh due catalogs when the module is enabled and available on this instance, up to the
+   * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it. A failing step never
+   * skips the other.
    */
   runScheduled(services: ModuleServices, options?: ScheduledRefreshOptions): Promise<GatewayMaintenanceResult>;
 }
@@ -129,20 +136,30 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       const { db } = services;
       if (!db) return result;
       const now = runOptions.now ?? (options.now ?? Date.now)();
+      // Purge first, bounded to a few statements, so retention never depends on the refresh
+      // fitting the invocation's budget; a backlog continues on the next run.
+      try {
+        result.purge = await purgeExpiredGatewayData(db, {
+          now,
+          auditRetentionDays,
+          maxRounds: SCHEDULED_PURGE_ROUNDS,
+        });
+      } catch (error) {
+        console.error('scheduled gateway purge failed', error instanceof Error ? error.name : 'unknown');
+        result.failed.push('purge');
+      }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
         try {
           await ensureSchema(db);
-          result.refresh = await refreshStaleCatalogs(await load(services), { ...runOptions, now });
+          result.refresh = await refreshStaleCatalogs(await load(services), {
+            ...runOptions,
+            limit: runOptions.limit ?? services.config.scheduledRefreshLimit,
+            now,
+          });
         } catch (error) {
           console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
           result.failed.push('refresh');
         }
-      }
-      try {
-        result.purge = await purgeExpiredGatewayData(db, { now, auditRetentionDays });
-      } catch (error) {
-        console.error('scheduled gateway purge failed', error instanceof Error ? error.name : 'unknown');
-        result.failed.push('purge');
       }
       return result;
     },

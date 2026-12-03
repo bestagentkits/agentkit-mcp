@@ -11,43 +11,82 @@ import type { SqlDatabase } from '../store/sql.js';
  *   runs never refresh one connection twice at once. An expired lease is free to claim.
  * - `attempted_at`: start of the last scheduled attempt, success or failure. The scheduler orders
  *   by it so a failing upstream rotates behind the others instead of starving them.
+ * - `failures`: consecutive failed refreshes, reset by a success. The scheduler backs off
+ *   exponentially on it so a dead upstream is not retried every run.
  *
  * Every write is filtered on `owner`, like every other gateway table.
  */
 
 /**
- * Mark a connection's catalog stale so the next scheduled refresh picks it up. Idempotent: an
- * earlier mark is kept, so repeated signals cannot push the connection back in line.
+ * Mark a connection's catalog stale so the next scheduled refresh picks it up. Keeps the latest
+ * mark, so a signal that arrives while a refresh runs survives that refresh's clear even when an
+ * older mark was already stored.
  */
 export async function markCatalogStale(db: SqlDatabase, owner: string, connectionId: string, at: number) {
   if (!owner || !connectionId) throw new Error('owner and connection id are required');
   await db
     .prepare(
       `INSERT INTO catalog_refresh_state (connection_id, owner, stale_since) VALUES (?, ?, ?)
-       ON CONFLICT (connection_id) DO UPDATE SET stale_since = COALESCE(catalog_refresh_state.stale_since, excluded.stale_since)
+       ON CONFLICT (connection_id) DO UPDATE
+         SET stale_since = MAX(COALESCE(catalog_refresh_state.stale_since, 0), excluded.stale_since)
        WHERE catalog_refresh_state.owner = excluded.owner`,
     )
     .bind(connectionId, owner, at)
     .run();
 }
 
+/** The result of one refresh, as {@link settleCatalogRefresh} records it. */
+export interface RefreshSettlement {
+  ok: boolean;
+  /** When the refresh started; a stale mark newer than this survives a success. */
+  startedAt: number;
+  /** The lease the refresh ran under, released in the same write; absent for a manual refresh. */
+  leaseUntil?: number;
+}
+
 /**
- * Clear the stale mark after a successful refresh that started at `startedAt`. A mark set after
- * that start (a change signal that arrived during the refresh) survives for the next run.
+ * Record a finished refresh in one statement. Success clears the stale mark (unless it is newer
+ * than `startedAt`) and the failure count; failure marks the catalog stale and counts the failure.
+ * Either way the caller's own lease is released, and a newer claim by another run is left alone.
  */
-export async function clearCatalogStale(db: SqlDatabase, owner: string, connectionId: string, startedAt: number) {
+export async function settleCatalogRefresh(
+  db: SqlDatabase,
+  owner: string,
+  connectionId: string,
+  settlement: RefreshSettlement,
+) {
+  if (!owner || !connectionId) throw new Error('owner and connection id are required');
+  const lease = settlement.leaseUntil ?? null;
+  const releaseLease = 'lease_until = CASE WHEN lease_until = ? THEN NULL ELSE lease_until END';
+  if (settlement.ok) {
+    await db
+      .prepare(
+        `UPDATE catalog_refresh_state
+         SET stale_since = CASE WHEN stale_since <= ? THEN NULL ELSE stale_since END, failures = 0, ${releaseLease}
+         WHERE owner = ? AND connection_id = ?`,
+      )
+      .bind(settlement.startedAt, lease, owner, connectionId)
+      .run();
+    return;
+  }
   await db
     .prepare(
-      `UPDATE catalog_refresh_state SET stale_since = NULL
-       WHERE owner = ? AND connection_id = ? AND stale_since IS NOT NULL AND stale_since <= ?`,
+      `INSERT INTO catalog_refresh_state (connection_id, owner, stale_since, failures) VALUES (?, ?, ?, 1)
+       ON CONFLICT (connection_id) DO UPDATE
+         SET stale_since = MAX(COALESCE(catalog_refresh_state.stale_since, 0), excluded.stale_since),
+             failures = catalog_refresh_state.failures + 1,
+             lease_until = CASE WHEN catalog_refresh_state.lease_until = ? THEN NULL ELSE catalog_refresh_state.lease_until END
+       WHERE catalog_refresh_state.owner = excluded.owner`,
     )
-    .bind(owner, connectionId, startedAt)
+    .bind(connectionId, owner, settlement.startedAt, lease)
     .run();
 }
 
 /**
- * Atomically claim a connection for one scheduled refresh until `leaseUntil`. Returns false when
- * another run holds an unexpired lease, so concurrent or retried runs skip it.
+ * Atomically claim a connection for one scheduled refresh until `leaseUntil`. The claim succeeds
+ * only while the connection belongs to `owner`, is enabled and is not waiting for its owner to fix
+ * authentication, and no other run holds an unexpired lease (compared against `at`, the claim
+ * time). Returns false otherwise, so concurrent or retried runs skip it.
  */
 export async function claimCatalogRefresh(
   db: SqlDatabase,
@@ -58,12 +97,14 @@ export async function claimCatalogRefresh(
 ): Promise<boolean> {
   const result = await db
     .prepare(
-      `INSERT INTO catalog_refresh_state (connection_id, owner, lease_until, attempted_at) VALUES (?, ?, ?, ?)
+      `INSERT INTO catalog_refresh_state (connection_id, owner, lease_until, attempted_at)
+       SELECT id, owner, ?, ? FROM upstream_connections
+       WHERE owner = ? AND id = ? AND enabled = 1 AND status <> 'auth_required'
        ON CONFLICT (connection_id) DO UPDATE SET lease_until = excluded.lease_until, attempted_at = excluded.attempted_at
        WHERE catalog_refresh_state.owner = excluded.owner
          AND (catalog_refresh_state.lease_until IS NULL OR catalog_refresh_state.lease_until <= ?)`,
     )
-    .bind(connectionId, owner, leaseUntil, at, at)
+    .bind(leaseUntil, at, owner, connectionId, at)
     .run();
   return result.meta.changes > 0;
 }

@@ -145,8 +145,11 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     // Scheduled catalog refresh bookkeeping: a stored stale mark, a claim lease so overlapping runs
-    // never refresh one connection twice, and the last attempt for fair ordering. A separate table
-    // (not new connection columns) keeps every statement idempotent for concurrent migrations.
+    // never refresh one connection twice, the last attempt for fair ordering and the consecutive
+    // failure count for backoff. A separate table (not new connection columns) keeps every
+    // statement idempotent for concurrent migrations. No index on `upstream_connections`: the due
+    // selection orders by an expression over both tables, so SQLite scans the (per-owner capped)
+    // connections either way, and an index would only add write cost.
     id: '0003_catalog_refresh_schedule',
     statements: [
       `CREATE TABLE IF NOT EXISTS catalog_refresh_state (
@@ -154,9 +157,9 @@ export const MIGRATIONS: readonly Migration[] = [
         owner TEXT NOT NULL,
         stale_since INTEGER,
         lease_until INTEGER,
-        attempted_at INTEGER
+        attempted_at INTEGER,
+        failures INTEGER NOT NULL DEFAULT 0
       )`,
-      'CREATE INDEX IF NOT EXISTS upstream_connections_last_refreshed_at ON upstream_connections (last_refreshed_at)',
     ],
   },
 ];

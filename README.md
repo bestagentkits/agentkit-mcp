@@ -41,13 +41,24 @@ only what the code in this repository does today.
     `discover` deny). An approval is single use and is consumed when the call starts, so a call
     whose upstream then fails needs a new approval.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
-    quarantined until the owner approves the new version. A Worker cron (every 15 minutes) refreshes
-    catalogs older than an hour or marked stale by a failed refresh, oldest first and at most 10 per
-    run, through the same drift check; embedders call `refreshStaleCatalogs` or the module's
-    `runScheduled` from their own timer. Upstream `notifications/tools/list_changed` is not observed
-    (each upstream operation is a short session), so changes surface on the next scheduled or manual
-    refresh. Upstream titles are capped at 200
+    quarantined until the owner approves the new version. Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
+  - A Worker cron (every 15 minutes) refreshes catalogs older than an hour or marked stale by a
+    failed refresh, through the same drift check, at most `SCHEDULED_REFRESH_LIMIT` per run (default
+    2), taking each owner's oldest due connection in turn so one owner cannot crowd out the others.
+    An upstream that keeps failing backs off (15 minutes, doubling per failure, at most a day).
+    Embedders call the module's `runScheduled(services)` from their own timer. Upstream
+    `notifications/tools/list_changed` is not observed (each upstream operation is a short session),
+    so a changed tool is detected on the next scheduled or manual refresh: within about 1 h 15 min
+    while the instance has at most 4 × `SCHEDULED_REFRESH_LIMIT` enabled connections (8 by default),
+    and after about N / (4 × limit) hours beyond that.
+  - Run budget: one refreshed connection costs 7 D1 queries and 12 outbound fetches (4 MCP requests,
+    each with a DNS-over-HTTPS A and AAAA lookup; each further `tools/list` page adds 3), and a run
+    adds up to 10 D1 queries of its own (schema check, a bounded audit purge, cleanup, selection,
+    summary). Workers Free allows 50 subrequests per invocation with D1 calls included, so the
+    default of 2 uses 48. On Workers Paid set `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var,
+    for example `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in
+    `apps/worker/wrangler.jsonc`; 50 refreshes about 200 catalogs an hour.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
   `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
@@ -68,7 +79,8 @@ only what the code in this repository does today.
     or disable them with the `rateLimits` option of `createGatewayModule`.
   - Refused requests and every gateway decision are audited with error codes, never credentials or
     argument values. Audit events are kept for 90 days by default (`auditRetentionDays`); the Worker
-    cron removes older ones with `purgeExpiredGatewayData`. Recording call arguments is off by default; the
+    cron removes older ones before it refreshes catalogs, up to 1,000 events per run (96,000 a day),
+    and a larger backlog continues on later runs. Recording call arguments is off by default; the
     `recordAuditPayloads` option turns it on, with sensitive keys redacted and payloads capped at 8 KiB.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter; one portable core (`packages/core`) using Web-standard APIs only.
@@ -121,6 +133,7 @@ Configuration (Worker vars or environment):
 | `DATA_ENCRYPTION_KEY_ID`          | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)                                                                                             |
 | `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                                                                                                               |
 | `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                                                                                                              |
+| `SCHEDULED_REFRESH_LIMIT`         | Most upstream catalogs one cron run refreshes, 1 to 100; default 2 fits Workers Free, raise it on Workers Paid (see the run budget above)                                                           |
 | `SKILLX_PACKAGES`                 | SkillX packages served next to the built-in skills, comma separated, each an exact pin `@publisher/slug@<version>@sha256:<releaseDigest>`; unset serves only the built-ins                          |
 | `SKILLX_BASE_URL`                 | SkillX registry origin (bare `https://` public DNS name; IP literals, single-label and private-use names such as `.internal` are refused); defaults to `https://skillx.sh`; needs `SKILLX_PACKAGES` |
 | `SKILLX_TOKEN`                    | Refused: one token would be shared by every caller, so only public SkillX packages are served until per-caller leases exist                                                                         |

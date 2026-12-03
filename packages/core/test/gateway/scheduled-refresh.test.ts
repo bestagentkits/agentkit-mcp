@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
+import { claimCatalogRefresh } from '../../src/catalog/refresh-state.js';
 import { parseConfig } from '../../src/config.js';
 import { contextLoader, type GatewayContext } from '../../src/modules/gateway/context.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
@@ -94,6 +95,16 @@ async function audit(db: SqlDatabase, action: string) {
   return results.map((row) => ({ ...row, detail: JSON.parse(row.detail ?? '{}') as Record<string, unknown> }));
 }
 
+/** Make every bookkeeping write that settles a refresh fail, as a storage outage would. */
+async function failRefreshBookkeeping(db: SqlDatabase) {
+  await db
+    .prepare(
+      `CREATE TRIGGER fail_refresh_settle BEFORE UPDATE OF failures ON catalog_refresh_state
+       BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`,
+    )
+    .run();
+}
+
 async function lastRefreshed(ctx: GatewayContext, id: string, owner = OWNER) {
   return (await ctx.connections.get(owner, id))?.lastRefreshedAt ?? null;
 }
@@ -156,7 +167,7 @@ describe('refreshStaleCatalogs', () => {
     const b = await s.addConnection('beta', null);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
-    const result = await refreshStaleCatalogs(s.ctx, { concurrency: 1 });
+    const result = await refreshStaleCatalogs(s.ctx, { concurrency: 1, limit: 10 });
 
     expect(result).toMatchObject({ selected: 3, refreshed: 2, failed: 1, skipped: 0 });
     expect(await lastRefreshed(s.ctx, a.id)).toBe(NOW);
@@ -164,10 +175,10 @@ describe('refreshStaleCatalogs', () => {
     const failed = await s.ctx.connections.get(OWNER, down.id);
     expect(failed?.status).toBe('error');
     const state = await s.db
-      .prepare('SELECT stale_since, lease_until FROM catalog_refresh_state WHERE connection_id = ?')
+      .prepare('SELECT stale_since, lease_until, failures FROM catalog_refresh_state WHERE connection_id = ?')
       .bind(down.id)
-      .first<{ stale_since: number | null; lease_until: number | null }>();
-    expect(state).toEqual({ stale_since: NOW, lease_until: null });
+      .first<{ stale_since: number | null; lease_until: number | null; failures: number }>();
+    expect(state).toEqual({ stale_since: NOW, lease_until: null, failures: 1 });
 
     const refreshes = await audit(s.db, 'gateway.connection.refresh');
     expect(refreshes.map((row) => row.outcome).sort()).toEqual(['error', 'success', 'success']);
@@ -182,14 +193,15 @@ describe('refreshStaleCatalogs', () => {
     const a = await s.addConnection('alpha', null);
     const b = await s.addConnection('beta', null);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const get = s.ctx.connections.get;
-    vi.spyOn(s.ctx.connections, 'get').mockImplementation(async (owner, id) => {
+    const update = s.ctx.connections.update;
+    // Both the success write and the failure record fail, so the refresh itself throws.
+    vi.spyOn(s.ctx.connections, 'update').mockImplementation(async (owner, id, patch) => {
       if (id === a.id) throw new Error('D1_ERROR: storage unavailable');
-      return get(owner, id);
+      return update(owner, id, patch);
     });
 
     expect(await refreshStaleCatalogs(s.ctx, { concurrency: 1 })).toMatchObject({ refreshed: 1, failed: 1 });
-    expect(await get(OWNER, b.id)).toMatchObject({ lastRefreshedAt: NOW });
+    expect(await s.ctx.connections.get(OWNER, b.id)).toMatchObject({ lastRefreshedAt: NOW });
     // The claim is released even though the refresh threw, so the next run can retry it.
     const lease = await s.db
       .prepare('SELECT lease_until FROM catalog_refresh_state WHERE connection_id = ?')
@@ -247,7 +259,10 @@ describe('refreshStaleCatalogs', () => {
     const ids = [];
     for (const name of ['alpha', 'beta', 'gamma']) ids.push((await s.addConnection(name, null)).id);
 
-    const [first, second] = await Promise.all([refreshStaleCatalogs(s.ctx), refreshStaleCatalogs(s.ctx)]);
+    const [first, second] = await Promise.all([
+      refreshStaleCatalogs(s.ctx, { limit: 10 }),
+      refreshStaleCatalogs(s.ctx, { limit: 10 }),
+    ]);
     expect(first.refreshed + second.refreshed).toBe(3);
     expect(first.failed + second.failed).toBe(0);
     for (const host of ['alpha.test', 'beta.test', 'gamma.test']) expect(s.listCalls.get(host)).toBe(1);
@@ -258,9 +273,15 @@ describe('refreshStaleCatalogs', () => {
       .prepare('UPDATE catalog_refresh_state SET lease_until = ? WHERE connection_id = ?')
       .bind(s.clock.now + 60_000, ids[0] as string)
       .run();
-    expect(await refreshStaleCatalogs(s.ctx, { maxAgeMs: HOUR })).toMatchObject({ selected: 2, refreshed: 2 });
+    expect(await refreshStaleCatalogs(s.ctx, { maxAgeMs: HOUR, limit: 10 })).toMatchObject({
+      selected: 2,
+      refreshed: 2,
+    });
     s.clock.now += 2 * 60_000;
-    expect(await refreshStaleCatalogs(s.ctx, { maxAgeMs: HOUR })).toMatchObject({ selected: 1, refreshed: 1 });
+    expect(await refreshStaleCatalogs(s.ctx, { maxAgeMs: HOUR, limit: 10 })).toMatchObject({
+      selected: 1,
+      refreshed: 1,
+    });
   });
 
   it('bounds each connection by the per-connection time budget', async () => {
@@ -293,6 +314,169 @@ describe('refreshStaleCatalogs', () => {
     await expect(refreshStaleCatalogs(s.ctx, { limit: 0 })).rejects.toThrow(RangeError);
     await expect(refreshStaleCatalogs(s.ctx, { timeoutMs: 10 })).rejects.toThrow(RangeError);
     await expect(refreshStaleCatalogs(s.ctx, { maxAgeMs: 1.5 })).rejects.toThrow(RangeError);
+    await expect(refreshStaleCatalogs(s.ctx, { deadlineMs: 0 })).rejects.toThrow(RangeError);
+  });
+
+  it('leases from the claim time, so a late run still keeps an overlapping run away', async () => {
+    const s = await setup();
+    const connection = await s.addConnection('alpha', null);
+    // The invocation starts two hours after its scheduled time.
+    s.clock.now = NOW + 2 * HOUR;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const upstream = s.options.fetch;
+    if (!upstream) throw new Error('missing fetch');
+    const slow: typeof fetch = async (input, init) => {
+      entered();
+      await gate;
+      return upstream(input, init);
+    };
+    const first = refreshStaleCatalogs({ ...s.ctx, upstreamFetch: () => slow }, { now: NOW });
+    await started;
+
+    const lease = await s.db
+      .prepare('SELECT lease_until, attempted_at FROM catalog_refresh_state WHERE connection_id = ?')
+      .bind(connection.id)
+      .first<{ lease_until: number; attempted_at: number }>();
+    expect(lease).toEqual({ lease_until: NOW + 2 * HOUR + 10_000 + 60_000, attempted_at: NOW + 2 * HOUR });
+
+    // Another run, also scheduled at NOW, starts while the first refresh is still in flight.
+    s.clock.now += 30_000;
+    expect(await refreshStaleCatalogs(s.ctx, { now: NOW })).toMatchObject({ selected: 0, refreshed: 0 });
+    release();
+    expect(await first).toMatchObject({ refreshed: 1 });
+    expect(s.listCalls.get('alpha.test')).toBe(1);
+  });
+
+  it('refuses a claim for another owner', async () => {
+    const s = await setup();
+    const connection = await s.addConnection('alpha', null);
+    expect(await claimCatalogRefresh(s.db, 'user-2', connection.id, NOW, NOW + HOUR)).toBe(false);
+    expect(await s.db.prepare('SELECT COUNT(*) AS n FROM catalog_refresh_state').first<{ n: number }>()).toEqual({
+      n: 0,
+    });
+    // Once the owner's row exists, a foreign claim still changes nothing.
+    await markCatalogStale(s.db, OWNER, connection.id, NOW);
+    expect(await claimCatalogRefresh(s.db, 'user-2', connection.id, NOW, NOW + HOUR)).toBe(false);
+    const row = await s.db
+      .prepare('SELECT owner, lease_until FROM catalog_refresh_state WHERE connection_id = ?')
+      .bind(connection.id)
+      .first<{ owner: string; lease_until: number | null }>();
+    expect(row).toEqual({ owner: OWNER, lease_until: null });
+    expect(await claimCatalogRefresh(s.db, OWNER, connection.id, NOW, NOW + HOUR)).toBe(true);
+  });
+
+  it('keeps a newer stale mark over an older one through a successful refresh', async () => {
+    const s = await setup();
+    const connection = await s.addConnection('alpha', null);
+    await markCatalogStale(s.db, OWNER, connection.id, NOW - DAY);
+    const refresh = refreshConnection(s.ctx, connection);
+    // A change signal timestamped after the refresh started (at NOW).
+    await markCatalogStale(s.db, OWNER, connection.id, NOW + 10);
+    expect((await refresh).ok).toBe(true);
+    const state = await s.db
+      .prepare('SELECT stale_since FROM catalog_refresh_state WHERE connection_id = ?')
+      .bind(connection.id)
+      .first<{ stale_since: number | null }>();
+    expect(state?.stale_since).toBe(NOW + 10);
+  });
+
+  it('audits a completed refresh even when the bookkeeping write fails', async () => {
+    const s = await setup();
+    const connection = await s.addConnection('alpha', null);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await failRefreshBookkeeping(s.db);
+
+    expect(await refreshStaleCatalogs(s.ctx)).toMatchObject({ refreshed: 1, failed: 0 });
+    const [event] = await audit(s.db, 'gateway.connection.refresh');
+    expect(event).toMatchObject({ target: connection.id, outcome: 'success', detail: { trigger: 'scheduled' } });
+    expect(error).toHaveBeenCalledWith('catalog refresh bookkeeping failed', 'Error');
+  });
+
+  it('takes due connections fairly across owners', async () => {
+    const s = await setup();
+    for (const name of ['a1', 'a2', 'a3', 'a4']) await s.addConnection(name, null, 'owner-a');
+    const b = await s.addConnection('b1', NOW - 2 * HOUR, 'owner-b');
+
+    const result = await refreshStaleCatalogs(s.ctx, { limit: 2 });
+
+    expect(result).toMatchObject({ selected: 2, refreshed: 2 });
+    // owner-a's never-refreshed connections sort first globally, yet owner-b still gets a slot.
+    expect(await lastRefreshed(s.ctx, b.id, 'owner-b')).toBe(NOW);
+    expect([...s.listCalls.keys()].filter((host) => host.startsWith('a'))).toHaveLength(1);
+  });
+
+  it('backs off exponentially on an upstream that keeps failing, and resets on success', async () => {
+    const s = await setup();
+    const down = await s.addConnection('down', null);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const runAt = async (offset: number) => {
+      s.clock.now = NOW + offset;
+      return refreshStaleCatalogs(s.ctx, { now: NOW + offset });
+    };
+    const failures = async () =>
+      (
+        await s.db
+          .prepare('SELECT failures FROM catalog_refresh_state WHERE connection_id = ?')
+          .bind(down.id)
+          .first<{ failures: number }>()
+      )?.failures;
+
+    expect(await runAt(0)).toMatchObject({ failed: 1 });
+    // One failure: retried on the next 15-minute run.
+    expect(await runAt(15 * 60_000)).toMatchObject({ selected: 1, failed: 1 });
+    expect(await failures()).toBe(2);
+    // Two failures: waits 30 minutes from the last attempt.
+    expect(await runAt(30 * 60_000)).toMatchObject({ selected: 0 });
+    expect(await runAt(45 * 60_000)).toMatchObject({ selected: 1, failed: 1 });
+    expect(await failures()).toBe(3);
+    // Three failures: 60 minutes.
+    expect(await runAt(90 * 60_000)).toMatchObject({ selected: 0 });
+    expect(await runAt(105 * 60_000)).toMatchObject({ selected: 1 });
+
+    expect(await failures()).toBe(4);
+
+    // The upstream recovers (served by a healthy fake here): a manual success resets the count.
+    await s.addConnection('alpha', NOW);
+    const upstream = s.options.fetch;
+    if (!upstream) throw new Error('missing fetch');
+    const recovered: typeof fetch = (input, init) =>
+      upstream(String(input instanceof Request ? input.url : input).replace('down.test', 'alpha.test'), init);
+    const connection = await s.ctx.connections.get(OWNER, down.id);
+    if (!connection) throw new Error('connection vanished');
+    expect((await refreshConnection({ ...s.ctx, upstreamFetch: () => recovered }, connection)).ok).toBe(true);
+    expect(await failures()).toBe(0);
+  });
+
+  it('starts no connection after the run deadline and leaves the rest for the next run', async () => {
+    const s = await setup();
+    for (const name of ['alpha', 'beta', 'gamma']) await s.addConnection(name, null);
+    const upstream = s.options.fetch;
+    if (!upstream) throw new Error('missing fetch');
+    // Each upstream request takes two seconds of (simulated) wall time.
+    const slow: typeof fetch = async (input, init) => {
+      s.clock.now += 2_000;
+      return upstream(input, init);
+    };
+    const ctx: GatewayContext = { ...s.ctx, upstreamFetch: () => slow };
+
+    const result = await refreshStaleCatalogs(ctx, { limit: 3, concurrency: 1, deadlineMs: 1_000 });
+
+    expect(result).toMatchObject({ selected: 3, refreshed: 1, deferred: 2 });
+    expect(await refreshStaleCatalogs(s.ctx, { limit: 3 })).toMatchObject({ selected: 2, refreshed: 2 });
+  });
+
+  it('writes no run audit event when nothing was due', async () => {
+    const s = await setup();
+    await s.addConnection('alpha', NOW);
+    expect(await refreshStaleCatalogs(s.ctx)).toMatchObject({ selected: 0, orphansDeleted: 0 });
+    expect(await audit(s.db, 'gateway.catalog.scheduled_refresh')).toEqual([]);
   });
 });
 
@@ -336,6 +520,18 @@ describe('gateway module scheduled run', () => {
     const result = await createGatewayModule(broken.options).runScheduled(services, { now: NOW });
     expect(result).toMatchObject({ refresh: null, failed: ['refresh'], purge: { deleted: 1 } });
     expect(await countOld(broken.db)).toBe(0);
+  });
+
+  it('refreshes up to the configured SCHEDULED_REFRESH_LIMIT', async () => {
+    const s = await setup({ SCHEDULED_REFRESH_LIMIT: '3' });
+    for (const name of ['a', 'b', 'c', 'd', 'e']) await s.addConnection(name, null);
+    const module = createGatewayModule(s.options);
+    expect((await module.runScheduled(s.services, { now: NOW })).refresh).toMatchObject({ selected: 3 });
+    // An explicit option still wins over the configuration.
+    s.clock.now = NOW + 1;
+    expect((await module.runScheduled(s.services, { now: NOW + 1, limit: 1 })).refresh).toMatchObject({
+      selected: 1,
+    });
   });
 
   it('does nothing without a database', async () => {

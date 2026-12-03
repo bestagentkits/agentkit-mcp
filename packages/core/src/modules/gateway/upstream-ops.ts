@@ -1,6 +1,6 @@
 import type { Principal } from '../../auth/verifier.js';
 import type { RefreshSummary } from '../../catalog/index.js';
-import { clearCatalogStale, markCatalogStale } from '../../catalog/refresh-state.js';
+import { settleCatalogRefresh } from '../../catalog/refresh-state.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { describeCredential } from '../../upstream/credential.js';
 import { type CallOptions, listAllTools, testConnection, type UpstreamTarget } from '../../upstream/upstream-client.js';
@@ -66,22 +66,29 @@ export async function testUpstream(
   }
 }
 
+export interface RefreshOptions extends CallOptions {
+  /** The scheduler's lease on this connection, released by the same bookkeeping write. */
+  leaseUntil?: number;
+}
+
 /**
  * Read every upstream tool and replace the connection's catalog atomically. `options.timeoutMs`
  * bounds connect plus listing (the scheduled refresh passes its per-connection budget).
  *
- * Success clears the stored stale mark (unless a newer one arrived meanwhile); failure sets it, so
- * the scheduled refresh retries the connection on its next run instead of waiting for the age limit.
+ * Success clears the stored stale mark (unless a newer one arrived meanwhile) and the failure
+ * count; failure sets the mark and counts the failure, so the scheduled refresh retries the
+ * connection with backoff instead of waiting for the age limit.
  */
 export async function refreshConnection(
   ctx: GatewayContext,
   connection: UpstreamConnection,
-  options: CallOptions = {},
+  options: RefreshOptions = {},
 ): Promise<RefreshOutcome> {
+  const { leaseUntil, ...callOptions } = options;
   const startedAt = ctx.now();
   let outcome: RefreshOutcome;
   try {
-    const listed = await listAllTools(await targetFor(ctx, connection), options);
+    const listed = await listAllTools(await targetFor(ctx, connection), callOptions);
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
     });
@@ -97,9 +104,14 @@ export async function refreshConnection(
     const failure = describeFailure(error);
     outcome = { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };
   }
-  // Outside the try, so a bookkeeping write failure never turns a completed refresh into an error.
-  if (outcome.ok) await clearCatalogStale(ctx.db, connection.owner, connection.id, startedAt);
-  else await markCatalogStale(ctx.db, connection.owner, connection.id, startedAt);
+  // The catalog is already replaced (or the failure recorded), so a failed bookkeeping write is
+  // logged and the outcome still returned: the caller audits it, and at worst the stale mark is
+  // out of date and a scheduler lease expires on its own instead of being released.
+  try {
+    await settleCatalogRefresh(ctx.db, connection.owner, connection.id, { ok: outcome.ok, startedAt, leaseUntil });
+  } catch (error) {
+    console.error('catalog refresh bookkeeping failed', error instanceof Error ? error.name : 'unknown');
+  }
   return outcome;
 }
 

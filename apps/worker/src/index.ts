@@ -35,6 +35,11 @@ export interface Env {
   SKILLX_BASE_URL?: string;
   /** Refused by the config until per-caller entitlement leases exist; declared so it is detected. */
   SKILLX_TOKEN?: string;
+  /**
+   * Most upstream catalogs one cron run refreshes (1 to 100). Unset keeps the gateway default,
+   * which fits the Workers Free per-invocation budget; raise it on Workers Paid.
+   */
+  SCHEDULED_REFRESH_LIMIT?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -149,9 +154,9 @@ const noRequestAuth: ModuleServices['authenticate'] = async () =>
   Response.json({ error: { code: 'unauthorized', message: 'Not available to scheduled runs' } }, { status: 401 });
 
 /**
- * One cron run: refresh due upstream catalogs (when the gateway module is enabled) and purge
- * expired audit events and rate limit counters. Bounded by the gateway's per-run defaults, and safe
- * to overlap with a slow previous run. Throws after both steps when one failed, so the invocation
+ * One cron run: purge expired audit events and rate limit counters, then refresh due upstream
+ * catalogs (when the gateway module is enabled), at most `SCHEDULED_REFRESH_LIMIT` of them. Bounded
+ * by the gateway's per-run limits, and safe to overlap with a slow previous run. Throws after both steps when one failed, so the invocation
  * shows as failed in Workers Observability; errors are logged by name only.
  */
 async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {

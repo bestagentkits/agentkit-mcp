@@ -48,10 +48,11 @@ describe('worker scheduled handler', () => {
       .prepare("SELECT id FROM audit_events WHERE action = 'test' ORDER BY id")
       .all<{ id: string }>();
     expect(results.map((row) => row.id)).toEqual(['new']);
+    // Nothing was due, so the run left no summary audit event behind.
     const summary = await db
       .prepare("SELECT outcome FROM audit_events WHERE action = 'gateway.catalog.scheduled_refresh'")
       .all<{ outcome: string }>();
-    expect(summary.results.length).toBeGreaterThan(0);
+    expect(summary.results).toEqual([]);
   });
 
   it('skips quietly without a database binding', async () => {
@@ -73,5 +74,18 @@ describe('worker scheduled handler', () => {
     );
     await expect(Promise.all(ctx.pending)).rejects.toThrow('could not parse the configuration');
     expect(JSON.stringify(error.mock.calls)).not.toContain('not a url');
+  });
+
+  it('fails the invocation without echoing an invalid SCHEDULED_REFRESH_LIMIT', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ctx = executionContext();
+    await worker.scheduled(
+      { scheduledTime: NOW, cron: '*/15 * * * *' },
+      { ...baseEnv, SCHEDULED_REFRESH_LIMIT: '7777', DB: openNodeSqlite() },
+      ctx,
+    );
+    await expect(Promise.all(ctx.pending)).rejects.toThrow('could not parse the configuration');
+    expect(JSON.stringify(error.mock.calls)).toContain('SCHEDULED_REFRESH_LIMIT');
+    expect(JSON.stringify(error.mock.calls)).not.toContain('7777');
   });
 });
