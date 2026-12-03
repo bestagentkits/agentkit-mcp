@@ -68,6 +68,19 @@ describe('audit purge', () => {
     expect(await remaining(db, 'audit_events')).toEqual([NOW]);
   });
 
+  it('stops after maxRounds and reports the backlog as incomplete', async () => {
+    const db = await freshDb();
+    await seed(
+      db,
+      Array.from({ length: 1_234 }, (_, i) => NOW - 400 * DAY + i),
+      false,
+    );
+    expect(await purgeAuditBefore(db, NOW - DAY, 2)).toEqual({ deleted: 1_000, payloadsDeleted: 0, complete: false });
+    expect(await purgeAuditBefore(db, NOW - DAY, 2)).toEqual({ deleted: 234, payloadsDeleted: 0, complete: true });
+    await expect(purgeAuditBefore(db, NOW - DAY, 0)).rejects.toThrow(RangeError);
+    await expect(purgeAuditBefore(db, NOW - DAY, 101)).rejects.toThrow(RangeError);
+  });
+
   it('refuses a cutoff that is not a Unix time in milliseconds', async () => {
     const db = await freshDb();
     await expect(purgeAuditBefore(db, Number.NaN)).rejects.toThrow(RangeError);

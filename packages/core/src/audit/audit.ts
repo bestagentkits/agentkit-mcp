@@ -138,7 +138,7 @@ export function sqlAuditSink(db: SqlDatabase): AuditSink {
 /** Rows one purge statement deletes; small enough for a single D1 statement's time budget. */
 const PURGE_BATCH = 500;
 /** Purge rounds per call, bounding one cron run; the next run continues where this one stopped. */
-const MAX_PURGE_ROUNDS = 100;
+export const MAX_PURGE_ROUNDS = 100;
 
 export interface AuditPurgeResult {
   /** Audit events deleted. */
@@ -152,12 +152,21 @@ export interface AuditPurgeResult {
 /**
  * Delete audit events and recorded payloads older than `cutoff` (Unix ms, exclusive), in bounded
  * batches so a large backlog never becomes one long statement. Rows at or after the cutoff stay.
+ * Each round is two statements; `maxRounds` caps them for a caller with a per-invocation query
+ * budget (a Workers Free cron run).
  */
-export async function purgeAuditBefore(db: SqlDatabase, cutoff: number): Promise<AuditPurgeResult> {
+export async function purgeAuditBefore(
+  db: SqlDatabase,
+  cutoff: number,
+  maxRounds: number = MAX_PURGE_ROUNDS,
+): Promise<AuditPurgeResult> {
   if (!Number.isSafeInteger(cutoff) || cutoff < 0) throw new RangeError('cutoff must be a Unix time in milliseconds');
+  if (!Number.isSafeInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_PURGE_ROUNDS) {
+    throw new RangeError(`maxRounds must be an integer from 1 to ${MAX_PURGE_ROUNDS}`);
+  }
   let deleted = 0;
   let payloadsDeleted = 0;
-  for (let round = 0; round < MAX_PURGE_ROUNDS; round++) {
+  for (let round = 0; round < maxRounds; round++) {
     const eventChanges = (
       await db
         .prepare('DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE at < ? LIMIT ?)')
