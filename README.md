@@ -80,13 +80,13 @@ Then call `server_info` to see the protocol versions, enabled modules and your g
 
 ## Repository layout
 
-| Path                    | Purpose                                                                   |
-| ----------------------- | ------------------------------------------------------------------------- |
-| `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app |
-| `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging only)            |
-| `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests         |
-| `scripts/`              | Staging deploy guard, live smoke test, blast-radius test runner           |
-| `docs/adr/`             | Architecture decisions                                                    |
+| Path                    | Purpose                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------ |
+| `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app      |
+| `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging only)                 |
+| `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests              |
+| `scripts/`              | Staging deploy guard, live smoke test, blast-radius test runner                |
+| `docs/`                 | Threat model, auth contract, support matrix and ADRs ([index](docs/README.md)) |
 
 ## Develop
 
