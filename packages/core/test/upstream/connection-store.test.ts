@@ -74,6 +74,15 @@ describe('connection store', () => {
     expect(redactUpstreamUrl('https://h.test/mcp?a=1').redactedParams).toEqual([]);
   });
 
+  it.each(['access_key', 'subscription-key', 'private_key', 'X-Amz-Signature', 'client_secret'])(
+    'redacts the %s query parameter',
+    (name) => {
+      const { url, redactedParams } = redactUpstreamUrl(`https://h.test/mcp?${name}=synthetic-secret`);
+      expect(url).not.toContain('synthetic-secret');
+      expect(redactedParams).toEqual([name]);
+    },
+  );
+
   it('isolates owners: same URL gives separate rows and credentials, and ids do not cross owners', async () => {
     const a = await store.add('alice', { name: 'shared', url: URL_A, credential: keyA });
     const b = await store.add('bob', { name: 'shared', url: URL_A, credential: keyB });
@@ -109,6 +118,75 @@ describe('connection store', () => {
     expect(await store.get('alice', a.id)).toBeNull();
     const left = await db.prepare('SELECT COUNT(*) AS n FROM upstream_credentials').first<{ n: number }>();
     expect(left?.n).toBe(0);
+  });
+
+  it('removes the connection catalog, approvals and its own policies, and nothing else', async () => {
+    const a = await store.add('alice', { name: 'gone2', url: URL_A, credential: keyA });
+    const b = await store.add('alice', { name: 'kept', url: URL_A, credential: keyA });
+    for (const id of [a.id, b.id]) {
+      await db
+        .prepare(
+          `INSERT INTO catalog_tools (connection_id, owner, name, revision, input_schema, fingerprint, risk, state, discovered_at)
+           VALUES (?, 'alice', 'echo', 1, '{}', 'fp', 'read', 'active', 0)`,
+        )
+        .bind(id)
+        .run();
+      await db
+        .prepare(
+          `INSERT INTO approvals (id, owner, requester_client_id, connection_id, tool_name, fingerprint, args_digest, status, created_at, expires_at)
+           VALUES (?, 'alice', 'c', ?, 'echo', 'fp', 'd', 'pending', 0, 1)`,
+        )
+        .bind(`ap-${id}`, id)
+        .run();
+      for (const [level, target] of [
+        ['connection', id],
+        ['tool', `${id}/echo`],
+      ] as const) {
+        await db
+          .prepare(
+            `INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES (?, 'alice', ?, ?, 'invoke', 'deny', 0)`,
+          )
+          .bind(`${level}-${id}`, level, target)
+          .run();
+      }
+    }
+    await db
+      .prepare(
+        `INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES ('u', 'alice', 'user', '*', 'invoke', 'deny', 0)`,
+      )
+      .run();
+    expect(await store.remove('alice', a.id)).toBe(true);
+    const count = async (table: string, column: string, value: string) =>
+      (
+        await db
+          .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} LIKE ?`)
+          .bind(`${value}%`)
+          .first<{ n: number }>()
+      )?.n;
+    expect(await count('catalog_tools', 'connection_id', a.id)).toBe(0);
+    expect(await count('approvals', 'connection_id', a.id)).toBe(0);
+    expect(await count('policies', 'target', a.id)).toBe(0);
+    expect(await count('catalog_tools', 'connection_id', b.id)).toBe(1);
+    expect(await count('approvals', 'connection_id', b.id)).toBe(1);
+    expect(await count('policies', 'target', b.id)).toBe(2);
+    expect(await count('policies', 'target', '*')).toBe(1);
+  });
+
+  it('does not undo a credential replaced while a rotation read is in flight', async () => {
+    const a = await store.add('alice', { name: 'race', url: URL_A, credential: keyA });
+    const keyring = await parseKeyring({ k1, k2: randomKey() }, 'k2');
+    const vault = createCredentialVault(keyring);
+    const writer = createConnectionStore(db, vault);
+    const racing = createConnectionStore(db, {
+      ...vault,
+      decrypt: async (envelope, binding) => {
+        const value = await vault.decrypt(envelope, binding);
+        await writer.setCredential('alice', a.id, keyB); // the user replaces the leaked key meanwhile
+        return value;
+      },
+    });
+    expect(await racing.getCredential('alice', a.id)).toEqual(keyA);
+    expect(await writer.getCredential('alice', a.id)).toEqual(keyB);
   });
 
   it('re-encrypts a credential with the current key on read after rotation', async () => {

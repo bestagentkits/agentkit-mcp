@@ -15,6 +15,7 @@ export interface Env {
   AUTH_MODE?: string;
   ALLOWED_HOSTS?: string;
   ALLOWED_ORIGINS?: string;
+  MODULES?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -35,6 +36,7 @@ function appFor(env: Env): Promise<App> {
     env.AUTH_MODE,
     env.ALLOWED_HOSTS,
     env.ALLOWED_ORIGINS,
+    env.MODULES,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;

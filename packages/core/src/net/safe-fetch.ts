@@ -12,8 +12,9 @@ export interface SafeFetchPolicy extends DestinationPolicy {
   /** Maximum response body bytes, counted as they stream. Default 10 MiB. */
   maxResponseBytes?: number;
   /**
-   * Extra request header names that carry credentials. A request carrying any of them, or
-   * `Authorization`, `Proxy-Authorization` or `Cookie`, never follows a cross-origin redirect.
+   * Extra request header names that carry credentials. Every header outside a small allowlist of
+   * protocol headers already counts as one (fail closed), so this only matters for names on that
+   * allowlist. A request carrying a credential never follows a cross-origin redirect.
    */
   credentialHeaders?: readonly string[];
   /** Underlying fetch. Default: the global `fetch`, looked up at call time. */
@@ -21,7 +22,24 @@ export interface SafeFetchPolicy extends DestinationPolicy {
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const BUILTIN_CREDENTIAL_HEADERS = ['authorization', 'proxy-authorization', 'cookie'];
+/**
+ * Headers that never carry credentials. Any other header (for example an upstream's `X-API-Key`)
+ * is treated as a credential, so an unknown secret header can never ride a cross-origin redirect.
+ */
+const NON_CREDENTIAL_HEADERS = new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'cache-control',
+  'content-length',
+  'content-type',
+  'last-event-id',
+  'mcp-method',
+  'mcp-name',
+  'mcp-protocol-version',
+  'pragma',
+  'user-agent',
+]);
 
 function positive(value: number | undefined, fallback: number, name: string, allowZero = false): number {
   const n = value ?? fallback;
@@ -31,7 +49,8 @@ function positive(value: number | undefined, fallback: number, name: string, all
 }
 
 function carriesCredentials(headers: Headers, extra: readonly string[]): boolean {
-  return [...BUILTIN_CREDENTIAL_HEADERS, ...extra].some((name) => headers.has(name));
+  for (const [name] of headers) if (!NON_CREDENTIAL_HEADERS.has(name) || extra.includes(name)) return true;
+  return false;
 }
 
 function discard(res: Response): void {

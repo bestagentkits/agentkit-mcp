@@ -1,3 +1,5 @@
+import { isSensitiveParamName } from '../net/redact-url.js';
+
 /**
  * Normalizes an upstream MCP URL for storage. Credentials never belong in a URL: userinfo is
  * rejected, and values of credential-like query parameters are replaced before the URL is stored
@@ -11,9 +13,6 @@ export interface RedactedUrl {
 
 export const MAX_UPSTREAM_URL_LENGTH = 2048;
 export const REDACTED_VALUE = 'REDACTED';
-
-const SENSITIVE_PARAM =
-  /token|secret|passw(or)?d|pwd|api[-_]?key|apikey|^key$|auth|credential|signature|^sig$|session|^code$|bearer|jwt/i;
 
 export class UpstreamUrlError extends Error {
   override name = 'UpstreamUrlError';
@@ -36,7 +35,7 @@ export function redactUpstreamUrl(raw: string): RedactedUrl {
   url.hash = '';
   const redacted = new Set<string>();
   const params = [...url.searchParams].map(([name, value]): [string, string] => {
-    if (!SENSITIVE_PARAM.test(name)) return [name, value];
+    if (!isSensitiveParamName(name)) return [name, value];
     redacted.add(name);
     return [name, REDACTED_VALUE];
   });

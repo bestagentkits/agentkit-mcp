@@ -127,6 +127,71 @@ describe('module resolution', () => {
   });
 });
 
+describe('module failure isolation and route auth', () => {
+  const brokenDb = {
+    prepare: () => {
+      throw new Error('database unreachable');
+    },
+    batch: async () => {
+      throw new Error('database unreachable');
+    },
+  } as never;
+  const authModule: GatewayModule = {
+    ...probeModule,
+    id: 'authprobe',
+    registerRoutes(app, services) {
+      app.get('/v1/whoami', async (c) => {
+        const principal = await services.authenticate(c.req.raw);
+        return principal instanceof Response ? principal : c.json({ subject: principal.subject });
+      });
+    },
+  };
+  const tokenInfo = async () => ({
+    token: 't',
+    clientId: 'c',
+    scopes: [],
+    resource: new URL(RESOURCE),
+    expiresAt: Math.floor(Date.now() / 1000) + 300,
+    extra: { subject: 'user-9' },
+  });
+
+  it('keeps skills working and answers 503 on module routes when storage fails', async () => {
+    const skills = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
+    const app = createGatewayApp({
+      config: config({ MODULES: 'probe' }),
+      skills,
+      db: brokenDb,
+      modules: [probeModule],
+    });
+    const fetchApp = async (i: string | URL | Request, init?: RequestInit) => app.fetch(new Request(i, init));
+    const route = await fetchApp('https://gw.test/v1/probe');
+    expect(route.status).toBe(503);
+    expect(route.headers.get('retry-after')).toBe('5');
+    const client = await connectClient(fetchApp);
+    const tools = (await client.listTools()).tools.map((t) => t.name);
+    expect(tools).toContain('skills_search');
+    expect(tools).not.toContain('probe_whoami');
+    await client.close();
+  });
+
+  it('gives module routes an authenticate service that checks Origin and the bearer token', async () => {
+    const skills = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
+    const app = createGatewayApp({
+      config: config({ MODULES: 'authprobe' }),
+      skills,
+      db: openNodeSqlite(),
+      modules: [authModule],
+      verifyAccessToken: tokenInfo,
+    });
+    const call = (headers: Record<string, string>) => app.fetch(new Request('https://gw.test/v1/whoami', { headers }));
+    expect((await call({})).status).toBe(401);
+    expect((await call({ authorization: 'Bearer t', origin: 'https://evil.example' })).status).toBe(403);
+    const ok = await call({ authorization: 'Bearer t' });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ subject: 'user-9' });
+  });
+});
+
 describe('scopes and audit', () => {
   it('treats anonymous callers as holding no scope', () => {
     expect(hasScope(undefined, SCOPES.skillsRead)).toBe(false);

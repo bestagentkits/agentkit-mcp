@@ -11,6 +11,12 @@ export interface ModuleServices {
   config: GatewayConfig;
   db: SqlDatabase | undefined;
   audit: AuditSink;
+  /**
+   * Authenticate a module HTTP route: checks the Origin and the bearer token (always required,
+   * whatever AUTH_MODE says) and returns the principal, or the 401/403/503 Response to send.
+   * Scope checks stay with the route.
+   */
+  authenticate(request: Request): Promise<Principal | Response>;
 }
 
 /**
@@ -27,6 +33,9 @@ export interface GatewayModule {
   available(services: ModuleServices): { ok: true } | { ok: false; reason: string };
   /** Register MCP tools for one request's server. `principal` is undefined for anonymous calls. */
   registerTools?(server: McpServer, services: ModuleServices, principal: Principal | undefined): void;
-  /** Mount HTTP routes (REST management API) under the gateway app. */
+  /**
+   * Mount HTTP routes (REST management API) under the gateway app. The database schema is ready
+   * before these routes run; if it cannot be prepared they answer 503 and skills keep working.
+   */
   registerRoutes?(app: Hono, services: ModuleServices): void;
 }

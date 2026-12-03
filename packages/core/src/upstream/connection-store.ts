@@ -158,18 +158,39 @@ export function createConnectionStore(db: SqlDatabase, vault: CredentialVault, n
       if (!row) return null;
       const envelope = { keyId: row.key_id, iv: row.iv, ciphertext: row.ciphertext };
       const credential = await vault.decrypt(envelope, { owner, connectionId: id });
-      if (vault.needsRotation(envelope)) await setCredential(owner, id, credential);
+      if (vault.needsRotation(envelope)) {
+        // Re-seal only if the row still holds what was read, so a concurrent replacement wins.
+        const sealed = await vault.encrypt(credential, { owner, connectionId: id });
+        await db
+          .prepare(
+            `UPDATE upstream_credentials SET key_id = ?, iv = ?, ciphertext = ?
+             WHERE owner = ? AND connection_id = ? AND key_id = ? AND iv = ? AND ciphertext = ?`,
+          )
+          .bind(sealed.keyId, sealed.iv, sealed.ciphertext, owner, id, row.key_id, row.iv, row.ciphertext)
+          .run();
+      }
       return credential;
     },
 
     setCredential,
 
-    /** Delete the connection and its credential atomically. Returns false when the owner has no such id. */
+    /**
+     * Delete the connection with its credential, catalog, approvals and connection- or tool-level
+     * policies, atomically. Returns false when the owner has no such id.
+     */
     async remove(owner: string, id: string): Promise<boolean> {
       requireOwner(owner);
       if (!(await get(owner, id))) return false;
       await db.batch([
         db.prepare('DELETE FROM upstream_credentials WHERE owner = ? AND connection_id = ?').bind(owner, id),
+        db.prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ?').bind(owner, id),
+        db.prepare('DELETE FROM approvals WHERE owner = ? AND connection_id = ?').bind(owner, id),
+        db
+          .prepare(
+            `DELETE FROM policies WHERE owner = ? AND (
+               (level = 'connection' AND target = ?) OR (level = 'tool' AND substr(target, 1, length(?) + 1) = ? || '/'))`,
+          )
+          .bind(owner, id, id, id),
         db.prepare('DELETE FROM upstream_connections WHERE owner = ? AND id = ?').bind(owner, id),
       ]);
       return true;

@@ -1,6 +1,11 @@
 const SENSITIVE_PARAM =
   /token|key|secret|sig|code|pass|pwd|auth|credential|session|cookie|jwt|assertion|nonce|state|otp|ticket/i;
 
+/** Whether a query parameter name looks like it carries a secret. Deliberately broad. */
+export function isSensitiveParamName(name: string): boolean {
+  return SENSITIVE_PARAM.test(name);
+}
+
 /** Replacement for the value of a sensitive query parameter. */
 export const REDACTED = 'REDACTED';
 

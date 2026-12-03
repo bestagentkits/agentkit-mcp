@@ -79,7 +79,9 @@ describe('createSafeFetch redirects', () => {
       if (url === 'https://a.example/2') return redirect('https://b.example/3', 307);
       return new Response(`final ${url}`);
     };
-    const res = await createSafeFetch()('https://a.example/1');
+    const res = await createSafeFetch()('https://a.example/1', {
+      headers: { accept: 'application/json', 'mcp-protocol-version': '2026-07-28', 'content-type': 'application/json' },
+    });
     expect(await res.text()).toBe('final https://b.example/3');
     expect(res.url).toBe('https://b.example/3');
   });
@@ -112,6 +114,13 @@ describe('createSafeFetch redirects', () => {
     ['Authorization', { authorization: 'Bearer secret-token' }, {}],
     ['Cookie', { cookie: 'sid=1' }, {}],
     ['a policy credential header', { 'x-api-key': 'k' }, { credentialHeaders: ['X-API-Key'] }],
+    ['an unlisted custom header', { 'x-api-key': 'k' }, {}],
+    ['an Mcp-Session-Id', { 'mcp-session-id': 's' }, {}],
+    [
+      'an allowlisted header the policy marks as a credential',
+      { 'user-agent': 'k' },
+      { credentialHeaders: ['User-Agent'] },
+    ],
   ])('refuses a cross-origin redirect when the request carries %s', async (_label, headers, policy) => {
     handler = () => redirect('https://b.example/steal?token=abc');
     const error = await failure(createSafeFetch(policy)('https://a.example/', { headers }));

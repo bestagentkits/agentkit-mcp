@@ -1,4 +1,5 @@
 import { ProtocolError, SdkError, SdkErrorCode, SdkHttpError, UnauthorizedError } from '@modelcontextprotocol/client';
+import { SafeFetchError } from '../net/errors.js';
 
 /**
  * Typed failures of an upstream MCP call. Messages are written by the gateway, never copied from
@@ -7,6 +8,7 @@ import { ProtocolError, SdkError, SdkErrorCode, SdkHttpError, UnauthorizedError 
  */
 export type UpstreamErrorCode =
   | 'auth_required'
+  | 'blocked_destination'
   | 'transport_error'
   | 'timeout'
   | 'cancelled'
@@ -64,9 +66,27 @@ function httpError(status: number, observed: ResponseObservation): UpstreamError
   return new UpstreamError('transport_error', `Upstream server answered HTTP ${status}`, status);
 }
 
+/** The SSRF guard's refusal, if one is anywhere in the error's cause chain (the SDK wraps it). */
+function findSafeFetchError(error: unknown): SafeFetchError | undefined {
+  for (let current = error, depth = 0; current && depth < 5; depth++) {
+    if (current instanceof SafeFetchError) return current;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+function guardError(refusal: SafeFetchError): UpstreamError {
+  if (refusal.code === 'timeout') return new UpstreamError('timeout', 'Upstream server did not answer in time');
+  if (refusal.code === 'response_too_large') return new UpstreamError('too_large', 'Upstream response was too large');
+  // The guard's messages name at most scheme://host, so they are safe to show.
+  return new UpstreamError('blocked_destination', `Upstream destination refused (${refusal.code}): ${refusal.message}`);
+}
+
 export function classifyUpstreamError(error: unknown, ctx: ClassifyContext): UpstreamError {
   if (error instanceof UpstreamError) return error;
   if (ctx.callerSignal?.aborted) return new UpstreamError('cancelled', 'Upstream request was cancelled');
+  const refusal = findSafeFetchError(error);
+  if (refusal) return guardError(refusal);
   if (ctx.deadline.aborted) return new UpstreamError('timeout', 'Upstream server did not answer in time');
   if (SdkError.isInstance(error) && error.code === SdkErrorCode.RequestTimeout) {
     return new UpstreamError('timeout', 'Upstream server did not answer in time');

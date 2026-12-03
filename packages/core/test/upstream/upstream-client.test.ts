@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createSafeFetch } from '../../src/net/index.js';
 import {
   callTool,
   listAllTools,
@@ -124,5 +125,39 @@ describe('upstream client', () => {
     expect((await failure(pending)).code).toBe('cancelled');
     const aborted = AbortSignal.abort();
     expect((await failure(testConnection(target, { signal: aborted }))).code).toBe('cancelled');
+  });
+});
+
+describe('upstream client over the SSRF-safe fetch', () => {
+  it('never sends the credential header across a cross-origin redirect', async () => {
+    const seen: Array<{ url: string; key: string | null }> = [];
+    const network = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const request = new Request(input, init);
+      seen.push({ url: request.url, key: request.headers.get(API_KEY_HEADER) });
+      if (new URL(request.url).host === 'upstream.test') {
+        return new Response(null, { status: 307, headers: { location: 'https://evil.example.net/mcp' } });
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const target: UpstreamTarget = {
+      url: UPSTREAM_URL,
+      credential: apiKey,
+      fetch: createSafeFetch({ fetch: network }),
+    };
+    const error = await failure(testConnection(target));
+    expect(error.code).toBe('blocked_destination');
+    expect(error.message).toMatch(/cross_origin_redirect/);
+    expect(error.message).not.toContain(API_KEY);
+    expect(seen.filter((entry) => entry.url.startsWith('https://evil.example.net'))).toEqual([]);
+  });
+
+  it('reports a blocked destination as blocked_destination, not an outage', async () => {
+    const target: UpstreamTarget = {
+      url: 'https://169.254.169.254/mcp',
+      credential: apiKey,
+      fetch: createSafeFetch({ fetch: async () => new Response('should not be reached') }),
+    };
+    const error = await failure(testConnection(target));
+    expect(error.code).toBe('blocked_destination');
   });
 });
