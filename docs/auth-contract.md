@@ -18,6 +18,9 @@ code disagree, the code is current and this document is a bug.
 - A scope is advertised in protected resource metadata (`scopes_supported`) only while the module
   that enforces it is enabled ([`modules/module.ts`](../packages/core/src/modules/module.ts)).
   `skills:read` is always advertised.
+- Rollout dependency: the authorization server must issue `skills:read` before an instance requires
+  real tokens. A signed-in host whose token lacks it gets the 403 scope challenge on every skills
+  request until the user re-consents.
 
 ## Roles
 
@@ -80,12 +83,12 @@ Module routes under `/api/v1/` always require a valid token, whatever the mode
 
 ## Scope registry
 
-| Scope          | Grants                                                                                                  | Enforced at                                                                                                                                            | Status                  |
-| -------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
-| `skills:read`  | Read skills: native Skills over MCP and the compatibility tools                                         | Declared only; no code path checks it                                                                                                                  | **Gap**: see open items |
-| `mcp:discover` | List the caller's connected servers and search or inspect their authorized tool catalog                 | Meta-tools registered per request only when held ([`modules/gateway/index.ts`](../packages/core/src/modules/gateway/index.ts))                         | Enforced                |
-| `mcp:invoke`   | Call an enabled, discoverable upstream tool under the caller's policies and approvals                   | `mcp_call_tool` registered only when held; policy and approval checks in [`meta-call-tool.ts`](../packages/core/src/modules/gateway/meta-call-tool.ts) | Enforced                |
-| `mcp:manage`   | Read and change the caller's connections, tool enablement and approval, policies and approval decisions | Every `/api/v1` route ([`rest-routes.ts`](../packages/core/src/modules/gateway/rest-routes.ts)); changes also need a token **without** `mcp:invoke`    | Enforced                |
+| Scope          | Grants                                                                                                  | Enforced at                                                                                                                                                                                                                                                                                                                                                                          | Status   |
+| -------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| `skills:read`  | Read skills: native Skills over MCP and the compatibility tools                                         | `requireSkillsRead` wraps every skill source ([`skill-provider.ts`](../packages/core/src/skills/skill-provider.ts)); an authenticated caller without it gets a 403 scope challenge ([`mcp-server.ts`](../packages/core/src/mcp-server.ts)). A request with no token (`optional` or `disabled` mode) is anonymous and reads the public skills; a presented token must carry the scope | Enforced |
+| `mcp:discover` | List the caller's connected servers and search or inspect their authorized tool catalog                 | Meta-tools registered per request only when held ([`modules/gateway/index.ts`](../packages/core/src/modules/gateway/index.ts))                                                                                                                                                                                                                                                       | Enforced |
+| `mcp:invoke`   | Call an enabled, discoverable upstream tool under the caller's policies and approvals                   | `mcp_call_tool` registered only when held; policy and approval checks in [`meta-call-tool.ts`](../packages/core/src/modules/gateway/meta-call-tool.ts)                                                                                                                                                                                                                               | Enforced |
+| `mcp:manage`   | Read and change the caller's connections, tool enablement and approval, policies and approval decisions | Every `/api/v1` route ([`rest-routes.ts`](../packages/core/src/modules/gateway/rest-routes.ts)); changes also need a token **without** `mcp:invoke`                                                                                                                                                                                                                                  | Enforced |
 
 `mcp:manage` is never a default scope. Holding `mcp:invoke` together with `mcp:manage` reduces the
 management API to read only ([ADR 0005](adr/0005-separation-of-duties.md)).
@@ -94,14 +97,14 @@ management API to read only ([ADR 0005](adr/0005-separation-of-duties.md)).
 
 ### MCP endpoint (`/mcp`)
 
-| Operation                                                                | Scope needed                          | Notes                                                                                                                                                   |
-| ------------------------------------------------------------------------ | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server_info`, `server_health`                                           | None                                  | Diagnostics ([`diagnostics-tools.ts`](../packages/core/src/tools/diagnostics-tools.ts))                                                                 |
-| `skills/list`, `skills/get`, `resources/read` on `skill://`              | `skills:read` (declared, not checked) | Native Skills over MCP ([`skill-provider.ts`](../packages/core/src/skills/skill-provider.ts))                                                           |
-| `skills_search`, `skills_list_available`, `skills_read`                  | `skills:read` (declared, not checked) | Compatibility tools ([`skill-compat-tools.ts`](../packages/core/src/tools/skill-compat-tools.ts))                                                       |
-| `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`, `mcp_get_tool` | `mcp:discover`                        | [`meta-discovery-tools.ts`](../packages/core/src/modules/gateway/meta-discovery-tools.ts)                                                               |
-| `mcp_diagnose`                                                           | `mcp:discover`                        | Read-only health of one connection, without the free-text error ([`meta-diagnose-tool.ts`](../packages/core/src/modules/gateway/meta-diagnose-tool.ts)) |
-| `mcp_call_tool`                                                          | `mcp:invoke`                          | Plus policy, fingerprint and single-use approval checks                                                                                                 |
+| Operation                                                                | Scope needed   | Notes                                                                                                                                                   |
+| ------------------------------------------------------------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server_info`, `server_health`                                           | None           | Diagnostics ([`diagnostics-tools.ts`](../packages/core/src/tools/diagnostics-tools.ts))                                                                 |
+| `skills/list`, `skills/get`, `resources/read` on `skill://`              | `skills:read`  | Native Skills over MCP ([`skill-provider.ts`](../packages/core/src/skills/skill-provider.ts))                                                           |
+| `skills_search`, `skills_list_available`, `skills_read`                  | `skills:read`  | Compatibility tools ([`skill-compat-tools.ts`](../packages/core/src/tools/skill-compat-tools.ts))                                                       |
+| `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`, `mcp_get_tool` | `mcp:discover` | [`meta-discovery-tools.ts`](../packages/core/src/modules/gateway/meta-discovery-tools.ts)                                                               |
+| `mcp_diagnose`                                                           | `mcp:discover` | Read-only health of one connection, without the free-text error ([`meta-diagnose-tool.ts`](../packages/core/src/modules/gateway/meta-diagnose-tool.ts)) |
+| `mcp_call_tool`                                                          | `mcp:invoke`   | Plus policy, fingerprint and single-use approval checks                                                                                                 |
 
 Anonymous callers hold no scope, so they never see a gateway tool.
 
@@ -158,24 +161,24 @@ document. An `oauth` credential can never be submitted through the API.
 
 ## Errors
 
-| Status | Body code                                                                | Meaning                                                                                                                                       |
-| ------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| 401    | `invalid_token`                                                          | Missing, malformed, expired, wrong issuer or wrong audience                                                                                   |
-| 403    | `insufficient_scope`                                                     | Management route without `mcp:manage`; `WWW-Authenticate` names the scope                                                                     |
-| 403    | `separation_of_duties`                                                   | Change attempted with a token that also holds `mcp:invoke`                                                                                    |
-| 403    | `self_approval`                                                          | Approval decided by the client that requested it                                                                                              |
-| 403    | `forbidden_host`, `forbidden_origin`                                     | Host or Origin not allowed (on `/mcp` the SDK's Origin validator may shape the body)                                                          |
-| 400    | `invalid_state`                                                          | OAuth flow or confirmation code unknown, expired, already used or wrong                                                                       |
-| 404    | `not_found`                                                              | No such connection for this owner (also when it was deleted during an OAuth exchange)                                                         |
-| 409    | `limit_reached`                                                          | Per-owner cap reached (connections, policies, pending approvals)                                                                              |
-| 409    | `client_required`                                                        | The authorization server offers neither client ID metadata documents nor dynamic registration; the message names the redirect URI to register |
-| 422    | `unsupported_server`                                                     | The authorization server lacks S256 PKCE or a usable client authentication method                                                             |
-| 429    | `rate_limited`                                                           | Management change or OAuth start over the owner's limit or daily budget; `Retry-After` header and `retryAfter` body field, both in seconds    |
-| 429    | `too_many_pending`                                                       | The owner already holds 20 pending OAuth flows                                                                                                |
-| 502    | `discovery_failed`, `client_registration_failed`, `token_request_failed` | The upstream's authorization server could not be used                                                                                         |
-| 502    | `issuer_mismatch`                                                        | Authorization server metadata names another issuer                                                                                            |
-| 502    | `invalid_grant`, `invalid_client`, `unauthorized_client`                 | The authorization server refused the grant or the client, or does not let the client use that grant; authorize again                          |
-| 503    | `temporarily_unavailable`                                                | Issuer keys unreachable; retry                                                                                                                |
+| Status | Body code                                                                | Meaning                                                                                                                                                                                                                                    |
+| ------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 401    | `invalid_token`                                                          | Missing, malformed, expired, wrong issuer or wrong audience                                                                                                                                                                                |
+| 403    | `insufficient_scope`                                                     | Management route without `mcp:manage`, or a skills read on `/mcp` without `skills:read`; `WWW-Authenticate` names the scope (and, on `/mcp`, `resource_metadata`). Where a challenge is impossible, `/mcp` answers JSON-RPC error `-32003` |
+| 403    | `separation_of_duties`                                                   | Change attempted with a token that also holds `mcp:invoke`                                                                                                                                                                                 |
+| 403    | `self_approval`                                                          | Approval decided by the client that requested it                                                                                                                                                                                           |
+| 403    | `forbidden_host`, `forbidden_origin`                                     | Host or Origin not allowed (on `/mcp` the SDK's Origin validator may shape the body)                                                                                                                                                       |
+| 400    | `invalid_state`                                                          | OAuth flow or confirmation code unknown, expired, already used or wrong                                                                                                                                                                    |
+| 404    | `not_found`                                                              | No such connection for this owner (also when it was deleted during an OAuth exchange)                                                                                                                                                      |
+| 409    | `limit_reached`                                                          | Per-owner cap reached (connections, policies, pending approvals)                                                                                                                                                                           |
+| 409    | `client_required`                                                        | The authorization server offers neither client ID metadata documents nor dynamic registration; the message names the redirect URI to register                                                                                              |
+| 422    | `unsupported_server`                                                     | The authorization server lacks S256 PKCE or a usable client authentication method                                                                                                                                                          |
+| 429    | `rate_limited`                                                           | Management change or OAuth start over the owner's limit or daily budget; `Retry-After` header and `retryAfter` body field, both in seconds                                                                                                 |
+| 429    | `too_many_pending`                                                       | The owner already holds 20 pending OAuth flows                                                                                                                                                                                             |
+| 502    | `discovery_failed`, `client_registration_failed`, `token_request_failed` | The upstream's authorization server could not be used                                                                                                                                                                                      |
+| 502    | `issuer_mismatch`                                                        | Authorization server metadata names another issuer                                                                                                                                                                                         |
+| 502    | `invalid_grant`, `invalid_client`, `unauthorized_client`                 | The authorization server refused the grant or the client, or does not let the client use that grant; authorize again                                                                                                                       |
+| 503    | `temporarily_unavailable`                                                | Issuer keys unreachable; retry                                                                                                                                                                                                             |
 
 The `/mcp` 401 body comes from the SDK's bearer-auth gate; the management API uses the
 `{error, message}` envelope from [`rest-helpers.ts`](../packages/core/src/modules/gateway/rest-helpers.ts).
@@ -190,29 +193,37 @@ counts, including a management change that then fails validation and a tool call
 refused by policy or answers `approval_required`; a call refused by the limit itself, by scope or
 by separation of duties does not count.
 
+Other `mcp_call_tool` refusals use the same tool-error envelope. After policy, the arguments are
+validated against the catalogued input schema
+([`schema-validate.ts`](../packages/core/src/modules/gateway/schema-validate.ts)):
+`invalid_arguments` names the failing argument as a JSON Pointer and the failing keyword, and
+`schema_unsupported` means the schema cannot be checked within the gateway's bounds. Both come
+before any approval is requested or consumed and before the upstream is called, and both count
+against the limit. An upstream result over `UPSTREAM_MAX_RESULT_BYTES` is refused with
+`too_large` (the tool may still have run). Closing the caller's HTTP request aborts the upstream
+call (`cancelled`); upstream progress is relayed as `notifications/progress` only when the caller
+sent a `progressToken` and accepts a streamed response.
+
 ## Open items
 
 These need an owner decision or work outside this repository. Until settled, the contract stays at
 version 0.
 
-1. **`skills:read` is advertised but not enforced.** Today only public example skills ship, so
-   nothing is exposed. Decide whether skills stay public to anonymous and scope-less callers or
-   whether `skills:read` gates them before entitled SkillX content is served.
-2. **Final scope names.** The proposed matrix (`skills:install`, `skills:toggle`,
+1. **Final scope names.** The proposed matrix (`skills:install`, `skills:toggle`,
    `build-with-ak:*`, `contributor:*`, `account:*` and finer `account:*` splits) is not
    implemented. Names stay provisional until the authorization server issues them.
-3. **Splitting high-risk scopes.** Candidates: split `mcp:invoke` by tool risk class (read versus
+2. **Splitting high-risk scopes.** Candidates: split `mcp:invoke` by tool risk class (read versus
    write or destructive); split `mcp:manage` so changing connections and deciding approvals need
    different grants; a dedicated approval scope that only a human-operated client receives.
-4. **Separation of duties versus management meta-tools.** In-band management tools would put
+3. **Separation of duties versus management meta-tools.** In-band management tools would put
    `mcp:manage` in agent hands; decide whether they may exist and under which scope.
-5. **Delegated backend credentials.** First-party backend calls need a token exchange for a
+4. **Delegated backend credentials.** First-party backend calls need a token exchange for a
    short-lived, recipient-bound credential. Not implemented.
-6. **Self-hosted instance registration.** Verified resource registration and de-registration at
+5. **Self-hosted instance registration.** Verified resource registration and de-registration at
    the authorization server. Not implemented.
-7. **Client credentials and service principals.** Which extension to accept, and how a principal
+6. **Client credentials and service principals.** Which extension to accept, and how a principal
    records actor, subject and delegation chain. Not implemented.
-8. **Revocation timing.** Tokens are verified locally until `exp`; decide whether to add
+7. **Revocation timing.** Tokens are verified locally until `exp`; decide whether to add
    introspection or rely on short lifetimes, and document the bound.
-9. **Approval continuation.** Binding a human approval into the MCP request flow (instead of a
+8. **Approval continuation.** Binding a human approval into the MCP request flow (instead of a
    separate management client) is not implemented.

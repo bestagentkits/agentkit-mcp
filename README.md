@@ -27,7 +27,17 @@ only what the code in this repository does today.
   the packages are retried later.
 - **AgentKit OAuth resource server**: RFC 9728 protected resource metadata, local JWT verification
   against the issuer JWKS with exact issuer and audience (RFC 8707), `401` challenges that start the
-  host's sign-in. Tokens are never forwarded upstream.
+  host's sign-in. Tokens are never forwarded upstream. A signed-in caller needs `skills:read` to
+  list, get or read skills through any path (native methods, `resources/read` and the compatibility
+  tools). Without it, those requests get HTTP `403` with the MCP authorization scope challenge
+  `WWW-Authenticate: Bearer error="insufficient_scope", scope="skills:read"` before dispatch, so a
+  host can ask the user to approve the scope (a JSON-RPC batch containing a skills request gets the
+  403 too). An embedder's own transport that cannot answer with HTTP, such as stdio or in-memory,
+  refuses in band with JSON-RPC error `-32003` and
+  `data.error = "insufficient_scope"`. Anonymous callers under `AUTH_MODE=optional` keep reading the
+  public skills. The authorization server must issue `skills:read` before an instance requires real
+  tokens; until it does, every signed-in host gets the challenge on skills requests. Embedders of `@agentkit-mcp/core` get the same rule: `createSkillsExtension` wraps
+  its provider in the exported `requireSkillsRead` guard.
 - **MCP over MCP gateway** (`MODULES=gateway`, on in staging): each signed-in user connects their own
   upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
@@ -45,6 +55,70 @@ only what the code in this repository does today.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
     `discover` deny). An approval is single use and is consumed when the call starts, so a call
     whose upstream then fails needs a new approval.
+    - Arguments are checked against the tool's catalogued input schema before any approval or
+      upstream call. The dialect is JSON Schema 2020-12 when `$schema` is absent or names no
+      recognizable draft; draft-04, draft-06 (checked as draft-07), draft-07 and 2019-09 apply
+      when `$schema` names them, and draft-03 or older is refused. A mismatch returns
+      `invalid_arguments` naming the failing argument as a JSON Pointer, for example
+      `"/items/1/name"`, and the failing keyword (never schema text such as `const`, `enum` or
+      pattern values); it never reaches an approver or the upstream and never uses up an approval.
+    - Some keywords are not asserted, so the upstream remains the authority for them: `format` is
+      treated as an annotation, as 2020-12 specifies, and a `pattern` that is a valid regular
+      expression only without the Unicode flag (for example `\_`) is skipped. A `patternProperties`
+      key of that kind refuses the schema, because skipping it would change what
+      `additionalProperties` covers.
+    - The check is bounded: only local `$ref`s (nothing is ever fetched), limits on schema size,
+      depth, node count, enum length, pattern length (512 characters each, 65,536 in total across
+      a schema's distinct patterns), pattern nesting and repetition counts (at most 1,000 for the
+      minimum of `{m}`, `{m,n}` or `{m,}`, or the maximum of a narrow `{m,n}`; a wide range such
+      as `{0,100000}` is costed per scanned character), and no nested repetition that cannot be
+      proved unambiguous (`(a+)+` is refused, `^[a-z0-9]+(?:-[a-z0-9]+)*$` is not). These checks
+      cover every subschema the validator can evaluate, including one under a vendor keyword that a
+      `$ref` reaches; vendor keywords nothing references are ignored. Preparing a schema (indexing
+      it, compiling and analysing each distinct pattern once, in time linear in its length) is
+      bounded by these limits rather than by the work budget, and the result is cached.
+      Arguments are capped at 20,000 values, 64 levels and 1 MiB serialized. Every validation runs
+      under a fixed work budget: each subschema evaluation, argument read, key listing and string
+      scan is charged, and a call over the budget is refused with `schema_unsupported`
+      (`too_complex`). Measured on Node the budget is roughly 100 ms of validation work at worst.
+      A list of plain objects near the 20,000-value cap fits in it; every `anyOf` or `oneOf`
+      variant is evaluated against each item, so a list checked against a union of N variants
+      reaches the budget at about 1/N of that (a 12-variant union at about 9,000 values), and a
+      larger call can be split. Under a schema that uses `uniqueItems`, arguments whose arrays are all
+      duplicate-free are checked in linear time at any size; once any argument array contains
+      duplicates, the estimated pairwise comparisons (schema nodes using `uniqueItems` times the
+      sum of squared array lengths) are capped at 1,000,000 (`invalid_arguments` with keyword
+      `size`). Each regex match is charged an upper bound on its backtracking before it runs,
+      estimated from the pattern: linear for anchored patterns such as base64, UUID, date, slug,
+      dotted-name or host-name checks, polynomial in the string length when quantifiers can hand
+      characters to each other, even across an optional element, or the pattern is unanchored
+      (`a*b`, `^\d+\.?\d+$`, and a typical email pattern, which really is quadratic on a run of
+      dots), and exponential for ambiguous repeated groups (`(a|a)*`); a counted repetition is
+      charged its count on every attempt (`a{999}b` unanchored is 999 steps per start), so such a
+      match on a long string is refused instead of run. The estimate is a static analysis built never to
+      underestimate the backtracking degree, checked against measured V8 growth; the runtime's CPU
+      limit stays the backstop (Workers Free has no configurable `cpu_ms`). A
+      schema outside these bounds, or one using `$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`,
+      `$recursiveAnchor` or a reference cycle that never consumes the arguments, returns
+      `schema_unsupported`. This is deliberately fail-closed with no opt-out: the gateway never
+      forwards arguments it could not check, so such a tool cannot be called through the gateway
+      until its upstream simplifies the schema.
+    - Everything the upstream sends for one call is capped at `UPSTREAM_MAX_RESULT_BYTES` (2 MiB by
+      default), counted as it streams. A larger result is refused with `too_large`, never
+      truncated; the tool may still have run upstream, so ask for less data rather than retrying a
+      write.
+    - Cancellation: when the caller's HTTP request is closed or aborted, the upstream request is
+      aborted too, for streamed (SSE) and plain JSON responses alike; the Worker enables
+      `enable_request_signal` so a disconnect reaches the request signal. Because serving is
+      stateless, a `notifications/cancelled` sent as a separate request reaches a fresh server
+      instance and cannot cancel a call in flight; close the request instead.
+    - Progress: when the caller sends a `progressToken`, upstream `notifications/progress` are relayed
+      on the caller's response stream: only increasing values, at most 1000 per call and one per
+      100 ms (a burst is coalesced to its latest update), `total` only when it is at least the
+      progress and does not shrink, and messages stripped of control, zero-width, bidi and Unicode
+      tag characters first and then of credentials (also percent-encoded, base64 or base64url, and
+      the decoded user and password of a Basic credential). A caller that forces
+      plain JSON responses gets no mid-call progress, only the result.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
     quarantined until the owner approves the new version. Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
@@ -77,8 +151,9 @@ only what the code in this repository does today.
     and best effort, so turn it on only with the consent of the people whose calls are recorded. A
     log sink writes payloads to runtime logs, which the purge cannot reach.
   - Audit events and payloads are kept for 90 days by default (`auditRetentionDays`). A scheduled
-    job removes older rows and ended rate limit counters with `purgeExpiredGatewayData`; the Worker
-    cron does not call it yet, so these tables grow until it does.
+    job removes older rows and ended rate limit counters with `purgeExpiredGatewayData`. The Node
+    adapter runs it at start and every 15 minutes; the Worker cron does not call it yet, so on
+    Workers these tables grow until it does.
 - **Upstream connection auth**: a connection uses no credential, an API key, custom headers or
   per-user **OAuth**.
   - `POST /api/v1/connections/{id}/oauth/start` discovers the upstream's authorization server and
@@ -158,8 +233,11 @@ only what the code in this repository does today.
   - seals header values in the vault.
 
   New connections start `pending`; check each with `.../test`.
+
 - Diagnostics tools: `server_info`, `server_health`.
-- Cloudflare Workers adapter; one portable core (`packages/core`) using Web-standard APIs only.
+- Cloudflare Workers adapter and a Node 22.13+ adapter (SQLite storage, Docker image); one portable core
+  (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
+  against both.
 
 ## Connect a host
 
@@ -177,13 +255,15 @@ Then call `server_info` to see the protocol versions, enabled modules and your g
 | ----------------------- | ------------------------------------------------------------------------------ |
 | `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app      |
 | `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging only)                 |
+| `apps/node`             | Node 22.13+ self-host adapter (`node:sqlite` storage), used by `Dockerfile`    |
 | `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests              |
 | `scripts/`              | Staging deploy guard, live smoke test, blast-radius test runner                |
+| `test/conformance`      | MCP conformance suite run against the Worker and Node adapters                 |
 | `docs/`                 | Threat model, auth contract, support matrix and ADRs ([index](docs/README.md)) |
 
 ## Develop
 
-Requires Node 22+ and pnpm 9.
+Requires Node 22.13+ (the first 22.x release that loads `node:sqlite` without a flag) and pnpm 9.
 
 ```bash
 pnpm install
@@ -209,9 +289,67 @@ Configuration (Worker vars or environment):
 | `DATA_ENCRYPTION_KEY_ID`          | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)                                                                                             |
 | `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                                                                                                               |
 | `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                                                                                                              |
+| `UPSTREAM_MAX_RESULT_BYTES`       | Bytes one `mcp_call_tool` result may use: whole bytes, 1 to 33554432 (32 MiB), default 2097152 (2 MiB)                                                                                              |
 | `SKILLX_PACKAGES`                 | SkillX packages served next to the built-in skills, comma separated, each an exact pin `@publisher/slug@<version>@sha256:<releaseDigest>`; unset serves only the built-ins                          |
 | `SKILLX_BASE_URL`                 | SkillX registry origin (bare `https://` public DNS name; IP literals, single-label and private-use names such as `.internal` are refused); defaults to `https://skillx.sh`; needs `SKILLX_PACKAGES` |
 | `SKILLX_TOKEN`                    | Refused: one token would be shared by every caller, so only public SkillX packages are served until per-caller leases exist                                                                         |
+
+## Self-host with Node or Docker
+
+`apps/node` serves the same gateway as the Worker on Node 22.13+, including SkillX packages, with
+gateway state in a SQLite file (`node:sqlite`, no native modules). It reads the variables in the
+configuration table above from the environment, plus:
+
+| Variable                    | Meaning                                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                      | Listen port, default `8787`                                                                                         |
+| `AGENTKIT_MCP_HOST`         | Bind address, default `127.0.0.1` (the Docker image sets `0.0.0.0`). The generic `HOST` variable is ignored         |
+| `DATABASE_PATH`             | SQLite file, default `./data/agentkit-mcp.db` relative to the working directory (`/data/agentkit-mcp.db` in Docker) |
+| `DATA_ENCRYPTION_KEYS_FILE` | File holding the `DATA_ENCRYPTION_KEYS` keyring, e.g. a Docker secret; set this or `DATA_ENCRYPTION_KEYS`, not both |
+
+Empty variables count as unset. A non-loopback bind address prints a warning on stderr, and
+`AUTH_MODE=disabled` refuses to start on one, because the `Host` header that the loopback rule
+relies on is client-controlled; the Docker image therefore does not support `AUTH_MODE=disabled`.
+The data directory is created owner-only (`0700`) and the database with its `-wal` and `-shm` files
+is owner-only (`0600`); an existing database file is tightened on start.
+
+With `MODULES=gateway`, upstream requests pass the same SSRF checks as on Workers, and Node also pins
+each connection: a connect-time DNS lookup refuses any address outside that policy, so a hostname
+cannot pass the DNS check with a public address and then connect to a private, link-local or cloud
+metadata one. SkillX registry requests are pinned the same way; the token key-set and DNS-over-HTTPS
+requests, whose targets the operator sets, are not. Network egress rules that deny RFC 1918,
+link-local and metadata ranges are still good defense in depth for the container. Expired audit events and rate limit counters are purged at
+start and every 15 minutes; a failed run is logged by error name and retried on the next tick.
+
+`SIGTERM` or `SIGINT` stops accepting connections and lets in-flight requests finish for up to 8
+seconds, then closes the remaining connections. Handlers still running after that get up to 5 more
+seconds to finish their state and audit writes before the database closes; if one is still running
+then, the server logs a warning and its audit row can be lost. `/healthz` answers as on the Worker.
+
+```bash
+pnpm --filter @agentkit-mcp/node build
+MCP_RESOURCE_URL=http://127.0.0.1:8787/mcp OAUTH_ISSUER=https://agentkit.best AUTH_MODE=disabled \
+  pnpm --filter @agentkit-mcp/node start
+```
+
+This command runs in `apps/node`, so the database lands in `apps/node/data/`, which git and the
+Docker build context ignore.
+
+With Docker, `docker compose up -d --build` builds a non-root image from the pinned `Dockerfile` and
+publishes the port on `127.0.0.1` only, with the database on the `agentkit-mcp-data` volume. Put
+your settings in a `.env` file next to `compose.yaml` and never commit it: Compose passes every
+variable in it to the container (Docker Compose 2.24+ for the optional `env_file`).
+`AGENTKIT_MCP_PORT` is the only port setting in Docker: it changes the published port and the
+default `MCP_RESOURCE_URL` with it, while compose pins `PORT`, `AGENTKIT_MCP_HOST` and
+`DATABASE_PATH` inside the container so a `.env` value cannot break the port mapping or the health
+check. To keep the keyring out of `docker inspect`, mount it as a Docker secret and set
+`DATA_ENCRYPTION_KEYS_FILE=/run/secrets/<name>` instead of `DATA_ENCRYPTION_KEYS`. A secret with a
+`file:` source keeps its host owner and mode, so make the file readable by UID 1000 (the image's
+`node` user), for example `chown 1000 agentkit-mcp-keys.json && chmod 0400 agentkit-mcp-keys.json`;
+otherwise startup fails with `DATA_ENCRYPTION_KEYS_FILE could not be read (EACCES)`. To serve remote clients,
+put a TLS reverse proxy in front, set `MCP_RESOURCE_URL` to the public `https` URL it serves (the
+OAuth audience) and keep the proxy's `Host` header. Back up the volume together with
+`DATA_ENCRYPTION_KEYS`: sealed upstream credentials cannot be read without the keyring.
 
 ## Release and deploy
 

@@ -32,7 +32,7 @@ export async function createTestIssuer() {
 
 export async function createTestApp(
   overrides: Record<string, string> = {},
-  deps: Pick<GatewayAppDeps, 'db' | 'modules' | 'audit'> = {},
+  deps: Pick<GatewayAppDeps, 'db' | 'modules' | 'audit' | 'trackWork'> = {},
 ) {
   const config: GatewayConfig = parseConfig(
     { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, AUTH_MODE: 'required', DEPLOY_ENV: 'test', ...overrides },

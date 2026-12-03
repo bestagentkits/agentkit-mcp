@@ -1,7 +1,8 @@
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { InsufficientScopeError } from '../auth/scopes.js';
 import type { Principal } from '../auth/verifier.js';
-import type { SkillEntry, SkillProvider } from '../skills/skill-provider.js';
+import { requireSkillsReadChallenge, type SkillEntry, type SkillProvider } from '../skills/skill-provider.js';
 import { jsonResult, toolError } from './tool-results.js';
 
 const MAX_READ_BYTES = 256 * 1024;
@@ -40,6 +41,16 @@ function summarize(entry: SkillEntry) {
   };
 }
 
+/** Run a tool handler, answering a refused scope with the `insufficient_scope` tool error. */
+async function scoped(run: () => Promise<CallToolResult>): Promise<CallToolResult> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof InsufficientScopeError) return toolError(error.code, error.message, error.remediation);
+    throw error;
+  }
+}
+
 /**
  * Compatibility tools for hosts without native Skills over MCP support. They read through the
  * same provider and authorization as the native methods; returning instructions here is not
@@ -54,6 +65,8 @@ export function registerSkillCompatTools(
     'skills_search',
     {
       title: 'Search skills',
+      // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
+      scopeChallenge: requireSkillsReadChallenge,
       description:
         'Search the skills available to you on this gateway by keywords. Returns skill URIs; read one with skills_read. ' +
         'Hosts with native skills support can use skills/list instead.',
@@ -66,33 +79,38 @@ export function registerSkillCompatTools(
       outputSchema: z.object({ results: z.array(SkillSummary.extend({ score: z.number() })) }),
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async ({ query, limit }) => {
-      const entries = await skills.list(principal);
-      const results = entries
-        .map((entry) => ({ ...summarize(entry), score: scoreSkill(entry, query) }))
-        .filter((r) => r.score > 0)
-        .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
-        .slice(0, limit);
-      return jsonResult({ results });
-    },
+    async ({ query, limit }) =>
+      scoped(async () => {
+        const entries = await skills.list(principal);
+        const results = entries
+          .map((entry) => ({ ...summarize(entry), score: scoreSkill(entry, query) }))
+          .filter((r) => r.score > 0)
+          .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+          .slice(0, limit);
+        return jsonResult({ results });
+      }),
   );
 
   server.registerTool(
     'skills_list_available',
     {
       title: 'List available skills',
+      // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
+      scopeChallenge: requireSkillsReadChallenge,
       description: 'List every skill exposed to you on this gateway, with its URI and description.',
       inputSchema: z.object({}).strict(),
       outputSchema: z.object({ skills: z.array(SkillSummary) }),
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async () => jsonResult({ skills: (await skills.list(principal)).map(summarize) }),
+    async () => scoped(async () => jsonResult({ skills: (await skills.list(principal)).map(summarize) })),
   );
 
   server.registerTool(
     'skills_read',
     {
       title: 'Read a skill file',
+      // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
+      scopeChallenge: requireSkillsReadChallenge,
       description:
         'Read one file of a skill by its skill:// URI (start with the SKILL.md URI from skills_search). ' +
         'Returns the text and its sha256 digest. Scripts are returned as data and are never executed by the gateway.',
@@ -108,23 +126,28 @@ export function registerSkillCompatTools(
       }),
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async ({ uri }) => {
-      const file = await skills.read(uri, principal);
-      if (!file) {
-        return toolError('skill_not_found', `No readable skill file at ${uri}`, 'Find valid URIs with skills_search.');
-      }
-      if (file.bytes.length > MAX_READ_BYTES) {
-        return toolError('file_too_large', `File is ${file.bytes.length} bytes; the limit is ${MAX_READ_BYTES}.`);
-      }
-      let text: string;
-      try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(file.bytes);
-      } catch {
-        return toolError('binary_file', 'This file is binary.', 'Read it with resources/read on a native host.');
-      }
-      const digest = await sha256Hex(file.bytes);
-      return jsonResult({ uri, mimeType: file.mimeType, digest: `sha256:${digest}`, size: file.bytes.length, text });
-    },
+    async ({ uri }) =>
+      scoped(async () => {
+        const file = await skills.read(uri, principal);
+        if (!file) {
+          return toolError(
+            'skill_not_found',
+            `No readable skill file at ${uri}`,
+            'Find valid URIs with skills_search.',
+          );
+        }
+        if (file.bytes.length > MAX_READ_BYTES) {
+          return toolError('file_too_large', `File is ${file.bytes.length} bytes; the limit is ${MAX_READ_BYTES}.`);
+        }
+        let text: string;
+        try {
+          text = new TextDecoder('utf-8', { fatal: true }).decode(file.bytes);
+        } catch {
+          return toolError('binary_file', 'This file is binary.', 'Read it with resources/read on a native host.');
+        }
+        const digest = await sha256Hex(file.bytes);
+        return jsonResult({ uri, mimeType: file.mimeType, digest: `sha256:${digest}`, size: file.bytes.length, text });
+      }),
   );
 }
 

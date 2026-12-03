@@ -102,6 +102,50 @@ jobs:
             # Concurrent first runs on dev and main may race; an existing tag is fine.
             git push origin refs/tags/v0.0.0 || git ls-remote --exit-code --tags origin refs/tags/v0.0.0
           fi
+      # semantic-release records a prerelease's channel in a refs/notes/semantic-release-<tag> ref
+      # (older releases used the shared refs/notes/semantic-release ref) pushed after the tag. If
+      # that push fails, the tag exists without its note, every later run computes the same version
+      # again and dies at `git tag` ("already exists"). Restore a missing note, and separately a
+      # missing GitHub release, for every prerelease tag on this branch before releasing; both
+      # checks are independent, so a run that stopped between them is finished by the next one.
+      # The channel and prerelease id come from .releaserc.json. Published tags are never moved.
+      - name: Restore missing prerelease channel notes and releases
+        if: github.ref == 'refs/heads/dev'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          config=$(node -e '
+            const { branches } = require("./.releaserc.json");
+            const dev = branches.find((b) => typeof b === "object" && b.name === "dev");
+            if (!dev) throw new Error(".releaserc.json has no dev branch entry");
+            const prerelease = typeof dev.prerelease === "string" ? dev.prerelease : dev.name;
+            const channel = dev.channel === undefined ? dev.name : dev.channel;
+            for (const v of [prerelease, channel]) {
+              if (typeof v !== "string" || !/^[0-9A-Za-z-]+$/.test(v)) throw new Error(`Unexpected dev channel: ${v}`);
+            }
+            console.log(prerelease);
+            console.log(JSON.stringify({ channels: [channel] }));
+          ')
+          prerelease=$(printf '%s\n' "$config" | sed -n 1p)
+          note=$(printf '%s\n' "$config" | sed -n 2p)
+          git fetch origin '+refs/notes/*:refs/notes/*'
+          # One paginated listing instead of a request per tag. A published prerelease tag without a
+          # GitHub release is always restored: every published tag is expected to have a release, so
+          # a maintainer who removes a release must also delete its tag.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          for tag in $(git tag --merged HEAD --list "v*-$prerelease.*"); do
+            ref="refs/notes/semantic-release-$tag"
+            if ! git show-ref --verify --quiet "$ref" && ! git notes --ref semantic-release show "$tag" >/dev/null 2>&1; then
+              echo "::warning::Restoring the missing $prerelease channel note for $tag"
+              git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                notes --ref "semantic-release-$tag" add -f -m "$note" "$tag"
+              git push origin "$ref"
+            fi
+            if ! printf '%s\n' "$releases" | grep -Fxq -- "$tag"; then
+              echo "::warning::Creating the missing GitHub release for $tag"
+              gh release create "$tag" --verify-tag --prerelease --generate-notes --title "$tag"
+            fi
+          done
       - name: semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -45,10 +45,19 @@ Columns:
 - **Gateway meta-tools are untested on staging with a host.** They need `mcp:discover` or
   `mcp:invoke`, which anonymous callers never hold. The meta-tools and approval flow are covered
   in-process (UNIT) and against the fixture upstream (LIVE) only.
+- **Tool-call behavior is verified in-process only.** Argument validation, the result size cap,
+  cancellation and progress relay are covered by UNIT
+  ([`schema-validate.test.ts`](../packages/core/test/gateway/schema-validate.test.ts),
+  [`gateway-call-safety.test.ts`](../packages/core/test/gateway/gateway-call-safety.test.ts),
+  [`upstream-client.test.ts`](../packages/core/test/upstream/upstream-client.test.ts)). No host has
+  shown progress notifications or cancelled a call through a deployment, and cancellation of a
+  plain JSON response on Workers depends on the `enable_request_signal` compatibility flag, which
+  no deployed check exercises yet.
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the
   gateway. Delivering a skill file is not proof that the host activates it.
-- **Workers only.** Every check runs against the Workers adapter or the portable core in-process.
-  There is no Node deployment target yet.
+- **Node adapter without a host result.** The Node adapter (`apps/node`, Docker image) exists and
+  the conformance suite runs against it in process over real HTTP, next to the Workers adapter. No
+  host result has been recorded against a Node deployment yet.
 
 ## Adding a host result
 
