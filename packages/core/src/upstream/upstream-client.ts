@@ -63,6 +63,12 @@ export interface ListLimits extends CallOptions {
   maxTools?: number;
   /** Cap on the serialized size of all tool definitions. */
   maxBytes?: number;
+  /**
+   * Cap on every byte the upstream sends during the listing (handshake, the standalone stream and
+   * every page), counted as the bodies stream, so an oversized catalog fails with `too_large`
+   * before it is parsed. Unset, only the fetch's own response limit applies.
+   */
+  maxResponseBytes?: number;
 }
 
 export interface UpstreamSession {
@@ -116,12 +122,16 @@ class ByteBudget {
   private used = 0;
   exceeded = false;
   readonly controller = new AbortController();
-  constructor(readonly maxBytes: number) {}
+  constructor(
+    readonly maxBytes: number,
+    /** The error the operation fails with once the cap is passed. */
+    readonly tooLarge: (maxBytes: number) => UpstreamError,
+  ) {}
 
   private overflow(): UpstreamError {
     this.exceeded = true;
     this.controller.abort();
-    return tooLargeResult(this.maxBytes);
+    return this.tooLarge(this.maxBytes);
   }
 
   /** Wrap a response so its body counts against the budget. */
@@ -149,6 +159,10 @@ class ByteBudget {
   }
 }
 
+function tooLargeListing(maxBytes: number): UpstreamError {
+  return new UpstreamError('too_large', `Upstream responses exceeded ${maxBytes} bytes while listing tools`);
+}
+
 function tooLargeResult(maxBytes: number): UpstreamError {
   return new UpstreamError(
     'too_large',
@@ -157,15 +171,37 @@ function tooLargeResult(maxBytes: number): UpstreamError {
   );
 }
 
+/**
+ * The raw error each classified failure came from, kept out of the `UpstreamError` itself (whose
+ * message and fields are safe to show) so a caller can still tell which request failed.
+ */
+const failureSources = new WeakMap<UpstreamError, unknown>();
+
+/**
+ * Whether an upstream operation's failure was caused by `match`: the raw error it failed with, or
+ * anything in that error's cause chain. Lets a caller that wraps the fetch tell its own refusal of
+ * the failing request apart from an unrelated upstream error.
+ */
+export function upstreamFailureCausedBy(error: unknown, match: (cause: unknown) => boolean): boolean {
+  let current = error instanceof UpstreamError && failureSources.has(error) ? failureSources.get(error) : error;
+  for (let depth = 0; current !== undefined && current !== null && depth < 5; depth++) {
+    if (match(current)) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 async function withUpstream<T>(
   target: UpstreamTarget,
-  options: CallOptions & { maxResponseBytes?: number },
+  options: CallOptions & { maxResponseBytes?: number; tooLarge?: (maxBytes: number) => UpstreamError },
   run: (op: Operation) => Promise<T>,
 ): Promise<{ session: UpstreamSession; value: T }> {
   const timeoutMs = options.timeoutMs ?? UPSTREAM_DEFAULTS.timeoutMs;
   const startedAt = Date.now();
   const deadline = AbortSignal.timeout(timeoutMs);
-  const budget = options.maxResponseBytes === undefined ? undefined : new ByteBudget(options.maxResponseBytes);
+  const tooLarge = options.tooLarge ?? tooLargeResult;
+  const budget =
+    options.maxResponseBytes === undefined ? undefined : new ByteBudget(options.maxResponseBytes, tooLarge);
   const signals = [
     deadline,
     ...(options.signal ? [options.signal] : []),
@@ -205,14 +241,16 @@ async function withUpstream<T>(
     const value = await run({ client, signal, remainingMs, enterToolCall: () => (toolCall = true) });
     return { session, value };
   } catch (error) {
-    if (budget?.exceeded) throw tooLargeResult(budget.maxBytes);
-    throw classifyUpstreamError(error, {
+    if (budget?.exceeded) throw tooLarge(budget.maxBytes);
+    const classified = classifyUpstreamError(error, {
       toolCall,
       deadline,
       callerSignal: options.signal,
       observed,
       secrets: credentialSecrets(target.credential),
     });
+    if (classified !== error) failureSources.set(classified, error);
+    throw classified;
   } finally {
     // Closing is best effort: the result (or classified error) is already determined.
     await client.close().catch(() => undefined);
@@ -243,7 +281,11 @@ export async function listAllTools(target: UpstreamTarget, limits: ListLimits = 
   const maxPages = limits.maxPages ?? UPSTREAM_DEFAULTS.maxPages;
   const maxTools = limits.maxTools ?? UPSTREAM_DEFAULTS.maxTools;
   const maxBytes = limits.maxBytes ?? UPSTREAM_DEFAULTS.maxBytes;
-  const { session, value } = await withUpstream(target, limits, async (op) => {
+  const { maxResponseBytes } = limits;
+  if (maxResponseBytes !== undefined && (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0)) {
+    throw new RangeError('maxResponseBytes must be a positive integer');
+  }
+  const { session, value } = await withUpstream(target, { ...limits, tooLarge: tooLargeListing }, async (op) => {
     const tools: Tool[] = [];
     let bytes = 0;
     let pages = 0;

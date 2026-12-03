@@ -6,7 +6,7 @@ import type { GatewayContext } from './context.js';
 import { auditRefresh, refreshConnection } from './upstream-ops.js';
 
 /**
- * Scheduled catalog refresh. A runtime timer (the Workers cron trigger; a Node interval later)
+ * Scheduled catalog refresh. A runtime timer (the Workers cron trigger, or the Node adapter's interval)
  * calls the gateway module's `runScheduled`, which runs {@link refreshStaleCatalogs}: it re-reads
  * the tool lists of due connections through the same discovery and drift-quarantine path as a
  * manual refresh.
@@ -26,14 +26,20 @@ import { auditRefresh, refreshConnection } from './upstream-ops.js';
  * future change-signal handler) and the manual `POST /api/v1/connections/:id/refresh`.
  *
  * Budget: each connection may make at most `maxRequests` upstream HTTP requests (default 4:
- * initialize, initialized, the SDK's standalone stream GET and one `tools/list` page), redirects
- * are refused and an old-key credential is not re-sealed, so a connection costs at most 7 D1
- * queries (claim, credential read, catalog read, catalog batch, connection update, bookkeeping,
- * audit) and 3 × `maxRequests` outbound fetches (each request plus its DNS-over-HTTPS A and AAAA
- * lookups), whatever its upstream does. An upstream that needs more (more pages, a redirect) fails
- * with `budget_exceeded` and backs off, charged to its own owner. Workers counts D1 calls and
- * fetches against one 50-subrequest budget per invocation on the Free plan, which the default
- * `limit` and `maxRequests` fit.
+ * initialize, initialized, the SDK's standalone stream GET and one `tools/list` page), may receive
+ * at most {@link SCHEDULED_MAX_RESPONSE_BYTES} across them, redirects are refused and an old-key
+ * credential is not re-sealed, so a connection costs at most 7 D1 queries (claim, credential read,
+ * catalog read, catalog batch, connection update, bookkeeping, audit) and 3 × `maxRequests`
+ * outbound fetches (each request plus its DNS-over-HTTPS A and AAAA lookups), whatever its upstream
+ * does. An upstream that needs more requests (more pages, a redirect) fails with `budget_exceeded`,
+ * and one that sends more bytes fails with `too_large`; either backs off. On Workers Free an
+ * invocation may make 50 external subrequests (the fetches) and, separately, 50 D1 queries; the
+ * default `limit` and `maxRequests` fit both.
+ *
+ * Connections are refreshed one at a time, so a run holds at most one claim: if the platform kills
+ * the invocation (a CPU or memory limit), only the connection in flight is charged with the failure
+ * and later connections are never claimed. A connection is started only while its whole time
+ * budget still fits before the run deadline; the rest are deferred unclaimed.
  *
  * Safe to run concurrently or retry: each connection is claimed with a lease before it is
  * refreshed, the catalog replacement itself is race-safe, and nothing is retried within a run.
@@ -42,13 +48,11 @@ import { auditRefresh, refreshConnection } from './upstream-ops.js';
 export const SCHEDULED_REFRESH_DEFAULTS = {
   /** Most connections refreshed per run; fits the Workers Free per-invocation budget. */
   limit: 2,
-  /** Connections refreshed at once. */
-  concurrency: 5,
   /** Budget for one connection: connect plus every `tools/list` page. */
   timeoutMs: 10_000,
   /** A catalog older than this is due even without a stale mark. */
   maxAgeMs: 60 * 60_000,
-  /** No new connection is started once the run has been going this long. */
+  /** The run starts no connection whose time budget would end after this long. */
   deadlineMs: 5 * 60_000,
   /** Upstream HTTP requests one connection may make: the MCP handshake plus one `tools/list` page. */
   maxRequests: 4,
@@ -56,12 +60,18 @@ export const SCHEDULED_REFRESH_DEFAULTS = {
 
 const BOUNDS = {
   limit: [1, MAX_SCHEDULED_REFRESH_LIMIT],
-  concurrency: [1, 20],
   timeoutMs: [1_000, 120_000],
   maxAgeMs: [60_000, 30 * 24 * 60 * 60_000],
   deadlineMs: [1_000, 10 * 60_000],
   maxRequests: [4, 200],
 } as const;
+
+/**
+ * Most bytes one connection's upstream may send in a scheduled refresh (handshake, stream and the
+ * `tools/list` page). Bounds the parsing and fingerprinting work one tenant's catalog can cost the
+ * run; a larger catalog fails fast with `too_large`, charged to its own connection.
+ */
+export const SCHEDULED_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 /** Extra lease time past the per-connection budget, covering credential decryption and the catalog write. */
 const LEASE_MARGIN_MS = 60_000;
@@ -72,10 +82,11 @@ const FAILURE_BACKOFF_MAX_MS = 24 * 60 * 60_000;
 /** 15 min * 2^7 already exceeds the cap; bounding the shift keeps the integer small. */
 const FAILURE_BACKOFF_MAX_SHIFT = 7;
 /**
- * Tolerance on the backoff comparison: the last attempt is stamped at claim time, a little after
- * its run's scheduled time, so without it a 15-minute backoff would slip by a whole extra run.
+ * Tolerance on the age and backoff comparisons: the last refresh and the last attempt are stamped
+ * with the wall clock, a little after their run's scheduled time, so without it an hour-old catalog
+ * or a 15-minute backoff would slip by a whole extra run.
  */
-const FAILURE_BACKOFF_GRACE_MS = 5 * 60_000;
+const SCHEDULE_GRACE_MS = 5 * 60_000;
 
 /** Client id recorded on audit events a scheduled run writes on an owner's behalf. */
 export const SCHEDULER_CLIENT_ID = 'agentkit-mcp-scheduler';
@@ -84,10 +95,12 @@ export interface ScheduledRefreshOptions {
   /** Run time in Unix milliseconds (the cron's scheduled time); drives the age cutoff and backoff. */
   now?: number;
   limit?: number;
-  concurrency?: number;
   timeoutMs?: number;
   maxAgeMs?: number;
-  /** Overall run budget: once it has passed, remaining selected connections are deferred. */
+  /**
+   * Overall run budget: a connection whose `timeoutMs` would end past it is not started, so it and
+   * the remaining selected connections are deferred. At least `timeoutMs`.
+   */
   deadlineMs?: number;
   /** Upstream HTTP requests one connection may make; redirects are refused in a scheduled run. */
   maxRequests?: number;
@@ -121,6 +134,9 @@ function resolveOptions(ctx: GatewayContext, options: ScheduledRefreshOptions): 
       throw new RangeError(`${key} must be an integer from ${min} to ${max}`);
     }
   }
+  if (resolved.deadlineMs < resolved.timeoutMs) {
+    throw new RangeError('deadlineMs must be at least timeoutMs');
+  }
   if (!Number.isSafeInteger(resolved.now) || resolved.now < 0) {
     throw new RangeError('now must be a Unix time in milliseconds');
   }
@@ -153,9 +169,9 @@ async function selectDue(ctx: GatewayContext, run: Resolved): Promise<UpstreamCo
        LIMIT ?`,
     )
     .bind(
-      run.now - run.maxAgeMs,
+      run.now + SCHEDULE_GRACE_MS - run.maxAgeMs,
       ctx.now(),
-      run.now + FAILURE_BACKOFF_GRACE_MS,
+      run.now + SCHEDULE_GRACE_MS,
       FAILURE_BACKOFF_BASE_MS,
       FAILURE_BACKOFF_MAX_SHIFT,
       FAILURE_BACKOFF_MAX_MS,
@@ -191,6 +207,7 @@ async function refreshOne(
       timeoutMs: run.timeoutMs,
       leaseUntil,
       maxRequests: run.maxRequests,
+      maxResponseBytes: SCHEDULED_MAX_RESPONSE_BYTES,
     });
   } catch (error) {
     await releaseCatalogRefresh(ctx.db, connection.owner, connection.id, leaseUntil).catch(() => undefined);
@@ -203,10 +220,10 @@ async function refreshOne(
 }
 
 /**
- * Refresh the catalogs of up to `limit` due connections, `concurrency` at a time, each within
- * `timeoutMs`, starting none after `deadlineMs`. One connection failing (upstream error, timeout or
- * a storage error) never stops the others; each refresh is audited on the owner's behalf and a run
- * that did anything is audited with its totals.
+ * Refresh the catalogs of up to `limit` due connections, one at a time, each within `timeoutMs`,
+ * starting none whose `timeoutMs` would end past `deadlineMs`. One connection failing (upstream
+ * error, timeout or a storage error) never stops the others; each refresh is audited on the owner's
+ * behalf and a run that did anything is audited with its totals.
  */
 export async function refreshStaleCatalogs(
   ctx: GatewayContext,
@@ -225,25 +242,22 @@ export async function refreshStaleCatalogs(
   };
   const due = await selectDue(ctx, run);
   totals.selected = due.length;
-  let next = 0;
-  const worker = async () => {
-    for (let connection = due[next++]; connection; connection = due[next++]) {
-      if (ctx.now() >= deadline) {
-        totals.deferred += 1;
-        continue;
-      }
-      let result: ConnectionResult;
-      try {
-        result = await refreshOne(ctx, run, connection, totals);
-      } catch (error) {
-        // Upstream failures are already outcomes; this is storage or bookkeeping. Name only, never detail.
-        console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
-        result = 'failed';
-      }
-      totals[result] += 1;
+  // Sequential on purpose: one claim in flight at a time (see the module comment).
+  for (const connection of due) {
+    if (ctx.now() + run.timeoutMs > deadline) {
+      totals.deferred += 1;
+      continue;
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(run.concurrency, due.length) }, worker));
+    let result: ConnectionResult;
+    try {
+      result = await refreshOne(ctx, run, connection, totals);
+    } catch (error) {
+      // Upstream failures are already outcomes; this is storage or bookkeeping. Name only, never detail.
+      console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
+      result = 'failed';
+    }
+    totals[result] += 1;
+  }
   // A run that found nothing to do writes no audit row; the runtime log still carries its totals.
   if (totals.selected > 0 || totals.orphansDeleted > 0) {
     await ctx.audit.record(undefined, {

@@ -1,10 +1,16 @@
 import type { Principal } from '../../auth/verifier.js';
 import type { RefreshSummary } from '../../catalog/index.js';
-import { settleCatalogRefresh } from '../../catalog/refresh-state.js';
+import { resetRefreshFailures, settleCatalogRefresh } from '../../catalog/refresh-state.js';
 import { SafeFetchError } from '../../net/errors.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { describeCredential } from '../../upstream/credential.js';
-import { type CallOptions, listAllTools, testConnection, type UpstreamTarget } from '../../upstream/upstream-client.js';
+import {
+  type CallOptions,
+  listAllTools,
+  testConnection,
+  type UpstreamTarget,
+  upstreamFailureCausedBy,
+} from '../../upstream/upstream-client.js';
 import { UpstreamError } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
 
@@ -35,31 +41,33 @@ export async function targetFor(
 
 /**
  * A fixed allowance of upstream HTTP requests for one refresh, with redirects refused, so each
- * request costs exactly one fetch plus its DNS check. Going past it, or meeting a redirect, marks
- * the budget exceeded and fails the request.
+ * request costs exactly one fetch plus its DNS check. A request past the allowance, or one that
+ * meets a redirect, is refused. A refused background request (the SDK reconnecting its standalone
+ * stream) does not fail the refresh by itself, so only a failure caused by a refused request counts
+ * as the budget's.
  */
 interface RequestBudget {
-  readonly exceeded: boolean;
+  /** Whether the operation failed because this budget refused the failing request. */
+  caused(error: unknown): boolean;
   wrap(inner: typeof fetch): typeof fetch;
 }
 
 function requestBudget(maxRequests: number): RequestBudget {
   let used = 0;
-  let exceeded = false;
+  const refusals = new WeakSet<Error>();
   return {
-    get exceeded() {
-      return exceeded;
-    },
+    caused: (error) => upstreamFailureCausedBy(error, (cause) => cause instanceof Error && refusals.has(cause)),
     wrap: (inner) => async (input, init) => {
       if (used >= maxRequests) {
-        exceeded = true;
-        throw new Error('scheduled refresh request budget exceeded');
+        const refusal = new Error('scheduled refresh request budget exceeded');
+        refusals.add(refusal);
+        throw refusal;
       }
       used += 1;
       try {
         return await inner(input, init);
       } catch (error) {
-        if (error instanceof SafeFetchError && error.code === 'too_many_redirects') exceeded = true;
+        if (error instanceof SafeFetchError && error.code === 'too_many_redirects') refusals.add(error);
         throw error;
       }
     },
@@ -67,10 +75,10 @@ function requestBudget(maxRequests: number): RequestBudget {
 }
 
 /** The failure a refresh records when it would need more upstream requests than its budget. */
-const BUDGET_EXCEEDED: OpFailure = {
+export const BUDGET_EXCEEDED: OpFailure = {
   code: 'budget_exceeded',
   message:
-    'The upstream needs more requests than one scheduled refresh allows (more tools/list pages, or a redirect); refresh it manually',
+    'Scheduled refresh budget exceeded: the upstream needs more requests than one scheduled refresh allows (more tools/list pages, or a redirect); refresh it manually',
 };
 
 /** Map any failure to a safe code and message. UpstreamError messages are already scrubbed. */
@@ -108,6 +116,8 @@ export async function testUpstream(
       negotiatedVersion: result.negotiatedVersion,
       serverInfo: result.serverInfo ? { ...result.serverInfo } : null,
     });
+    // The upstream answers again, so earlier refresh failures no longer hold the scheduler back.
+    await resetRefreshFailures(ctx.db, connection.owner, connection.id);
     return { ok: true, connection: updated ?? connection };
   } catch (error) {
     const failure = describeFailure(error);
@@ -120,11 +130,13 @@ export interface RefreshOptions extends CallOptions {
   leaseUntil?: number;
   /**
    * Most upstream HTTP requests this refresh may make (the scheduled run's per-connection budget).
-   * Set, it also refuses redirects and skips re-sealing an old-key credential. A refresh that would
-   * go past it fails with `budget_exceeded` and leaves the connection's status alone, since the
-   * upstream itself did not fail.
+   * Set, it also refuses redirects and skips re-sealing an old-key credential. A refresh that fails
+   * because a request was refused fails with `budget_exceeded`: the connection's status is left
+   * alone, since the upstream itself did not fail, and the reason is shown as its `lastError`.
    */
   maxRequests?: number;
+  /** Cap on every byte the upstream sends during the refresh; past it the refresh fails with `too_large`. */
+  maxResponseBytes?: number;
 }
 
 /**
@@ -158,8 +170,11 @@ export async function refreshConnection(
     });
     outcome = { ok: true, connection: updated ?? connection, summary };
   } catch (error) {
-    if (budget?.exceeded) {
-      outcome = { ok: false, connection, error: BUDGET_EXCEEDED };
+    if (budget?.caused(error)) {
+      const updated = await ctx.connections.update(connection.owner, connection.id, {
+        lastError: BUDGET_EXCEEDED.message,
+      });
+      outcome = { ok: false, connection: updated ?? connection, error: BUDGET_EXCEEDED };
     } else {
       const failure = describeFailure(error);
       outcome = { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };

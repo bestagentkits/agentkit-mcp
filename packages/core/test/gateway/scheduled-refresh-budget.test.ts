@@ -5,6 +5,7 @@ import { parseConfig } from '../../src/config.js';
 import { contextLoader } from '../../src/modules/gateway/context.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { SCHEDULED_REFRESH_DEFAULTS } from '../../src/modules/gateway/scheduled-refresh.js';
+import { BUDGET_EXCEEDED } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
@@ -14,10 +15,12 @@ import { API_KEY, createFakeUpstream } from '../upstream/fake-upstream.js';
 import { CREDENTIAL, defaultTools, KEYRING } from './gateway-harness.js';
 
 /**
- * Workers Free allows 50 subrequests per invocation, and D1 calls count as subrequests alongside
- * every fetch (including each DNS-over-HTTPS lookup). A `batch()` is one D1 call.
+ * Workers Free allows 50 external subrequests per invocation: every fetch, including each
+ * DNS-over-HTTPS lookup. D1 queries count separately, against D1's own limit of 50 queries per
+ * invocation on Free (and the 1,000 internal-service subrequests); a `batch()` is one D1 query.
  */
-const FREE_SUBREQUESTS_PER_INVOCATION = 50;
+const FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION = 50;
+const FREE_D1_QUERIES_PER_INVOCATION = 50;
 const NOW = Date.UTC(2026, 11, 3, 12);
 const DAY = 24 * 60 * 60_000;
 
@@ -143,8 +146,12 @@ async function worstCaseRun(owner0: Upstream) {
   const { db, counter } = countingDatabase(raw);
   const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate };
   const result = await createGatewayModule(options).runScheduled(services, { now: NOW });
-  const total = counter.calls + fetches.upstream + fetches.doh;
-  return { raw, setup, ids, result, counter, fetches, total };
+  return { raw, setup, ids, result, counter, fetches };
+}
+
+function expectWithinFreeLimits(counter: { calls: number }, fetches: { upstream: number; doh: number }) {
+  expect(counter.calls).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+  expect(fetches.upstream + fetches.doh).toBeLessThanOrEqual(FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION);
 }
 
 /** The refresh audit events of the run, with the owner of each connection. */
@@ -160,8 +167,8 @@ async function refreshEvents(raw: SqlDatabase, ids: Map<string, string>) {
 }
 
 describe('scheduled maintenance budget', () => {
-  it('keeps the default run within the Workers Free per-invocation subrequest budget', async () => {
-    const { result, counter, fetches, total } = await worstCaseRun('healthy');
+  it('keeps the default run within the Workers Free per-invocation D1 query and subrequest limits', async () => {
+    const { result, counter, fetches } = await worstCaseRun('healthy');
 
     expect(result.failed).toEqual([]);
     expect(result.refresh).toMatchObject({
@@ -180,7 +187,7 @@ describe('scheduled maintenance budget', () => {
       upstream: SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
       doh: 2 * SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
     });
-    expect(total).toBeLessThanOrEqual(FREE_SUBREQUESTS_PER_INVOCATION);
+    expectWithinFreeLimits(counter, fetches);
     // The audit purge runs before any refresh work, so retention never waits on the refresh budget.
     const purgeAt = counter.statements.findIndex((sql) => sql.startsWith('DELETE FROM audit_events'));
     const claimAt = counter.statements.findIndex((sql) => sql.startsWith('INSERT INTO catalog_refresh_state'));
@@ -190,9 +197,9 @@ describe('scheduled maintenance budget', () => {
 
   for (const kind of ['paginating', 'redirecting'] as const) {
     it(`stays within the budget with a ${kind} upstream and charges it to its own owner`, async () => {
-      const { raw, setup, ids, result, total } = await worstCaseRun(kind);
+      const { raw, setup, ids, result, counter, fetches } = await worstCaseRun(kind);
 
-      expect(total).toBeLessThanOrEqual(FREE_SUBREQUESTS_PER_INVOCATION);
+      expectWithinFreeLimits(counter, fetches);
       expect(result.refresh).toMatchObject({ selected: 2, refreshed: 1, failed: 1 });
       expect(await refreshEvents(raw, ids)).toEqual(
         expect.arrayContaining([
@@ -201,11 +208,14 @@ describe('scheduled maintenance budget', () => {
         ]),
       );
       // The other owner's healthy connection is refreshed, and nobody's status says "error":
-      // the budget, not the upstream, stopped the refresh.
+      // the budget, not the upstream, stopped the refresh. The over-budget connection shows why.
+      const shown: { owner: string; lastError: string }[] = [];
       for (const [id, owner] of ids) {
         const connection = await setup.connections.get(owner, id);
         expect(connection?.status).not.toBe('error');
+        if (connection?.lastError) shown.push({ owner, lastError: connection.lastError });
       }
+      expect(shown).toEqual([{ owner: 'owner-0', lastError: BUDGET_EXCEEDED.message }]);
       // The over-budget connection backs off like any failure.
       const { results } = await raw
         .prepare('SELECT owner, failures FROM catalog_refresh_state WHERE failures > 0')

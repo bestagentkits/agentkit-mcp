@@ -5,8 +5,12 @@ import { claimCatalogRefresh } from '../../src/catalog/refresh-state.js';
 import { parseConfig } from '../../src/config.js';
 import { contextLoader, type GatewayContext } from '../../src/modules/gateway/context.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
-import { refreshStaleCatalogs, SCHEDULER_CLIENT_ID } from '../../src/modules/gateway/scheduled-refresh.js';
-import { refreshConnection } from '../../src/modules/gateway/upstream-ops.js';
+import {
+  refreshStaleCatalogs,
+  SCHEDULED_MAX_RESPONSE_BYTES,
+  SCHEDULER_CLIENT_ID,
+} from '../../src/modules/gateway/scheduled-refresh.js';
+import { refreshConnection, testUpstream } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
@@ -109,6 +113,13 @@ async function lastRefreshed(ctx: GatewayContext, id: string, owner = OWNER) {
   return (await ctx.connections.get(owner, id))?.lastRefreshedAt ?? null;
 }
 
+async function refreshState(db: SqlDatabase, id: string) {
+  return db
+    .prepare('SELECT failures, lease_until FROM catalog_refresh_state WHERE connection_id = ?')
+    .bind(id)
+    .first<{ failures: number; lease_until: number | null }>();
+}
+
 describe('refreshStaleCatalogs', () => {
   it('refreshes only the oldest due connections, up to the limit', async () => {
     const s = await setup();
@@ -167,7 +178,7 @@ describe('refreshStaleCatalogs', () => {
     const b = await s.addConnection('beta', null);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
-    const result = await refreshStaleCatalogs(s.ctx, { concurrency: 1, limit: 10 });
+    const result = await refreshStaleCatalogs(s.ctx, { limit: 10 });
 
     expect(result).toMatchObject({ selected: 3, refreshed: 2, failed: 1, skipped: 0 });
     expect(await lastRefreshed(s.ctx, a.id)).toBe(NOW);
@@ -200,7 +211,7 @@ describe('refreshStaleCatalogs', () => {
       return update(owner, id, patch);
     });
 
-    expect(await refreshStaleCatalogs(s.ctx, { concurrency: 1 })).toMatchObject({ refreshed: 1, failed: 1 });
+    expect(await refreshStaleCatalogs(s.ctx)).toMatchObject({ refreshed: 1, failed: 1 });
     expect(await s.ctx.connections.get(OWNER, b.id)).toMatchObject({ lastRefreshedAt: NOW });
     // The claim is released even though the refresh threw, so the next run can retry it.
     const lease = await s.db
@@ -311,6 +322,9 @@ describe('refreshStaleCatalogs', () => {
 
   it('refuses out-of-range options', async () => {
     const s = await setup();
+    await expect(refreshStaleCatalogs(s.ctx, { timeoutMs: 20_000, deadlineMs: 10_000 })).rejects.toThrow(
+      'deadlineMs must be at least timeoutMs',
+    );
     await expect(refreshStaleCatalogs(s.ctx, { limit: 0 })).rejects.toThrow(RangeError);
     await expect(refreshStaleCatalogs(s.ctx, { timeoutMs: 10 })).rejects.toThrow(RangeError);
     await expect(refreshStaleCatalogs(s.ctx, { maxAgeMs: 1.5 })).rejects.toThrow(RangeError);
@@ -504,10 +518,159 @@ describe('refreshStaleCatalogs', () => {
     };
     const ctx: GatewayContext = { ...s.ctx, upstreamFetch: () => slow };
 
-    const result = await refreshStaleCatalogs(ctx, { limit: 3, concurrency: 1, deadlineMs: 1_000 });
+    const result = await refreshStaleCatalogs(ctx, { limit: 3, timeoutMs: 1_000, deadlineMs: 1_000 });
 
     expect(result).toMatchObject({ selected: 3, refreshed: 1, deferred: 2 });
     expect(await refreshStaleCatalogs(s.ctx, { limit: 3 })).toMatchObject({ selected: 2, refreshed: 2 });
+  });
+
+  it('holds at most one claim at a time, so a killed run charges only the connection in flight', async () => {
+    const s = await setup();
+    const a = await s.addConnection('alpha', null, 'owner-a');
+    const b = await s.addConnection('beta', null, 'owner-b');
+    const upstream = s.options.fetch;
+    if (!upstream) throw new Error('missing fetch');
+    let mostClaims = 0;
+    const observing: typeof fetch = async (input, init) => {
+      const held = await s.db
+        .prepare('SELECT COUNT(*) AS n FROM catalog_refresh_state WHERE lease_until IS NOT NULL')
+        .first<{ n: number }>();
+      mostClaims = Math.max(mostClaims, held?.n ?? 0);
+      return upstream(input, init);
+    };
+
+    const result = await refreshStaleCatalogs({ ...s.ctx, upstreamFetch: () => observing }, { limit: 2 });
+
+    expect(result).toMatchObject({ selected: 2, refreshed: 2 });
+    expect(mostClaims).toBe(1);
+    expect(await lastRefreshed(s.ctx, a.id, 'owner-a')).toBe(NOW);
+    expect(await lastRefreshed(s.ctx, b.id, 'owner-b')).toBe(NOW);
+  });
+
+  it('fails an oversized tool list fast as too_large, charged to its own connection only', async () => {
+    const s = await setup();
+    const huge = await s.addConnection('huge', null, 'owner-a');
+    const other = await s.addConnection('other', null, 'owner-b');
+    const list = s.tools.get('huge.test');
+    if (!list) throw new Error('missing upstream');
+    list.current = [
+      {
+        name: 'big',
+        description: 'x'.repeat(SCHEDULED_MAX_RESPONSE_BYTES + 1),
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+      },
+    ];
+
+    expect(await refreshStaleCatalogs(s.ctx, { limit: 2 })).toMatchObject({ selected: 2, refreshed: 1, failed: 1 });
+
+    const refreshes = await audit(s.db, 'gateway.connection.refresh');
+    expect(refreshes.find((row) => row.target === huge.id)).toMatchObject({
+      subject: 'owner-a',
+      outcome: 'error',
+      detail: { code: 'too_large' },
+    });
+    expect(await s.ctx.connections.get('owner-a', huge.id)).toMatchObject({ status: 'error' });
+    expect(await refreshState(s.db, huge.id)).toEqual({ failures: 1, lease_until: null });
+    // The other owner's connection is refreshed and carries no failure.
+    expect(await s.ctx.connections.get('owner-b', other.id)).toMatchObject({
+      status: 'connected',
+      lastError: null,
+      lastRefreshedAt: NOW,
+    });
+    expect(await refreshState(s.db, other.id)).toEqual({ failures: 0, lease_until: null });
+  });
+
+  it('treats a catalog refreshed an hour earlier as due, though its stamp is later than the run time', async () => {
+    const s = await setup();
+    const connection = await s.addConnection('alpha', null);
+    // The run is scheduled at NOW, but its refresh is stamped by the wall clock a few seconds later.
+    s.clock.now = NOW + 3_000;
+    expect(await refreshStaleCatalogs(s.ctx, { now: NOW })).toMatchObject({ refreshed: 1 });
+    expect(await lastRefreshed(s.ctx, connection.id)).toBe(NOW + 3_000);
+
+    s.clock.now = NOW + 45 * 60_000 + 3_000;
+    expect(await refreshStaleCatalogs(s.ctx, { now: NOW + 45 * 60_000, maxAgeMs: HOUR })).toMatchObject({
+      selected: 0,
+    });
+    s.clock.now = NOW + HOUR + 3_000;
+    expect(await refreshStaleCatalogs(s.ctx, { now: NOW + HOUR, maxAgeMs: HOUR })).toMatchObject({
+      selected: 1,
+      refreshed: 1,
+    });
+  });
+
+  it('keeps the real cause when a background stream reconnect trips the request budget', async () => {
+    const s = await setup();
+    const connection = await s.addConnection('alpha', null);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const upstream = s.options.fetch;
+    if (!upstream) throw new Error('missing fetch');
+    let streams = 0;
+    // The upstream closes the standalone stream after a priming event, so the SDK reconnects it
+    // shortly after, and answers tools/list with 401 only once that reconnect had time to happen.
+    const revoked: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.method === 'GET') {
+        streams += 1;
+        return new Response('id: prime-1\nretry: 10\ndata: \n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if ((await request.clone().text()).includes('"tools/list"')) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return new Response('revoked', { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="upstream"' } });
+      }
+      return upstream(request);
+    };
+    const ctx: GatewayContext = { ...s.ctx, upstreamFetch: () => revoked };
+
+    // With room to spare, the SDK does reconnect the stream while tools/list is pending.
+    expect((await refreshConnection(ctx, connection, { maxRequests: 10 })).ok).toBe(false);
+    expect(streams).toBeGreaterThan(1);
+
+    // At the scheduled budget that reconnect is the request refused, not tools/list, so the 401
+    // is recorded as such and moves the connection to auth_required, off the schedule.
+    streams = 0;
+    await s.ctx.connections.update(OWNER, connection.id, { status: 'connected', lastError: null });
+    s.clock.now = NOW + DAY;
+    expect(await refreshStaleCatalogs(ctx, { now: s.clock.now })).toMatchObject({ failed: 1 });
+    expect(streams).toBe(1);
+    const events = await audit(s.db, 'gateway.connection.refresh');
+    expect(events.at(-1)).toMatchObject({ outcome: 'error', detail: { trigger: 'scheduled', code: 'auth_required' } });
+    expect(await s.ctx.connections.get(OWNER, connection.id)).toMatchObject({ status: 'auth_required' });
+  });
+
+  it('counts a manual failure only once while a scheduled claim is in flight', async () => {
+    const s = await setup();
+    const down = await s.addConnection('down', null);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await claimCatalogRefresh(s.db, OWNER, down.id, NOW, NOW + 70_000)).toBe(true);
+    expect(await refreshState(s.db, down.id)).toEqual({ failures: 1, lease_until: NOW + 70_000 });
+
+    // The claim already counted this attempt; the manual failure meanwhile does not count again.
+    s.clock.now = NOW + 1_000;
+    expect((await refreshConnection(s.ctx, down)).ok).toBe(false);
+    expect(await refreshState(s.db, down.id)).toEqual({ failures: 1, lease_until: NOW + 70_000 });
+
+    // Once the lease has expired, a manual failure counts as usual.
+    s.clock.now = NOW + 2 * 60_000;
+    expect((await refreshConnection(s.ctx, down)).ok).toBe(false);
+    expect(await refreshState(s.db, down.id)).toEqual({ failures: 2, lease_until: NOW + 70_000 });
+  });
+
+  it('forgets earlier failures when a connection test succeeds', async () => {
+    const s = await setup();
+    const connection = await s.addConnection('alpha', null);
+    await s.db
+      .prepare('INSERT INTO catalog_refresh_state (connection_id, owner, attempted_at, failures) VALUES (?, ?, ?, 6)')
+      .bind(connection.id, OWNER, NOW)
+      .run();
+    expect(await refreshStaleCatalogs(s.ctx)).toMatchObject({ selected: 0 });
+
+    expect((await testUpstream(s.ctx, connection)).ok).toBe(true);
+
+    expect(await refreshState(s.db, connection.id)).toEqual({ failures: 0, lease_until: null });
+    expect(await refreshStaleCatalogs(s.ctx)).toMatchObject({ selected: 1, refreshed: 1 });
   });
 
   it('writes no run audit event when nothing was due', async () => {
