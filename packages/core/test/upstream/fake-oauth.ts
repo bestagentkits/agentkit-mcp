@@ -82,6 +82,8 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
     hugeToken: boolean;
     /** Runs when a token request arrives, before it is answered. */
     beforeToken?: () => Promise<void>;
+    /** Runs once a token request has been answered (any tokens are issued), before the reply is sent. */
+    afterToken?: () => Promise<void>;
   } = { failRefresh: false, rejectAll: false, rejectClient: false, tokenRedirect: false, hugeToken: false };
   /** Every URL requested from either host, in order. */
   const requests: string[] = [];
@@ -234,7 +236,11 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
               };
         return json({ ...(body as object), client_id: `dcr-client-${registrations.length}`, ...confidential }, 201);
       }
-      if (url.pathname === '/token' && request.method === 'POST') return token(request);
+      if (url.pathname === '/token' && request.method === 'POST') {
+        const answer = await token(request);
+        await state.afterToken?.();
+        return answer;
+      }
       if (url.pathname === '/revoke' && request.method === 'POST') {
         const form = new URLSearchParams(await request.text());
         const presented = form.get('token') ?? '';

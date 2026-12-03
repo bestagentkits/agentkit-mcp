@@ -723,6 +723,30 @@ describe('upstream OAuth: refresh and revocation', () => {
     expect(new URL(again.json.authorizationUrl).searchParams.get('client_id')).toBe('dcr-client-1');
     expect(h.as.registrations).toHaveLength(1);
   });
+
+  it('revokes a grant renewed while its connection was being deleted', async () => {
+    const h = await setup();
+    const id = await h.authorized();
+    h.as.expireAccessTokens();
+    // The deletion lands after the server rotated the refresh token, before the gateway stores it.
+    h.as.state.afterToken = async () => {
+      h.as.state.afterToken = undefined;
+      expect((await h.api('DELETE', `/connections/${id}`)).status).toBe(204);
+    };
+    const tested = await h.api('POST', `/connections/${id}/test`);
+    expect(tested.json).toMatchObject({ ok: false, error: 'auth_required' });
+    expect(tested.json.message).toContain('deleted while its authorization was renewed');
+    // Deletion revoked the old grant; the renewed one is revoked as well instead of staying alive.
+    expect(h.as.revoked.map((entry) => entry.hint)).toEqual([
+      'refresh_token',
+      'access_token',
+      'refresh_token',
+      'access_token',
+    ]);
+    expect(h.as.revoked[2]?.token).not.toBe(h.as.revoked[0]?.token);
+    expect(await h.db.prepare('SELECT COUNT(*) AS n FROM upstream_credentials').first()).toEqual({ n: 0 });
+    await h.expectNoTokenLeak();
+  });
 });
 
 describe('connection test action and health view', () => {

@@ -134,6 +134,7 @@ async function build(
   });
   const connections = createConnectionStore(db, vault, now, {
     refreshOAuth: oauth.refresh,
+    revokeOAuth: oauth.revoke,
     maxConnections: MAX_CONNECTIONS_PER_OWNER,
   });
   return {

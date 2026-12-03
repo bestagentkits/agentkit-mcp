@@ -39,6 +39,11 @@ export interface OAuthRenewal {
 export interface ConnectionStoreOptions {
   /** Enables refreshing `oauth` credentials before expiry and after the upstream rejected them. */
   refreshOAuth?: OAuthRefresher;
+  /**
+   * Revokes a grant at its authorization server, best effort (the OAuth service's `revoke`). Used for
+   * a grant renewed while its connection was being deleted, which would otherwise stay alive.
+   */
+  revokeOAuth?: (grant: OAuthGrant) => Promise<boolean>;
   /** Most connections one owner may hold; enforced atomically inside {@link ConnectionStore.add}. */
   maxConnections?: number;
 }
@@ -221,8 +226,12 @@ export function createConnectionStore(
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (await reseal(owner, id, expected, next)) return next;
       const latestRow = await readCredentialRow(owner, id);
-      // The connection was deleted meanwhile: nothing to store, the caller fails on its own.
-      if (!latestRow) return next;
+      if (!latestRow) {
+        // The connection was deleted meanwhile. Deletion revoked the grant it found, not this
+        // renewed one (with rotation its refresh token is live), so revoke it here, best effort.
+        if (next.oauth && options.revokeOAuth) await options.revokeOAuth(next.oauth).catch(() => false);
+        throw new UpstreamError('auth_required', 'The connection was deleted while its authorization was renewed');
+      }
       const latest = await vault.decrypt(envelopeOf(latestRow), { owner, connectionId: id });
       const stale =
         latest.oauth !== undefined &&
