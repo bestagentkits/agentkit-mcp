@@ -53,8 +53,8 @@ async function hiddenReason(ctx: GatewayContext, owner: string, tool: CatalogToo
  * as `notifications/progress` on the caller's response stream. Stateless serving bounds both: a
  * `notifications/cancelled` sent as a separate HTTP request reaches a different server instance and
  * cannot cancel this call (closing the request does), and a caller that forces JSON responses gets
- * no mid-call notifications. The result is capped at `UPSTREAM_DEFAULTS.maxResultBytes` and an
- * oversized one is refused with `too_large`.
+ * no mid-call notifications. The result is capped at `UPSTREAM_MAX_RESULT_BYTES` and an oversized
+ * one is refused with `too_large`.
  */
 export function registerCallTool(server: McpServer, principal: Principal, load: () => Promise<GatewayContext>): void {
   const owner = principal.subject;
@@ -192,6 +192,7 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
             { name: tool.name, arguments: input.arguments },
             {
               signal: request.mcpReq.signal,
+              maxResultBytes: ctx.config.upstreamMaxResultBytes,
               ...(progressToken === undefined
                 ? {}
                 : {

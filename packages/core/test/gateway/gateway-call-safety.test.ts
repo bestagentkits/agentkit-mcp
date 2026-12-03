@@ -27,8 +27,8 @@ function toolWith(
   return { name, inputSchema, annotations } as unknown as ToolDef;
 }
 
-async function setup(tools: ToolDef[]) {
-  const h = await createGatewayHarness();
+async function setup(tools: ToolDef[], env: Record<string, string> = {}) {
+  const h = await createGatewayHarness(env);
   h.tools.current = tools;
   const manager = await h.token(MANAGE, 'user-1', 'console');
   expect((await h.addConnection(manager)).status).toBe(201);
@@ -187,6 +187,15 @@ describe('gateway: mcp_call_tool result cap and progress', () => {
     const refused = await h.call('big', { bytes: 3 * 1024 * 1024 });
     expect(refused.error.code).toBe('too_large');
     expect((await auditRows(h, 'gateway.tool.invoke')).at(-1)?.detail).toMatchObject({ code: 'too_large' });
+  });
+
+  it('applies the UPSTREAM_MAX_RESULT_BYTES cap from the instance configuration', async () => {
+    const schema = { type: 'object', properties: { bytes: { type: 'integer' } } };
+    const h = await setup([toolWith('big', schema)], { UPSTREAM_MAX_RESULT_BYTES: '10000' });
+    expect((await h.callRaw('big', { bytes: 1000 })).isError).toBeFalsy();
+    const refused = await h.call('big', { bytes: 50_000 });
+    expect(refused.error.code).toBe('too_large');
+    expect(refused.error.message).toContain('10000 bytes');
   });
 
   it('relays upstream progress to a caller that asked for it, scrubbed and in order', async () => {

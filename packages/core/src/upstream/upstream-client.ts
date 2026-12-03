@@ -8,6 +8,7 @@ import {
   StreamableHTTPClientTransport,
   type Tool,
 } from '@modelcontextprotocol/client';
+import { DEFAULT_UPSTREAM_MAX_RESULT_BYTES } from '../config.js';
 import { credentialSecrets, type UpstreamCredential } from './credential.js';
 import { classifyUpstreamError, type ResponseObservation, scrubUpstreamText, UpstreamError } from './upstream-error.js';
 
@@ -84,7 +85,7 @@ export const UPSTREAM_DEFAULTS = {
   maxPages: 50,
   maxTools: 1000,
   maxBytes: 4 * 1024 * 1024,
-  maxResultBytes: 2 * 1024 * 1024,
+  maxResultBytes: DEFAULT_UPSTREAM_MAX_RESULT_BYTES,
 } as const;
 
 /** Progress notifications relayed per tool call; later ones are dropped. */

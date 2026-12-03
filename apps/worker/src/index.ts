@@ -24,6 +24,7 @@ export interface Env {
   DATA_ENCRYPTION_KEY_ID?: string;
   UPSTREAM_ALLOW_PRIVATE_NETWORKS?: string;
   UPSTREAM_REQUIRE_TOOL_APPROVAL?: string;
+  UPSTREAM_MAX_RESULT_BYTES?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -49,6 +50,7 @@ function appFor(env: Env): Promise<App> {
     env.DATA_ENCRYPTION_KEY_ID,
     env.UPSTREAM_ALLOW_PRIVATE_NETWORKS,
     env.UPSTREAM_REQUIRE_TOOL_APPROVAL,
+    env.UPSTREAM_MAX_RESULT_BYTES,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;

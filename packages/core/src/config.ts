@@ -39,7 +39,17 @@ export interface GatewayConfig {
   upstreamAllowPrivateNetworks: boolean;
   /** `UPSTREAM_REQUIRE_TOOL_APPROVAL`: newly discovered upstream tools stay quarantined until a manager approves them. */
   upstreamRequireToolApproval: boolean;
+  /**
+   * `UPSTREAM_MAX_RESULT_BYTES`: cap on the bytes an upstream may send for one tool call; a larger
+   * result is refused with `too_large`. Positive integer up to {@link MAX_UPSTREAM_MAX_RESULT_BYTES}.
+   */
+  upstreamMaxResultBytes: number;
 }
+
+/** Default `UPSTREAM_MAX_RESULT_BYTES`: 2 MiB. */
+export const DEFAULT_UPSTREAM_MAX_RESULT_BYTES = 2 * 1024 * 1024;
+/** Largest accepted `UPSTREAM_MAX_RESULT_BYTES`: 32 MiB, so one call cannot hold an unbounded body. */
+export const MAX_UPSTREAM_MAX_RESULT_BYTES = 32 * 1024 * 1024;
 
 const AUTH_MODES: readonly AuthMode[] = ['required', 'optional', 'disabled'];
 
@@ -69,6 +79,12 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     version: env.APP_VERSION ?? defaults.version,
     upstreamAllowPrivateNetworks: parseBoolean(env, 'UPSTREAM_ALLOW_PRIVATE_NETWORKS'),
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
+    upstreamMaxResultBytes: parsePositiveInteger(
+      env,
+      'UPSTREAM_MAX_RESULT_BYTES',
+      DEFAULT_UPSTREAM_MAX_RESULT_BYTES,
+      MAX_UPSTREAM_MAX_RESULT_BYTES,
+    ),
   };
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
@@ -106,6 +122,21 @@ function checkKeyring(raw: string, keyId: string | undefined): string | undefine
     throw new Error('DATA_ENCRYPTION_KEY_ID is required when DATA_ENCRYPTION_KEYS holds several keys');
   }
   return keyId;
+}
+
+function parsePositiveInteger(
+  env: Record<string, string | undefined>,
+  key: string,
+  fallback: number,
+  max: number,
+): number {
+  const value = env[key]?.trim();
+  if (value === undefined || value === '') return fallback;
+  const n = /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isSafeInteger(n) || n < 1 || n > max) {
+    throw new Error(`${key} must be a whole number of bytes from 1 to ${max}`);
+  }
+  return n;
 }
 
 function parseBoolean(env: Record<string, string | undefined>, key: string): boolean {
