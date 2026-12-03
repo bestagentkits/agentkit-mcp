@@ -36,28 +36,42 @@ only what the code in this repository does today.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
     `discover` deny). An approval is single use and is consumed when the call starts, so a call
     whose upstream then fails needs a new approval.
-    - Arguments are checked against the tool's catalogued input schema (JSON Schema 2020-12 by
-      default; draft-04, draft-07 and 2019-09 when `$schema` says so) before any approval or
-      upstream call. A mismatch returns `invalid_arguments` naming the failing argument as a JSON
-      Pointer, for example `"/items/1/name"`; it never reaches an approver or the upstream and never
-      uses up an approval.
+    - Arguments are checked against the tool's catalogued input schema before any approval or
+      upstream call. The dialect is JSON Schema 2020-12 when `$schema` is absent or names no
+      recognizable draft; draft-04, draft-06 (checked as draft-07), draft-07 and 2019-09 apply
+      when `$schema` names them, and draft-03 or older is refused. A mismatch returns
+      `invalid_arguments` naming the failing argument as a JSON Pointer, for example
+      `"/items/1/name"`, and the failing keyword (never schema text such as `const`, `enum` or
+      pattern values); it never reaches an approver or the upstream and never uses up an approval.
+    - Some keywords are not asserted, so the upstream remains the authority for them: `format` is
+      treated as an annotation, as 2020-12 specifies, and a `pattern` that is a valid regular
+      expression only without the Unicode flag (for example `\_`) is skipped. A `patternProperties`
+      key of that kind refuses the schema, because skipping it would change what
+      `additionalProperties` covers.
     - The check is bounded: only local `$ref`s (nothing is ever fetched), limits on schema size,
       depth, node count, enum length and pattern length, no nested unbounded quantifiers in
-      patterns, and a work budget on reference resolution. A schema outside these bounds, or one
-      using `$dynamicRef`, returns `schema_unsupported`. This is deliberately fail-closed with no
-      opt-out: the gateway never forwards arguments it could not check, so such a tool cannot be
-      called through the gateway until its upstream simplifies the schema.
+      patterns, and a work budget on reference resolution. These checks cover every subschema a
+      reference can reach, including ones under vendor keywords. Arguments are capped at 20,000
+      values, 64 levels and 1 MiB serialized; under a schema that uses `uniqueItems`, an array that
+      contains duplicates is capped at 1,000 items (arrays without duplicates are checked in linear
+      time at any size). A schema outside these bounds, or one using `$dynamicRef`, returns
+      `schema_unsupported`. This is deliberately fail-closed with no opt-out: the gateway never
+      forwards arguments it could not check, so such a tool cannot be called through the gateway
+      until its upstream simplifies the schema.
     - Everything the upstream sends for one call is capped at `UPSTREAM_MAX_RESULT_BYTES` (2 MiB by
       default), counted as it streams. A larger result is refused with `too_large`, never
       truncated; the tool may still have run upstream, so ask for less data rather than retrying a
       write.
     - Cancellation: when the caller's HTTP request is closed or aborted, the upstream request is
-      aborted too. Because serving is stateless, a `notifications/cancelled` sent as a separate
+      aborted too, for streamed (SSE) and plain JSON responses alike; the Worker enables
+      `enable_request_signal` so a disconnect reaches the request signal. Because serving is stateless, a `notifications/cancelled` sent as a separate
       request reaches a fresh server instance and cannot cancel a call in flight; close the request
       instead.
     - Progress: when the caller sends a `progressToken`, upstream `notifications/progress` are relayed
-      on the caller's response stream (only increasing values, at most 1000 per call, messages
-      scrubbed of credentials). A caller that forces plain JSON responses gets no mid-call progress,
+      on the caller's response stream: only increasing values, at most 1000 per call and one per
+      100 ms (a burst is coalesced to its latest update), `total` only when it is at least the
+      progress and does not shrink, and messages scrubbed of credentials (also URL-encoded or
+      base64) and of control, zero-width and bidi characters. A caller that forces plain JSON responses gets no mid-call progress,
       only the result.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
     quarantined until the owner approves the new version. Upstream titles are capped at 200
@@ -128,7 +142,7 @@ Configuration (Worker vars or environment):
 | `DATA_ENCRYPTION_KEY_ID`          | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)     |
 | `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                       |
 | `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                      |
-| `UPSTREAM_MAX_RESULT_BYTES`       | Bytes one `mcp_call_tool` result may use: 1 to 32 MiB, default 2 MiB; larger is refused (`too_large`)       |
+| `UPSTREAM_MAX_RESULT_BYTES`       | Bytes one `mcp_call_tool` result may use: whole bytes, 1 to 33554432 (32 MiB), default 2097152 (2 MiB)      |
 
 ## Release and deploy
 
