@@ -176,7 +176,10 @@ network. The Node adapter closes the gap: upstream requests use an undici `Agent
 that was checked. Network-layer egress rules (deny RFC 1918, link-local and metadata ranges) remain
 useful defense in depth for a self-hosted container. SkillX registry fetches on Node go through the
 same connect-time check, always without the private-network opt-in; on Workers they share the
-upstream residual risk.
+upstream residual risk. An IP-address host skips DNS, so the pinned fetch checks it against the
+same policy before connecting. Only upstream and SkillX registry requests are pinned: the token
+key-set (JWKS) fetch and the DNS-over-HTTPS resolver use the runtime's global `fetch`, because their
+targets are fixed in code or set by the operator, not by a caller.
 
 ### Confused deputy
 
