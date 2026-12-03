@@ -8,15 +8,31 @@ import { dereference, type Schema, type SchemaDraft, validate } from '@cfworker/
  *   fetched; a remote reference refuses the schema instead of silently skipping the subschema.
  * - Schema size, nesting depth, node count, enum length and regex length are capped before any
  *   compilation, and patterns with nested unbounded quantifiers (the classic catastrophic
- *   backtracking shape) are refused.
- * - The time bound is a work budget: every reference resolution is counted and validation stops past
- *   `maxRefResolutions`. Wall clocks do not advance during synchronous code on Workers, so a step
- *   budget is the bound that holds in every runtime. Without references the work is linear in the
- *   (capped) schema and argument sizes; references are the only way to amplify it.
+ *   backtracking shape) are refused. These checks run on every subschema the validator can reach,
+ *   which is every object the validator's own reference index holds: a `$ref` to a vendor keyword
+ *   or an `$anchor` cannot reach an unchecked subschema.
+ * - `format` is an annotation in 2020-12 and is never asserted: it is removed from the private copy
+ *   the validator sees, so no format regex runs on caller input.
+ * - A `pattern` that is valid without the Unicode (`u`) flag but not with it (for example `\_`) is
+ *   not asserted (the upstream still applies it); the validator compiles patterns with `u`. Such a
+ *   `patternProperties` key refuses the schema, because dropping it would change which properties
+ *   `additionalProperties` covers.
+ *
+ * Cost bound: the validator walks schema nodes against argument values, so work is roughly the
+ * product of reachable schema nodes (capped by `maxSchemaNodes`) and argument size (capped by
+ * `maxArgumentNodes` and `maxArgumentBytes`); regex work per string is linear for the patterns that
+ * pass the nested-quantifier heuristic. Each reference resolution can re-enter a subtree, so
+ * references multiply that product by at most `maxRefResolutions`, the work budget counted on the
+ * validator's reference lookups. `uniqueItems` is pre-checked in linear time with structural hashes;
+ * the validator's quadratic comparison only runs on arrays that do contain duplicates, which are
+ * capped at `maxDuplicateArrayItems`. Wall clocks do not advance during synchronous code on Workers,
+ * so these step and size bounds are what holds in every runtime; the Worker CPU limit is the
+ * backstop.
  *
  * A schema outside these bounds is refused (`schema_unsupported`) and the call fails closed: the
  * gateway never forwards arguments it could not check. Dialect follows `$schema` (2020-12 when
- * absent, as MCP specifies); draft-04, draft-07, 2019-09 and 2020-12 are supported.
+ * absent or unrecognized, as MCP specifies); draft-04, draft-06 (checked as draft-07), draft-07,
+ * 2019-09 and 2020-12 are supported, and draft-03 or older is refused.
  */
 export interface SchemaLimits {
   /** Serialized schema size in UTF-8 bytes. */
@@ -35,6 +51,10 @@ export interface SchemaLimits {
   maxArgumentDepth: number;
   /** Total JSON values in the arguments. */
   maxArgumentNodes: number;
+  /** Serialized size of the arguments in UTF-8 bytes. */
+  maxArgumentBytes: number;
+  /** Items in an array that contains duplicates when the schema uses `uniqueItems`. */
+  maxDuplicateArrayItems: number;
 }
 
 export const SCHEMA_LIMITS: Readonly<SchemaLimits> = Object.freeze({
@@ -43,9 +63,11 @@ export const SCHEMA_LIMITS: Readonly<SchemaLimits> = Object.freeze({
   maxSchemaNodes: 10_000,
   maxEnumValues: 1_000,
   maxPatternLength: 512,
-  maxRefResolutions: 10_000,
+  maxRefResolutions: 1_000,
   maxArgumentDepth: 64,
   maxArgumentNodes: 20_000,
+  maxArgumentBytes: 1024 * 1024,
+  maxDuplicateArrayItems: 1_000,
 });
 
 export type SchemaRefusal =
@@ -66,16 +88,7 @@ export type ArgumentCheck =
   /** The schema cannot be checked within the bounds, so the call is refused. */
   | { ok: false; code: 'schema_unsupported'; reason: SchemaRefusal; message: string };
 
-const MAX_MESSAGE_CHARS = 300;
-
-const DIALECTS: Record<string, SchemaDraft> = {
-  'json-schema.org/draft/2020-12/schema': '2020-12',
-  'json-schema.org/draft/2019-09/schema': '2019-09',
-  'json-schema.org/draft-07/schema': '7',
-  'json-schema.org/draft-04/schema': '4',
-};
-
-/** Keywords whose value is one subschema, an array of subschemas, or a map of subschemas. */
+/** Keywords whose value is one subschema (or, for `items`, possibly an array of subschemas). */
 const SUBSCHEMA = new Set([
   'items',
   'additionalItems',
@@ -89,10 +102,12 @@ const SUBSCHEMA = new Set([
   'then',
   'else',
 ]);
-const SUBSCHEMA_ARRAY = new Set(['prefixItems', 'items', 'allOf', 'anyOf', 'oneOf']);
+const SUBSCHEMA_ARRAY = new Set(['prefixItems', 'allOf', 'anyOf', 'oneOf']);
 const SUBSCHEMA_MAP = new Set(['$defs', 'definitions', 'properties', 'patternProperties', 'dependentSchemas']);
 /** Reference keywords whose semantics the validator does not implement; accepting them would under-validate. */
 const UNSUPPORTED_KEYWORDS = new Set(['$dynamicRef', '$dynamicAnchor']);
+/** A UTF-16 surrogate without its pair; the validator cannot encode such a key as a JSON Pointer. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 class SchemaRefused extends Error {
   constructor(
@@ -102,8 +117,6 @@ class SchemaRefused extends Error {
     super(message);
   }
 }
-
-class ArgumentsTooLarge extends Error {}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -173,19 +186,32 @@ export function hasNestedQuantifier(pattern: string): boolean {
   return false;
 }
 
-function checkPattern(pattern: unknown, limits: SchemaLimits): void {
+function compiles(pattern: string, flags: string): boolean {
+  try {
+    new RegExp(pattern, flags);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check one regex the validator would compile. Returns `false` when the pattern is valid only
+ * without the `u` flag the validator uses, so it cannot be asserted as written.
+ */
+function checkPattern(pattern: unknown, limits: SchemaLimits): boolean {
   if (typeof pattern !== 'string') throw new SchemaRefused('invalid_schema', 'A pattern is not a string');
   if (pattern.length > limits.maxPatternLength) {
     throw new SchemaRefused('unsafe_pattern', `A pattern is longer than ${limits.maxPatternLength} characters`);
   }
-  try {
-    new RegExp(pattern, 'u');
-  } catch {
+  if (!compiles(pattern, 'u')) {
+    if (compiles(pattern, '')) return false;
     throw new SchemaRefused('invalid_schema', 'A pattern is not a valid regular expression');
   }
   if (hasNestedQuantifier(pattern)) {
     throw new SchemaRefused('unsafe_pattern', 'A pattern nests unbounded quantifiers');
   }
+  return true;
 }
 
 function checkReference(keyword: string, value: unknown): void {
@@ -195,52 +221,78 @@ function checkReference(keyword: string, value: unknown): void {
   }
 }
 
-/** Walk the schema's keywords (depth is already capped) and refuse anything outside the bounds. */
-function inspectSchema(schema: unknown, limits: SchemaLimits): void {
-  if (typeof schema === 'boolean') return;
-  if (!isObject(schema)) throw new SchemaRefused('invalid_schema', 'A subschema is not an object or boolean');
-  for (const [keyword, value] of Object.entries(schema)) {
+function checkSubschema(value: unknown): void {
+  if (typeof value !== 'boolean' && !isObject(value)) {
+    throw new SchemaRefused('invalid_schema', 'A subschema is not an object or boolean');
+  }
+}
+
+/**
+ * Check one schema object reachable by the validator and adapt the private copy in place: drop
+ * `format` (an annotation), drop a `pattern` that needs non-Unicode regex syntax, and drop
+ * `uniqueItems` when `stripUniqueItems` (the caller proved every argument array unique). Children
+ * are shape-checked here and inspected as their own lookup entries, so this never recurses.
+ * Returns whether the node asserts `uniqueItems`.
+ */
+function checkNode(node: Record<string, unknown>, limits: SchemaLimits, stripUniqueItems: boolean): boolean {
+  for (const [keyword, value] of Object.entries(node)) {
     if (UNSUPPORTED_KEYWORDS.has(keyword)) {
       throw new SchemaRefused('unsupported_keyword', `${keyword} is not supported`);
     }
     if (keyword === '$ref' || keyword === '$recursiveRef') checkReference(keyword, value);
-    else if (keyword === 'pattern') checkPattern(value, limits);
-    else if (keyword === 'enum') {
+    else if (keyword === 'pattern') {
+      if (!checkPattern(value, limits)) delete node.pattern;
+    } else if (keyword === 'enum') {
       if (!Array.isArray(value)) throw new SchemaRefused('invalid_schema', 'enum is not an array');
       if (value.length > limits.maxEnumValues) {
         throw new SchemaRefused('too_large', `An enum has more than ${limits.maxEnumValues} values`);
       }
-    }
-    if (SUBSCHEMA_ARRAY.has(keyword) && Array.isArray(value)) {
-      for (const item of value) inspectSchema(item, limits);
     } else if (SUBSCHEMA.has(keyword)) {
-      inspectSchema(value, limits);
+      if (keyword === 'items' && Array.isArray(value)) value.forEach(checkSubschema);
+      else checkSubschema(value);
+    } else if (SUBSCHEMA_ARRAY.has(keyword)) {
+      if (!Array.isArray(value)) throw new SchemaRefused('invalid_schema', `${keyword} is not an array`);
+      value.forEach(checkSubschema);
     } else if (SUBSCHEMA_MAP.has(keyword)) {
       if (!isObject(value)) throw new SchemaRefused('invalid_schema', `${keyword} is not an object`);
       for (const [name, item] of Object.entries(value)) {
-        if (keyword === 'patternProperties') checkPattern(name, limits);
-        inspectSchema(item, limits);
+        if (keyword === 'patternProperties' && !checkPattern(name, limits)) {
+          throw new SchemaRefused(
+            'invalid_schema',
+            'A patternProperties key is not a valid regular expression with the Unicode flag',
+          );
+        }
+        checkSubschema(item);
       }
     } else if (keyword === 'dependencies' && isObject(value)) {
       // Draft-07 `dependencies` mixes subschemas and property-name arrays.
-      for (const item of Object.values(value)) if (!Array.isArray(item)) inspectSchema(item, limits);
+      for (const item of Object.values(value)) if (!Array.isArray(item)) checkSubschema(item);
     }
   }
+  delete node.format;
+  const unique = node.uniqueItems === true;
+  if (stripUniqueItems) delete node.uniqueItems;
+  return unique;
 }
 
 function dialectOf(schema: Record<string, unknown>): SchemaDraft {
   const declared = schema.$schema;
   if (declared === undefined) return '2020-12';
-  if (typeof declared === 'string') {
-    const key = declared.replace(/^https?:\/\//, '').replace(/#$/, '');
-    const draft = DIALECTS[key];
-    if (draft) return draft;
+  if (typeof declared !== 'string') {
+    throw new SchemaRefused('unsupported_dialect', 'The schema declares a $schema that is not a string');
   }
-  throw new SchemaRefused('unsupported_dialect', 'The schema declares an unsupported $schema dialect');
-}
-
-function truncate(text: string): string {
-  return text.length > MAX_MESSAGE_CHARS ? `${text.slice(0, MAX_MESSAGE_CHARS)}...` : text;
+  if (declared.includes('/draft/2019-09/')) return '2019-09';
+  const numbered = /\/draft-0*(\d+)\/schema/.exec(declared);
+  if (numbered) {
+    const version = Number(numbered[1]);
+    if (version <= 3) {
+      throw new SchemaRefused('unsupported_dialect', 'The schema declares draft-03 or older, which is not supported');
+    }
+    if (version <= 5) return '4';
+    if (version <= 7) return '7';
+  }
+  // 2020-12 itself, and any dialect URL without a recognizable draft, as MCP specifies for absence.
+  return '2020-12';
 }
 
 /** `#/a/b%20c` (the validator's URI-fragment pointer) to the plain JSON Pointer `/a/b c`. */
@@ -253,50 +305,221 @@ function pointerFromLocation(location: string): string {
   }
 }
 
+function pointerSegment(key: string | number): string {
+  return `/${String(key).replace(/~/g, '~0').replace(/\//g, '~1')}`;
+}
+
+interface Compiled {
+  schema: Schema;
+  lookup: Record<string, Schema | boolean>;
+  usesUniqueItems: boolean;
+}
+
+/** A private, checked copy of a catalogued schema; the strip variant is built on first need. */
+interface Prepared {
+  draft: SchemaDraft;
+  /** The catalogued schema's serialization, the source of every private copy. */
+  serialized: string;
+  full: Compiled;
+  withoutUniqueItems?: Compiled;
+}
+
+function compile(serialized: string, limits: SchemaLimits, stripUniqueItems: boolean): Compiled {
+  // The validator annotates the schema in place, so work on a private copy of the catalog value.
+  const schema = JSON.parse(serialized) as Schema;
+  const lookup = dereference(schema);
+  let usesUniqueItems = false;
+  // The lookup holds every subschema the validator can reach: through keywords, `$ref` or `$anchor`.
+  for (const node of new Set(Object.values(lookup))) {
+    if (isObject(node) && checkNode(node, limits, stripUniqueItems)) usesUniqueItems = true;
+  }
+  return { schema, lookup, usesUniqueItems };
+}
+
+function prepare(inputSchema: unknown, serialized: string | undefined, limits: SchemaLimits): Prepared {
+  if (!isObject(inputSchema) || serialized === undefined) {
+    throw new SchemaRefused('invalid_schema', 'The input schema is not an object');
+  }
+  const bytes = new TextEncoder().encode(serialized).byteLength;
+  if (bytes > limits.maxSchemaBytes) {
+    throw new SchemaRefused('too_large', `The input schema is larger than ${limits.maxSchemaBytes} bytes`);
+  }
+  measure(inputSchema, limits.maxSchemaDepth, limits.maxSchemaNodes, (what) =>
+    what === 'depth'
+      ? new SchemaRefused('too_deep', `The input schema nests deeper than ${limits.maxSchemaDepth} levels`)
+      : new SchemaRefused('too_large', `The input schema has more than ${limits.maxSchemaNodes} nodes`),
+  );
+  const draft = dialectOf(inputSchema);
+  try {
+    return { draft, serialized, full: compile(serialized, limits, false) };
+  } catch (error) {
+    // The reference index throws on keys it cannot encode, duplicate ids or unparsable `$id`s.
+    if (error instanceof SchemaRefused || error instanceof RangeError) throw error;
+    throw new SchemaRefused('invalid_schema', 'The input schema is not valid');
+  }
+}
+
+type Preparation = { ok: true; prepared: Prepared } | { ok: false; check: ArgumentCheck };
+
+/**
+ * Prepared default-limit schemas keyed by their exact serialization, so repeated calls of one tool do
+ * not clone and index the schema again. Bounded by total serialized bytes, least recently used first.
+ */
+const CACHE_MAX_BYTES = 1024 * 1024;
+const cache = new Map<string, Preparation>();
+let cachedBytes = 0;
+
+function cacheGet(key: string): Preparation | undefined {
+  const hit = cache.get(key);
+  if (hit) {
+    cache.delete(key);
+    cache.set(key, hit);
+  }
+  return hit;
+}
+
+function cachePut(key: string, value: Preparation): void {
+  if (key.length > CACHE_MAX_BYTES / 4) return;
+  cache.set(key, value);
+  cachedBytes += key.length;
+  for (const [oldest] of cache) {
+    if (cachedBytes <= CACHE_MAX_BYTES) break;
+    cache.delete(oldest);
+    cachedBytes -= oldest.length;
+  }
+}
+
+function preparation(inputSchema: unknown, limits: SchemaLimits): Preparation {
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(inputSchema);
+  } catch {
+    return { ok: false, check: refusal(new SchemaRefused('invalid_schema', 'The input schema is not JSON')) };
+  }
+  const cacheable = limits === SCHEMA_LIMITS && serialized !== undefined;
+  if (cacheable) {
+    const hit = cacheGet(serialized as string);
+    if (hit) return hit;
+  }
+  let result: Preparation;
+  try {
+    result = { ok: true, prepared: prepare(inputSchema, serialized, limits) };
+  } catch (error) {
+    result = { ok: false, check: refusal(error) };
+  }
+  if (cacheable) cachePut(serialized as string, result);
+  return result;
+}
+
+function argumentRefusal(path: string, keyword: string, message: string): ArgumentCheck {
+  return { ok: false, code: 'invalid_arguments', path, keyword, message };
+}
+
+/**
+ * Walk the arguments once: refuse keys the validator cannot encode, and when the schema uses
+ * `uniqueItems`, intern every value by structure (equal values share an id, matching the validator's
+ * strict deep equality) to learn in linear time whether any array holds duplicates. Returns whether
+ * every array is duplicate-free, or a refusal.
+ */
+function inspectArguments(args: unknown, needUniqueness: boolean, limits: SchemaLimits): boolean | ArgumentCheck {
+  const ids = new Map<string, number>();
+  const intern = (key: string): number => {
+    let id = ids.get(key);
+    if (id === undefined) {
+      id = ids.size;
+      ids.set(key, id);
+    }
+    return id;
+  };
+  const path: string[] = [];
+  let allUnique = true;
+  let refused: ArgumentCheck | undefined;
+  const visit = (value: unknown): number => {
+    if (Array.isArray(value)) {
+      const itemIds: number[] = [];
+      value.forEach((item, index) => {
+        path.push(pointerSegment(index));
+        itemIds.push(visit(item));
+        path.pop();
+      });
+      if (needUniqueness && new Set(itemIds).size !== itemIds.length) {
+        allUnique = false;
+        if (value.length > limits.maxDuplicateArrayItems && !refused) {
+          refused = argumentRefusal(
+            path.join(''),
+            'size',
+            `An array with duplicate items is longer than ${limits.maxDuplicateArrayItems} items, ` +
+              'so it cannot be checked against uniqueItems',
+          );
+        }
+      }
+      return needUniqueness ? intern(`a${itemIds.join(',')}`) : 0;
+    }
+    if (isObject(value)) {
+      const keys = Object.keys(value);
+      for (const key of keys) {
+        if (LONE_SURROGATE.test(key) && !refused) {
+          refused = argumentRefusal(path.join(''), 'encoding', 'An argument key contains an unpaired UTF-16 surrogate');
+        }
+      }
+      if (needUniqueness) keys.sort();
+      const parts: string[] = [];
+      for (const key of keys) {
+        path.push(pointerSegment(key));
+        const id = visit(value[key]);
+        path.pop();
+        if (needUniqueness) parts.push(`${JSON.stringify(key)}:${id}`);
+      }
+      return needUniqueness ? intern(`o${parts.join(',')}`) : 0;
+    }
+    return needUniqueness ? intern(`${typeof value}:${String(value)}`) : 0;
+  };
+  visit(args);
+  return refused ?? allUnique;
+}
+
 /** Check `args` against `inputSchema` within `limits`. Never throws and never fetches. */
 export function validateArguments(
   inputSchema: unknown,
   args: Record<string, unknown>,
   limits: SchemaLimits = SCHEMA_LIMITS,
 ): ArgumentCheck {
-  let draft: SchemaDraft;
-  let schema: Schema;
-  try {
-    if (!isObject(inputSchema)) throw new SchemaRefused('invalid_schema', 'The input schema is not an object');
-    const bytes = new TextEncoder().encode(JSON.stringify(inputSchema)).byteLength;
-    if (bytes > limits.maxSchemaBytes) {
-      throw new SchemaRefused('too_large', `The input schema is larger than ${limits.maxSchemaBytes} bytes`);
-    }
-    measure(inputSchema, limits.maxSchemaDepth, limits.maxSchemaNodes, (what) =>
-      what === 'depth'
-        ? new SchemaRefused('too_deep', `The input schema nests deeper than ${limits.maxSchemaDepth} levels`)
-        : new SchemaRefused('too_large', `The input schema has more than ${limits.maxSchemaNodes} nodes`),
-    );
-    draft = dialectOf(inputSchema);
-    inspectSchema(inputSchema, limits);
-    // The validator annotates the schema in place, so work on a private copy of the catalog value.
-    schema = structuredClone(inputSchema) as Schema;
-  } catch (error) {
-    return refusal(error);
-  }
+  const prep = preparation(inputSchema, limits);
+  if (!prep.ok) return prep.check;
+  const { prepared } = prep;
 
   try {
-    measure(args, limits.maxArgumentDepth, limits.maxArgumentNodes, () => new ArgumentsTooLarge());
+    measure(args, limits.maxArgumentDepth, limits.maxArgumentNodes, () => new RangeError());
   } catch {
-    return {
-      ok: false,
-      code: 'invalid_arguments',
-      path: '',
-      keyword: 'size',
-      message: `The arguments exceed ${limits.maxArgumentNodes} values or ${limits.maxArgumentDepth} levels of nesting`,
-    };
+    return argumentRefusal(
+      '',
+      'size',
+      `The arguments exceed ${limits.maxArgumentNodes} values or ${limits.maxArgumentDepth} levels of nesting`,
+    );
   }
-
+  let argumentBytes: number;
   try {
-    const lookup = dereference(schema);
+    argumentBytes = new TextEncoder().encode(JSON.stringify(args)).byteLength;
+  } catch {
+    return argumentRefusal('', 'type', 'The arguments are not plain JSON values');
+  }
+  if (argumentBytes > limits.maxArgumentBytes) {
+    return argumentRefusal('', 'size', `The arguments exceed ${limits.maxArgumentBytes} bytes`);
+  }
+  const inspected = inspectArguments(args, prepared.full.usesUniqueItems, limits);
+  if (typeof inspected !== 'boolean') return inspected;
+
+  let compiled = prepared.full;
+  try {
+    if (compiled.usesUniqueItems && inspected) {
+      // No argument array has duplicates, so every `uniqueItems` holds: drop it and skip the
+      // validator's quadratic comparison. This is exact even under `not`, since the keyword is true.
+      prepared.withoutUniqueItems ??= compile(prepared.serialized, limits, true);
+      compiled = prepared.withoutUniqueItems;
+    }
     let resolutions = 0;
     // Every $ref / $recursiveRef resolution reads the lookup, so counting reads bounds the work.
-    const budgeted = new Proxy(lookup, {
+    const budgeted = new Proxy(compiled.lookup, {
       get(target, key, receiver) {
         resolutions += 1;
         if (resolutions > limits.maxRefResolutions) {
@@ -305,7 +528,7 @@ export function validateArguments(
         return Reflect.get(target, key, receiver);
       },
     });
-    const result = validate(args, schema, draft, budgeted, true);
+    const result = validate(args, compiled.schema, prepared.draft, budgeted, true);
     if (result.valid) return { ok: true };
     // Report the deepest failing location; the validator lists enclosing failures first.
     let failing = result.errors[0];
@@ -317,13 +540,14 @@ export function validateArguments(
         failing = unit;
       }
     }
-    return {
-      ok: false,
-      code: 'invalid_arguments',
-      path: failing ? pointerFromLocation(failing.instanceLocation) : '',
-      keyword: failing?.keyword ?? 'schema',
-      message: truncate(failing?.error ?? 'The arguments do not match the input schema'),
-    };
+    // The validator's own message embeds upstream schema text (const, enum, patterns, property
+    // names), so the message is built from the keyword name alone.
+    const keyword = failing && /^\$?[A-Za-z]{1,40}$/.test(failing.keyword) ? failing.keyword : 'schema';
+    return argumentRefusal(
+      failing ? pointerFromLocation(failing.instanceLocation) : '',
+      keyword,
+      `The value does not satisfy the "${keyword}" keyword of the input schema`,
+    );
   } catch (error) {
     return refusal(error);
   }

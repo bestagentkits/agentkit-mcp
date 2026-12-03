@@ -99,7 +99,7 @@ describe('gateway: mcp_call_tool argument validation', () => {
     expect(deep.error.message).toContain('"/items/1/a~1b c"');
     const missing = await h.call('echo', {});
     expect(missing.error.message).toContain('(root)');
-    expect(missing.error.message).toContain('required property "text"');
+    expect(missing.error.message).toContain('"required"');
     expect((await h.call('echo', { text: 'ok', extra: true })).error.code).toBe('invalid_arguments');
     expect(h.upstream.requests.length).toBe(before);
 
@@ -159,7 +159,16 @@ describe('gateway: mcp_call_tool argument validation', () => {
     ['a same-instance $ref cycle', { type: 'object', anyOf: [{ $ref: '#' }] }, 'too_complex'],
     ['an unresolved local $ref', { type: 'object', properties: { a: { $ref: '#/$defs/missing' } } }, 'unresolved_ref'],
     ['$dynamicRef', { type: 'object', properties: { a: { $dynamicRef: '#node' } } }, 'unsupported_keyword'],
-    ['an unknown dialect', { $schema: 'https://example.test/my-dialect', type: 'object' }, 'unsupported_dialect'],
+    [
+      'a draft-03 dialect',
+      { $schema: 'http://json-schema.org/draft-03/schema#', type: 'object' },
+      'unsupported_dialect',
+    ],
+    [
+      'a pattern reached only through a $ref',
+      { type: 'object', properties: { a: { $ref: '#/x-hidden' } }, 'x-hidden': { type: 'string', pattern: '^(a+)+$' } },
+      'unsafe_pattern',
+    ],
   ])('refuses a schema with %s and never calls upstream', async (_label, schema, reason) => {
     const h = await setup([toolWith('echo', schema)]);
     const before = h.upstream.requests.length;
