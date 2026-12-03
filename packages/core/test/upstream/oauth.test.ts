@@ -22,6 +22,7 @@ import {
 } from '../../src/upstream/oauth-flow-store.js';
 import type { OAuthGrant } from '../../src/upstream/oauth-grant.js';
 import { OAuthFlowError } from '../../src/upstream/oauth-http.js';
+import { createOAuthService, MAX_METADATA_REDIRECTS, MAX_START_REQUESTS } from '../../src/upstream/oauth-service.js';
 import { UpstreamError } from '../../src/upstream/upstream-error.js';
 
 const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(9)));
@@ -480,5 +481,67 @@ describe('connection store: OAuth refresh', () => {
     expect(calls).toBe(0);
     expect(await store.refreshOAuth('u1', id)).toEqual({ renewed: false });
     expect(calls).toBe(1);
+  });
+});
+
+describe('OAuth authorization start allowance', () => {
+  const SERVER = 'https://mcp.example/mcp';
+  const ISSUER = 'https://as.example/tenant';
+
+  /**
+   * An upstream whose every metadata URL first redirects (once, or forever with `loop`), and whose
+   * metadata exists only at the last candidate, the costliest discovery a server can force.
+   */
+  async function start(options: { loop?: boolean } = {}) {
+    const requests: string[] = [];
+    const lastResourceCandidate = protectedResourceMetadataUrls(SERVER).at(-1);
+    const fetchImpl = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const request = new Request(input, init);
+      requests.push(request.url);
+      if (request.method === 'POST') {
+        return new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer' } });
+      }
+      const url = new URL(request.url);
+      const hop = Number(url.searchParams.get('hop') ?? 0);
+      if (options.loop || hop === 0) {
+        url.searchParams.set('hop', String(hop + 1));
+        return new Response(null, { status: 307, headers: { location: url.href } });
+      }
+      url.search = '';
+      if (url.href === lastResourceCandidate) {
+        return Response.json({ resource: SERVER, authorization_servers: [ISSUER] });
+      }
+      return new Response('not found', { status: 404 });
+    };
+    const { db, vault } = await stores();
+    const service = createOAuthService({
+      db,
+      vault,
+      policy: {},
+      fetch: fetchImpl as typeof fetch,
+      now: () => 1_000_000,
+      publicOrigin: 'https://gw.test',
+    });
+    const error = await service.start('u1', { id: 'c1', url: SERVER }).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    return { error, requests };
+  }
+
+  it('stops discovery at the per-start request allowance', async () => {
+    const { error, requests } = await start();
+    expect(error).toBeInstanceOf(OAuthFlowError);
+    expect((error as OAuthFlowError).code).toBe('discovery_failed');
+    expect((error as OAuthFlowError).message).toContain(`more than ${MAX_START_REQUESTS} requests`);
+    expect(requests).toHaveLength(MAX_START_REQUESTS);
+  });
+
+  it('follows at most one redirect per metadata fetch', async () => {
+    const { error, requests } = await start({ loop: true });
+    expect((error as OAuthFlowError).code).toBe('discovery_failed');
+    expect((error as OAuthFlowError).message).not.toContain('requests');
+    // The probe, then the first metadata URL and the one redirect it may follow.
+    expect(requests).toHaveLength(1 + 1 + MAX_METADATA_REDIRECTS);
   });
 });

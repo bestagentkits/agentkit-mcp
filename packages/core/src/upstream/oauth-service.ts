@@ -44,6 +44,15 @@ export const OAUTH_CALLBACK_PATH = '/api/v1/oauth/callback';
 export const OAUTH_CLIENT_METADATA_PATH = '/api/v1/oauth/client-metadata.json';
 const CLIENT_NAME = 'AgentKit MCP Gateway';
 
+/**
+ * Most outbound HTTP requests one authorization start makes: the probe, metadata (each fetch may
+ * follow one redirect) and registration. With the two DNS-over-HTTPS lookups each request costs, a
+ * start stays at 30 external fetches, inside the 50 a Workers Free invocation allows.
+ */
+export const MAX_START_REQUESTS = 10;
+/** Redirects one metadata fetch follows. */
+export const MAX_METADATA_REDIRECTS = 1;
+
 export interface OAuthServiceOptions {
   db: SqlDatabase;
   vault: CredentialVault;
@@ -125,11 +134,34 @@ export function createOAuthService(options: OAuthServiceOptions) {
     maxResponseBytes: MAX_OAUTH_RESPONSE_BYTES,
     ...(options.fetch ? { fetch: options.fetch } : {}),
   };
-  // Metadata may redirect; anything carrying a code, token or secret never follows a redirect.
-  const metadataFetch = createSafeFetch({ ...base, maxRedirects: 3 });
+  // Anything carrying a code, token or secret never follows a redirect.
   const tokenFetch = createSafeFetch({ ...base, maxRedirects: 0 });
-  const discovery = createOAuthDiscovery(metadataFetch, options.policy);
   const client = createOAuthClient(tokenFetch, now);
+
+  /**
+   * Discovery and registration for one start, sharing an allowance of {@link MAX_START_REQUESTS}
+   * requests. Metadata may follow {@link MAX_METADATA_REDIRECTS} redirect.
+   */
+  function startSession() {
+    let used = 0;
+    let exhausted = false;
+    const allowance: typeof fetch = async (input, init) => {
+      if (used >= MAX_START_REQUESTS) {
+        exhausted = true;
+        throw new Error('authorization start request allowance exceeded');
+      }
+      used += 1;
+      return (options.fetch ?? fetch)(input, init);
+    };
+    return {
+      discovery: createOAuthDiscovery(
+        createSafeFetch({ ...base, fetch: allowance, maxRedirects: MAX_METADATA_REDIRECTS }),
+        options.policy,
+      ),
+      client: createOAuthClient(createSafeFetch({ ...base, fetch: allowance, maxRedirects: 0 }), now),
+      exhausted: () => exhausted,
+    };
+  }
   const flows = createOAuthFlowStore(options.db, options.vault, now);
   const clients = createOAuthClientStore(options.db, options.vault, now);
 
@@ -147,6 +179,71 @@ export function createOAuthService(options: OAuthServiceOptions) {
     }
   }
 
+  /** Discover, pick or register a client and record the pending flow, within one start's allowance. */
+  async function startFlow(
+    owner: string,
+    connection: { id: string; url: string },
+    input: StartInput,
+    session: ReturnType<typeof startSession>,
+  ): Promise<StartResult> {
+    const found = await session.discovery.discover(connection.url);
+    const issuer = found.server.issuer;
+    const issuerRedirect = `${origin}${OAUTH_CALLBACK_PATH}/${await issuerCallbackKey(issuer)}`;
+    const stored = await clients.get(owner, issuer, issuerRedirect);
+    const oauthClient = await session.client.resolveClient(
+      found.server,
+      { ...identity, redirectUri: issuerRedirect },
+      {
+        ...(input.client ? { preRegistered: input.client } : {}),
+        ...(stored ? { stored } : {}),
+      },
+    );
+    const redirectUri = oauthClient.registration === 'metadata_document' ? identity.redirectUri : issuerRedirect;
+    // A new registration is kept at once (it already exists at the server). A pre-registered
+    // client is kept only once a code exchange proves it works, so a mistyped id is not reused.
+    if (oauthClient.registration === 'dynamic' && oauthClient !== stored) {
+      await clients.put(owner, issuer, issuerRedirect, oauthClient);
+    }
+    let scope = input.scope ?? found.scope;
+    // Ask for a refresh token where the server says how (MCP authorization, refresh tokens).
+    if (
+      scope &&
+      found.server.scopesSupported?.includes('offline_access') &&
+      !scope.split(' ').includes('offline_access')
+    ) {
+      scope = `${scope} offline_access`;
+    }
+    const pkce = await createPkcePair();
+    const { state, expiresAt } = await flows.create(owner, connection.id, {
+      issuer,
+      tokenEndpoint: found.server.tokenEndpoint,
+      ...(found.server.revocationEndpoint ? { revocationEndpoint: found.server.revocationEndpoint } : {}),
+      issParameterSupported: found.server.issParameterSupported,
+      resource: found.resource,
+      ...(scope ? { scope } : {}),
+      client: oauthClient,
+      codeVerifier: pkce.verifier,
+      redirectUri,
+    });
+    return {
+      authorizationUrl: session.client.authorizationUrl({
+        server: found.server,
+        client: oauthClient,
+        redirectUri,
+        state,
+        codeChallenge: pkce.challenge,
+        resource: found.resource,
+        ...(scope ? { scope } : {}),
+      }),
+      expiresAt,
+      issuer,
+      resource: found.resource,
+      scope: scope ?? null,
+      registration: oauthClient.registration,
+      redirectUri,
+    };
+  }
+
   return {
     identity,
 
@@ -156,62 +253,16 @@ export function createOAuthService(options: OAuthServiceOptions) {
      */
     async start(owner: string, connection: { id: string; url: string }, input: StartInput = {}): Promise<StartResult> {
       await flows.assertRoom(owner);
-      const found = await discovery.discover(connection.url);
-      const issuer = found.server.issuer;
-      const issuerRedirect = `${origin}${OAUTH_CALLBACK_PATH}/${await issuerCallbackKey(issuer)}`;
-      const stored = await clients.get(owner, issuer, issuerRedirect);
-      const oauthClient = await client.resolveClient(
-        found.server,
-        { ...identity, redirectUri: issuerRedirect },
-        {
-          ...(input.client ? { preRegistered: input.client } : {}),
-          ...(stored ? { stored } : {}),
-        },
-      );
-      const redirectUri = oauthClient.registration === 'metadata_document' ? identity.redirectUri : issuerRedirect;
-      // A new registration is kept at once (it already exists at the server). A pre-registered
-      // client is kept only once a code exchange proves it works, so a mistyped id is not reused.
-      if (oauthClient.registration === 'dynamic' && oauthClient !== stored) {
-        await clients.put(owner, issuer, issuerRedirect, oauthClient);
+      const session = startSession();
+      try {
+        return await startFlow(owner, connection, input, session);
+      } catch (error) {
+        if (!session.exhausted()) throw error;
+        throw new OAuthFlowError(
+          'discovery_failed',
+          `Discovery needed more than ${MAX_START_REQUESTS} requests (metadata candidates and redirects); check the upstream's OAuth metadata`,
+        );
       }
-      let scope = input.scope ?? found.scope;
-      // Ask for a refresh token where the server says how (MCP authorization, refresh tokens).
-      if (
-        scope &&
-        found.server.scopesSupported?.includes('offline_access') &&
-        !scope.split(' ').includes('offline_access')
-      ) {
-        scope = `${scope} offline_access`;
-      }
-      const pkce = await createPkcePair();
-      const { state, expiresAt } = await flows.create(owner, connection.id, {
-        issuer,
-        tokenEndpoint: found.server.tokenEndpoint,
-        ...(found.server.revocationEndpoint ? { revocationEndpoint: found.server.revocationEndpoint } : {}),
-        issParameterSupported: found.server.issParameterSupported,
-        resource: found.resource,
-        ...(scope ? { scope } : {}),
-        client: oauthClient,
-        codeVerifier: pkce.verifier,
-        redirectUri,
-      });
-      return {
-        authorizationUrl: client.authorizationUrl({
-          server: found.server,
-          client: oauthClient,
-          redirectUri,
-          state,
-          codeChallenge: pkce.challenge,
-          resource: found.resource,
-          ...(scope ? { scope } : {}),
-        }),
-        expiresAt,
-        issuer,
-        resource: found.resource,
-        scope: scope ?? null,
-        registration: oauthClient.registration,
-        redirectUri,
-      };
     },
 
     /**
