@@ -454,6 +454,43 @@ describe('refreshStaleCatalogs', () => {
     expect(await failures()).toBe(0);
   });
 
+  it('backs off a connection whose run died mid-refresh, as if the attempt had failed', async () => {
+    const s = await setup();
+    const connection = await s.addConnection('alpha', null);
+    // A run claimed the connection and was then killed before it could settle.
+    expect(await claimCatalogRefresh(s.db, OWNER, connection.id, NOW, NOW + 70_000)).toBe(true);
+    const state = () =>
+      s.db
+        .prepare('SELECT failures, attempted_at FROM catalog_refresh_state WHERE connection_id = ?')
+        .bind(connection.id)
+        .first<{ failures: number; attempted_at: number }>();
+    expect(await state()).toEqual({ failures: 1, attempted_at: NOW });
+
+    // The lease has expired, but the counted failure keeps it out until the backoff passes.
+    s.clock.now = NOW + 2 * 60_000;
+    expect(await refreshStaleCatalogs(s.ctx, { now: s.clock.now })).toMatchObject({ selected: 0 });
+    s.clock.now = NOW + 15 * 60_000;
+    expect(await refreshStaleCatalogs(s.ctx, { now: s.clock.now })).toMatchObject({ selected: 1, refreshed: 1 });
+    expect(await state()).toEqual({ failures: 0, attempted_at: NOW + 15 * 60_000 });
+  });
+
+  it('stamps the attempt and counts the failure of a manual refresh', async () => {
+    const s = await setup();
+    const down = await s.addConnection('down', null);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect((await refreshConnection(s.ctx, down)).ok).toBe(false);
+    const state = await s.db
+      .prepare(
+        'SELECT failures, attempted_at, stale_since, lease_until FROM catalog_refresh_state WHERE connection_id = ?',
+      )
+      .bind(down.id)
+      .first();
+    expect(state).toEqual({ failures: 1, attempted_at: NOW, stale_since: NOW, lease_until: null });
+    // The scheduler measures its backoff from that attempt.
+    s.clock.now = NOW + 5 * 60_000;
+    expect(await refreshStaleCatalogs(s.ctx, { now: s.clock.now })).toMatchObject({ selected: 0 });
+  });
+
   it('starts no connection after the run deadline and leaves the rest for the next run', async () => {
     const s = await setup();
     for (const name of ['alpha', 'beta', 'gamma']) await s.addConnection(name, null);
