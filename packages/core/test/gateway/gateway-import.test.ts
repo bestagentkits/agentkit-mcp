@@ -9,7 +9,7 @@ const config = () => ({
   mcpServers: {
     'GitHub Tools': { type: 'http', url: UPSTREAM_URL, headers: { [API_KEY_HEADER]: API_KEY } },
     open: { url: `${UPSTREAM_URL}?access_token=synthetic-query-secret-0003` },
-    local: { command: 'npx', args: ['-y', 'some-server'], env: { TOKEN: 'synthetic-env-secret-0004' } },
+    local: { command: 'npx', args: ['-y', 'some-server'], env: { TOKEN: ['synthetic', 'stdio', 'token'].join('-') } },
     legacy: { type: 'sse', url: 'https://legacy.test/sse' },
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal client-config placeholder is the input under test.
     templated: { url: UPSTREAM_URL, headers: { Authorization: 'Bearer ${env:GITHUB_TOKEN}' } },
