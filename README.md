@@ -142,14 +142,15 @@ only what the code in this repository does today.
     pending migration. An upstream that needs more requests (several `tools/list` pages, or a
     redirect) is not refreshed by the cron: it fails with `budget_exceeded`, keeps its connection
     status, shows the reason as the connection's `lastError` and backs off, and its owner refreshes
-    it manually. An upstream that sends more than 1 MiB fails fast with `too_large`, charged to its
-    own connection. Because connections are refreshed one at a time, a run the platform kills (for
+    it manually. An upstream that sends more than 1 MiB fails fast with `too_large` the same way:
+    its status stays, `lastError` says the scheduled 1 MiB limit was exceeded, it backs off, and a
+    manual refresh (which has no such cap) still reads it. Because connections are refreshed one at a time, a run the platform kills (for
     example on the 10 ms Free CPU limit) charges only the connection in flight. On Workers Paid set
     `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var, for example
     `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
-    50 refreshes about 200 catalogs an hour. A run starts no connection whose 10 s budget would end
-    past its 5-minute deadline, so a run of slow upstreams defers the rest, unclaimed, to the next
-    run.
+    50 refreshes up to about 200 catalogs an hour when upstreams answer quickly. A run starts no
+    connection whose 10 s budget would end past its 5-minute deadline, so slow upstreams (10 s each)
+    limit one run to about 30 connections and defer the rest, unclaimed, to the next run.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
   `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
@@ -182,7 +183,8 @@ only what the code in this repository does today.
     cron removes older rows and ended rate limit counters before it refreshes catalogs, up to 1,000
     events, 1,000 payloads and 500 counters per run (96,000 events a day); a larger backlog
     continues on later runs. The Node adapter runs the same scheduled maintenance at start and every
-    15 minutes. Other embedders call `runScheduled` or `purgeExpiredGatewayData` themselves.
+    15 minutes with the full purge size, up to 7,500 events, 7,500 payloads and 2,500 counters per
+    run (720,000 events a day). Other embedders call `runScheduled` or `purgeExpiredGatewayData` themselves.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter and a Node 22.13+ adapter (SQLite storage, Docker image); one portable core
   (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
