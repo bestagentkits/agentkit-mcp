@@ -28,9 +28,13 @@ only what the code in this repository does today.
   upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
   and metadata addresses refused, this instance's own hosts including `ALLOWED_HOSTS` refused,
-  credentialed cross-origin redirects refused). Agents use five
+  credentialed cross-origin redirects refused). Agents use six
   meta-tools instead of loading every upstream tool:
   - `mcp_list_servers`, `mcp_search_tools` (BM25), `mcp_list_tools`, `mcp_get_tool` need `mcp:discover`;
+  - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the same secret-free view as
+    `GET /api/v1/connections/{id}/health`, with a hint naming the exact REST route to fix it. It is
+    read-only: it never contacts the upstream, refreshes a token or changes state, so a person still
+    makes every fix through the management API;
   - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
     return `approval_required`, and a different client of the owner approves the exact call once.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
@@ -54,6 +58,45 @@ only what the code in this repository does today.
     are limited to 64 KiB (`413`).
   - Refused requests and every gateway decision are audited with error codes, never credentials or
     argument values.
+- **Upstream connection auth**: a connection uses no credential, an API key, custom headers or
+  per-user **OAuth**.
+  - `POST /api/v1/connections/{id}/oauth/start` discovers the upstream's authorization server and
+    returns the URL to open in a browser. Discovery follows the upstream's `401` challenge, RFC 9728
+    protected resource metadata and RFC 8414 or OpenID Connect metadata, all through the SSRF-safe
+    fetch.
+  - The flow is an authorization code flow with PKCE S256 and an RFC 8707 `resource`. The client is
+    a pre-registered one (pass `client` in the body), else the gateway's client ID metadata document
+    at `/api/v1/oauth/client-metadata.json` (public HTTPS origins only), else dynamic registration.
+  - The authorization server redirects to `/api/v1/oauth/callback`. There the single-use, 10-minute
+    `state` (bound to the owner and connection, stored only as a hash next to a sealed payload) and
+    the RFC 9207 `iss` are checked before the code is exchanged.
+  - Tokens are sealed like any credential. They are refreshed shortly before expiry, and after the
+    upstream rejects them. They are revoked (RFC 7009, when the server supports it) on delete,
+    credential replacement and re-authorization. A caller can never submit an `oauth` credential
+    directly, and tokens never appear in responses, logs or audit.
+  - **Residual risk, consent steering**: the callback carries no gateway token, so the `state` alone
+    authorizes it. Anyone who obtains a still-valid authorization URL could get a victim to approve
+    it, attaching the victim's upstream account to the owner's connection. The URL is returned only
+    to the owner, works once and expires after 10 minutes, and the upstream's consent screen names
+    the client. Treat the URL as a secret. Binding it to a browser session would need a session layer
+    the gateway does not have.
+- **Test and health**: `POST /api/v1/connections/{id}/test` runs a health check (initialize plus one
+  `tools/list` page; it never calls a tool or changes the catalog) and renews an OAuth grant once
+  after a `401`. `GET /api/v1/connections/{id}/health` reports status, last success, last error code
+  and time, an OAuth summary (issuer, scope, expiry, whether it can be refreshed) and a next-step hint.
+  Neither route returns a secret.
+- **Config import**: `POST /api/v1/connections/import/preview` takes an MCP client config
+  (`{"mcpServers": {...}}`, or VS Code's `{"servers": {...}}`) and lists what would be created.
+  `.../import/apply` re-plans on the server and creates the connections; `only` selects entries by
+  key. The import:
+  - accepts only remote Streamable HTTP entries;
+  - refuses stdio entries (the gateway never runs commands), SSE entries, unresolved `${...}`
+    variables and private destinations, each with a reason;
+  - redacts credential-like query values with a warning;
+  - previews header names only;
+  - seals header values in the vault.
+
+  New connections start `pending`; check each with `.../test`.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter; one portable core (`packages/core`) using Web-standard APIs only.
 
