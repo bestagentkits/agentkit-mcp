@@ -1,0 +1,369 @@
+{
+  "schema": "agentkit.skillx-http-status-fixtures/v1",
+  "authoredBy": "agentkit",
+  "description": "AgentKit-authored fixtures, not SkillX bytes. They encode the SkillX read API answers described in nextlevelbuilder/skillx docs/api-reference.md (Reading releases) and the AgentKit status mapping in docs/specs/skillx-source-contract.md section 7. Bodies are illustrative. Consumers map by status and, for 403 only, by error.code; an unknown code on another status follows the status row. A null response means no request is sent; networkError, dialedAddress and bodyBytes describe transport outcomes.",
+  "cases": [
+    {
+      "name": "invalid bearer token",
+      "request": {
+        "endpoint": "releases/{digest}/manifest",
+        "version": "1.2.0",
+        "authorization": true
+      },
+      "response": {
+        "status": 401,
+        "headers": { "Cache-Control": "no-store", "WWW-Authenticate": "Bearer" },
+        "body": { "error": { "code": "invalid_api_key", "message": "Invalid API key" } }
+      },
+      "expect": { "code": "source.unauthorized", "fallback": false }
+    },
+    {
+      "name": "forbidden with an unknown code",
+      "request": {
+        "endpoint": "packages/{name}/releases/{version}",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 403,
+        "headers": { "Cache-Control": "no-store" },
+        "body": { "error": { "code": "forbidden", "message": "Forbidden" } }
+      },
+      "expect": { "code": "source.unauthorized", "fallback": false }
+    },
+    {
+      "name": "forbidden with an unparsable body",
+      "request": { "endpoint": "packages/{name}/releases", "authorization": true },
+      "response": { "status": 403, "headers": { "Cache-Control": "no-store" }, "body": "<html>" },
+      "expect": { "code": "source.unauthorized", "fallback": false }
+    },
+    {
+      "name": "unknown or unentitled package",
+      "request": {
+        "endpoint": "packages/{name}/releases/{version}",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 404,
+        "headers": { "Cache-Control": "no-store" },
+        "body": { "error": { "code": "not_found", "message": "Not found" } }
+      },
+      "expect": { "code": "source.not_found", "fallback": false }
+    },
+    {
+      "name": "digest with mismatched version selector",
+      "request": {
+        "endpoint": "releases/{digest}/artifact",
+        "version": "9.9.9",
+        "authorization": false
+      },
+      "response": {
+        "status": 404,
+        "headers": { "Cache-Control": "no-store" },
+        "body": { "error": { "code": "not_found", "message": "Not found" } }
+      },
+      "expect": { "code": "source.not_found", "fallback": false }
+    },
+    {
+      "name": "server flag off",
+      "request": { "endpoint": "packages/{name}/releases", "authorization": false },
+      "response": {
+        "status": 404,
+        "headers": { "Cache-Control": "no-store" },
+        "body": { "error": { "code": "not_found", "message": "Not found" } }
+      },
+      "expect": { "code": "source.not_found", "fallback": false }
+    },
+    {
+      "name": "yanked by version",
+      "request": {
+        "endpoint": "packages/{name}/releases/{version}",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 410,
+        "headers": { "Cache-Control": "no-store" },
+        "body": { "error": { "code": "release_yanked", "message": "Release yanked" } }
+      },
+      "expect": { "code": "source.revoked", "fallback": false }
+    },
+    {
+      "name": "gone with an unknown code",
+      "request": {
+        "endpoint": "packages/{name}/releases/{version}",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 410,
+        "headers": { "Cache-Control": "no-store" },
+        "body": { "error": { "code": "gone", "message": "Gone" } }
+      },
+      "expect": { "code": "source.revoked", "fallback": false }
+    },
+    {
+      "name": "quarantined tree",
+      "request": {
+        "endpoint": "releases/{digest}/files/{path}",
+        "version": "1.2.0",
+        "path": "SKILL.md",
+        "authorization": false
+      },
+      "response": {
+        "status": 403,
+        "headers": { "Cache-Control": "no-store" },
+        "body": { "error": { "code": "release_quarantined", "message": "Release quarantined" } }
+      },
+      "expect": { "code": "source.revoked", "fallback": false }
+    },
+    {
+      "name": "publisher suspended or revoked",
+      "request": { "endpoint": "packages/{name}/releases", "authorization": false },
+      "response": {
+        "status": 403,
+        "headers": { "Cache-Control": "no-store" },
+        "body": { "error": { "code": "publisher_revoked", "message": "Publisher revoked" } }
+      },
+      "expect": { "code": "source.revoked", "fallback": false }
+    },
+    {
+      "name": "rate limited beyond the wait cap",
+      "request": {
+        "endpoint": "releases/{digest}/manifest",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 429,
+        "headers": { "Cache-Control": "no-store", "Retry-After": "60" },
+        "body": { "error": { "code": "rate_limited", "message": "Too many requests" } }
+      },
+      "expect": { "code": "source.offline", "fallback": true, "waits": false }
+    },
+    {
+      "name": "rate limited within the wait cap on every attempt",
+      "request": {
+        "endpoint": "releases/{digest}/manifest",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 429,
+        "headers": { "Cache-Control": "no-store", "Retry-After": "5" },
+        "body": { "error": { "code": "rate_limited", "message": "Too many requests" } }
+      },
+      "expect": { "code": "source.offline", "fallback": true, "waits": true, "attempts": 3 }
+    },
+    {
+      "name": "rate limited with an HTTP-date retry hint",
+      "request": {
+        "endpoint": "releases/{digest}/manifest",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "Cache-Control": "no-store",
+          "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"
+        },
+        "body": { "error": { "code": "rate_limited", "message": "Too many requests" } }
+      },
+      "expect": { "code": "source.offline", "fallback": true, "waits": false }
+    },
+    {
+      "name": "storage inconsistent",
+      "request": {
+        "endpoint": "releases/{digest}/artifact",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 500,
+        "headers": { "Cache-Control": "no-store" },
+        "body": {
+          "error": { "code": "release.storage_inconsistent", "message": "Storage inconsistent" }
+        }
+      },
+      "expect": { "code": "source.offline", "fallback": true }
+    },
+    {
+      "name": "service unavailable",
+      "request": { "endpoint": "packages/{name}/releases", "authorization": false },
+      "response": { "status": 503, "headers": {}, "body": null },
+      "expect": { "code": "source.offline", "fallback": true }
+    },
+    {
+      "name": "connection refused",
+      "request": { "endpoint": "packages/{name}/releases", "authorization": false },
+      "response": { "networkError": "connect" },
+      "expect": { "code": "source.offline", "fallback": true }
+    },
+    {
+      "name": "keys request fails",
+      "request": { "endpoint": "keys", "authorization": false },
+      "response": { "status": 503, "headers": {}, "body": null },
+      "expect": {
+        "code": null,
+        "fatal": false,
+        "warning": "keys_unavailable",
+        "trustAdded": false
+      }
+    },
+    {
+      "name": "TLS verification failure",
+      "request": { "endpoint": "packages/{name}/releases", "authorization": true },
+      "response": { "networkError": "tls" },
+      "expect": { "code": "source.untrusted", "fallback": false, "authorizationForwarded": false }
+    },
+    {
+      "name": "host resolves to a private address",
+      "request": { "endpoint": "packages/{name}/releases", "authorization": true },
+      "response": { "dialedAddress": "fd00::5" },
+      "expect": { "code": "source.untrusted", "fallback": false, "authorizationForwarded": false }
+    },
+    {
+      "name": "proxy that forwards instead of tunneling",
+      "request": {
+        "endpoint": "packages/{name}/releases",
+        "authorization": true,
+        "proxy": "forward"
+      },
+      "response": null,
+      "expect": {
+        "code": "source.untrusted",
+        "fallback": false,
+        "dials": 0,
+        "authorizationForwarded": false
+      }
+    },
+    {
+      "name": "lock host differs from the configured host",
+      "request": {
+        "endpoint": "releases/{digest}/manifest",
+        "version": "1.2.0",
+        "authorization": true,
+        "locked": true,
+        "lockHost": "skillx.evil.example",
+        "configuredHost": "skillx.sh"
+      },
+      "response": null,
+      "expect": {
+        "code": "source.untrusted",
+        "fallback": false,
+        "dials": 0,
+        "authorizationForwarded": false
+      }
+    },
+    {
+      "name": "cross-host redirect",
+      "request": {
+        "endpoint": "releases/{digest}/artifact",
+        "version": "1.2.0",
+        "authorization": true
+      },
+      "response": {
+        "status": 302,
+        "headers": { "Location": "https://cdn.example.invalid/a.tar" },
+        "body": null
+      },
+      "expect": { "code": "source.untrusted", "fallback": false, "authorizationForwarded": false }
+    },
+    {
+      "name": "unexpected bad request",
+      "request": {
+        "endpoint": "releases/{digest}/manifest",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 400,
+        "headers": { "Cache-Control": "no-store" },
+        "body": { "error": { "code": "invalid_digest", "message": "Invalid digest" } }
+      },
+      "expect": { "code": "source.untrusted", "fallback": false }
+    },
+    {
+      "name": "not modified without a conditional request",
+      "request": {
+        "endpoint": "releases/{digest}/manifest",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": { "status": 304, "headers": {}, "body": null },
+      "expect": { "code": "source.untrusted", "fallback": false }
+    },
+    {
+      "name": "manifest body over its cap",
+      "request": {
+        "endpoint": "releases/{digest}/manifest",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Cache-Control": "public, max-age=60, no-transform" },
+        "bodyBytes": 4194305
+      },
+      "expect": { "code": "source.untrusted", "fallback": false }
+    },
+    {
+      "name": "error body over its cap",
+      "request": { "endpoint": "packages/{name}/releases", "authorization": false },
+      "response": { "status": 503, "headers": { "Cache-Control": "no-store" }, "bodyBytes": 65537 },
+      "expect": { "code": "source.untrusted", "fallback": false, "attempts": 1 }
+    },
+    {
+      "name": "locked fetch of a yanked release by digest",
+      "request": {
+        "endpoint": "releases/{digest}/manifest",
+        "version": "1.2.0",
+        "authorization": false,
+        "locked": true
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Cache-Control": "public, max-age=60, no-transform",
+          "X-SkillX-Release-State": "yanked",
+          "X-SkillX-Version": "1.2.0"
+        },
+        "body": "<signed manifest bytes>"
+      },
+      "expect": { "code": null, "warning": "yanked", "fallback": false }
+    },
+    {
+      "name": "served version header disagrees with the request",
+      "request": {
+        "endpoint": "releases/{digest}/manifest",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Cache-Control": "public, max-age=60, no-transform",
+          "X-SkillX-Version": "1.2.1"
+        },
+        "body": "<signed manifest bytes>"
+      },
+      "expect": { "code": "source.untrusted", "fallback": false }
+    },
+    {
+      "name": "verified manifest of a kind other than skill",
+      "request": {
+        "endpoint": "packages/{name}/releases/{version}",
+        "version": "1.2.0",
+        "authorization": false
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Cache-Control": "public, max-age=60, no-transform" },
+        "body": "<signed manifest bytes, kind other than skill>"
+      },
+      "expect": { "code": "source.unsupported", "fallback": false }
+    }
+  ]
+}

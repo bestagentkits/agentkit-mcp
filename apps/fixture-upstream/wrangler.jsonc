@@ -1,0 +1,16 @@
+// Fixture upstream MCP server for staging smoke tests of the gateway. Staging only, on workers.dev,
+// outside the gateway's own zone so the gateway's SSRF deny list does not block it.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "agentkit-mcp-fixture-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "env": {
+    "staging": {
+      "name": "agentkit-mcp-fixture-staging",
+      "workers_dev": true
+    }
+  }
+}

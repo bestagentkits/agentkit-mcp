@@ -2,7 +2,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { createLocalJWKSet, exportJWK, generateKeyPair, type JWTPayload, SignJWT } from 'jose';
 import { createTokenVerifier } from '../src/auth/verifier.js';
 import { type GatewayConfig, parseConfig } from '../src/config.js';
-import { createGatewayApp } from '../src/http-app.js';
+import { createGatewayApp, type GatewayAppDeps } from '../src/http-app.js';
 import { BUILTIN_SKILL_FILES } from '../src/skills/builtin-skills.js';
 import { createStaticSkillProvider } from '../src/skills/skill-provider.js';
 
@@ -30,7 +30,10 @@ export async function createTestIssuer() {
   return { keySet, sign };
 }
 
-export async function createTestApp(overrides: Record<string, string> = {}) {
+export async function createTestApp(
+  overrides: Record<string, string> = {},
+  deps: Pick<GatewayAppDeps, 'db' | 'modules' | 'audit'> = {},
+) {
   const config: GatewayConfig = parseConfig(
     { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, AUTH_MODE: 'required', DEPLOY_ENV: 'test', ...overrides },
     { version: '0.0.0-test' },
@@ -38,7 +41,7 @@ export async function createTestApp(overrides: Record<string, string> = {}) {
   const issuer = await createTestIssuer();
   const verifier = createTokenVerifier(config, issuer.keySet);
   const skills = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
-  const app = createGatewayApp({ config, skills, verifyAccessToken: verifier.verifyAccessToken });
+  const app = createGatewayApp({ config, skills, verifyAccessToken: verifier.verifyAccessToken, ...deps });
   const fetchApp = async (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
     app.fetch(new Request(input, init));
   return { app, config, issuer, fetchApp };

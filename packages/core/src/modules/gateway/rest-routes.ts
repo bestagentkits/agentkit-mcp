@@ -1,0 +1,54 @@
+import { OAuthError } from '@modelcontextprotocol/server';
+import { Hono } from 'hono';
+import { hasScope, SCOPES } from '../../auth/scopes.js';
+import type { ModuleServices } from '../module.js';
+import { type GatewayContext, GatewayUnavailableError } from './context.js';
+import { registerApprovalRoutes } from './rest-approvals.js';
+import { registerConnectionRoutes } from './rest-connections.js';
+import { type ApiEnv, apiError } from './rest-helpers.js';
+
+/**
+ * The JSON management API under `/api/v1`. Every route needs a valid Bearer token for this
+ * resource with `mcp:manage`, and acts only on the token subject's own rows.
+ */
+export function registerGatewayRoutes(
+  app: Hono,
+  services: ModuleServices,
+  load: (services: ModuleServices) => Promise<GatewayContext>,
+): void {
+  const api = new Hono<ApiEnv>();
+
+  api.use('*', async (c, next) => {
+    let auth: Awaited<ReturnType<ModuleServices['authenticate']>>;
+    try {
+      auth = await services.authenticate(c.req.raw);
+    } catch (error) {
+      if (error instanceof OAuthError) return apiError(c, 401, 'invalid_token', 'The access token is not valid here');
+      throw error;
+    }
+    if (auth instanceof Response) return auth;
+    if (!hasScope(auth, SCOPES.mcpManage)) {
+      c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${SCOPES.mcpManage}"`);
+      return apiError(c, 403, 'insufficient_scope', `This API requires the ${SCOPES.mcpManage} scope`);
+    }
+    try {
+      c.set('gateway', await load(services));
+    } catch (error) {
+      if (error instanceof GatewayUnavailableError) return apiError(c, 503, 'gateway_unavailable', error.message);
+      throw error;
+    }
+    c.set('principal', auth);
+    await next();
+    c.header('Cache-Control', 'no-store');
+  });
+
+  registerConnectionRoutes(api);
+  registerApprovalRoutes(api);
+  api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
+  api.onError((error, c) => {
+    console.error('gateway api error', error instanceof Error ? error.name : 'unknown');
+    return apiError(c, 500, 'internal_error', 'Internal error');
+  });
+
+  app.route('/api/v1', api);
+}
