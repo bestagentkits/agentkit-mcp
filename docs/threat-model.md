@@ -354,9 +354,18 @@ redirects are refused and an old-key credential is not re-sealed, so one connect
 7 D1 queries and 12 fetches (each request plus its DNS-over-HTTPS A and AAAA lookups) whatever its
 upstream serves. A run on a migrated database adds at most 10 D1 queries (2 schema checks, 4 audit
 and 1 counter purge statements, orphan cleanup, selection, summary), so the default run makes at
-most 24 D1 queries and 24 fetches. Not bounded by these figures: the first run on a new or
+most 24 D1 queries and 24 fetches. An `oauth` connection whose access token is expired or about
+to expire is renewed before listing, outside the 4-request allowance (otherwise the cron could
+never refresh a connection with short-lived tokens): one token request to the grant's stored token
+endpoint, redirects refused (3 fetches with its DNS lookups), and one D1 write, or at most 7 D1
+queries when a concurrent writer races the race-safe store. An OAuth connection therefore costs at
+most 14 D1 queries and 15 fetches, and the default run at most 38 D1 queries and 30 fetches. A
+renewal refused for good (`invalid_grant`, `invalid_client`, `unauthorized_client`) drops the
+refresh token and moves the connection to `auth_required`; a 401 from the upstream is not renewed
+and retried within the run (that would double the request allowance), so the connection moves to
+`auth_required` and its next use renews it. Not bounded by these figures: the first run on a new or
 upgrading database, which also applies one batch per pending migration. Tests assert both limits
-with healthy, paginating and redirecting upstreams
+with healthy, paginating, redirecting and OAuth upstreams that need renewal
 ([`scheduled-refresh-budget.test.ts`](../packages/core/test/gateway/scheduled-refresh-budget.test.ts)).
 An upstream that needs more requests fails with `budget_exceeded`, shown to its owner as the
 connection's `lastError`, and backs off; one that sends more than 1 MiB fails fast with
@@ -371,7 +380,8 @@ connection and owner, so a tenant cannot spend another tenant's share of a run. 
 an over-budget upstream's catalog is re-read only by a manual refresh, so the detection bound above
 does not apply to it. A scheduled claim counts as a failure until it settles, so a run killed
 mid-refresh still backs the connection off. A connection is started only while its 10-second
-budget fits before the run's 5-minute deadline, and the rest are deferred unclaimed.
+budget (25 seconds for an OAuth connection, allowing 15 seconds for the renewal, which its lease
+also covers) fits before the run's 5-minute deadline, and the rest are deferred unclaimed.
 The purge runs first and is bounded, so retention does not depend on the refresh fitting. Operators
 on Workers Paid raise `SCHEDULED_REFRESH_LIMIT` (up to 100) to shorten the bound. Free cron runs also
 have a 10 ms CPU limit, which has not been measured on workerd; the 1 MiB cap bounds the parsing

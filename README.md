@@ -140,9 +140,17 @@ only what the code in this repository does today.
     serves, a connection costs at most 7 D1 queries and 12 outbound fetches (each request plus its
     DNS-over-HTTPS A and AAAA lookups), and a run on a migrated database adds at most 10 D1 queries
     (schema check, a bounded purge, cleanup, selection, summary). At the default limit of 2 a run
-    makes at most 24 D1 queries and 24 fetches. Workers Free allows 50 external subrequests (the
-    fetches) per invocation, and D1 queries count separately against D1's own limit of 50 queries
-    per invocation on Free (and the 1,000 internal-service subrequests), so the default fits both.
+    makes at most 24 D1 queries and 24 fetches. An `oauth` connection whose access token is expired
+    or about to expire is renewed first, outside the 4-request allowance: one token request to the
+    grant's token endpoint (redirects refused, so 3 fetches with its DNS lookups) and one D1 write,
+    or at most 7 D1 queries when a concurrent writer races it. So an OAuth connection costs at most
+    14 D1 queries and 15 fetches, and at the default limit a run makes at most 38 D1 queries and 30
+    fetches. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
+    queries count separately against D1's own limit of 50 queries per invocation on Free (and the
+    1,000 internal-service subrequests), so the default fits both. A renewal the authorization
+    server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;
+    a token the upstream rejects with 401 is not renewed and retried within the run, so the
+    connection moves to `auth_required` and its next use renews it.
     Not counted: the first run on a new or upgrading database, which also applies one batch per
     pending migration. An upstream that needs more requests (several `tools/list` pages, or a
     redirect) is not refreshed by the cron: it fails with `budget_exceeded`, keeps its connection
@@ -155,7 +163,8 @@ only what the code in this repository does today.
     `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var, for example
     `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
     50 refreshes up to about 200 catalogs an hour when upstreams answer quickly. A run starts no
-    connection whose 10 s budget would end past its 5-minute deadline, so slow upstreams (10 s each)
+    connection whose 10 s budget (25 s for an OAuth connection, which allows 15 s for the renewal)
+    would end past its 5-minute deadline, so slow upstreams (10 s each)
     limit one run to about 30 connections and defer the rest, unclaimed, to the next run.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
   `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
