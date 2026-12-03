@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { principalOf } from './auth/verifier.js';
 import type { GatewayConfig } from './config.js';
 import type { GatewayModule, ModuleServices } from './modules/module.js';
-import { createSkillsExtension, type SkillProvider } from './skills/skill-provider.js';
+import { createSkillsExtension, requireSkillsRead, type SkillProvider } from './skills/skill-provider.js';
 import { registerDiagnosticsTools } from './tools/diagnostics-tools.js';
 import { registerSkillCompatTools } from './tools/skill-compat-tools.js';
 
@@ -47,9 +47,11 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     { instructions: SERVER_INSTRUCTIONS },
   );
   const principal = principalOf(ctx.authInfo);
-  createSkillsExtension(deps.skills, principalFromContext).attach(server);
+  // Every skills path below reads through this one scope-checking provider.
+  const skills = requireSkillsRead(deps.skills);
+  createSkillsExtension(skills, principalFromContext).attach(server);
   registerDiagnosticsTools(server, { config: deps.config, principal, modules: runtime.modules });
-  registerSkillCompatTools(server, { skills: deps.skills, principal });
+  registerSkillCompatTools(server, { skills, principal });
   for (const state of runtime.modules) {
     if (state.enabled) state.module.registerTools?.(server, runtime.services, principal);
   }

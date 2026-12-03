@@ -5,7 +5,7 @@ import { parseConfig } from '../src/config.js';
 import { createGatewayApp } from '../src/http-app.js';
 import { BUILTIN_SKILL_FILES } from '../src/skills/builtin-skills.js';
 import { createStaticSkillProvider } from '../src/skills/skill-provider.js';
-import { createTestApp, ISSUER, RESOURCE, rpc } from './helpers.js';
+import { connectClient, createTestApp, ISSUER, RESOURCE, rpc } from './helpers.js';
 
 const MODERN = {
   'io.modelcontextprotocol/protocolVersion': '2026-07-28',
@@ -173,9 +173,19 @@ describe('skills/list cursors', () => {
 
 describe('advertised scopes', () => {
   it('advertises only scopes this build enforces', async () => {
-    const { fetchApp } = await createTestApp();
+    const { fetchApp, issuer } = await createTestApp();
     const res = await fetchApp('https://gw.test/.well-known/oauth-protected-resource/mcp');
     expect((await res.json()).scopes_supported).toEqual(['skills:read']);
+    // skills:read is enforced: a token without it is refused, the same token with it is served.
+    const call = { name: 'skills_list_available', arguments: {} };
+    const without = await connectClient(fetchApp, await issuer.sign({ scope: '' }));
+    const refused = await without.callTool(call);
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain('insufficient_scope');
+    await without.close();
+    const holder = await connectClient(fetchApp, await issuer.sign({ scope: 'skills:read' }));
+    expect((await holder.callTool(call)).isError).toBeFalsy();
+    await holder.close();
   });
 });
 

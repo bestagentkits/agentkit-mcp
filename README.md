@@ -27,7 +27,10 @@ only what the code in this repository does today.
   the packages are retried later.
 - **AgentKit OAuth resource server**: RFC 9728 protected resource metadata, local JWT verification
   against the issuer JWKS with exact issuer and audience (RFC 8707), `401` challenges that start the
-  host's sign-in. Tokens are never forwarded upstream.
+  host's sign-in. Tokens are never forwarded upstream. A signed-in caller needs `skills:read` to
+  list, get or read skills through any path (native methods, `resources/read` and the compatibility
+  tools); without it they answer `insufficient_scope`. Anonymous callers under `AUTH_MODE=optional`
+  keep reading the public skills.
 - **MCP over MCP gateway** (`MODULES=gateway`, on in staging): each signed-in user connects their own
   upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private

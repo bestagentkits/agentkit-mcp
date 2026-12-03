@@ -1,6 +1,7 @@
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { SkillSource } from '@modelcontextprotocol/server/ext/skills';
 import { SkillsExtension, skillEntry } from '@modelcontextprotocol/server/ext/skills';
+import { hasScope, InsufficientScopeError, SCOPES } from '../auth/scopes.js';
 import type { Principal } from '../auth/verifier.js';
 
 export type SkillEntry = Awaited<ReturnType<typeof skillEntry>>;
@@ -73,6 +74,51 @@ export async function createStaticSkillProvider(
   };
 }
 
+/**
+ * Enforces `skills:read` in front of a provider, so every path that reaches skills (native Skills
+ * over MCP, resources and the compatibility tools) applies the same rule: an authenticated caller
+ * without the scope is refused with {@link InsufficientScopeError} before the provider runs.
+ * Anonymous callers pass through; they reach a server only when `AUTH_MODE` allows anonymous access,
+ * and the provider decides which public skills they see.
+ */
+export function requireSkillsRead(provider: SkillProvider): SkillProvider {
+  const check = (principal: Principal | undefined): void => {
+    if (principal && !hasScope(principal, SCOPES.skillsRead)) throw new InsufficientScopeError(SCOPES.skillsRead);
+  };
+  return {
+    async list(principal) {
+      check(principal);
+      return provider.list(principal);
+    },
+    async get(uri, principal) {
+      check(principal);
+      return provider.get(uri, principal);
+    },
+    async read(uri, principal) {
+      check(principal);
+      return provider.read(uri, principal);
+    },
+  };
+}
+
+/** A JSON-RPC error for a refused scope, carrying the same `insufficient_scope` code as the REST API. */
+function toProtocolError(error: unknown): unknown {
+  if (!(error instanceof InsufficientScopeError)) return error;
+  return new ProtocolError(ProtocolErrorCode.InvalidRequest, `${error.message}. ${error.remediation}`, {
+    error: error.code,
+    scope: error.scope,
+  });
+}
+
+/** Run a provider call, translating a refused scope into a protocol error. */
+async function protocolCall<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw toProtocolError(error);
+  }
+}
+
 const PAGE_SIZE = 50;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -80,7 +126,7 @@ const utf8 = new TextDecoder('utf-8', { fatal: true });
 export function createSkillsExtension(provider: SkillProvider, principalFor: (ctx: unknown) => Principal | undefined) {
   const source: SkillSource = {
     async list({ cursor }, ctx) {
-      const all = await provider.list(principalFor(ctx));
+      const all = await protocolCall(() => provider.list(principalFor(ctx)));
       const start = cursor === undefined ? 0 : /^\d{1,9}$/.test(cursor) ? Number(cursor) : Number.NaN;
       if (!Number.isInteger(start) || start > all.length) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid cursor; restart listing without one');
@@ -89,9 +135,9 @@ export function createSkillsExtension(provider: SkillProvider, principalFor: (ct
       const next = start + PAGE_SIZE;
       return next < all.length ? { skills: page, nextCursor: String(next) } : { skills: page };
     },
-    get: async (uri, ctx) => provider.get(uri, principalFor(ctx)),
+    get: (uri, ctx) => protocolCall(() => provider.get(uri, principalFor(ctx))),
     async read(uri, ctx) {
-      const file = await provider.read(uri, principalFor(ctx));
+      const file = await protocolCall(() => provider.read(uri, principalFor(ctx)));
       if (!file) return undefined;
       try {
         return { text: utf8.decode(file.bytes), mimeType: file.mimeType };
