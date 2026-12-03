@@ -374,6 +374,26 @@ describe('validateArguments: regex backtracking', () => {
     expect(validateArguments(withPattern('a{999}b'), { s: `${'a'.repeat(999)}b` })).toEqual({ ok: true });
   });
 
+  it('accepts wide ranges with large maxima and still refuses large narrow counts', () => {
+    for (const pattern of ['^[\\s\\S]{1,5000}$', '^.{0,100000}$']) {
+      expect(validateArguments(withPattern(pattern), { s: 'x'.repeat(4_000) })).toEqual({ ok: true });
+      timed(withPattern(pattern), { s: 'x'.repeat(900_000) }).toMatchObject({
+        code: 'invalid_arguments',
+        keyword: 'pattern',
+      });
+    }
+    expect(validateArguments(withPattern('^a{99995,100000}$'), { s: 'a' })).toMatchObject({
+      reason: 'unsafe_pattern',
+    });
+    timed(withPattern('a{0,100000}b'), { s: 'a'.repeat(200_000) }).toMatchObject({ reason: 'too_complex' });
+  });
+
+  it('accepts a standard base64 value near the argument size cap', () => {
+    const base64 = withPattern('^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$');
+    timed(base64, { s: `${'QUJD'.repeat(261_000)}QQ==` }).toEqual({ ok: true });
+    timed(base64, { s: `${'QUJD'.repeat(261_000)}Q!==` }).toMatchObject({ keyword: 'pattern' });
+  });
+
   it('keeps common counted patterns linear and accepted', () => {
     const cases: Array<[string, string]> = [
       ['^\\d{4}-\\d{2}-\\d{2}$', '2026-12-03'],

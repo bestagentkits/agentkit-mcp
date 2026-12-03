@@ -105,13 +105,23 @@ describe('regexCost', () => {
       '(?=a{50000})b',
       '(?<=a{20000})b',
       'a{1001}',
-      'a{0,1001}',
       'a{1001,}',
+      'a{995,1001}',
       'a{50000,50010}',
     ]) {
       expect(() => regexCost(pattern)).toThrow(RegexTooComplex);
     }
     expect(() => regexCost(`a{${MAX_COUNT}}b`)).not.toThrow();
+  });
+
+  it('accepts a wide range with a large maximum and costs it per input character', () => {
+    // The maximum of a wide range adds no work per attempt beyond the characters it scans.
+    for (const pattern of ['^[\\s\\S]{1,5000}$', '^.{0,100000}$', 'a{0,1001}']) {
+      // Scanned with a counted loop, about four times the price of `x*` per character.
+      expect(regexCost(pattern)).toMatchObject({ exponent: 1, factor: 4 });
+    }
+    // Unanchored and followed by a character it can also match, it is still charged as quadratic.
+    expect(regexCost('a{0,100000}b').exponent).toBe(2);
   });
 
   it('charges the counted work every attempt repeats', () => {
@@ -120,7 +130,13 @@ describe('regexCost', () => {
     expect(regexCost('(?=a{999})b').factor).toBeGreaterThanOrEqual(999);
     // Each iteration's lookahead reads 500 characters.
     expect(regexCost('^(?:(?=[a-z]{500})[a-z])*$').factor).toBeGreaterThanOrEqual(500);
-    expect(regexCost('(?:a{30}){30}b').factor).toBeGreaterThanOrEqual(900);
+    // Up to 900 counted matches from each start, at the price of a counted step.
+    expect(matchUnits(regexCost('(?:a{30}){30}b'), 1_000)).toBeGreaterThanOrEqual((1_000 * 900 * 10) / 128);
+    // Iterations of an unbounded repetition consume input, so their counted work is charged per
+    // consumed character, not again per step of the scan.
+    const base64 = '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$';
+    expect(regexCost(base64)).toMatchObject({ exponent: 1 });
+    expect(regexCost(base64).factor).toBeLessThan(100);
     // A wide range is costed per character of the input, not by its maximum.
     expect(regexCost('^.{0,255}$').factor).toBeLessThan(10);
   });

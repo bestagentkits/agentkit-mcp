@@ -24,7 +24,7 @@
  *
  * - A counted repetition (`x{4}`, `(?:ab){3}`, `x{900,910}`, the minimum of `x{8,}`) repeats its count
  *   on every attempt, wherever the attempt starts or is rerun, so the whole pattern's counted work
- *   is multiplied into the factor. Counts above `MAX_COUNT` are refused rather than costed.
+ *   is multiplied into the factor. Minimum counts (and narrow maxima) above `MAX_COUNT` are refused rather than costed.
  *
  * A pattern not anchored by a leading `^` in every top-level alternative is tried at every start
  * position, which multiplies by n once more. Optional elements at the end of a top-level alternative,
@@ -59,6 +59,14 @@ export class RegexTooComplex extends Error {}
  * character, so this overestimates by about two times.
  */
 const COUNTED_STEP_COST = 10;
+/**
+ * A wide range with a finite maximum (`x{0,5000}`) scans with a counted loop, measured at about
+ * four times the cost per character of `x*`, so its scanning is multiplied by this.
+ */
+const COUNTED_SCAN_COST = 4;
+/** The scanning price of a variable repetition: higher when V8 counts its iterations. */
+const scanCost = (min: number, max: number): number =>
+  max !== Number.POSITIVE_INFINITY && max - min > NARROW_RANGE ? COUNTED_SCAN_COST : 1;
 
 /** Largest repetition count (`{m}`, `{m,n}`, `{m,}`) analysed; each attempt repeats its count. */
 export const MAX_COUNT = 1000;
@@ -171,6 +179,8 @@ interface Sequence {
   work: number;
   /** The same with every repetition counted once. */
   plain: number;
+  /** Fewest characters a match consumes. */
+  minLength: number;
 }
 type Atom =
   | { kind: 'set'; set: CharSet }
@@ -246,6 +256,13 @@ function attemptCount(min: number, max: number): number {
   return max - min > NARROW_RANGE ? Math.max(min, 1) : max;
 }
 
+/** Fewest characters one match of an atom consumes. */
+function atomMinLength(atom: Atom): number {
+  if (atom.kind === 'set') return 1;
+  if (atom.kind !== 'group' || atom.look) return 0;
+  return Math.min(...atom.alternatives.map((alternative) => alternative.minLength));
+}
+
 /** An atom's work and plain work (see `Sequence`). */
 function atomWork(atom: Atom): [number, number] {
   if (atom.kind !== 'group') return [1, 1];
@@ -302,6 +319,7 @@ class Parser {
     const elements: Element[] = [];
     let totalWork = 0;
     let totalPlain = 0;
+    let minLength = 0;
     while (this.i < this.source.length && this.peek() !== '|' && this.peek() !== ')') {
       const atom = this.atom();
       const [min, max] = this.quantifier();
@@ -310,8 +328,9 @@ class Parser {
       const [work, plain] = atomWork(atom);
       totalWork += work * attemptCount(min, max);
       totalPlain += plain;
+      minLength += min * atomMinLength(atom);
     }
-    return { elements, info: sequenceInfo(elements), work: totalWork, plain: totalPlain };
+    return { elements, info: sequenceInfo(elements), work: totalWork, plain: totalPlain, minLength };
   }
 
   private quantifier(): [number, number] {
@@ -325,7 +344,9 @@ class Parser {
       if (!match) throw new ParseFailure();
       const min = Number(match[1]);
       const max = match[2] === undefined ? min : match[3] === '' ? Number.POSITIVE_INFINITY : Number(match[3]);
-      if (min > MAX_COUNT || (max !== Number.POSITIVE_INFINITY && max > MAX_COUNT)) {
+      // A wide range's maximum adds no work per attempt (its variable part is costed per input
+      // character), so only the minimum and a narrow range's maximum are capped.
+      if (min > MAX_COUNT || (max - min <= NARROW_RANGE && max > MAX_COUNT)) {
         throw new RegexTooComplex(`A pattern repeats something more than ${MAX_COUNT} times`);
       }
       if (this.peek() === '?') this.i += 1;
@@ -522,25 +543,59 @@ function codeOfEscape(text: string): number {
 /**
  * How an element changes the cost of the rest of the pattern after it. If the rest costs
  * `f * n^d` steps from one position, the element and the rest cost `f * m * n^max(d + a, b)`.
+ *
+ * Counted work (the extra matches of `x{4}` or `(?:ab){3}` beyond the one step every element is
+ * allowed) is additive rather than multiplicative: the element itself costs `w * n^we` counted
+ * steps, and it runs the rest up to `wm * n^wa` times. That is usually the same as `m * n^a`, but a
+ * repetition whose exits each rerun the rest inside one iteration reruns it once per exit.
  */
 interface Transform {
   a: number;
   b: number;
   m: number;
+  w: number;
+  we: number;
+  wa: number;
+  wm: number;
 }
-const IDENTITY: Transform = { a: 0, b: 0, m: 1 };
+const shape = (a: number, b: number, m: number): Transform => ({ a, b, m, w: 0, we: 0, wa: a, wm: m });
+const IDENTITY: Transform = shape(0, 0, 1);
 const capped = (value: number): number => Math.min(MAX_FACTOR, value);
+/** Counted work `w * n^we` added to a transform. */
+function withWork(t: Transform, w: number, we: number): Transform {
+  if (w <= 0) return t;
+  return { ...t, w: capped(t.w + w), we: t.w > 0 ? Math.max(t.we, we) : we };
+}
 /** `outer` applied after `inner`: the transform of `outer` followed by `inner`. */
-const compose = (outer: Transform, inner: Transform): Transform => ({
-  a: outer.a + inner.a,
-  b: Math.max(inner.b + outer.a, outer.b),
-  m: capped(outer.m * inner.m),
-});
-const join = (x: Transform, y: Transform): Transform => ({
-  a: Math.max(x.a, y.a),
-  b: Math.max(x.b, y.b),
-  m: Math.max(x.m, y.m),
-});
+const compose = (outer: Transform, inner: Transform): Transform =>
+  withWork(
+    {
+      a: outer.a + inner.a,
+      b: Math.max(inner.b + outer.a, outer.b),
+      m: capped(outer.m * inner.m),
+      w: outer.w,
+      we: outer.we,
+      wa: outer.wa + inner.wa,
+      wm: capped(outer.wm * inner.wm),
+    },
+    capped(outer.wm * inner.w),
+    outer.wa + inner.we,
+  );
+/** Either of two alternatives: both may run, so their counted work adds up. */
+const join = (x: Transform, y: Transform): Transform =>
+  withWork(
+    {
+      a: Math.max(x.a, y.a),
+      b: Math.max(x.b, y.b),
+      m: Math.max(x.m, y.m),
+      w: x.w,
+      we: x.we,
+      wa: Math.max(x.wa, y.wa),
+      wm: Math.max(x.wm, y.wm),
+    },
+    y.w,
+    y.we,
+  );
 /** Degree of a transform applied to a rest that costs a constant. */
 const degreeOf = (t: Transform): number => Math.max(t.a, t.b);
 
@@ -549,6 +604,8 @@ interface Context {
   reverse: boolean;
   /** Paths per character of the exponential repetitions found; 1 when there are none. */
   base: number;
+  /** Counted work inside exponential repetitions, charged once per path. */
+  exponentialWork: number;
 }
 
 const isWide = (min: number, max: number): boolean => max - min > NARROW_RANGE;
@@ -556,8 +613,10 @@ const isWide = (min: number, max: number): boolean => max - min > NARROW_RANGE;
 /** A variable element over `set`, followed by a rest that can start with `next`. */
 function variable(set: CharSet, min: number, max: number, next: CharSet, context: Context): Transform {
   const reruns = context.reverse || overlaps(set, next);
-  if (isWide(min, max)) return reruns ? { a: 1, b: 0, m: 1 } : { a: 0, b: 1, m: 1 };
-  return reruns ? { a: 0, b: 0, m: max - min + 1 } : IDENTITY;
+  const extra = (attemptCount(min, max) - 1) * COUNTED_STEP_COST;
+  const price = scanCost(min, max);
+  if (isWide(min, max)) return withWork(reruns ? shape(1, 0, price) : shape(0, 1, price), extra, 0);
+  return withWork(reruns ? shape(0, 0, max - min + 1) : IDENTITY, extra, 0);
 }
 
 function analyseSequence(elements: readonly Element[], next: CharSet, rest: CharSet, context: Context): Transform {
@@ -591,7 +650,9 @@ function analyseChoice(
     seen = union(seen, starts);
   }
   const choices = alternatives.length + (skip ? 1 : 0);
-  if (ambiguous) transform = { ...transform, m: capped(transform.m * choices) };
+  if (ambiguous) {
+    transform = { ...transform, m: capped(transform.m * choices), wm: capped(transform.wm * choices) };
+  }
   return { transform, ambiguous };
 }
 
@@ -616,26 +677,39 @@ function analyseRepetition(element: Element, next: CharSet, rest: CharSet, conte
     context,
   );
   const unbounded = max > NARROW_RANGE;
+  // A bounded repetition runs its whole body up to `max` times per attempt; an unbounded one's
+  // plain work is the linear scan below.
+  const repeatedWork = (max - 1) * group.alternatives.reduce((sum, alt) => sum + alt.work, 0) * COUNTED_STEP_COST;
   if (!context.reverse && !ambiguous && body.a === 0 && body.m === 1) {
     // Each iteration matches one way. Without lookarounds or references, iterations scan disjoint
     // spans, so all of them together are a linear scan; otherwise each may read to the end.
     const scan = unbounded ? (reads ? degreeOf(body) + 1 : Math.max(body.b, 1)) : body.b;
-    const repeats = !unbounded && reads ? max : 1;
-    if (min === max || !overlaps(first, next)) return { a: 0, b: scan, m: repeats };
-    // Giving an iteration back hands its first character to the rest of the pattern.
-    if (confined(group.alternatives, rest)) return { a: 0, b: scan, m: 2 * repeats };
-    if (isWide(min, max)) return { a: 1, b: scan, m: repeats };
-    return { a: 0, b: scan, m: repeats * (max - min + 1) };
+    const repeats = (!unbounded && reads ? max : 1) * scanCost(min, max);
+    // Every iteration but a failing last one consumes at least the body's minimum length, so an
+    // unbounded repetition runs its body's counted work at most n / minimum + 1 times per attempt.
+    const minimum = Math.max(1, Math.min(...group.alternatives.map((alt) => alt.minLength)));
+    const own = unbounded
+      ? withWork(IDENTITY, body.w * (1 / minimum + 1), body.we + 1)
+      : withWork(withWork(IDENTITY, body.w * max, body.we), repeatedWork, 0);
+    const exits = (shapeOfExits: Transform): Transform => withWork(shapeOfExits, own.w, own.we);
+    if (min === max || !overlaps(first, next)) return exits(shape(0, scan, repeats));
+    // Giving an iteration back hands its first character to the rest of the pattern. When every
+    // iteration holds a character the rest cannot match, each rerun stays inside one iteration, so
+    // the polynomial cost doubles at most, but the rest still runs once per exit.
+    if (confined(group.alternatives, rest)) return exits({ ...shape(0, scan, 2 * repeats), wa: 1, wm: 2 });
+    if (isWide(min, max)) return exits(shape(1, scan, repeats));
+    return exits(shape(0, scan, repeats * (max - min + 1)));
   }
   if (unbounded) {
     // Iterations that can be split from each other in more than one way: each matched character
     // can start a new iteration or continue one, choosing among the body's paths.
     context.base = capped(context.base * 2 * body.m * 2 ** Math.max(body.a, body.b));
+    context.exponentialWork = capped(context.exponentialWork + body.w);
     return IDENTITY;
   }
-  let transform: Transform = { ...IDENTITY, m: max - min + 1 };
+  let transform: Transform = shape(0, 0, max - min + 1);
   for (let i = 0; i < max; i++) transform = compose(body, transform);
-  return transform;
+  return withWork(transform, repeatedWork, 0);
 }
 
 function analyseElement(element: Element, next: CharSet, rest: CharSet, context: Context): Transform {
@@ -649,7 +723,9 @@ function analyseElement(element: Element, next: CharSet, rest: CharSet, context:
       // Matches a captured text of any length: costed as a variable run of any character.
       return variable(ANY, 0, Number.POSITIVE_INFINITY, next, context);
     case 'set':
-      return min === max ? IDENTITY : variable(atom.set, min, max, next, context);
+      return min === max
+        ? withWork(IDENTITY, (attemptCount(min, max) - 1) * COUNTED_STEP_COST, 0)
+        : variable(atom.set, min, max, next, context);
     case 'group': {
       if (atom.look) {
         // Atomic: it runs to completion where it is reached and is never re-entered by backtracking.
@@ -657,7 +733,7 @@ function analyseElement(element: Element, next: CharSet, rest: CharSet, context:
         context.reverse = reverse || atom.look === 'behind';
         const cost = analyseChoice(atom.alternatives, EMPTY, EMPTY, false, context).transform;
         context.reverse = reverse;
-        return { a: 0, b: degreeOf(cost), m: cost.m };
+        return withWork(shape(0, degreeOf(cost), cost.m), cost.w, cost.we);
       }
       if (max <= 1) return analyseChoice(atom.alternatives, next, rest, min === 0, context).transform;
       return analyseRepetition(element, next, rest, context);
@@ -670,7 +746,11 @@ function analyseElement(element: Element, next: CharSet, rest: CharSet, context:
  * the succeeding path, so they cost once, not per start; neither does the repetition of a final
  * variable single-character element beyond its minimum.
  */
-function analyseTop(sequence: Sequence, anchored: boolean, context: Context): { degree: number; factor: number } {
+function analyseTop(
+  sequence: Sequence,
+  anchored: boolean,
+  context: Context,
+): { degree: number; factor: number; work: number; workDegree: number } {
   let split = sequence.elements.length;
   while (split > 0 && (sequence.elements[split - 1] as Element).min === 0) split -= 1;
   const prefix = sequence.elements.slice(0, split);
@@ -680,9 +760,14 @@ function analyseTop(sequence: Sequence, anchored: boolean, context: Context): { 
   }
   const head = analyseSequence(prefix, EMPTY, EMPTY, context);
   const tail = analyseSequence(sequence.elements.slice(split), EMPTY, EMPTY, context);
+  // Counted work runs once per start of an unanchored pattern, and the tail's once in all.
+  const headWork = withWork(IDENTITY, head.w, head.we + (anchored ? 0 : 1));
+  const work = withWork(headWork, tail.w, tail.we);
   return {
     degree: Math.max(degreeOf(head) + (anchored ? 0 : 1), degreeOf(tail)),
     factor: capped(head.m * tail.m),
+    work: work.w,
+    workDegree: work.we,
   };
 }
 
@@ -708,26 +793,32 @@ export function regexCost(pattern: string): RegexCost {
     const head = sequence.elements[0];
     return head !== undefined && head.atom.kind === 'edge' && head.atom.start && head.min >= 1;
   });
-  const context: Context = { reverse: false, base: 1 };
+  const context: Context = { reverse: false, base: 1, exponentialWork: 0 };
   // 0 when one anchored attempt does a bounded amount of work whatever the input length.
   let exponent = 0;
   let factor = 0;
+  let work = 0;
+  let workDegree = 0;
   for (const sequence of alternatives) {
     const cost = analyseTop(sequence, anchored, context);
     exponent = Math.max(exponent, cost.degree);
     factor = capped(factor + cost.factor);
+    work = capped(work + cost.work);
+    if (cost.work > 0) workDegree = Math.max(workDegree, cost.workDegree);
   }
   // Each step of a match tries up to every element of the pattern; a quarter is a generous average.
-  // A counted repetition repeats its whole count on every attempt, so that extra work is added in
-  // full, at the measured price of a counted step: `a{999}b` unanchored runs up to 999 matches from
-  // each start.
-  const counted = alternatives.reduce((sum, sequence) => capped(sum + sequence.work - sequence.plain), 0);
-  factor = capped(factor * (Math.max(1, Math.ceil(parser.weight / 4)) + counted * COUNTED_STEP_COST));
-  // Each exponential path may rerun the polynomial rest: (n + 1)^d <= (2^d)^n for every n >= 1.
+  factor = capped(factor * Math.max(1, Math.ceil(parser.weight / 4)));
+  // Counted work, priced per counted step and reached as often as its element runs, is added to
+  // the polynomial: f * n^d + w * n^e <= (f + w) * n^max(d, e).
   if (context.base > 1) {
-    return { exponent: Number.POSITIVE_INFINITY, factor, base: capped(context.base * 2 ** exponent) };
+    // Each exponential path may rerun the polynomial rest and all counted work:
+    // (n + 1)^d <= (2^d)^n for every n >= 1.
+    const counted = alternatives.reduce((sum, sequence) => capped(sum + sequence.work - sequence.plain), 0);
+    factor = capped(factor + work + context.exponentialWork + counted * COUNTED_STEP_COST);
+    const degree = Math.max(exponent, workDegree);
+    return { exponent: Number.POSITIVE_INFINITY, factor, base: capped(context.base * 2 ** degree) };
   }
-  return { exponent, factor, base: 1 };
+  return { exponent: Math.max(exponent, workDegree), factor: capped(factor + work), base: 1 };
 }
 
 /**
