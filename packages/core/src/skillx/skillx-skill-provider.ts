@@ -38,6 +38,11 @@ export interface SkillxSkillProviderOptions {
    * leaving its promise pending forever, so later requests must never wait on it indefinitely.
    */
   refreshDeadlineMs?: number;
+  /**
+   * Receives each background refresh as it starts, so a runtime can keep it alive past the request
+   * that started it (on Cloudflare Workers, `ctx.waitUntil`).
+   */
+  onRefresh?: (refresh: Promise<void>) => void;
   /** Called when a package cannot be served; the error message never carries a credential. */
   onError?: (identity: string, error: unknown) => void;
   now?: () => number;
@@ -138,7 +143,12 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
   /** When each package last failed, so an outage is retried once per `refreshMs`, not per request. */
   const failedAt = new Map<string, number>();
 
+  /** Bumped by every refresh; an abandoned refresh that settles late must not overwrite a newer one. */
+  let generation = 0;
+
   async function refresh(): Promise<void> {
+    const mine = ++generation;
+    const current = () => mine === generation;
     await Promise.all(
       refs.map(async (ref) => {
         const prior = states.get(ref.identity);
@@ -146,9 +156,12 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
         const failed = failedAt.get(ref.identity);
         if (failed !== undefined && now() - failed < refreshMs) return;
         try {
-          states.set(ref.identity, await resolve(ref));
+          const state = await resolve(ref);
+          if (!current()) return;
+          states.set(ref.identity, state);
           failedAt.delete(ref.identity);
         } catch (err) {
+          if (!current()) return;
           failedAt.set(ref.identity, now());
           options.onError?.(ref.identity, err);
           // Only an offline source keeps the previously verified, exact pinned release (contract 10).
@@ -167,6 +180,7 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
         }),
       };
       inflight = entry;
+      options.onRefresh?.(entry.promise);
     }
     const { promise, startedAt } = inflight;
     // Wait at most until this refresh's deadline, then serve what is already verified.

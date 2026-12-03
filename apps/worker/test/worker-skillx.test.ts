@@ -55,7 +55,8 @@ describe('worker with SkillX packages', () => {
     const health = await worker.fetch(new Request('https://staging.mcp.agentkit.best/healthz'), env);
     expect(health.status).toBe(200);
 
-    const res = await worker.fetch(skillsList(), env);
+    const waitUntil = vi.fn();
+    const res = await worker.fetch(skillsList(), env, { waitUntil });
     expect(res.status).toBe(200);
     const parsed = await body(res);
     expect(parsed.error).toBeUndefined();
@@ -63,6 +64,8 @@ describe('worker with SkillX packages', () => {
     expect(uris).toContain('skill://conventional-commits/SKILL.md');
     expect(uris.some((uri) => uri.startsWith('skill://publisher/'))).toBe(false);
     expect(fetchSpy).toHaveBeenCalled();
+    // The SkillX refresh is handed to the runtime so it can finish after the response.
+    expect(waitUntil).toHaveBeenCalledWith(expect.any(Promise));
     expect(warn).toHaveBeenCalledWith(
       'SkillX package @publisher/review-guardrails is unavailable',
       expect.stringContaining('source.offline'),
@@ -79,5 +82,16 @@ describe('worker with SkillX packages', () => {
     expect(res.status).toBe(503);
     expect(await res.text()).not.toContain(token);
     expect(JSON.stringify(error.mock.calls)).not.toContain(token);
+  });
+
+  it('logs which configuration entry is wrong without echoing its value', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await worker.fetch(new Request('https://staging.mcp.agentkit.best/healthz'), {
+      ...env,
+      SKILLX_PACKAGES: `${env.SKILLX_PACKAGES},@publisher/not-pinned-value`,
+    });
+    expect(res.status).toBe(503);
+    expect(error).toHaveBeenCalledWith('gateway startup error', expect.stringContaining('SKILLX_PACKAGES entry 2'));
+    expect(JSON.stringify(error.mock.calls)).not.toContain('not-pinned-value');
   });
 });

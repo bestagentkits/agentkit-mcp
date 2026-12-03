@@ -78,9 +78,9 @@ const MAX_ATTEMPTS = 3;
 const KEYS_TIMEOUT_MS = 10_000;
 const META_TTL_MS = 60_000;
 
-/** Validate and normalize the configured origin: HTTPS, a DNS host, no credentials, path, query or fragment. */
 const PRIVATE_SUFFIXES = ['localhost', 'local', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'home.arpa'];
 
+/** Validate and normalize the configured origin: HTTPS, a DNS host, no credentials, path, query or fragment. */
 export function normalizeBaseUrl(baseUrl: string): URL {
   let url: URL;
   try {

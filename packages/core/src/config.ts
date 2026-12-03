@@ -1,5 +1,6 @@
 /** Runtime-agnostic gateway configuration. Adapters (Workers, Node) build it from their environment. */
 import { normalizeBaseUrl, SKILLX_DEFAULT_BASE_URL } from './skillx/client.js';
+import { SkillxError } from './skillx/errors.js';
 import { checkPublisher, checkReservedAlias } from './skillx/identity.js';
 import { isValidVersion } from './skillx/schema-fields.js';
 import { parsePackageRef } from './skillx/skillx-skill-provider.js';
@@ -125,10 +126,12 @@ function parseSkillx(env: Record<string, string | undefined>): SkillxConfig | un
   try {
     baseUrl = normalizeBaseUrl(env.SKILLX_BASE_URL || SKILLX_DEFAULT_BASE_URL).origin;
   } catch (error) {
-    throw new Error(`SKILLX_BASE_URL is invalid: ${error instanceof Error ? error.message : 'not a URL'}`);
+    throw new Error(`SKILLX_BASE_URL is invalid: ${error instanceof SkillxError ? error.message : 'not a URL'}`);
   }
   const identities = new Set<string>();
-  for (const ref of refs) {
+  for (const [position, ref] of refs.entries()) {
+    // Errors name an entry by its 1-based position, never its value, so startup logs can carry them.
+    const label = `SKILLX_PACKAGES entry ${position + 1}`;
     let identity: string;
     try {
       const parsed = parsePackageRef(ref);
@@ -139,9 +142,10 @@ function parseSkillx(env: Record<string, string | undefined>): SkillxConfig | un
         throw new Error('needs an exact version and digest: @publisher/slug@<version>@sha256:<releaseDigest>');
       }
     } catch (error) {
-      throw new Error(`SKILLX_PACKAGES entry ${ref} is invalid: ${error instanceof Error ? error.message : 'unknown'}`);
+      const reason = error instanceof SkillxError ? error.code : error instanceof Error ? error.message : 'unknown';
+      throw new Error(`${label} is invalid: ${reason}`);
     }
-    if (identities.has(identity)) throw new Error(`SKILLX_PACKAGES pins ${identity} more than once`);
+    if (identities.has(identity)) throw new Error(`${label} pins a package more than once`);
     identities.add(identity);
   }
   return { baseUrl, packages: refs };
@@ -185,16 +189,16 @@ function servedOrigins(resourceUrl: string, loopbackAliases: readonly string[]):
 }
 
 function parseOrigins(value: string | undefined): string[] {
-  return csv(value).map((entry) => {
+  return csv(value).map((entry, position) => {
     if (entry === '*') return entry;
     let url: URL;
     try {
       url = new URL(entry);
     } catch {
-      throw new Error(`ALLOWED_ORIGINS entries must be origins like https://app.example (got ${entry})`);
+      throw new Error(`ALLOWED_ORIGINS entries must be origins like https://app.example (entry ${position + 1})`);
     }
     if (url.origin === 'null' || url.pathname !== '/' || url.search || url.hash || url.username || url.password) {
-      throw new Error(`ALLOWED_ORIGINS entries must be bare origins like https://app.example (got ${entry})`);
+      throw new Error(`ALLOWED_ORIGINS entries must be bare origins like https://app.example (entry ${position + 1})`);
     }
     return url.origin;
   });

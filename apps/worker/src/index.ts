@@ -39,8 +39,9 @@ export interface Env {
 
 const VERSION = '0.0.0-development';
 /**
- * Per-attempt SkillX timeout, below the composite's 5 s listing budget so one stalled attempt cannot
- * outlive the request that waits for it; the composite then serves the built-ins and retries later.
+ * Per-attempt SkillX timeout. A refresh makes several requests in a row, so one refresh can outlast
+ * the composite's 5 s listing budget; that request then serves the built-ins, and the refresh keeps
+ * running under `ctx.waitUntil` so a later request finds the package loaded.
  */
 const SKILLX_TIMEOUT_MS = 4_000;
 const WARN_INTERVAL_MS = 60_000;
@@ -62,6 +63,7 @@ function withSkillx(builtin: SkillProvider, settings: SkillxConfig | undefined):
   const remote = skillx.createSkillxSkillProvider({
     client,
     packages: settings.packages,
+    onRefresh: (refresh) => liveContext?.waitUntil(refresh),
     onError: (identity, error) => warnOnce(`package:${identity}`, `SkillX package ${identity} is unavailable`, error),
   });
   return createCompositeSkillProvider({
@@ -71,6 +73,14 @@ function withSkillx(builtin: SkillProvider, settings: SkillxConfig | undefined):
     onShadowed: (uri) => warnOnce(`shadow:${uri}`, `SkillX skill ${uri} is hidden by a built-in skill`),
   });
 }
+
+/** The part of the Workers execution context this adapter uses. */
+interface WaitUntil {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+/** The context of a request this isolate is serving; any live one can keep a background refresh alive. */
+let liveContext: WaitUntil | undefined;
 
 type App = ReturnType<typeof createGatewayApp>;
 let cached: { key: string; app: Promise<App> } | undefined;
@@ -117,14 +127,15 @@ function appFor(env: Env): Promise<App> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: WaitUntil): Promise<Response> {
+    liveContext = ctx;
     let app: App;
     try {
       app = await appFor(env);
     } catch (error) {
       // Startup covers configuration parsing and loading skills; both retry on the next request.
-      // Only the error class: a configuration message can quote an environment value.
-      console.error('gateway startup error', error instanceof Error ? error.name : 'unknown');
+      // Configuration errors name the variable and an entry position, never a value or a secret.
+      console.error('gateway startup error', error instanceof Error ? error.message : 'unknown');
       return Response.json(
         {
           error: {
