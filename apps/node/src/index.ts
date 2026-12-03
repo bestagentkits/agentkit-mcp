@@ -12,6 +12,7 @@ export {
 } from './options.js';
 export { createGuardedLookup, createPinnedFetch, type PinnedFetch } from './pinned-egress.js';
 export {
+  PURGE_INTERVAL_MS,
   type RunningServer,
   SHUTDOWN_DRAIN_MS,
   SHUTDOWN_GRACE_MS,

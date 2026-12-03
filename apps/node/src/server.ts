@@ -12,6 +12,8 @@ export const SHUTDOWN_GRACE_MS = 8_000;
  * `stop_grace_period` in compose.yaml.
  */
 export const SHUTDOWN_DRAIN_MS = 5_000;
+/** How often the gateway module's expired audit and rate limit data is purged. */
+export const PURGE_INTERVAL_MS = 15 * 60_000;
 
 export interface RunningServer {
   /** Base URL the server listens on, e.g. `http://127.0.0.1:8787`. */
@@ -25,8 +27,10 @@ export interface RunningServer {
 }
 
 export interface StartOptions {
-  /** Where non-fatal startup warnings go; defaults to `console.warn` (stderr). */
+  /** Where non-fatal warnings go; defaults to `console.warn` (stderr). */
   warn?: (message: string) => void;
+  /** Purge interval in ms; defaults to {@link PURGE_INTERVAL_MS} (tests shorten it). */
+  purgeIntervalMs?: number;
 }
 
 type Server = ReturnType<typeof serve>;
@@ -80,8 +84,30 @@ export async function startNodeServer(
     );
   }
 
+  // Housekeeping for the gateway module: one run at start, then on an interval that never keeps the
+  // process alive. Runs never overlap, and errors are logged by name only.
+  let purging: Promise<void> | undefined;
+  const purge = () => {
+    if (!gateway.purgeExpired || purging) return;
+    purging = gateway
+      .purgeExpired()
+      .then(
+        () => undefined,
+        (error: unknown) => warn(`agentkit-mcp purge of expired gateway data failed: ${errorName(error)}`),
+      )
+      .finally(() => {
+        purging = undefined;
+      });
+  };
+  const purgeTimer = gateway.purgeExpired
+    ? setInterval(purge, startOptions.purgeIntervalMs ?? PURGE_INTERVAL_MS)
+    : undefined;
+  purgeTimer?.unref();
+  purge();
+
   let closing: Promise<void> | undefined;
   const close = () => {
+    clearInterval(purgeTimer);
     closing ??= new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if ('closeAllConnections' in server) server.closeAllConnections();
@@ -90,7 +116,7 @@ export async function startNodeServer(
       server.close((error) => {
         clearTimeout(timer);
         // Sockets are gone, but a handler may still be finishing upstream I/O and its audit write.
-        void inFlight.idle(SHUTDOWN_DRAIN_MS).then((drained) => {
+        void Promise.all([inFlight.idle(SHUTDOWN_DRAIN_MS), purging]).then(([drained]) => {
           if (!drained) warn(`agentkit-mcp closed the database with ${inFlight.count} request(s) still running`);
           try {
             gateway.close();
@@ -110,4 +136,8 @@ export async function startNodeServer(
 
   const host = address.family === 'IPv6' ? `[${address.address}]` : address.address;
   return { url: `http://${host}:${address.port}`, port: address.port, close };
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : 'unknown error';
 }

@@ -357,3 +357,28 @@ describe('SkillX packages on Node', () => {
     gateway.close();
   });
 });
+
+describe('expired gateway data purge', () => {
+  it('offers the purge only when the gateway module is enabled and available', async () => {
+    const plain = await createNodeGateway(BASE_ENV);
+    expect(plain.purgeExpired).toBeUndefined();
+    plain.close();
+
+    const gateway = await createNodeGateway({ ...BASE_ENV, MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING });
+    expect(await gateway.purgeExpired?.()).toMatchObject({ complete: true, rateLimitCountersDeleted: 0 });
+    gateway.close();
+  });
+
+  it('runs the purge on a timer without warnings and stops it on close', async () => {
+    const warnings: string[] = [];
+    const server = await startNodeServer(
+      { ...BASE_ENV, MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { warn: (message) => warnings.push(message), purgeIntervalMs: 10 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await server.close();
+    // Any purge still scheduled after close would hit a closed database and warn.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(warnings).toEqual([]);
+  });
+});
