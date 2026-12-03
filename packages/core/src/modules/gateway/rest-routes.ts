@@ -5,12 +5,13 @@ import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerConnectionRoutes } from './rest-connections.js';
-import { type ApiEnv, apiError } from './rest-helpers.js';
+import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
 import { registerToolRoutes } from './rest-tools.js';
 
 /**
  * The JSON management API under `/api/v1`. Every route needs a valid Bearer token for this
- * resource with `mcp:manage`, and acts only on the token subject's own rows.
+ * resource with `mcp:manage`, and acts only on the token subject's own rows. Changes (any method
+ * but GET) also need a token without `mcp:invoke`.
  */
 export function registerGatewayRoutes(
   app: Hono,
@@ -39,6 +40,16 @@ export function registerGatewayRoutes(
       throw error;
     }
     c.set('principal', auth);
+    // Separation of duties: any change made with a token that can also invoke tools is refused, so
+    // an agent can neither lift controls on its own calls nor undo ones a person set.
+    if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+      const refused = await refuseIfInvoker(
+        c,
+        `gateway.api.${c.req.method.toLowerCase()}`,
+        new URL(c.req.url).pathname,
+      );
+      if (refused) return refused;
+    }
     await next();
     c.header('Cache-Control', 'no-store');
   });

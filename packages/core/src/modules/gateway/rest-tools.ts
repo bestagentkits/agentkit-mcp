@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import { notFound, ownedConnection } from './rest-connections.js';
-import { type ApiEnv, apiError, pageParams, readBody, refuseIfInvoker } from './rest-helpers.js';
+import { type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
 import { toolDetail } from './views.js';
 
 const ToolPatch = z
@@ -36,8 +36,6 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
     const body = await readBody(c, ToolPatch);
     if (body instanceof Response) return body;
     if (body.approve) {
-      const refused = await refuseIfInvoker(c, 'gateway.tool.update', `${c.req.param('id')}/${c.req.param('name')}`);
-      if (refused) return refused;
       if (body.fingerprint === undefined) {
         const [status, message] = UPDATE_FAILURES.fingerprint_required;
         return apiError(c, status, 'fingerprint_required', message);

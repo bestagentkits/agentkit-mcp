@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import type { ApprovalStatus } from '../../policy/approvals.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
-import { type ApiEnv, apiError, pageParams, readBody, refuseIfInvoker } from './rest-helpers.js';
+import { type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
 import { approvalView } from './views.js';
 
 const STATUSES: readonly ApprovalStatus[] = ['pending', 'approved', 'denied', 'consumed', 'expired'];
@@ -65,8 +65,6 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     const body = await readBody(c, DecisionBody);
     if (body instanceof Response) return body;
     const id = c.req.param('id');
-    const refused = await refuseIfInvoker(c, 'gateway.approval.decide', id);
-    if (refused) return refused;
     const result = await gateway.approvals.decideApproval(id, principal, body.decision);
     await gateway.audit.record(principal, {
       action: 'gateway.approval.decide',
@@ -113,10 +111,6 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         );
       }
     }
-    if (body.effect === 'allow') {
-      const refused = await refuseIfInvoker(c, 'gateway.policy.add');
-      if (refused) return refused;
-    }
     const row: PolicyRow = { id: crypto.randomUUID(), ...body, created_at: gateway.now() };
     // One statement, so concurrent adds cannot pass the cap together.
     const inserted = await gateway.db
@@ -151,8 +145,6 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
   api.delete('/policies/:id', async (c) => {
     const { gateway, principal } = c.var;
     const id = c.req.param('id');
-    const refused = await refuseIfInvoker(c, 'gateway.policy.remove', id);
-    if (refused) return refused;
     const result = await gateway.db
       .prepare('DELETE FROM policies WHERE owner = ? AND id = ?')
       .bind(principal.subject, id)

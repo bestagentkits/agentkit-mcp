@@ -102,10 +102,9 @@ export async function readBody<T extends z.ZodType>(c: Context, schema: T): Prom
 }
 
 /**
- * Separation of duties: a change that relaxes gating (allowing a call, removing a rule, approving a
- * tool definition or deciding an approval) is refused when the caller's token can also invoke tools,
- * so an agent cannot lift the controls on its own calls. The refusal is audited. Returns null when
- * the caller may proceed.
+ * Separation of duties: a management change is refused when the caller's token can also invoke
+ * tools, so an agent cannot lift or undo the controls on its own calls. The refusal is audited.
+ * Returns null when the caller may proceed.
  */
 export async function refuseIfInvoker(c: ApiContext, action: string, target?: string): Promise<Response | null> {
   const { gateway, principal } = c.var;
@@ -120,7 +119,7 @@ export async function refuseIfInvoker(c: ApiContext, action: string, target?: st
     c,
     403,
     'separation_of_duties',
-    `A token that holds ${SCOPES.mcpInvoke} cannot relax gating; use a management client whose token has ${SCOPES.mcpManage} without ${SCOPES.mcpInvoke}`,
+    `A token that holds ${SCOPES.mcpInvoke} cannot change gateway settings; use a management client whose token has ${SCOPES.mcpManage} without ${SCOPES.mcpInvoke}`,
   );
 }
 

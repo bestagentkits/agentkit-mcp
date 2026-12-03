@@ -17,7 +17,7 @@ async function setup(extraEnv: Record<string, string> = {}) {
 }
 
 describe('gateway: separation of duties', () => {
-  it('refuses every gating relaxation from a token that also holds mcp:invoke', async () => {
+  it('refuses every change from a token that also holds mcp:invoke, and allows reads', async () => {
     const h = await setup();
     const both = await h.token(ALL, 'user-1', 'agent');
     const agent = await h.mcp(both);
@@ -43,26 +43,26 @@ describe('gateway: separation of duties', () => {
       }),
     );
 
-    // Tightening stays available to the same token.
-    expect((await h.api('POST', '/policies', both, { ...allow, effect: 'deny' })).status).toBe(201);
-    expect((await h.api('POST', '/policies', both, { ...allow, effect: 'approve' })).status).toBe(201);
-    expect((await h.api('PATCH', `/connections/${h.connectionId}/tools/echo`, both, { enabled: false })).status).toBe(
-      200,
-    );
+    // Undoing a person's controls is refused too: re-enabling a tool or connection, deleting a
+    // connection (which drops its policies) and, for one consistent rule, every other change.
+    await h.api('PATCH', `/connections/${h.connectionId}/tools/echo`, h.manager, { enabled: false });
+    sod(await h.api('PATCH', `/connections/${h.connectionId}/tools/echo`, both, { enabled: true }));
+    await h.api('PATCH', `/connections/${h.connectionId}`, h.manager, { enabled: false });
+    sod(await h.api('PATCH', `/connections/${h.connectionId}`, both, { enabled: true }));
+    sod(await h.api('DELETE', `/connections/${h.connectionId}`, both));
+    sod(await h.api('POST', '/policies', both, { ...allow, effect: 'deny' }));
+    // Reads stay available.
+    expect((await h.api('GET', '/policies', both)).status).toBe(200);
 
-    expect(payload(await call()).error.code).toBe('policy_denied');
-    expect((await h.api('GET', '/policies', h.manager)).json.items).toHaveLength(3);
+    expect((await h.api('GET', '/policies', h.manager)).json.items).toHaveLength(1);
+    expect((await h.api('GET', `/connections/${h.connectionId}`, h.manager)).json.connection.enabled).toBe(false);
     const refusals = (
       await h.db
         .prepare("SELECT action FROM audit_events WHERE outcome = 'denied' AND detail LIKE '%separation_of_duties%'")
         .all<{ action: string }>()
     ).results.map((r) => r.action);
-    expect(refusals.sort()).toEqual([
-      'gateway.approval.decide',
-      'gateway.policy.add',
-      'gateway.policy.remove',
-      'gateway.tool.update',
-    ]);
+    expect(refusals).toHaveLength(8);
+    expect(new Set(refusals)).toEqual(new Set(['gateway.api.post', 'gateway.api.patch', 'gateway.api.delete']));
 
     // A management-only token of the same owner (another client) still decides.
     const decided = await h.api('POST', `/approvals/${pending.approvalId}/decision`, h.manager, {

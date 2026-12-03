@@ -46,9 +46,9 @@ only what the code in this repository does today.
   tool level allow, deny or approval rules).
   - Approving a tool requires the `fingerprint` you reviewed (`400 fingerprint_required` without it,
     `409 fingerprint_mismatch` if the tool changed since).
-  - Separation of duties: a token that also holds `mcp:invoke` cannot relax gating. Adding an
-    `allow` policy, deleting a policy, approving a tool and deciding an approval answer
-    `403 separation_of_duties`; use a management client whose token has `mcp:manage` only.
+  - Separation of duties: a token that also holds `mcp:invoke` can read but not change anything
+    (every POST, PATCH and DELETE answers `403 separation_of_duties`), so an agent can neither lift
+    nor undo the controls on its own calls. Use a management client whose token has `mcp:manage` only.
   - Per-owner caps: 50 connections, 200 policies and 100 pending approvals. Past a cap the API
     answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
     are limited to 64 KiB (`413`).
