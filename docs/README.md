@@ -1,0 +1,17 @@
+# Documentation
+
+Code, tests and configuration own what the gateway does and how. These documents explain why and
+point to the owning source. Start with the root [README](../README.md) for what works today.
+
+| Question                                                  | Read                                                 |
+| --------------------------------------------------------- | ---------------------------------------------------- |
+| What can go wrong, what is mitigated, what is still open? | [Threat model](threat-model.md)                      |
+| Which token and scope does an operation need?             | [Auth contract and scope registry](auth-contract.md) |
+| Which hosts and clients are known to work?                | [Support matrix](support-matrix.md)                  |
+| Why is the architecture shaped this way?                  | [Architecture decisions](adr/)                       |
+| How do I report a vulnerability?                          | [SECURITY.md](../SECURITY.md)                        |
+
+## Records
+
+[Phase 0 evidence report](phase-0-evidence.md) is a dated snapshot of the evidence gathered for
+the Phase 0 go/no-go review. It is not current authority; re-run its checks before relying on it.
