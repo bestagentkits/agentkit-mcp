@@ -23,3 +23,4 @@ export {
   type SkillProvider,
 } from './skills/skill-provider.js';
 export { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement, type SqlValue } from './store/sql.js';
+export * from './upstream/index.js';
