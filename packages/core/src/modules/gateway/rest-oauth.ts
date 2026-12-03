@@ -3,10 +3,13 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
 import type { Principal } from '../../auth/verifier.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
+import { rateLimitNetwork } from '../../net/ip.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
+import { isFlowToken } from '../../upstream/oauth-flow-store.js';
 import { isOpaqueValue, isScope, OAUTH_LIMITS, type OAuthGrant } from '../../upstream/oauth-grant.js';
 import { OAuthFlowError, type OAuthFlowErrorCode, sha256Base64Url } from '../../upstream/oauth-http.js';
 import {
+  type CallbackAdmission,
   gatewayClientMetadata,
   OAUTH_CALLBACK_PATH,
   OAUTH_CLIENT_METADATA_PATH,
@@ -262,27 +265,47 @@ async function finishConnection(gateway: GatewayContext, principal: Principal, c
 const MAX_FORM_BYTES = 4096;
 
 /**
- * Meter one request to the unauthenticated callback routes against its client address (hashed, so
- * the counter table holds no address). Returns the page to send when refused. Fails closed: when
- * the limit cannot be checked, the request is refused too.
+ * The per-client rate limit of the unauthenticated callback routes, applied only once a request
+ * matched a live flow (see {@link CallbackAdmission}), so requests with an unknown state cost one
+ * read and never a counter write. The key is a hash of the client's network (an IPv4 address or an
+ * IPv6 /64, see {@link rateLimitNetwork}), so the counter table holds no address. Fails closed:
+ * when the limit cannot be checked, the request is refused too. `refusal` builds the page to send.
  */
-async function callbackLimited(c: Context, gateway: GatewayContext): Promise<Response | null> {
+function callbackAdmission(c: Context, gateway: GatewayContext) {
   let retryAfter = 60;
-  try {
-    const address = gateway.clientAddress(c.req.raw)?.trim();
-    const key = address ? `ip:${(await sha256Base64Url(`oauth-callback\n${address}`)).slice(0, 22)}` : 'ip:unknown';
-    const decision = await gateway.rateLimiter.checkAndConsume(key, 'oauth_callback');
-    if (decision.ok) return null;
-    retryAfter = decision.retryAfter;
-  } catch (error) {
-    console.error('oauth callback rate limit failed', error instanceof Error ? error.name : 'unknown');
-  }
-  c.header('Retry-After', String(retryAfter));
+  const admit: CallbackAdmission = async () => {
+    try {
+      const network = rateLimitNetwork(gateway.clientAddress(c.req.raw) ?? '');
+      const key = network ? `ip:${(await sha256Base64Url(`oauth-callback\n${network}`)).slice(0, 22)}` : 'ip:unknown';
+      const decision = await gateway.rateLimiter.checkAndConsume(key, 'oauth_callback');
+      if (decision.ok) return true;
+      retryAfter = decision.retryAfter;
+    } catch (error) {
+      console.error('oauth callback rate limit failed', error instanceof Error ? error.name : 'unknown');
+    }
+    return false;
+  };
+  const refusal = () => {
+    c.header('Retry-After', String(retryAfter));
+    return page(
+      c,
+      429,
+      'Too many requests',
+      'Too many authorization requests from this network; wait a minute and try again.',
+    );
+  };
+  return { admit, refusal };
+}
+
+/** The page for a callback or confirmation whose state is unknown, expired, used or malformed. */
+function unknownFlowPage(c: Context, step: 'callback' | 'confirm') {
   return page(
     c,
-    429,
-    'Too many requests',
-    'Too many authorization requests from this network; wait a minute and try again.',
+    400,
+    'Authorization failed',
+    step === 'callback'
+      ? 'This authorization response is unknown, expired or was already used; start the authorization again'
+      : 'This confirmation is unknown, expired or was already used; start the authorization again',
   );
 }
 
@@ -311,13 +334,15 @@ export function registerOAuthPublicRoutes(
   };
 
   const callback = async (c: Context) => {
+    const url = new URL(c.req.url);
+    // A malformed state can match no flow: refused before any database access.
+    if (!isFlowToken(url.searchParams.get('state'))) return unknownFlowPage(c, 'callback');
     const gateway = await gatewayOrPage(c);
     if (gateway instanceof Response) return gateway;
-    const limited = await callbackLimited(c, gateway);
-    if (limited) return limited;
-    const url = new URL(c.req.url);
-    const result = await gateway.oauth.callback(url.pathname, url.searchParams);
+    const limit = callbackAdmission(c, gateway);
+    const result = await gateway.oauth.callback(url.pathname, url.searchParams, limit.admit);
     if (!result.ok) {
+      if (result.refused) return limit.refusal();
       const { error, binding } = result;
       if (binding) {
         // The status is left alone: a cancelled re-authorization must not break a working grant.
@@ -352,14 +377,18 @@ export function registerOAuthPublicRoutes(
   };
 
   const confirm = async (c: Context) => {
-    const gateway = await gatewayOrPage(c);
-    if (gateway instanceof Response) return gateway;
-    const limited = await callbackLimited(c, gateway);
-    if (limited) return limited;
     const text = await readCappedText(c.req.raw, MAX_FORM_BYTES);
     const form = new URLSearchParams(text ?? '');
-    const result = await gateway.oauth.confirm(form.get('state') ?? '', form.get('nonce') ?? '');
-    if (!result.ok) return page(c, 400, 'Authorization failed', result.error.message);
+    const state = form.get('state');
+    const nonce = form.get('nonce');
+    // A malformed state or nonce can match no flow: refused before any database access.
+    if (!isFlowToken(state) || !isFlowToken(nonce)) return unknownFlowPage(c, 'confirm');
+    const gateway = await gatewayOrPage(c);
+    if (gateway instanceof Response) return gateway;
+    const limit = callbackAdmission(c, gateway);
+    const result = await gateway.oauth.confirm(state, nonce, limit.admit);
+    if (!result.ok)
+      return result.refused ? limit.refusal() : page(c, 400, 'Authorization failed', result.error.message);
     const { binding, confirmationCode, expiresAt } = result;
     await gateway.audit.record(callbackPrincipal(binding.owner), {
       action: 'gateway.connection.oauth.confirm',

@@ -240,10 +240,14 @@ only what the code in this repository does today.
     10 outbound requests (discovery, metadata and registration; each metadata fetch follows at
     most 1 redirect), so with its DNS lookups it fits the Workers Free limit of 50 external
     fetches; a server that needs more fails with `discovery_failed`.
-  - The unauthenticated callback and confirm routes are limited to 20 requests per minute per client
-    address (`429 rate_limited` with `Retry-After`), keyed by a hash of the address; a limiter
-    error refuses the request. The Worker reads the address from `cf-connecting-ip`, the Node
-    adapter from the socket, never from a client-supplied header.
+  - The unauthenticated callback and confirm routes refuse a malformed state or nonce without
+    touching the database, and a state that matches no live flow costs one read and no write.
+    Requests that match a live flow are limited to 20 per minute per client network (an IPv4
+    address or an IPv6 /64; `429 rate_limited` with `Retry-After`), keyed by a hash of it; a
+    limiter error refuses the request. The Worker reads the address from `cf-connecting-ip`, the
+    Node adapter from the socket, never from a client-supplied header, so behind a reverse proxy
+    every Node request shares the proxy's one limit. For more protection, add a Cloudflare rate
+    limiting rule (or a proxy limit) on `/api/v1/oauth/callback*` in front of the gateway.
   - Tokens are sealed like any credential. They are refreshed shortly before expiry, and after the
     upstream rejects them. A refresh refused with `invalid_grant`, `invalid_client` or
     `unauthorized_client` drops the refresh token and asks for a new authorization; the test result

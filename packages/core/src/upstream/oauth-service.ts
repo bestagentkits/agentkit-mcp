@@ -83,15 +83,30 @@ export interface StartResult {
   redirectUri: string;
 }
 
+/**
+ * Decides whether a callback request that matched a live flow may proceed (a per-client rate limit).
+ * It runs only once a flow was found, so a request with an unknown state costs one read and no
+ * write. False refuses the request and leaves the flow untouched.
+ */
+export type CallbackAdmission = () => Promise<boolean>;
+
+/** The request was refused by its {@link CallbackAdmission}; the flow was not changed. */
+export interface CallbackRefused {
+  ok: false;
+  refused: true;
+}
+
 export type CallbackResult =
   /** The code is parked; render the confirmation page with this browser nonce. */
   | { ok: true; binding: FlowBinding; issuer: string; nonce: string; expiresAt: number }
   /** `binding` is present once the state was valid, so the failure can be recorded on the connection. */
-  | { ok: false; error: OAuthFlowError; binding?: FlowBinding };
+  | { ok: false; refused?: undefined; error: OAuthFlowError; binding?: FlowBinding }
+  | CallbackRefused;
 
 export type ConfirmResult =
   | { ok: true; binding: FlowBinding; confirmationCode: string; expiresAt: number }
-  | { ok: false; error: OAuthFlowError };
+  | { ok: false; refused?: undefined; error: OAuthFlowError }
+  | CallbackRefused;
 
 export type CompleteResult = { ok: true; grant: OAuthGrant } | { ok: false; error: OAuthFlowError; exchanged: boolean };
 
@@ -269,9 +284,10 @@ export function createOAuthService(options: OAuthServiceOptions) {
      * Handle the browser's return from the authorization server at `path`. Checks, in order: the
      * state (unexpired, still authorizing), that the response came back on this flow's own callback
      * path, then the RFC 9207 issuer, before the error and code fields are read. A good response has
-     * its code parked (not exchanged); a refusal or failed check consumes the flow.
+     * its code parked (not exchanged); a refusal or failed check consumes the flow. `admit` runs
+     * once a live flow is found, before anything changes.
      */
-    async callback(path: string, params: URLSearchParams): Promise<CallbackResult> {
+    async callback(path: string, params: URLSearchParams, admit?: CallbackAdmission): Promise<CallbackResult> {
       const state = params.get('state') ?? '';
       const unknown = new OAuthFlowError(
         'invalid_state',
@@ -279,6 +295,7 @@ export function createOAuthService(options: OAuthServiceOptions) {
       );
       const opened = await flows.find(state);
       if (opened?.stage !== 'authorizing') return { ok: false, error: unknown };
+      if (admit && !(await admit())) return { ok: false, refused: true };
       const { owner, connectionId, flow } = opened;
       const binding = { owner, connectionId };
       const fail = async (error: OAuthFlowError): Promise<CallbackResult> => {
@@ -314,18 +331,24 @@ export function createOAuthService(options: OAuthServiceOptions) {
       return { ok: true, binding, issuer: flow.issuer, nonce, expiresAt: opened.expiresAt };
     },
 
-    /** The browser that received the callback confirms it; returns the owner's confirmation code. */
-    async confirm(state: string, nonce: string): Promise<ConfirmResult> {
-      const confirmed = await flows.confirm(state, nonce);
-      if (!confirmed) {
-        return {
-          ok: false,
-          error: new OAuthFlowError(
-            'invalid_state',
-            'This confirmation is unknown, expired or was already used; start the authorization again',
-          ),
-        };
+    /**
+     * The browser that received the callback confirms it; returns the owner's confirmation code.
+     * `admit` runs once a flow waiting for this browser is found, before anything changes.
+     */
+    async confirm(state: string, nonce: string, admit?: CallbackAdmission): Promise<ConfirmResult> {
+      const unknown: ConfirmResult = {
+        ok: false,
+        error: new OAuthFlowError(
+          'invalid_state',
+          'This confirmation is unknown, expired or was already used; start the authorization again',
+        ),
+      };
+      if (admit) {
+        if (!(await flows.awaitingConfirmation(state, nonce))) return unknown;
+        if (!(await admit())) return { ok: false, refused: true };
       }
+      const confirmed = await flows.confirm(state, nonce);
+      if (!confirmed) return unknown;
       const { code, expiresAt, ...binding } = confirmed;
       return { ok: true, binding, confirmationCode: code, expiresAt };
     },

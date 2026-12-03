@@ -161,10 +161,12 @@ document. An `oauth` credential can never be submitted through the API.
 
 One start makes at most 10 outbound requests (probe, metadata, registration), and each metadata
 fetch follows at most one redirect; a start that needs more answers `discovery_failed`. The
-callback routes (both steps) allow 20 requests per minute per client address (rate limit bucket
-`oauth_callback`, keyed by a hash of the address: `CF-Connecting-IP` on Workers, the socket
-address on Node). Past it, or when the limit cannot be checked, they answer a `429` page with
-`Retry-After`.
+callback routes (both steps) answer a malformed `state` or `nonce` with the `400` page before any
+database access. A request that matches a live flow is charged against 20 per minute per client
+network (rate limit bucket `oauth_callback`, keyed by a hash of the IPv4 address or IPv6 /64:
+`CF-Connecting-IP` on Workers, the socket address on Node, so a Node gateway behind a reverse proxy
+shares one key). Past it, or when the limit cannot be checked, they answer a `429` page with
+`Retry-After`; an unknown state is answered `400` without being charged.
 
 A failed authorization leaves the connection's status alone and records why as its `lastErrorCode`,
 shown by the health route and `mcp_diagnose`: `authorization_denied` when the person declined (or

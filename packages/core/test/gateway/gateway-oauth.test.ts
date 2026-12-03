@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createGatewayModule } from '../../src/modules/gateway/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import { sha256Base64Url } from '../../src/upstream/oauth-http.js';
 import { issuerCallbackKey } from '../../src/upstream/oauth-service.js';
 import { connectClient, createTestApp } from '../helpers.js';
 import { AS_ISSUER, createFakeOAuth, type FakeOAuthOptions, OAUTH_UPSTREAM_URL } from '../upstream/fake-oauth.js';
-import { KEYRING, payload, stubResolver } from './gateway-harness.js';
+import { countingDatabase, KEYRING, payload, stubResolver } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 /** The shared callback, used only by client ID metadata document clients. */
@@ -19,10 +20,12 @@ async function setup(options: FakeOAuthOptions = {}) {
   const clock = { now: START_AT };
   const as = createFakeOAuth(clock, options);
   const db = openNodeSqlite();
+  // Every query the gateway makes is counted; direct queries on `db` in the tests are not.
+  const { db: counted, counter } = countingDatabase(db);
   const module = createGatewayModule({ fetch: as.fetch, resolver: stubResolver, now: () => clock.now });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
-    { db, modules: [module] },
+    { db: counted, modules: [module] },
   );
   const token = (scope: string, sub = 'user-1', clientId = 'client-1') =>
     issuer.sign({ scope, sub, client_id: clientId });
@@ -133,6 +136,7 @@ async function setup(options: FakeOAuthOptions = {}) {
     clock,
     as,
     db,
+    counter,
     token,
     manager,
     api,
@@ -395,29 +399,94 @@ describe('upstream OAuth: discovery and the authorization code flow', () => {
     expect((await noIss.complete(other, code)).status).toBe(200);
   });
 
-  it('limits the unauthenticated callback routes per client address, keyed by a hash, failing closed', async () => {
+  it('refuses a malformed callback or confirmation before any database access', async () => {
     const h = await setup();
-    const hit = (address: string, method = 'GET') =>
-      h.fetchApp(`${CALLBACK}?state=${'a'.repeat(43)}&code=x`, {
-        method,
+    // Warm the runtime, so the per-isolate schema check is not counted.
+    await h.callback(`${CALLBACK}?state=${'a'.repeat(43)}&code=x`);
+    const before = h.counter.calls;
+    for (const state of ['', 'short', `${'a'.repeat(42)}!`, 'a'.repeat(44)]) {
+      expect((await h.callback(`${CALLBACK}?state=${encodeURIComponent(state)}&code=x`)).status).toBe(400);
+      expect((await h.confirm(new URL(CALLBACK).pathname, { state, nonce: 'b'.repeat(43) })).status).toBe(400);
+    }
+    expect((await h.confirm(new URL(CALLBACK).pathname, { state: 'a'.repeat(43), nonce: 'x' })).status).toBe(400);
+    expect(h.counter.calls).toBe(before);
+  });
+
+  it('charges the callback rate limit only for a request that matches a live flow', async () => {
+    const h = await setup();
+    await h.callback(`${CALLBACK}?state=${'a'.repeat(43)}&code=x`);
+    const counters = async () =>
+      (
+        await h.db
+          .prepare("SELECT COUNT(*) AS n FROM rate_limit_counters WHERE bucket = 'oauth_callback'")
+          .first<{ n: number }>()
+      )?.n;
+    // Unknown states cost one read each and write no counter, however many arrive.
+    const before = h.counter.calls;
+    for (let i = 0; i < 30; i += 1) {
+      expect((await h.callback(`${CALLBACK}?state=${String(i).padStart(43, 'a')}&code=x`)).status).toBe(400);
+    }
+    expect(h.counter.calls - before).toBe(30);
+    expect(await counters()).toBe(0);
+    // A live flow is charged, then parked.
+    const id = (await h.addConnection()).json.connection.id as string;
+    const started = await h.api('POST', `/connections/${id}/oauth/start`);
+    const { page, confirmed } = await h.approveInBrowser(started.json.authorizationUrl);
+    expect(page.status).toBe(200);
+    expect(confirmed.code).toBeDefined();
+    expect(await counters()).toBe(1);
+  });
+
+  it('limits the callback routes per client network, keyed by a hash, failing closed', async () => {
+    const h = await setup();
+    await h.callback(`${CALLBACK}?state=${'a'.repeat(43)}&code=x`);
+    // Flows waiting for their browser's confirmation, inserted directly: the confirm step reads and
+    // updates the row without opening its sealed payload.
+    let next = 0;
+    const waiting = async () => {
+      next += 1;
+      const state = `s${String(next).padStart(42, '0')}`;
+      const nonce = `n${String(next).padStart(42, '0')}`;
+      await h.db
+        .prepare(
+          `INSERT INTO oauth_flows (state_hash, owner, connection_id, key_id, iv, ciphertext, stage, browser_hash, created_at, expires_at)
+           VALUES (?, ?, 'conn', 'k1', 'iv', 'sealed', 'callback', ?, ?, ?)`,
+        )
+        .bind(
+          await sha256Base64Url(state),
+          `owner-${next}`,
+          await sha256Base64Url(nonce),
+          h.clock.now,
+          h.clock.now + 600_000,
+        )
+        .run();
+      return { state, nonce };
+    };
+    const hit = async (address: string) => {
+      const res = await h.fetchApp(CALLBACK, {
+        method: 'POST',
         headers: { 'cf-connecting-ip': address, 'content-type': 'application/x-www-form-urlencoded' },
-        ...(method === 'POST' ? { body: `state=${'a'.repeat(43)}&nonce=${'b'.repeat(43)}` } : {}),
+        body: new URLSearchParams(await waiting()).toString(),
       });
-    for (let i = 0; i < 20; i += 1) expect((await hit('203.0.113.7', i % 2 ? 'POST' : 'GET')).status).toBe(400);
-    const refused = await hit('203.0.113.7');
+      return { status: res.status, retryAfter: res.headers.get('retry-after'), text: await res.text() };
+    };
+    // Addresses in one IPv6 /64 share one allowance.
+    for (let i = 0; i < 20; i += 1) expect((await hit(`2001:db8:1:2::${(i + 1).toString(16)}`)).status).toBe(200);
+    const refused = await hit('2001:db8:1:2:ffff:ffff:ffff:ffff');
     expect(refused.status).toBe(429);
-    expect(refused.headers.get('retry-after')).toMatch(/^\d+$/);
-    expect(await refused.text()).toContain('Too many');
-    // Another address keeps its own allowance; the next window starts over.
-    expect((await hit('198.51.100.9')).status).toBe(400);
+    expect(refused.retryAfter).toMatch(/^\d+$/);
+    expect(refused.text).toContain('Too many');
+    // Another /64 and an IPv4 address keep their own; the next window starts over.
+    expect((await hit('2001:db8:1:3::1')).status).toBe(200);
+    expect((await hit('203.0.113.7')).status).toBe(200);
     h.clock.now += 60_000;
-    expect((await hit('203.0.113.7', 'POST')).status).toBe(400);
-    // Only hashes of the address are stored.
+    expect((await hit('2001:db8:1:2::1')).status).toBe(200);
+    // Only hashes of the network are stored.
     const { results } = await h.db
       .prepare("SELECT owner FROM rate_limit_counters WHERE bucket = 'oauth_callback'")
       .all<{ owner: string }>();
     expect(results.length).toBeGreaterThan(0);
-    expect(JSON.stringify(results)).not.toMatch(/203\.0|198\.51/);
+    expect(JSON.stringify(results)).not.toMatch(/2001|db8|203\.0/);
     // When the limit cannot be checked, the request is refused, not let through unmetered.
     await h.db.prepare('DROP TABLE rate_limit_counters').run();
     expect((await hit('192.0.2.1')).status).toBe(429);

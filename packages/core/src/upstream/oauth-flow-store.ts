@@ -64,6 +64,14 @@ const tooManyPending = () =>
     `${MAX_PENDING_FLOWS_PER_OWNER} authorizations are already pending; finish one or wait ${OAUTH_FLOW_TTL_MS / 60_000} minutes`,
   );
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * Whether `value` has the shape of a `state` or browser nonce this store issues (32 random bytes,
+ * base64url), so a malformed one can be refused without touching the database.
+ */
+export function isFlowToken(value: string | null | undefined): value is string {
+  return typeof value === 'string' && TOKEN.test(value);
+}
 /** Crockford base32: no I, L, O or U, so a code read aloud or retyped is unambiguous. */
 const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const CODE_LENGTH = 10;
@@ -218,6 +226,22 @@ export function createOAuthFlowStore(db: SqlDatabase, vault: CredentialVault, no
         )
         .run();
       return result.meta.changes > 0 ? nonce : null;
+    },
+
+    /**
+     * Whether an unexpired flow is waiting for this browser's confirmation (state and nonce match a
+     * flow at the callback stage). One read, no change.
+     */
+    async awaitingConfirmation(state: string, nonce: string): Promise<boolean> {
+      if (!TOKEN.test(state) || !TOKEN.test(nonce)) return false;
+      const row = await db
+        .prepare(
+          `SELECT 1 AS found FROM oauth_flows
+           WHERE state_hash = ? AND stage = 'callback' AND browser_hash = ? AND expires_at > ?`,
+        )
+        .bind(await sha256Base64Url(state), await sha256Base64Url(nonce), now())
+        .first<{ found: number }>();
+      return row !== null;
     },
 
     /**
