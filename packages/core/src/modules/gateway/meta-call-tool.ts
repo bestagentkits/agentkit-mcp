@@ -230,9 +230,9 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
             },
           );
           // The upstream accepted the credential (a tool-level error is still an authenticated
-          // answer), so a connection marked rejected earlier works again.
+          // answer), so a connection marked rejected earlier works again, if it still holds it.
           if (connection.status === 'auth_required') {
-            await ctx.connections.restoreConnected(owner, connection.id);
+            await ctx.connections.restoreConnected(owner, connection.id, upstream.credential);
           }
           await audit({
             outcome: result.isError ? 'error' : 'success',

@@ -240,6 +240,31 @@ describe('connection store', () => {
     expect(row?.key_id).toBe('k1');
   });
 
+  it('restores connected only while the connection still holds the credential the call used', async () => {
+    const created = await store.add('alice', { name: 'github', url: URL_A, credential: keyA });
+    const status = async () => (await store.get('alice', created.id))?.status;
+    // A call reads the old credential; meanwhile the owner replaces it and the new one is rejected.
+    const used = await store.getCredential('alice', created.id);
+    if (!used) throw new Error('no credential');
+    await store.setCredential('alice', created.id, keyB);
+    await store.update('alice', created.id, { status: 'auth_required', lastErrorCode: 'auth_required' });
+    // The call on the old credential succeeds: the rejection of the new one stands.
+    await store.restoreConnected('alice', created.id, used);
+    expect(await status()).toBe('auth_required');
+    // A credential the store did not return restores nothing either.
+    await store.restoreConnected('alice', created.id, { ...keyB });
+    expect(await status()).toBe('auth_required');
+    // A call that succeeds on the stored credential restores the connection.
+    const current = await store.getCredential('alice', created.id);
+    if (!current) throw new Error('no credential');
+    await store.restoreConnected('alice', created.id, current);
+    expect(await status()).toBe('connected');
+    // Never over any other status.
+    await store.update('alice', created.id, { status: 'error' });
+    await store.restoreConnected('alice', created.id, current);
+    expect(await status()).toBe('error');
+  });
+
   it('replaces a credential and updates the auth type', async () => {
     const a = await store.add('alice', { name: 'swap', url: URL_A, credential: { type: 'none' } });
     const headers = { type: 'headers' as const, headers: { 'X-One': '1', 'X-Two': '2' } };

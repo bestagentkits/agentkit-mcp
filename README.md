@@ -259,7 +259,8 @@ only what the code in this repository does today.
     the refresh route) and changes nothing. A token the upstream rejects is renewed once:
     the connection is marked with the rejected grant and moves to `auth_required`, its next use
     renews that grant and later uses do not, and a successful call or test moves it back to
-    `connected`. A grant renewed while its connection was being deleted is revoked. Grants are revoked (RFC 7009, when the server
+    `connected` (a call only while the connection still holds the credential it used, so a call
+    finishing on a replaced credential never clears a rejection of the new one). A grant renewed while its connection was being deleted is revoked. Grants are revoked (RFC 7009, when the server
     supports it) on delete, on credential replacement and on re-authorization with a different
     server or client; re-authorizing with the same client keeps the old grant unrevoked, because
     many servers would end the new grant too. A caller can never submit an `oauth` credential

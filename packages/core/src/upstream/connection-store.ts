@@ -171,6 +171,19 @@ export function createConnectionStore(
     ciphertext: row.ciphertext,
   });
 
+  /**
+   * The sealed row each credential this store returned was read from or written as, by its IV
+   * (random per seal, so it identifies one sealing). Lets {@link restoreConnected} tell whether the
+   * credential a call used is still the stored one.
+   */
+  const sealedAs = new WeakMap<UpstreamCredential, string>();
+
+  async function openRow(owner: string, id: string, row: CredentialRow): Promise<UpstreamCredential> {
+    const credential = await vault.decrypt(envelopeOf(row), { owner, connectionId: id });
+    sealedAs.set(credential, row.iv);
+    return credential;
+  }
+
   /** Whether the upstream rejected this very grant (and the connection still says so). */
   const rejected = (grant: OAuthGrant, row: CredentialRow) =>
     row.status === 'auth_required' && row.rejected_grant_at === grant.obtainedAt;
@@ -239,14 +252,16 @@ export function createConnectionStore(
       )
       .bind(sealed.keyId, sealed.iv, sealed.ciphertext, owner, id, row.key_id, row.iv, row.ciphertext)
       .run();
-    return result.meta.changes > 0;
+    if (result.meta.changes === 0) return false;
+    sealedAs.set(credential, sealed.iv);
+    return true;
   }
 
   /** The credential a concurrent writer stored after `row` was read, if any. */
   async function replacedSince(owner: string, id: string, row: CredentialRow): Promise<UpstreamCredential | null> {
     const latest = await readCredentialRow(owner, id);
     if (!latest || (latest.iv === row.iv && latest.ciphertext === row.ciphertext)) return null;
-    return vault.decrypt(envelopeOf(latest), { owner, connectionId: id });
+    return openRow(owner, id, latest);
   }
 
   function refreshOnce(
@@ -305,7 +320,7 @@ export function createConnectionStore(
         if (next.oauth && options.revokeOAuth) await options.revokeOAuth(next.oauth).catch(() => false);
         throw new UpstreamError('auth_required', 'The connection was deleted while its authorization was renewed');
       }
-      const latest = await vault.decrypt(envelopeOf(latestRow), { owner, connectionId: id });
+      const latest = await openRow(owner, id, latestRow);
       const stale =
         latest.oauth !== undefined &&
         latest.oauth.issuer === from.issuer &&
@@ -319,7 +334,7 @@ export function createConnectionStore(
 
   async function peek(owner: string, id: string): Promise<UpstreamCredential | null> {
     const row = await readCredentialRow(owner, id);
-    return row ? vault.decrypt(envelopeOf(row), { owner, connectionId: id }) : null;
+    return row ? openRow(owner, id, row) : null;
   }
 
   /**
@@ -344,7 +359,7 @@ export function createConnectionStore(
         throw new UpstreamError('auth_required', 'The connection was deleted while its authorization was renewed');
       if (!sameRow(latest, expected)) {
         // Another writer stored a credential, usually the lease holder's renewed grant.
-        const stored = await vault.decrypt(envelopeOf(latest), { owner, connectionId: id });
+        const stored = await openRow(owner, id, latest);
         if (!stored.oauth || !needsRefresh(stored.oauth, latest)) return stored;
         // It still needs renewing (re-sealed for key rotation, say): try for the lease on it at once.
         expected = latest;
@@ -519,17 +534,25 @@ export function createConnectionStore(
 
     /**
      * Move a connection the upstream had rejected back to `connected` after an upstream call
-     * succeeded with its credential. Conditional, so it never overrides any other status.
+     * succeeded with `used`, the credential this store returned for it. Conditional on both the
+     * status and the credential: only while the connection is still `auth_required` and still holds
+     * exactly that sealed credential, so a call that finished on a credential replaced (or renewed)
+     * since never clears a rejection of the current one. A credential this store did not return
+     * restores nothing.
      */
-    async restoreConnected(owner: string, id: string): Promise<void> {
+    async restoreConnected(owner: string, id: string, used: UpstreamCredential): Promise<void> {
       requireOwner(owner);
+      const iv = sealedAs.get(used);
+      if (iv === undefined) return;
       const at = now();
       await db
         .prepare(
           `UPDATE upstream_connections SET status = 'connected', last_error = NULL, last_success_at = ?, updated_at = ?
-           WHERE owner = ? AND id = ? AND status = 'auth_required'`,
+           WHERE owner = ? AND id = ? AND status = 'auth_required'
+             AND EXISTS (SELECT 1 FROM upstream_credentials c
+               WHERE c.owner = upstream_connections.owner AND c.connection_id = upstream_connections.id AND c.iv = ?)`,
         )
-        .bind(at, at, owner, id)
+        .bind(at, at, owner, id, iv)
         .run();
     },
 
@@ -550,7 +573,7 @@ export function createConnectionStore(
       const row = await readCredentialRow(owner, id);
       if (!row) return null;
       const envelope = envelopeOf(row);
-      const credential = await vault.decrypt(envelope, { owner, connectionId: id });
+      const credential = await openRow(owner, id, row);
       if (credential.oauth && options.refreshOAuth && needsRefresh(credential.oauth, row)) {
         return refreshOnce(owner, id, row, credential);
       }
@@ -579,7 +602,7 @@ export function createConnectionStore(
       if (!options.refreshOAuth) return { renewed: false };
       const row = await readCredentialRow(owner, id);
       if (!row) return { renewed: false };
-      const credential = await vault.decrypt(envelopeOf(row), { owner, connectionId: id });
+      const credential = await openRow(owner, id, row);
       if (!credential.oauth?.refreshToken) return { renewed: false };
       try {
         const renewed = await refreshOnce(owner, id, row, credential);
