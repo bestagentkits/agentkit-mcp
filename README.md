@@ -52,13 +52,19 @@ only what the code in this repository does today.
     so a changed tool is detected on the next scheduled or manual refresh: within about 1 h 15 min
     while the instance has at most 4 × `SCHEDULED_REFRESH_LIMIT` enabled connections (8 by default),
     and after about N / (4 × limit) hours beyond that.
-  - Run budget: one refreshed connection costs 7 D1 queries and 12 outbound fetches (4 MCP requests,
-    each with a DNS-over-HTTPS A and AAAA lookup; each further `tools/list` page adds 3), and a run
-    adds up to 10 D1 queries of its own (schema check, a bounded purge, cleanup, selection,
-    summary). Workers Free allows 50 subrequests per invocation with D1 calls included, so the
-    default of 2 uses 48. On Workers Paid set `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var,
-    for example `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in
-    `apps/worker/wrangler.jsonc`; 50 refreshes about 200 catalogs an hour.
+  - Run budget: a scheduled refresh lets each connection make at most 4 upstream HTTP requests (the
+    MCP handshake, the SDK's stream GET and one `tools/list` page), refuses redirects and does not
+    re-seal an old-key credential. So whatever an upstream serves, a connection costs at most 7 D1
+    queries and 12 outbound fetches (each request plus its DNS-over-HTTPS A and AAAA lookups), and
+    a run on a migrated database adds at most 10 D1 queries (schema check, a bounded purge, cleanup,
+    selection, summary): at most 48 subrequests at the default limit of 2, within the 50 Workers
+    Free allows per invocation with D1 calls included. Not counted: the first run on a new or
+    upgrading database, which also applies one batch per pending migration. An upstream that needs
+    more (several `tools/list` pages, or a redirect) is not refreshed by the cron: it fails with
+    `budget_exceeded`, keeps its connection status and backs off, and its owner refreshes it
+    manually. On Workers Paid set `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var, for example
+    `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
+    50 refreshes about 200 catalogs an hour.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
   `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and

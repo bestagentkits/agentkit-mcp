@@ -231,11 +231,20 @@ turn, so one owner's backlog cannot delay another owner by more than one slot pe
 upstream backs off up to a day, during which its catalog is not re-read.
 
 The default limit is sized for the Workers Free budget of 50 subrequests per invocation (D1 calls
-included): each refreshed connection costs 7 D1 queries and 12 fetches (4 MCP requests, each with a
-DNS-over-HTTPS A and AAAA lookup), and a run adds up to 10 D1 queries (2 schema checks, 4 audit and
-1 counter purge statements, orphan cleanup, selection, summary), so the default run uses 48. A test
-asserts it stays within that budget
+included). What is bounded: in a scheduled run each connection may make at most 4 upstream HTTP
+requests (handshake, stream GET, one `tools/list` page), redirects are refused and an old-key
+credential is not re-sealed, so one connection costs at most 7 D1 queries and 12 fetches (each
+request plus its DNS-over-HTTPS A and AAAA lookups) whatever its upstream serves. A run on a
+migrated database adds at most 10 D1 queries (2 schema checks, 4 audit and 1 counter purge
+statements, orphan cleanup, selection, summary), so the default run makes at most 48. Not bounded
+by this figure: the first run on a new or upgrading database, which also applies one batch per
+pending migration. Tests assert the budget with healthy, paginating and redirecting upstreams
 ([`scheduled-refresh-budget.test.ts`](../packages/core/test/gateway/scheduled-refresh-budget.test.ts)).
+An upstream that needs more requests fails with `budget_exceeded` and backs off, charged to its own
+owner, so a tenant cannot spend another tenant's share of a run. **Residual risk:** such an
+upstream's catalog is re-read only by a manual refresh, so the detection bound above does not apply
+to it. A scheduled claim counts as a failure until it settles, so a run killed mid-refresh still
+backs the connection off.
 The purge runs first and is bounded, so retention does not depend on the refresh fitting. Operators
 on Workers Paid raise `SCHEDULED_REFRESH_LIMIT` (up to 100) to shorten the bound. Free cron runs also
 have a 10 ms CPU limit, which has not been measured on workerd.
@@ -247,7 +256,7 @@ Each is unmitigated today and has work in flight or awaits an owner decision:
 - upstream OAuth and per-user consent;
 - argument validation against the upstream `inputSchema`, and a tool-result size cap;
 - rate limits on discovery tools, skills and management reads (tool calls and management changes are limited);
-- reacting to upstream `notifications/tools/list_changed` (periodic refresh exists, with the [detection bound](#drift-detection-bound) below; the per-operation upstream session never observes the signal);
+- reacting to upstream `notifications/tools/list_changed` (periodic refresh exists, with the [detection bound](#drift-detection-bound) above; the per-operation upstream session never observes the signal);
 - sanitizing or labelling upstream text;
 - enforcing `skills:read`, or declaring skills public in the [auth contract](auth-contract.md);
 - token revocation before expiry;

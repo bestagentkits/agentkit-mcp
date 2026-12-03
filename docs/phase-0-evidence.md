@@ -81,5 +81,5 @@ Staging runs `AUTH_MODE=optional` with `MODULES=gateway`
 - **Before production side effects:** the open gaps in the [threat model](threat-model.md),
   in particular argument validation, result bounds and rate limits. (Since this snapshot, per-owner
   limits on `mcp_call_tool` and management changes, audit retention with a purge, and opt-in payload
-  recording have landed; a 15-minute Worker cron now runs the purge and a scheduled catalog refresh; discovery is still unthrottled. See the
-  [threat model](threat-model.md).)
+  recording have landed; a 15-minute Worker cron now runs the purge and a scheduled catalog
+  refresh; discovery is still unthrottled. See the [threat model](threat-model.md).)
