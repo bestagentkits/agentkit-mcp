@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
+import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerConnectionRoutes } from './rest-connections.js';
 import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
@@ -51,6 +52,16 @@ export function registerGatewayRoutes(
         new URL(c.req.url).pathname,
       );
       if (refused) return refused;
+      const limited = await c.var.gateway.rateLimiter.checkAndConsume(auth.subject, 'api_mutation');
+      if (!limited.ok) {
+        const action = `gateway.api.${c.req.method.toLowerCase()}`;
+        await auditRateLimited(c.var.gateway.audit, auth, action, limited, new URL(c.req.url).pathname);
+        c.header('Retry-After', String(limited.retryAfter));
+        return c.json(
+          { error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter },
+          429,
+        );
+      }
     }
     await next();
     c.header('Cache-Control', 'no-store');

@@ -15,9 +15,7 @@ import {
   createOAuthFlowStore,
   type FlowBinding,
   MAX_AUTHORIZATION_CODE_LENGTH,
-  MAX_OAUTH_STARTS_PER_WINDOW,
   normalizeConfirmationCode,
-  OAUTH_START_WINDOW_MS,
 } from './oauth-flow-store.js';
 import { type ClientRegistrationKind, isOpaqueValue, type OAuthGrant } from './oauth-grant.js';
 import {
@@ -148,15 +146,9 @@ export function createOAuthService(options: OAuthServiceOptions) {
 
     /**
      * Discover, pick or register a client and record a pending flow; returns the URL to open. The
-     * per-owner start rate and pending-flow limit are checked before any outbound request.
+     * pending-flow limit is checked before any outbound request (the caller meters the start rate).
      */
     async start(owner: string, connection: { id: string; url: string }, input: StartInput = {}): Promise<StartResult> {
-      if (!(await flows.allowStart(owner))) {
-        throw new OAuthFlowError(
-          'rate_limited',
-          `At most ${MAX_OAUTH_STARTS_PER_WINDOW} authorizations may be started per ${OAUTH_START_WINDOW_MS / 60_000} minutes; try again later`,
-        );
-      }
       await flows.assertRoom(owner);
       const found = await discovery.discover(connection.url);
       const issuer = found.server.issuer;

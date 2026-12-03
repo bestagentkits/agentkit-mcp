@@ -166,10 +166,16 @@ export function describeCredential(credential: UpstreamCredential): CredentialDe
 
 /** Every secret value in a credential, for scrubbing upstream-supplied text before it is surfaced. */
 export function credentialSecrets(credential: UpstreamCredential): string[] {
+  const secrets = new Set<string>();
+  for (const value of Object.values(credential.headers ?? {})) {
+    secrets.add(value);
+    // `Bearer <token>` is stored whole, but the token alone can be echoed back too.
+    const token = /^[A-Za-z][A-Za-z0-9-]*\s+(\S.*)$/.exec(value)?.[1];
+    if (token) secrets.add(token);
+  }
   const grant = credential.oauth;
-  const values = [
-    ...Object.values(credential.headers ?? {}),
-    ...(grant ? [grant.accessToken, grant.refreshToken, grant.client.secret] : []),
-  ];
-  return values.filter((value): value is string => typeof value === 'string' && value.length >= 4);
+  for (const value of grant ? [grant.accessToken, grant.refreshToken, grant.client.secret] : []) {
+    if (value !== undefined) secrets.add(value);
+  }
+  return [...secrets].filter((value) => value.length >= 4);
 }

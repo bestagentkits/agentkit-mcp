@@ -32,6 +32,17 @@ export interface SkillxSkillProviderOptions {
   cacheMaxBytes?: number;
   /** Per-caller gate. Hidden packages are refused by get and read too. Defaults to allowing all. */
   isAllowed?: (principal: Principal | undefined, identity: string) => boolean | Promise<boolean>;
+  /**
+   * Longest a shared refresh is awaited before it is abandoned and a new one starts; defaults to 30 s.
+   * A runtime may cancel a refresh's I/O when the request that started it ends (Cloudflare Workers),
+   * leaving its promise pending forever, so later requests must never wait on it indefinitely.
+   */
+  refreshDeadlineMs?: number;
+  /**
+   * Receives each background refresh as it starts, so a runtime can keep it alive past the request
+   * that started it (on Cloudflare Workers, `ctx.waitUntil`).
+   */
+  onRefresh?: (refresh: Promise<void>) => void;
   /** Called when a package cannot be served; the error message never carries a credential. */
   onError?: (identity: string, error: unknown) => void;
   now?: () => number;
@@ -76,7 +87,8 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
   const now = options.now ?? Date.now;
   const cache = new DigestCache(options.cacheMaxBytes ?? 64 * 1024 * 1024);
   const states = new Map<string, PackageState>();
-  let inflight: Promise<void> | undefined;
+  const refreshDeadlineMs = options.refreshDeadlineMs ?? 30_000;
+  let inflight: { promise: Promise<void>; startedAt: number } | undefined;
 
   type Pinned = Pick<PackageState, 'identity' | 'release' | 'locked'>;
 
@@ -128,14 +140,29 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
     return { ...pinned, entry: { ...entry, resources }, files, loadedAt: now() };
   }
 
+  /** When each package last failed, so an outage is retried once per `refreshMs`, not per request. */
+  const failedAt = new Map<string, number>();
+
+  /** Bumped by every refresh; an abandoned refresh that settles late must not overwrite a newer one. */
+  let generation = 0;
+
   async function refresh(): Promise<void> {
+    const mine = ++generation;
+    const current = () => mine === generation;
     await Promise.all(
       refs.map(async (ref) => {
         const prior = states.get(ref.identity);
         if (prior && now() - prior.loadedAt < refreshMs) return;
+        const failed = failedAt.get(ref.identity);
+        if (failed !== undefined && now() - failed < refreshMs) return;
         try {
-          states.set(ref.identity, await resolve(ref));
+          const state = await resolve(ref);
+          if (!current()) return;
+          states.set(ref.identity, state);
+          failedAt.delete(ref.identity);
         } catch (err) {
+          if (!current()) return;
+          failedAt.set(ref.identity, now());
           options.onError?.(ref.identity, err);
           // Only an offline source keeps the previously verified, exact pinned release (contract 10).
           if (!(err instanceof SkillxError && err.fallback)) states.delete(ref.identity);
@@ -145,10 +172,31 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
   }
 
   async function ensureLoaded(): Promise<void> {
-    inflight ??= refresh().finally(() => {
-      inflight = undefined;
+    if (!inflight || now() - inflight.startedAt >= refreshDeadlineMs) {
+      const entry = {
+        startedAt: now(),
+        promise: refresh().finally(() => {
+          if (inflight === entry) inflight = undefined;
+        }),
+      };
+      inflight = entry;
+      try {
+        options.onRefresh?.(entry.promise);
+      } catch {
+        // Keeping the refresh alive is best effort; a failing hook must not fail the listing.
+      }
+    }
+    const { promise, startedAt } = inflight;
+    // Wait at most until this refresh's deadline, then serve what is already verified.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, startedAt + refreshDeadlineMs - now()));
     });
-    await inflight;
+    try {
+      await Promise.race([promise, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function allowed(principal: Principal | undefined, identity: string): Promise<boolean> {

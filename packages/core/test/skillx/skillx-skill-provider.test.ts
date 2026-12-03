@@ -139,6 +139,66 @@ describe('SkillX skill provider', () => {
     expect(await p.list(undefined)).toHaveLength(0);
   });
 
+  it('retries a failing package once per refresh interval, not on every request', async () => {
+    let now = 0;
+    const stub = registry((url) =>
+      url.pathname.includes('/releases') ? new Response(null, { status: 404 }) : undefined,
+    );
+    const p = provider(stub, { now: () => now, onError: () => {} });
+    expect(await p.list(undefined)).toEqual([]);
+    const afterFirst = stub.calls.length;
+    await p.list(undefined);
+    await p.list(undefined);
+    expect(stub.calls.length).toBe(afterFirst);
+    now += 61_000;
+    await p.list(undefined);
+    expect(stub.calls.length).toBeGreaterThan(afterFirst);
+  });
+
+  it('abandons a refresh that never settles once its deadline passes', async () => {
+    let now = 0;
+    let hang = true;
+    const stub = registry((url) =>
+      hang && url.pathname.includes('/releases') ? new Promise<never>(() => {}) : undefined,
+    );
+    const p = provider(stub, { now: () => now, refreshDeadlineMs: 20, onError: () => {} });
+    // A cancelled runtime fetch leaves the shared refresh pending forever; callers stop waiting at the deadline.
+    expect(await p.list(undefined)).toEqual([]);
+    hang = false;
+    now += 20;
+    expect(await p.list(undefined)).toHaveLength(1);
+  });
+
+  it('ignores an abandoned refresh that settles after a newer one', async () => {
+    let now = 0;
+    let release: ((r: Response) => void) | undefined;
+    let first = true;
+    const stub = registry((url) => {
+      if (!url.pathname.includes('/releases')) return undefined;
+      if (!first) return undefined;
+      first = false;
+      return new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    });
+    const p = provider(stub, { now: () => now, refreshDeadlineMs: 20, onError: () => {} });
+    expect(await p.list(undefined)).toEqual([]);
+    now += 20;
+    expect(await p.list(undefined)).toHaveLength(1);
+    release?.(json({ error: { code: 'not_found', message: 'gone' } }, 404));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await p.list(undefined)).toHaveLength(1);
+  });
+
+  it('still lists when the refresh hook throws', async () => {
+    const p = provider(registry(), {
+      onRefresh: () => {
+        throw new Error('request already ended');
+      },
+    });
+    expect(await p.list(undefined)).toHaveLength(1);
+  });
+
   it('parses package references', () => {
     expect(parsePackageRef('@a/b')).toEqual({ identity: '@a/b' });
     expect(parsePackageRef(`@a/b@1.0.0@sha256:${'0'.repeat(64)}`)).toEqual({

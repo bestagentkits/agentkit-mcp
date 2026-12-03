@@ -12,6 +12,7 @@ import {
 } from '../../upstream/oauth-service.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
+import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { type ApiEnv, apiError, parseBody, readCappedText } from './rest-helpers.js';
 import { auditRefresh, refreshConnection, testUpstream } from './upstream-ops.js';
 import { connectionView } from './views.js';
@@ -53,7 +54,6 @@ const FLOW_STATUS: Record<OAuthFlowErrorCode, ContentfulStatusCode> = {
   client_required: 409,
   unsupported_server: 422,
   too_many_pending: 429,
-  rate_limited: 429,
   invalid_client: 502,
   discovery_failed: 502,
   client_registration_failed: 502,
@@ -109,6 +109,13 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     }
     const connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(404, 'not_found', 'No such connection');
+    // Metered before any outbound request: each start may discover and register at a third party.
+    const limited = await gateway.rateLimiter.checkAndConsume(principal.subject, 'oauth_start');
+    if (!limited.ok) {
+      await auditRateLimited(gateway.audit, principal, action, limited, id);
+      c.header('Retry-After', String(limited.retryAfter));
+      return c.json({ error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter }, 429);
+    }
     try {
       const started = await gateway.oauth.start(
         principal.subject,
@@ -130,7 +137,7 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
       });
     } catch (error) {
       if (!(error instanceof OAuthFlowError)) throw error;
-      const outcome = error.code === 'rate_limited' || error.code === 'too_many_pending' ? 'denied' : 'error';
+      const outcome = error.code === 'too_many_pending' ? 'denied' : 'error';
       await gateway.audit.record(principal, { action, outcome, target: id, detail: { code: error.code } });
       return apiError(c, FLOW_STATUS[error.code], error.code, error.message);
     }

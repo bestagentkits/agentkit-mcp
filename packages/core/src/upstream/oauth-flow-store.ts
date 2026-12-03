@@ -54,9 +54,6 @@ export const OAUTH_FLOW_TTL_MS = 10 * 60 * 1000;
 export const MAX_PENDING_FLOWS_PER_OWNER = 20;
 /** Wrong confirmation codes the owner may submit for one connection before its flows are dropped. */
 export const MAX_CONFIRMATION_ATTEMPTS = 5;
-/** Authorization starts one owner may make per {@link OAUTH_START_WINDOW_MS}. */
-export const MAX_OAUTH_STARTS_PER_WINDOW = 30;
-export const OAUTH_START_WINDOW_MS = 60 * 60 * 1000;
 export const MAX_AUTHORIZATION_CODE_LENGTH = 4096;
 
 const PURPOSE = 'oauth-flow';
@@ -145,25 +142,6 @@ export function createOAuthFlowStore(db: SqlDatabase, vault: CredentialVault, no
   }
 
   return {
-    /**
-     * Count one authorization start for `owner` in the current fixed window; false (nothing
-     * counted) when the window is full. The conditional upsert makes the check atomic.
-     */
-    async allowStart(owner: string): Promise<boolean> {
-      const at = now();
-      const window = at - (at % OAUTH_START_WINDOW_MS);
-      await db.prepare('DELETE FROM oauth_start_counters WHERE window_start < ?').bind(window).run();
-      const row = await db
-        .prepare(
-          `INSERT INTO oauth_start_counters (owner, window_start, count) VALUES (?, ?, 1)
-           ON CONFLICT (owner, window_start) DO UPDATE SET count = count + 1 WHERE count < ?
-           RETURNING count`,
-        )
-        .bind(owner, window, MAX_OAUTH_STARTS_PER_WINDOW)
-        .first<{ count: number }>();
-      return row !== null;
-    },
-
     assertRoom,
 
     /** Record a flow and return the `state` to send. Refuses when the owner has too many pending. */

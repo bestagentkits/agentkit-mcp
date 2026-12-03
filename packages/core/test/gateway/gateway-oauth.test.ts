@@ -475,11 +475,13 @@ describe('upstream OAuth: discovery and the authorization code flow', () => {
     const before = h.as.requests.length;
     const limited = await h.api('POST', `/connections/${id}/oauth/start`);
     expect(limited.status).toBe(429);
-    expect(limited.json.error).toBe('rate_limited');
+    expect(limited.json).toMatchObject({ error: 'rate_limited', retryAfter: 50 * 60 });
+    expect(limited.json.message).toContain('30 OAuth authorization starts per hour');
+    expect(limited.headers.get('retry-after')).toBe(String(50 * 60));
     expect(h.as.requests).toHaveLength(before);
     expect((await h.auditRows('gateway.connection.oauth.start')).at(-1)).toMatchObject({
       outcome: 'denied',
-      detail: { code: 'rate_limited' },
+      detail: { reason: 'rate_limited', bucket: 'oauth_start', limit: 30 },
     });
     h.clock.now += 60 * 60 * 1000;
     expect((await h.api('POST', `/connections/${id}/oauth/start`)).status).toBe(200);

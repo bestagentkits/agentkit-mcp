@@ -1,0 +1,334 @@
+import type { CallToolResult } from '@modelcontextprotocol/server';
+import type { AuditSink } from '../../audit/audit.js';
+import type { Principal } from '../../auth/verifier.js';
+import type { SqlDatabase } from '../../store/sql.js';
+import { toolError } from '../../tools/tool-results.js';
+import {
+  API_MUTATIONS_PER_DAY,
+  API_MUTATIONS_PER_MINUTE,
+  DAY_MS,
+  HOUR_MS,
+  MINUTE_MS,
+  OAUTH_STARTS_PER_HOUR,
+  PURGE_COUNTER_ROUNDS,
+  TOOL_CALLS_PER_DAY,
+  TOOL_CALLS_PER_MINUTE,
+} from './limits.js';
+
+/** What a limit counts: `mcp_call_tool` calls, management API changes, or upstream OAuth starts. */
+export type RateLimitBucket = 'tool_call' | 'api_mutation' | 'oauth_start';
+
+export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = ['tool_call', 'api_mutation', 'oauth_start'];
+
+/** At most `limit` consumptions per owner in each fixed, epoch-aligned window of `windowMs`. */
+export interface RateLimitRule {
+  windowMs: number;
+  limit: number;
+}
+
+export type RateLimitRules = Readonly<Record<RateLimitBucket, readonly RateLimitRule[]>>;
+
+/** Default rules: a per-minute rate limit plus a per-UTC-day budget for each bucket. */
+export const DEFAULT_RATE_LIMITS: RateLimitRules = {
+  tool_call: [
+    { windowMs: MINUTE_MS, limit: TOOL_CALLS_PER_MINUTE },
+    { windowMs: DAY_MS, limit: TOOL_CALLS_PER_DAY },
+  ],
+  api_mutation: [
+    { windowMs: MINUTE_MS, limit: API_MUTATIONS_PER_MINUTE },
+    { windowMs: DAY_MS, limit: API_MUTATIONS_PER_DAY },
+  ],
+  // Each start may discover and register at a third-party authorization server.
+  oauth_start: [{ windowMs: HOUR_MS, limit: OAUTH_STARTS_PER_HOUR }],
+};
+
+const MIN_WINDOW_MS = 1_000;
+const MAX_WINDOW_MS = 31 * DAY_MS;
+const MAX_RULES_PER_BUCKET = 4;
+
+/** A rate limit option that cannot be used; thrown when the gateway module is created. */
+export class RateLimitConfigError extends TypeError {
+  override name = 'RateLimitConfigError';
+}
+
+/**
+ * Merge per-bucket overrides over the defaults. An override replaces that bucket's rules; an empty
+ * list turns the bucket's limits off (for example a single-user self-hosted instance). Rules are
+ * validated here, at module creation, so a bad deployment option fails at startup, not mid-request.
+ */
+export function resolveRateLimitRules(overrides: Partial<Record<RateLimitBucket, readonly RateLimitRule[]>> = {}) {
+  if (typeof overrides !== 'object' || overrides === null || Array.isArray(overrides)) {
+    throw new RateLimitConfigError('rateLimits must be an object keyed by bucket');
+  }
+  const rules: Record<RateLimitBucket, readonly RateLimitRule[]> = { ...DEFAULT_RATE_LIMITS };
+  for (const [bucket, list] of Object.entries(overrides) as [RateLimitBucket, unknown][]) {
+    if (!RATE_LIMIT_BUCKETS.includes(bucket)) throw new RateLimitConfigError(`Unknown rate limit bucket "${bucket}"`);
+    if (!Array.isArray(list)) throw new RateLimitConfigError(`Rate limit rules of bucket "${bucket}" must be an array`);
+    if (list.length > MAX_RULES_PER_BUCKET) {
+      throw new RateLimitConfigError(`At most ${MAX_RULES_PER_BUCKET} rate limit rules per bucket`);
+    }
+    const parsed = list.map((rule: unknown) => {
+      const { windowMs, limit } = (typeof rule === 'object' && rule !== null ? rule : {}) as Partial<RateLimitRule>;
+      if (
+        !Number.isSafeInteger(windowMs) ||
+        (windowMs as number) < MIN_WINDOW_MS ||
+        (windowMs as number) > MAX_WINDOW_MS
+      ) {
+        throw new RateLimitConfigError(
+          `Rate limit windowMs must be an integer from ${MIN_WINDOW_MS} to ${MAX_WINDOW_MS}`,
+        );
+      }
+      if (!Number.isSafeInteger(limit) || (limit as number) < 1) {
+        throw new RateLimitConfigError('Rate limit must be a positive integer');
+      }
+      return { windowMs: windowMs as number, limit: limit as number };
+    });
+    if (new Set(parsed.map((rule) => rule.windowMs)).size !== parsed.length) {
+      throw new RateLimitConfigError(`Rate limit rules of bucket "${bucket}" must use distinct windows`);
+    }
+    rules[bucket] = parsed;
+  }
+  return rules as RateLimitRules;
+}
+
+export type RateLimitDecision =
+  | { ok: true }
+  | {
+      ok: false;
+      error: 'rate_limited';
+      bucket: RateLimitBucket;
+      /** Whole seconds (at least 1) until the exhausted window ends and the call can succeed. */
+      retryAfter: number;
+      limit: number;
+      windowMs: number;
+      /** True only for the first refusal in this window, so callers audit a flood once. */
+      firstRefusal: boolean;
+    };
+
+export type RateLimitRefusal = Extract<RateLimitDecision, { ok: false }>;
+
+export interface RateLimiter {
+  /**
+   * Count one use of `bucket` by `owner` against every rule of the bucket, or refuse without
+   * counting it when any rule's current window is full.
+   */
+  checkAndConsume(owner: string, bucket: RateLimitBucket): Promise<RateLimitDecision>;
+  /**
+   * True for the first call per owner, `key` and fixed window of `windowMs`; false afterwards. Used
+   * to record a repeated refusal once per window instead of once per request.
+   */
+  firstInWindow(owner: string, key: string, windowMs: number): Promise<boolean>;
+}
+
+/**
+ * Atomic upsert of one window counter. The increment is conditional on the stored count, inside a
+ * single statement, so concurrent isolates (D1 has no shared memory) can never push a window past
+ * its limit: a full window updates no row, and RETURNING then yields nothing.
+ */
+const CONSUME_SQL = `INSERT INTO rate_limit_counters (owner, bucket, window_ms, window_start, count, expires_at)
+  VALUES (?, ?, ?, ?, 1, ?)
+  ON CONFLICT (owner, bucket, window_ms, window_start) DO UPDATE SET count = count + 1 WHERE count < ?
+  RETURNING count`;
+
+/** Gives back one count; conditional, so a lost race or a retry can never drive a count below zero. */
+const RELEASE_SQL = `UPDATE rate_limit_counters SET count = count - 1
+  WHERE owner = ? AND bucket = ? AND window_ms = ? AND window_start = ? AND count > 0`;
+
+/** Flags the first refusal of a full window; later refusals match no row and write nothing. */
+const MARK_REFUSED_SQL = `UPDATE rate_limit_counters SET refused = 1
+  WHERE owner = ? AND bucket = ? AND window_ms = ? AND window_start = ? AND refused = 0
+  RETURNING 1 AS first`;
+
+const PEEK_SQL = `SELECT count FROM rate_limit_counters
+  WHERE owner = ? AND bucket = ? AND window_ms = ? AND window_start = ?`;
+
+const FIRST_IN_WINDOW_SQL = `INSERT INTO rate_limit_counters (owner, bucket, window_ms, window_start, count, expires_at)
+  VALUES (?, ?, ?, ?, 1, ?)
+  ON CONFLICT (owner, bucket, window_ms, window_start) DO NOTHING
+  RETURNING 1 AS first`;
+
+function windowOf(now: number, windowMs: number) {
+  const start = now - (now % windowMs);
+  return { start, end: start + windowMs };
+}
+
+/**
+ * Fixed-window limiter backed by the database. Windows are aligned to the Unix epoch, so a day
+ * budget resets at 00:00 UTC.
+ *
+ * Rules are consumed shortest window first, so the common flood (a full minute window) is refused
+ * by one upsert that changes nothing. When a longer window refuses, the shorter windows taken for
+ * this attempt are given back. A refusal reports the longest window that is full, so an exhausted
+ * day budget says when it resets instead of a short delay that would only fail again.
+ *
+ * Fail closed: a database error propagates, and callers answer 500 or `internal_error` rather than
+ * letting the call through unmetered. An error between consuming and giving back can leave one
+ * count taken; it is never more than the attempts actually made.
+ */
+export function createRateLimiter(
+  db: SqlDatabase,
+  options: { now: () => number; rules?: RateLimitRules },
+): RateLimiter {
+  const rules = options.rules ?? DEFAULT_RATE_LIMITS;
+  const ordered = Object.fromEntries(
+    RATE_LIMIT_BUCKETS.map((bucket) => [bucket, [...rules[bucket]].sort((a, b) => a.windowMs - b.windowMs)]),
+  ) as Record<RateLimitBucket, RateLimitRule[]>;
+
+  async function isFull(owner: string, bucket: RateLimitBucket, rule: RateLimitRule, now: number) {
+    const row = await db
+      .prepare(PEEK_SQL)
+      .bind(owner, bucket, rule.windowMs, windowOf(now, rule.windowMs).start)
+      .first<{ count: number }>();
+    return (row?.count ?? 0) >= rule.limit;
+  }
+
+  return {
+    async checkAndConsume(owner, bucket) {
+      const now = options.now();
+      const list = ordered[bucket];
+      const taken: number[] = [];
+      for (const [index, rule] of list.entries()) {
+        const window = windowOf(now, rule.windowMs);
+        const row = await db
+          .prepare(CONSUME_SQL)
+          .bind(owner, bucket, rule.windowMs, window.start, window.end, rule.limit)
+          .first<{ count: number }>();
+        if (row) {
+          taken.push(index);
+          continue;
+        }
+        if (taken.length > 0) {
+          await db.batch(
+            taken.map((i) => {
+              const windowMs = (list[i] as RateLimitRule).windowMs;
+              return db.prepare(RELEASE_SQL).bind(owner, bucket, windowMs, windowOf(now, windowMs).start);
+            }),
+          );
+        }
+        const marked = await db
+          .prepare(MARK_REFUSED_SQL)
+          .bind(owner, bucket, rule.windowMs, window.start)
+          .first<{ first: number }>();
+        // Report the longest full window (reads only), so retryAfter is when the call can succeed.
+        let reported = rule;
+        for (const longer of list.slice(index + 1)) {
+          if (await isFull(owner, bucket, longer, now)) reported = longer;
+        }
+        return {
+          ok: false,
+          error: 'rate_limited',
+          bucket,
+          retryAfter: Math.max(1, Math.ceil((windowOf(now, reported.windowMs).end - now) / 1000)),
+          limit: reported.limit,
+          windowMs: reported.windowMs,
+          firstRefusal: marked !== null,
+        };
+      }
+      return { ok: true };
+    },
+
+    async firstInWindow(owner, key, windowMs) {
+      const window = windowOf(options.now(), windowMs);
+      const row = await db
+        .prepare(FIRST_IN_WINDOW_SQL)
+        .bind(owner, key, windowMs, window.start, window.end)
+        .first<{ first: number }>();
+      return row !== null;
+    },
+  };
+}
+
+/** Rows one counter purge statement deletes. */
+const COUNTER_PURGE_BATCH = 500;
+
+/**
+ * Delete counters whose window has ended, in bounded batches (at most `maxRounds` statements).
+ * `complete` is false when ended counters may remain; the next run continues.
+ */
+export async function purgeExpiredRateLimits(
+  db: SqlDatabase,
+  now: number,
+  maxRounds = PURGE_COUNTER_ROUNDS,
+): Promise<{ deleted: number; complete: boolean }> {
+  let deleted = 0;
+  for (let round = 0; round < maxRounds; round++) {
+    const { changes } = (
+      await db
+        .prepare(
+          'DELETE FROM rate_limit_counters WHERE rowid IN (SELECT rowid FROM rate_limit_counters WHERE expires_at <= ? LIMIT ?)',
+        )
+        .bind(now, COUNTER_PURGE_BATCH)
+        .run()
+    ).meta;
+    deleted += changes;
+    if (changes < COUNTER_PURGE_BATCH) return { deleted, complete: true };
+  }
+  return { deleted, complete: false };
+}
+
+/** Human-readable reason, naming the limit and when to retry. Never carries owner data. */
+export function rateLimitMessage(refusal: RateLimitRefusal): string {
+  const what = {
+    tool_call: 'tool calls',
+    api_mutation: 'management changes',
+    oauth_start: 'OAuth authorization starts',
+  }[refusal.bucket];
+  return `Rate limit reached: at most ${refusal.limit} ${what} per ${describeWindow(refusal.windowMs)}; retry after ${refusal.retryAfter} s`;
+}
+
+function describeWindow(windowMs: number): string {
+  if (windowMs % DAY_MS === 0) return windowMs === DAY_MS ? 'day' : `${windowMs / DAY_MS} days`;
+  if (windowMs % HOUR_MS === 0) return windowMs === HOUR_MS ? 'hour' : `${windowMs / HOUR_MS} hours`;
+  if (windowMs % MINUTE_MS === 0) return windowMs === MINUTE_MS ? 'minute' : `${windowMs / MINUTE_MS} minutes`;
+  return `${windowMs / 1000} s`;
+}
+
+/**
+ * Audit a refusal with the bucket, limit and retry delay. Only the first refusal per window is
+ * recorded; later ones in the same window write nothing.
+ */
+export async function auditRateLimited(
+  audit: AuditSink,
+  principal: Principal,
+  action: string,
+  refusal: RateLimitRefusal,
+  target?: string,
+): Promise<void> {
+  if (!refusal.firstRefusal) return;
+  await audit.record(principal, {
+    action,
+    outcome: 'denied',
+    ...(target !== undefined ? { target } : {}),
+    detail: {
+      reason: 'rate_limited',
+      bucket: refusal.bucket,
+      limit: refusal.limit,
+      windowMs: refusal.windowMs,
+      retryAfter: refusal.retryAfter,
+    },
+  });
+}
+
+/** The `rate_limited` tool error: the usual `{error: {code, message, remediation}}` plus `retryAfter`. */
+export function rateLimitedToolResult(refusal: RateLimitRefusal): CallToolResult {
+  return toolError(
+    refusal.error,
+    rateLimitMessage(refusal),
+    `Wait ${refusal.retryAfter} seconds before calling again.`,
+    { retryAfter: refusal.retryAfter },
+  );
+}
+
+/**
+ * The hook for `mcp_call_tool`: consume one call from the owner's budget, or audit the refusal and
+ * return the tool error to send. Returns null when the call may proceed.
+ */
+export async function consumeToolCall(
+  ctx: { rateLimiter: RateLimiter; audit: AuditSink },
+  principal: Principal,
+): Promise<CallToolResult | null> {
+  const decision = await ctx.rateLimiter.checkAndConsume(principal.subject, 'tool_call');
+  if (decision.ok) return null;
+  await auditRateLimited(ctx.audit, principal, 'gateway.tool.invoke', decision);
+  return rateLimitedToolResult(decision);
+}
