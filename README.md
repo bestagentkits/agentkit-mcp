@@ -29,8 +29,13 @@ only what the code in this repository does today.
   against the issuer JWKS with exact issuer and audience (RFC 8707), `401` challenges that start the
   host's sign-in. Tokens are never forwarded upstream. A signed-in caller needs `skills:read` to
   list, get or read skills through any path (native methods, `resources/read` and the compatibility
-  tools); without it they answer `insufficient_scope`. Anonymous callers under `AUTH_MODE=optional`
-  keep reading the public skills.
+  tools). Without it, those requests get HTTP `403` with the MCP authorization scope challenge
+  `WWW-Authenticate: Bearer error="insufficient_scope", scope="skills:read"` before dispatch, so a
+  host can ask the user to approve the scope. Paths that cannot answer with HTTP (for example a
+  JSON-RPC batch or an embedder's own transport) refuse in band with JSON-RPC error `-32003` and
+  `data.error = "insufficient_scope"`. Anonymous callers under `AUTH_MODE=optional` keep reading the
+  public skills. Embedders of `@agentkit-mcp/core` get the same rule: `createSkillsExtension` wraps
+  its provider in the exported `requireSkillsRead` guard.
 - **MCP over MCP gateway** (`MODULES=gateway`, on in staging): each signed-in user connects their own
   upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
@@ -62,7 +67,7 @@ only what the code in this repository does today.
   - Refused requests and every gateway decision are audited with error codes, never credentials or
     argument values.
 - Diagnostics tools: `server_info`, `server_health`.
-- Cloudflare Workers adapter and a Node 22+ adapter (SQLite storage, Docker image); one portable core
+- Cloudflare Workers adapter and a Node 22.13+ adapter (SQLite storage, Docker image); one portable core
   (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
   against both.
 
@@ -78,19 +83,19 @@ Then call `server_info` to see the protocol versions, enabled modules and your g
 
 ## Repository layout
 
-| Path                    | Purpose                                                                   |
-| ----------------------- | ------------------------------------------------------------------------- |
-| `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app |
-| `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging only)            |
-| `apps/node`             | Node 22+ self-host adapter (`node:sqlite` storage), used by `Dockerfile`  |
-| `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests         |
-| `scripts/`              | Staging deploy guard, live smoke test, blast-radius test runner           |
-| `test/conformance`      | MCP conformance suite run against the Worker and Node adapters            |
-| `docs/adr/`             | Architecture decisions                                                    |
+| Path                    | Purpose                                                                     |
+| ----------------------- | --------------------------------------------------------------------------- |
+| `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app   |
+| `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging only)              |
+| `apps/node`             | Node 22.13+ self-host adapter (`node:sqlite` storage), used by `Dockerfile` |
+| `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests           |
+| `scripts/`              | Staging deploy guard, live smoke test, blast-radius test runner             |
+| `test/conformance`      | MCP conformance suite run against the Worker and Node adapters              |
+| `docs/adr/`             | Architecture decisions                                                      |
 
 ## Develop
 
-Requires Node 22+ and pnpm 9.
+Requires Node 22.13+ (the first 22.x release that loads `node:sqlite` without a flag) and pnpm 9.
 
 ```bash
 pnpm install
@@ -122,18 +127,27 @@ Configuration (Worker vars or environment):
 
 ## Self-host with Node or Docker
 
-`apps/node` serves the same gateway as the Worker on Node 22+, with gateway state in a SQLite file
-(`node:sqlite`, no native modules). It reads the variables in the configuration table above from the
-environment, plus:
+`apps/node` serves the same gateway as the Worker on Node 22.13+, including SkillX packages, with
+gateway state in a SQLite file (`node:sqlite`, no native modules). It reads the variables in the
+configuration table above from the environment, plus:
 
-| Variable        | Meaning                                                                           |
-| --------------- | --------------------------------------------------------------------------------- |
-| `PORT`          | Listen port, default `8787`                                                       |
-| `HOST`          | Bind address, default `127.0.0.1` (the Docker image sets `0.0.0.0`)               |
-| `DATABASE_PATH` | SQLite file, default `./data/agentkit-mcp.db` (`/data/agentkit-mcp.db` in Docker) |
+| Variable                    | Meaning                                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                      | Listen port, default `8787`                                                                                         |
+| `AGENTKIT_MCP_HOST`         | Bind address, default `127.0.0.1` (the Docker image sets `0.0.0.0`). The generic `HOST` variable is ignored         |
+| `DATABASE_PATH`             | SQLite file, default `./data/agentkit-mcp.db` relative to the working directory (`/data/agentkit-mcp.db` in Docker) |
+| `DATA_ENCRYPTION_KEYS_FILE` | File holding the `DATA_ENCRYPTION_KEYS` keyring, e.g. a Docker secret; set this or `DATA_ENCRYPTION_KEYS`, not both |
 
-Empty variables count as unset. `SIGTERM` or `SIGINT` stops accepting connections, lets in-flight
-requests finish for up to 8 seconds, then closes the database. `/healthz` answers as on the Worker.
+Empty variables count as unset. A non-loopback bind address prints a warning on stderr, and
+`AUTH_MODE=disabled` refuses to start on one, because the `Host` header that the loopback rule
+relies on is client-controlled; the Docker image therefore does not support `AUTH_MODE=disabled`.
+The data directory is created owner-only (`0700`) and the database with its `-wal` and `-shm` files
+is owner-only (`0600`); an existing database file is tightened on start.
+
+`SIGTERM` or `SIGINT` stops accepting connections and lets in-flight requests finish for up to 8
+seconds, then closes the remaining connections. Handlers still running after that get up to 5 more
+seconds to finish their state and audit writes before the database closes; if one is still running
+then, the server logs a warning and its audit row can be lost. `/healthz` answers as on the Worker.
 
 ```bash
 pnpm --filter @agentkit-mcp/node build
@@ -141,9 +155,16 @@ MCP_RESOURCE_URL=http://127.0.0.1:8787/mcp OAUTH_ISSUER=https://agentkit.best AU
   pnpm --filter @agentkit-mcp/node start
 ```
 
+This command runs in `apps/node`, so the database lands in `apps/node/data/`, which git and the
+Docker build context ignore.
+
 With Docker, `docker compose up -d --build` builds a non-root image from the pinned `Dockerfile` and
 publishes the port on `127.0.0.1` only, with the database on the `agentkit-mcp-data` volume. Put
-your settings in a `.env` file next to `compose.yaml` and never commit it. To serve remote clients,
+your settings in a `.env` file next to `compose.yaml` and never commit it: Compose passes every
+variable in it to the container (Docker Compose 2.24+ for the optional `env_file`).
+`AGENTKIT_MCP_PORT` changes the published port and the default `MCP_RESOURCE_URL` with it. To keep
+the keyring out of `docker inspect`, mount it as a Docker secret and set
+`DATA_ENCRYPTION_KEYS_FILE=/run/secrets/<name>` instead of `DATA_ENCRYPTION_KEYS`. To serve remote clients,
 put a TLS reverse proxy in front, set `MCP_RESOURCE_URL` to the public `https` URL it serves (the
 OAuth audience) and keep the proxy's `Host` header. Back up the volume together with
 `DATA_ENCRYPTION_KEYS`: sealed upstream credentials cannot be read without the keyring.
