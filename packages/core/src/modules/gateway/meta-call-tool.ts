@@ -10,6 +10,7 @@ import { callTool } from '../../upstream/upstream-client.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
+import { validateArguments } from './schema-validate.js';
 import { describeFailure, recordFailure, targetFor } from './upstream-ops.js';
 
 const CallInput = z
@@ -40,10 +41,20 @@ async function hiddenReason(ctx: GatewayContext, owner: string, tool: CatalogToo
 /**
  * `mcp_call_tool`: the caller already holds `mcp:invoke`. Order: resolve the owner's enabled tool
  * and refuse one the caller could not discover, evaluate `invoke` policy (deny wins, state gates),
+ * validate the arguments against the catalogued input schema (bounded; see `schema-validate.ts`),
  * consume a supplied approval for the exact call, request one when policy requires it (up to the
- * owner's pending cap), and only then call upstream with the stored credential. An approval is
- * consumed before the upstream call, so it is single use even when that call fails. Every outcome,
- * including each refusal, is audited with ids, fingerprint, digest and timing, never argument values.
+ * owner's pending cap), and only then call upstream with the stored credential. Invalid arguments
+ * never reach an approver or the upstream, and never use up an approval. An approval is consumed
+ * before the upstream call, so it is single use even when that call fails. Every outcome, including
+ * each refusal, is audited with ids, fingerprint, digest and timing, never argument values.
+ *
+ * The upstream call inherits the caller's request signal, so a cancelled or disconnected caller
+ * aborts the upstream request. When the caller sent a progress token, upstream progress is relayed
+ * as `notifications/progress` on the caller's response stream. Stateless serving bounds both: a
+ * `notifications/cancelled` sent as a separate HTTP request reaches a different server instance and
+ * cannot cancel this call (closing the request does), and a caller that forces JSON responses gets
+ * no mid-call notifications. The result is capped at `UPSTREAM_DEFAULTS.maxResultBytes` and an
+ * oversized one is refused with `too_large`.
  */
 export function registerCallTool(server: McpServer, principal: Principal, load: () => Promise<GatewayContext>): void {
   const owner = principal.subject;
@@ -58,7 +69,7 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
       inputSchema: CallInput,
       annotations: { readOnlyHint: false, openWorldHint: true },
     },
-    (input) =>
+    (input, request) =>
       guarded(async () => {
         const ctx = await load();
         const audit = (event: Omit<AuditEvent, 'action'>) =>
@@ -89,6 +100,31 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
         if (decision.effect === 'deny') {
           await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
           return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
+        }
+        const check = validateArguments(tool.inputSchema, input.arguments);
+        if (!check.ok) {
+          if (check.code === 'invalid_arguments') {
+            await audit({
+              outcome: 'denied',
+              target,
+              detail: { ...detail, reason: check.code, keyword: check.keyword },
+            });
+            return toolError(
+              'invalid_arguments',
+              `Argument ${check.path === '' ? '(root)' : `"${check.path}"`} is invalid: ${check.message}`,
+              'Inspect the input schema with mcp_get_tool and repeat the call with matching arguments.',
+            );
+          }
+          await audit({
+            outcome: 'denied',
+            target,
+            detail: { ...detail, reason: check.code, schemaReason: check.reason },
+          });
+          return toolError(
+            'schema_unsupported',
+            `The tool's input schema cannot be checked safely (${check.reason}): ${check.message}`,
+            'The gateway refuses calls it cannot validate. Ask the upstream server owner to simplify the schema.',
+          );
         }
         let digest: string;
         try {
@@ -150,10 +186,24 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
         }
         const startedAt = Date.now();
         try {
-          const result = await callTool(await targetFor(ctx, connection), {
-            name: tool.name,
-            arguments: input.arguments,
-          });
+          const progressToken = request.mcpReq._meta?.progressToken;
+          const result = await callTool(
+            await targetFor(ctx, connection),
+            { name: tool.name, arguments: input.arguments },
+            {
+              signal: request.mcpReq.signal,
+              ...(progressToken === undefined
+                ? {}
+                : {
+                    onProgress: (progress) => {
+                      // Best effort: a caller that can no longer receive notifications still gets the result.
+                      request.mcpReq
+                        .notify({ method: 'notifications/progress', params: { progressToken, ...progress } })
+                        .catch(() => undefined);
+                    },
+                  }),
+            },
+          );
           await audit({
             outcome: result.isError ? 'error' : 'success',
             target,
