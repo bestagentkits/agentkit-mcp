@@ -866,7 +866,15 @@ describe('mcp_diagnose meta-tool', () => {
     const result = await agent.callTool({ name: 'mcp_diagnose', arguments: { server: 'secure' } });
     expect(result.isError).toBeFalsy();
     const { lastError: _restOnly, ...rest } = (await h.api('GET', `/connections/${id}/health`)).json.health;
-    expect(payload(result)).toEqual({ server: 'secure', id, health: rest });
+    // The model gets the number of scopes, never the authorization server's scope text.
+    const { scope, ...oauth } = rest.auth.oauth;
+    expect(scope).toBe('tools:read offline_access');
+    expect(payload(result)).toEqual({
+      server: 'secure',
+      id,
+      health: { ...rest, auth: { type: 'oauth', oauth: { ...oauth, scopeCount: 2 } } },
+    });
+    expect(JSON.stringify(result)).not.toContain('tools:read');
     expect(payload(result).health).toMatchObject({ status: 'connected', hint: null, auth: { type: 'oauth' } });
     expect(h.as.upstreamAuth).toHaveLength(before);
     expect(h.as.tokenRequests).toHaveLength(tokenCalls);

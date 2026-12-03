@@ -2,14 +2,15 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
-import { connectionHealth } from './connection-health.js';
+import { type ConnectionHealth, connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded, ServerRef } from './meta-shared.js';
 
 const OAuthSummary = z.object({
   issuer: z.string(),
   resource: z.string(),
-  scope: z.string().nullable(),
+  /** How many scopes the grant holds; the scope text itself is the authorization server's. */
+  scopeCount: z.number(),
   expiresAt: z.number().nullable(),
   refreshable: z.boolean(),
   registration: z.string(),
@@ -28,10 +29,19 @@ const Health = z.object({
   hint: z.string().nullable(),
 });
 
+/** The auth summary for the model: the OAuth scope text replaced by its token count. */
+function modelAuth({ oauth, ...auth }: ConnectionHealth['auth']) {
+  if (!oauth) return auth;
+  const { scope, ...rest } = oauth;
+  return { ...auth, oauth: { ...rest, scopeCount: scope ? scope.split(' ').filter(Boolean).length : 0 } };
+}
+
 /**
  * `mcp_diagnose`: the caller's own connection health, the secret-free view of
  * `GET /api/v1/connections/:id/health` without its free-text `lastError` (which may quote the
- * upstream), including the error code and the next-step hint naming the exact REST route.
+ * upstream) and with only the number of OAuth scopes (the scope text comes from the authorization
+ * server and may carry anything a scope allows), including the error code and the next-step hint
+ * naming the exact REST route.
  * Read-only, so it sits under `mcp:discover` without touching separation of duties: it contacts no
  * upstream, refreshes no token and changes nothing. Disabled connections are included, because
  * "it is disabled" is itself a diagnosis.
@@ -62,8 +72,8 @@ export function registerDiagnoseTool(
         }
         // The free-text last error can carry upstream-authored text, so the model gets only the
         // gateway's code and fixed hint; the owner reads the full message through the REST route.
-        const { lastError: _upstreamText, ...health } = await connectionHealth(ctx, connection);
-        return jsonResult({ server: connection.name, id: connection.id, health });
+        const { lastError: _upstreamText, auth, ...health } = await connectionHealth(ctx, connection);
+        return jsonResult({ server: connection.name, id: connection.id, health: { ...health, auth: modelAuth(auth) } });
       }),
   );
 }
