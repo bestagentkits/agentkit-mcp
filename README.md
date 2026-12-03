@@ -64,7 +64,8 @@ only what the code in this repository does today.
       `additionalProperties` covers.
     - The check is bounded: only local `$ref`s (nothing is ever fetched), limits on schema size,
       depth, node count, enum length, pattern length (512 characters each, 65,536 in total across
-      a schema's distinct patterns) and pattern nesting, and no nested repetition that cannot be
+      a schema's distinct patterns), pattern nesting and repetition counts (at most 1,000 in any
+      `{m}`, `{m,n}` or `{m,}`), and no nested repetition that cannot be
       proved unambiguous (`(a+)+` is refused, `^[a-z0-9]+(?:-[a-z0-9]+)*$` is not). These checks
       cover every subschema the validator can evaluate, including one under a vendor keyword that a
       `$ref` reaches; vendor keywords nothing references are ignored. Preparing a schema (indexing
@@ -86,8 +87,9 @@ only what the code in this repository does today.
       dotted-name or host-name checks, polynomial in the string length when quantifiers can hand
       characters to each other, even across an optional element, or the pattern is unanchored
       (`a*b`, `^\d+\.?\d+$`, and a typical email pattern, which really is quadratic on a run of
-      dots), and exponential for ambiguous repeated groups (`(a|a)*`), so such a match on a long
-      string is refused instead of run. The estimate is a static analysis built never to
+      dots), and exponential for ambiguous repeated groups (`(a|a)*`); a counted repetition is
+      charged its count on every attempt (`a{999}b` unanchored is 999 steps per start), so such a
+      match on a long string is refused instead of run. The estimate is a static analysis built never to
       underestimate the backtracking degree, checked against measured V8 growth; the runtime's CPU
       limit stays the backstop (Workers Free has no configurable `cpu_ms`). A
       schema outside these bounds, or one using `$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`,
