@@ -1,5 +1,5 @@
 import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
-import type { LookupFunction } from 'node:net';
+import { isIP, type LookupFunction } from 'node:net';
 import { type DestinationPolicy, isPermittedAddress, SafeFetchError } from '@agentkit-mcp/core';
 import { Agent, fetch as undiciFetch } from 'undici';
 
@@ -49,8 +49,15 @@ function egressError(message: string): NodeJS.ErrnoException {
   return error;
 }
 
+/** URL inputs only: undici's `Request` class differs from the global one, so a `Request` is refused. */
+type PinnedFetchInput = string | URL;
+
 export interface PinnedFetch {
-  /** A `fetch` whose every connection goes through {@link createGuardedLookup}. */
+  /**
+   * A `fetch` whose every connection goes through {@link createGuardedLookup}. Node skips the lookup
+   * for an IP-address host, so those are checked against the same policy before connecting. Takes a
+   * URL string or `URL`; a `Request` is refused with a TypeError rather than converted.
+   */
   fetch: typeof fetch;
   /** Closes pooled connections. */
   close(): Promise<void>;
@@ -65,10 +72,17 @@ export interface PinnedFetch {
 export function createPinnedFetch(policy: EgressPolicy, options: { lookup?: BaseLookup } = {}): PinnedFetch {
   const agent = new Agent({ connect: { lookup: createGuardedLookup(policy, options.lookup) } });
   const pinned = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+    if (typeof input !== 'string' && !(input instanceof URL)) {
+      throw new TypeError('The pinned fetch accepts a URL string or URL, not a Request');
+    }
+    const host = hostOf(input);
+    if (host !== undefined && isIP(host) && !isPermittedAddress(host, policy)) {
+      throw new SafeFetchError('blocked_destination', `${target(input)} is an address the egress policy refuses`);
+    }
     try {
       // undici's fetch and the global one share the WHATWG contract; the casts bridge their
       // separately declared types.
-      return (await undiciFetch(input as Parameters<typeof undiciFetch>[0], {
+      return (await undiciFetch(input, {
         ...(init as Parameters<typeof undiciFetch>[1]),
         dispatcher: agent,
       })) as unknown as Response;
@@ -89,12 +103,21 @@ export function createPinnedFetch(policy: EgressPolicy, options: { lookup?: Base
 }
 
 /** `scheme://host[:port]` of the request, never its path, query or credentials. */
-function target(input: Parameters<typeof fetch>[0]): string {
+function target(input: PinnedFetchInput): string {
   try {
-    const url = new URL(input instanceof Request ? input.url : input);
+    const url = new URL(input);
     return `${url.protocol}//${url.host}`;
   } catch {
     return 'upstream';
+  }
+}
+
+/** The URL's host without IPv6 brackets, or undefined when the input is not a valid URL. */
+function hostOf(input: PinnedFetchInput): string | undefined {
+  try {
+    return new URL(input).hostname.replace(/^\[(.*)\]$/, '$1');
+  } catch {
+    return undefined;
   }
 }
 

@@ -94,6 +94,41 @@ describe('createPinnedFetch', () => {
     await pinned.close();
   });
 
+  it.each([['127.0.0.1'], ['[::1]'], ['169.254.169.254']])(
+    'refuses an IP-address host the policy refuses, which Node never sends to the lookup (%s)',
+    async (host) => {
+      let lookups = 0;
+      const pinned = createPinnedFetch(
+        {},
+        {
+          lookup: (...args) => {
+            lookups++;
+            resolvesTo('93.184.216.34')(...args);
+          },
+        },
+      );
+      await expect(pinned.fetch(`http://${host}:${port}/`)).rejects.toMatchObject({ code: 'blocked_destination' });
+      await expect(pinned.fetch(new URL(`http://${host}:${port}/`))).rejects.toMatchObject({
+        code: 'blocked_destination',
+      });
+      expect(lookups).toBe(0);
+      await pinned.close();
+    },
+  );
+
+  it('connects to a loopback IP-address host only with the private-network opt-in', async () => {
+    const pinned = createPinnedFetch({ allowPrivateNetworks: true });
+    const res = await pinned.fetch(`http://127.0.0.1:${port}/`);
+    expect(await res.text()).toBe('reached');
+    await pinned.close();
+  });
+
+  it('refuses a Request input instead of converting it', async () => {
+    const pinned = createPinnedFetch({ allowPrivateNetworks: true });
+    await expect(pinned.fetch(new Request(`http://127.0.0.1:${port}/`))).rejects.toBeInstanceOf(TypeError);
+    await pinned.close();
+  });
+
   it('closes the DNS rebinding gap behind the SSRF guard', async () => {
     // The guard's DNS check sees a public address; the connection would resolve to loopback.
     const pinned = createPinnedFetch({}, { lookup: resolvesTo('127.0.0.1') });
