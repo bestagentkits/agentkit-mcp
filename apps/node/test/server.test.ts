@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -205,6 +206,51 @@ describe('Node server', () => {
     const gateway = await createNodeGateway({ ...BASE_ENV, DATABASE_PATH: path });
     gateway.close();
     expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+
+  it('limits the OAuth callback per socket address and ignores a client-sent CF-Connecting-IP', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
+    tempDirs.push(dir);
+    const path = join(dir, 'gateway.db');
+    const server = await start({ MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, DATABASE_PATH: path });
+    // Wait for the schema, then add flows waiting for their browser's confirmation: the limit is
+    // charged only for a request that matches one.
+    const warm = await fetch(`${server.url}/api/v1/oauth/callback?state=${'a'.repeat(43)}`, {
+      headers: { host: '127.0.0.1:8787' },
+    });
+    await warm.body?.cancel();
+    expect(warm.status).toBe(400);
+    const db = openNodeSqlite(path);
+    const hash = (value: string) => createHash('sha256').update(value).digest('base64url');
+    const statuses: number[] = [];
+    try {
+      for (let i = 0; i < 21; i += 1) {
+        const state = `s${String(i).padStart(42, '0')}`;
+        const nonce = `n${String(i).padStart(42, '0')}`;
+        await db
+          .prepare(
+            `INSERT INTO oauth_flows (state_hash, owner, connection_id, key_id, iv, ciphertext, stage, browser_hash, created_at, expires_at)
+             VALUES (?, ?, 'conn', 'k1', 'iv', 'sealed', 'callback', ?, ?, ?)`,
+          )
+          .bind(hash(state), `owner-${i}`, hash(nonce), Date.now(), Date.now() + 600_000)
+          .run();
+        const res = await fetch(`${server.url}/api/v1/oauth/callback`, {
+          method: 'POST',
+          headers: {
+            host: '127.0.0.1:8787',
+            'content-type': 'application/x-www-form-urlencoded',
+            'cf-connecting-ip': `203.0.113.${i}`,
+          },
+          body: new URLSearchParams({ state, nonce }).toString(),
+        });
+        await res.body?.cancel();
+        statuses.push(res.status);
+      }
+    } finally {
+      db.close();
+    }
+    expect(statuses.slice(0, 20).every((status) => status === 200)).toBe(true);
+    expect(statuses[20]).toBe(429);
   });
 
   it('refuses AUTH_MODE=disabled on a non-loopback bind address', async () => {

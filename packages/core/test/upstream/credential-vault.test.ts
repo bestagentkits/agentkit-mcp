@@ -120,7 +120,7 @@ describe('credential validation', () => {
     expect(bad(large)).toThrow(/in total/);
     expect(bad({ 'X-A': '1', 'X-B': '2' }, 'api_key')).toThrow(/exactly one/);
     expect(bad({}, 'api_key')).toThrow(/at least one/);
-    expect(() => parseCredential({ type: 'oauth' })).toThrow(/type/);
+    expect(() => parseCredential({ type: 'oauth' })).toThrow(/oauth\/start/);
     try {
       bad({ 'X-A': `${SECRET}\n` })();
     } catch (error) {

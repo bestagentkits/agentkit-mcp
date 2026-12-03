@@ -33,7 +33,7 @@ export interface BodyRefusal {
  * Read the request body as text, refusing (null) a body over `limit` bytes as soon as that is known:
  * from a larger `Content-Length` before reading anything, else once the streamed bytes pass the cap.
  */
-async function readCappedText(request: Request, limit: number): Promise<string | null> {
+export async function readCappedText(request: Request, limit: number): Promise<string | null> {
   const declared = request.headers.get('content-length');
   if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) {
     await request.body?.cancel().catch(() => undefined);

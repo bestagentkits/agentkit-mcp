@@ -382,7 +382,11 @@ describe('rate limiter: rule validation', () => {
     expect(resolveRateLimitRules({ tool_call: [{ windowMs: MINUTE, limit: 5 }] })).toEqual({
       tool_call: [{ windowMs: MINUTE, limit: 5 }],
       api_mutation: DEFAULT_RATE_LIMITS.api_mutation,
+      oauth_start: DEFAULT_RATE_LIMITS.oauth_start,
+      oauth_callback: DEFAULT_RATE_LIMITS.oauth_callback,
     });
+    expect(DEFAULT_RATE_LIMITS.oauth_start).toEqual([{ windowMs: 60 * MINUTE, limit: 30 }]);
+    expect(DEFAULT_RATE_LIMITS.oauth_callback).toEqual([{ windowMs: MINUTE, limit: 20 }]);
   });
 
   it.each([

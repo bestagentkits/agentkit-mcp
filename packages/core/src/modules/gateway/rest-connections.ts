@@ -7,9 +7,21 @@ import { SafeFetchError } from '../../net/errors.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { ConnectionStoreError } from '../../upstream/connection-model.js';
 import { CredentialError, parseCredential, type UpstreamCredential } from '../../upstream/credential.js';
+import { connectionHealth } from './connection-health.js';
+import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, parseBody } from './rest-helpers.js';
-import { auditRefresh, refreshConnection, testUpstream } from './upstream-ops.js';
+import { revokeConnectionGrant } from './rest-oauth.js';
+import {
+  auditRefresh,
+  describeFailure,
+  isRenewalBusy,
+  type OpFailure,
+  RENEWAL_BUSY_RETRY_AFTER_S,
+  type RefreshOutcome,
+  refreshConnection,
+  testUpstream,
+} from './upstream-ops.js';
 import { connectionView } from './views.js';
 
 const NewConnectionBody = z
@@ -62,10 +74,44 @@ function credentialFrom(raw: unknown): UpstreamCredential | { status: 400; error
   }
 }
 
+type TestOutcome =
+  | { ok: true; connection: UpstreamConnection }
+  | { ok: false; connection: UpstreamConnection; error: OpFailure };
+
+/** Record the exact failure code and message on the connection. */
+async function noteFailure(gateway: GatewayContext, connection: UpstreamConnection, error: OpFailure) {
+  const patch = { lastErrorCode: error.code, lastError: error.message };
+  return (await gateway.connections.update(connection.owner, connection.id, patch)) ?? connection;
+}
+
+/**
+ * Run an upstream operation; when it fails with `auth_required` on an `oauth` connection, renew the
+ * grant once and retry. A 401 is answered before the upstream acts, so retrying is safe. When the
+ * authorization server refuses the renewal for good, its reason replaces the upstream's 401.
+ */
+async function withRenewal<T extends TestOutcome | RefreshOutcome>(
+  gateway: GatewayContext,
+  connection: UpstreamConnection,
+  run: (connection: UpstreamConnection) => Promise<T>,
+): Promise<T> {
+  let outcome = await run(connection);
+  if (!outcome.ok && outcome.error.code === 'auth_required' && connection.authType === 'oauth') {
+    const renewal = await gateway.connections.refreshOAuth(connection.owner, connection.id);
+    if (renewal.renewed) outcome = await run(outcome.connection);
+    else if (renewal.failure?.code === 'auth_required' || renewal.failure?.code === 'renewal_busy') {
+      outcome = { ...outcome, error: describeFailure(renewal.failure) };
+    }
+  }
+  // Another runtime renewing the grant is not the connection's error: nothing is recorded.
+  if (!outcome.ok && !isRenewalBusy(outcome.error))
+    return { ...outcome, connection: await noteFailure(gateway, outcome.connection, outcome.error) };
+  return outcome;
+}
+
 /** Test the connection with its stored credential and, when that works, refresh its catalog. */
 async function testAndRefresh(c: ApiContext, connection: UpstreamConnection) {
   const { gateway, principal } = c.var;
-  const test = await testUpstream(gateway, connection);
+  const test = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current));
   if (!test.ok) return { connection: connectionView(test.connection), error: test.error };
   const refreshed = await refreshConnection(gateway, test.connection);
   await auditRefresh(gateway, principal, refreshed);
@@ -107,7 +153,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       });
     } catch (error) {
       if (error instanceof ConnectionStoreError) {
-        const status = error.code === 'name_taken' ? 409 : 400;
+        const status = error.code === 'name_taken' || error.code === 'limit_reached' ? 409 : 400;
         return refuse(c, action, { status, error: error.code, message: error.message });
       }
       throw error;
@@ -148,7 +194,10 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       connection = await gateway.connections.update(principal.subject, id, { enabled: body.data.enabled });
       if (!connection) return refuse(c, action, missing, id);
     }
+    let revoked: boolean | null = null;
     if (credential) {
+      const replacingGrant = connection.authType === 'oauth';
+      if (replacingGrant) revoked = await revokeConnectionGrant(gateway, principal.subject, id);
       if (!(await gateway.connections.setCredential(principal.subject, id, credential))) {
         return refuse(c, action, missing, id);
       }
@@ -166,6 +215,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         ...(body.data.enabled !== undefined ? { enabled: body.data.enabled } : {}),
         // Which kind of credential was stored, never its value.
         ...(credential ? { authReplaced: true, authType: credential.type } : {}),
+        ...(revoked !== null ? { grantRevoked: revoked } : {}),
       },
     });
     if (!credential) return c.json({ connection: connectionView(connection) });
@@ -175,19 +225,62 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
   api.delete('/connections/:id', async (c) => {
     const { gateway, principal } = c.var;
     const id = c.req.param('id');
+    const connection = await gateway.connections.get(principal.subject, id);
+    if (!connection) return notFound(c);
+    // Revoke an OAuth grant at its authorization server first (best effort, RFC 7009).
+    const revoked =
+      connection.authType === 'oauth' ? await revokeConnectionGrant(gateway, principal.subject, id) : null;
     // One batch removes the connection with its credential, catalog, approvals and policies.
     if (!(await gateway.connections.remove(principal.subject, id))) return notFound(c);
-    await gateway.audit.record(principal, { action: 'gateway.connection.remove', outcome: 'success', target: id });
+    await gateway.audit.record(principal, {
+      action: 'gateway.connection.remove',
+      outcome: 'success',
+      target: id,
+      ...(revoked !== null ? { detail: { grantRevoked: revoked } } : {}),
+    });
     return c.body(null, 204);
+  });
+
+  api.get('/connections/:id/health', async (c) => {
+    const connection = await ownedConnection(c);
+    if (!connection) return notFound(c);
+    return c.json({ health: await connectionHealth(c.var.gateway, connection) });
+  });
+
+  /** Health check: initialize plus one tools/list page. Never invokes a tool or changes the catalog. */
+  api.post('/connections/:id/test', async (c) => {
+    const { gateway, principal } = c.var;
+    const connection = await ownedConnection(c);
+    if (!connection) return notFound(c);
+    const startedAt = gateway.now();
+    const outcome = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current));
+    await gateway.audit.record(principal, {
+      action: 'gateway.connection.test',
+      outcome: outcome.ok ? 'success' : 'error',
+      target: connection.id,
+      detail: { durationMs: gateway.now() - startedAt, ...(outcome.ok ? {} : { code: outcome.error.code }) },
+    });
+    const health = await connectionHealth(gateway, outcome.connection);
+    return c.json({
+      ok: outcome.ok,
+      connection: connectionView(outcome.connection),
+      health,
+      ...(outcome.ok ? {} : { error: outcome.error.code, message: outcome.error.message }),
+    });
   });
 
   api.post('/connections/:id/refresh', async (c) => {
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
-    const outcome = await refreshConnection(c.var.gateway, connection);
+    const outcome = await withRenewal(c.var.gateway, connection, (current) =>
+      refreshConnection(c.var.gateway, current),
+    );
     await auditRefresh(c.var.gateway, c.var.principal, outcome);
-    return outcome.ok
-      ? c.json({ connection: connectionView(outcome.connection), catalog: outcome.summary })
-      : c.json({ error: outcome.error.code, message: outcome.error.message }, 502);
+    if (outcome.ok) return c.json({ connection: connectionView(outcome.connection), catalog: outcome.summary });
+    if (isRenewalBusy(outcome.error)) {
+      c.header('Retry-After', String(RENEWAL_BUSY_RETRY_AFTER_S));
+      return c.json({ error: outcome.error.code, message: outcome.error.message }, 503);
+    }
+    return c.json({ error: outcome.error.code, message: outcome.error.message }, 502);
   });
 }

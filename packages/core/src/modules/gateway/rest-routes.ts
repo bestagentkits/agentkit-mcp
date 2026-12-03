@@ -7,6 +7,8 @@ import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerConnectionRoutes } from './rest-connections.js';
 import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
+import { registerImportRoutes } from './rest-import.js';
+import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerToolRoutes } from './rest-tools.js';
 
 /**
@@ -65,7 +67,9 @@ export function registerGatewayRoutes(
     c.header('Cache-Control', 'no-store');
   });
 
+  registerImportRoutes(api);
   registerConnectionRoutes(api);
+  registerOAuthRoutes(api);
   registerToolRoutes(api);
   registerApprovalRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
@@ -74,5 +78,8 @@ export function registerGatewayRoutes(
     return apiError(c, 500, 'internal_error', 'Internal error');
   });
 
+  // The OAuth callback and client document are reached without a gateway token, so they are mounted
+  // ahead of the authenticated sub-app; the callback is authorized by its single-use state alone.
+  registerOAuthPublicRoutes(app, services, load);
   app.route('/api/v1', api);
 }

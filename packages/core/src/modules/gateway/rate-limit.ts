@@ -7,16 +7,27 @@ import {
   API_MUTATIONS_PER_DAY,
   API_MUTATIONS_PER_MINUTE,
   DAY_MS,
+  HOUR_MS,
   MINUTE_MS,
+  OAUTH_CALLBACKS_PER_MINUTE,
+  OAUTH_STARTS_PER_HOUR,
   PURGE_COUNTER_ROUNDS,
   TOOL_CALLS_PER_DAY,
   TOOL_CALLS_PER_MINUTE,
 } from './limits.js';
 
-/** What a limit counts: `mcp_call_tool` calls, or management API changes. */
-export type RateLimitBucket = 'tool_call' | 'api_mutation';
+/**
+ * What a limit counts: `mcp_call_tool` calls, management API changes or upstream OAuth starts per
+ * owner, or requests to the unauthenticated OAuth callback routes per client address.
+ */
+export type RateLimitBucket = 'tool_call' | 'api_mutation' | 'oauth_start' | 'oauth_callback';
 
-export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = ['tool_call', 'api_mutation'];
+export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
+  'tool_call',
+  'api_mutation',
+  'oauth_start',
+  'oauth_callback',
+];
 
 /** At most `limit` consumptions per owner in each fixed, epoch-aligned window of `windowMs`. */
 export interface RateLimitRule {
@@ -36,6 +47,10 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
     { windowMs: MINUTE_MS, limit: API_MUTATIONS_PER_MINUTE },
     { windowMs: DAY_MS, limit: API_MUTATIONS_PER_DAY },
   ],
+  // Each start may discover and register at a third-party authorization server.
+  oauth_start: [{ windowMs: HOUR_MS, limit: OAUTH_STARTS_PER_HOUR }],
+  // Keyed by a hash of the client address: anyone can reach these routes, and each costs D1 reads.
+  oauth_callback: [{ windowMs: MINUTE_MS, limit: OAUTH_CALLBACKS_PER_MINUTE }],
 };
 
 const MIN_WINDOW_MS = 1_000;
@@ -264,12 +279,18 @@ export async function purgeExpiredRateLimits(
 
 /** Human-readable reason, naming the limit and when to retry. Never carries owner data. */
 export function rateLimitMessage(refusal: RateLimitRefusal): string {
-  const what = refusal.bucket === 'tool_call' ? 'tool calls' : 'management changes';
+  const what = {
+    tool_call: 'tool calls',
+    api_mutation: 'management changes',
+    oauth_start: 'OAuth authorization starts',
+    oauth_callback: 'OAuth callback requests from one address',
+  }[refusal.bucket];
   return `Rate limit reached: at most ${refusal.limit} ${what} per ${describeWindow(refusal.windowMs)}; retry after ${refusal.retryAfter} s`;
 }
 
 function describeWindow(windowMs: number): string {
   if (windowMs % DAY_MS === 0) return windowMs === DAY_MS ? 'day' : `${windowMs / DAY_MS} days`;
+  if (windowMs % HOUR_MS === 0) return windowMs === HOUR_MS ? 'hour' : `${windowMs / HOUR_MS} hours`;
   if (windowMs % MINUTE_MS === 0) return windowMs === MINUTE_MS ? 'minute' : `${windowMs / MINUTE_MS} minutes`;
   return `${windowMs / 1000} s`;
 }

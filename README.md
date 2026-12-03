@@ -42,9 +42,14 @@ only what the code in this repository does today.
   upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
   and metadata addresses refused, this instance's own hosts including `ALLOWED_HOSTS` refused,
-  credentialed cross-origin redirects refused). Agents use five
+  credentialed cross-origin redirects refused). Agents use six
   meta-tools instead of loading every upstream tool:
   - `mcp_list_servers`, `mcp_search_tools` (BM25), `mcp_list_tools`, `mcp_get_tool` need `mcp:discover`;
+  - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the secret-free view of
+    `GET /api/v1/connections/{id}/health` without its free-text error message (which may quote the
+    upstream), with the error code and a hint naming the exact REST route to fix it. It is
+    read-only: it never contacts the upstream, refreshes a token or changes state, so a person still
+    makes every fix through the management API;
   - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
     return `approval_required`, and a different client of the owner approves the exact call once.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
@@ -135,9 +140,21 @@ only what the code in this repository does today.
     serves, a connection costs at most 7 D1 queries and 12 outbound fetches (each request plus its
     DNS-over-HTTPS A and AAAA lookups), and a run on a migrated database adds at most 10 D1 queries
     (schema check, a bounded purge, cleanup, selection, summary). At the default limit of 2 a run
-    makes at most 24 D1 queries and 24 fetches. Workers Free allows 50 external subrequests (the
-    fetches) per invocation, and D1 queries count separately against D1's own limit of 50 queries
-    per invocation on Free (and the 1,000 internal-service subrequests), so the default fits both.
+    makes at most 24 D1 queries and 24 fetches. An `oauth` connection whose access token is expired
+    or about to expire is renewed first, outside the 4-request allowance: one token request to the
+    grant's token endpoint (redirects refused, so 3 fetches with its DNS lookups) under the
+    connection's refresh lease: one D1 write takes the lease and one stores the renewed grant and
+    releases it. While another runtime holds the lease the run waits at most twice for 1 s (4 D1
+    queries), then uses the grant that runtime stored, takes the free lease, or defers the
+    connection to the next run without changing its status, error or backoff (`renewalBusy` in the
+    run's totals); a re-authorization racing the store costs at most 4 more. So an
+    OAuth connection costs at most 17 D1 queries and 15 fetches, and at the default limit a run
+    makes at most 44 D1 queries and 30 fetches. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
+    queries count separately against D1's own limit of 50 queries per invocation on Free (and the
+    1,000 internal-service subrequests), so the default fits both. A renewal the authorization
+    server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;
+    a token the upstream rejects with 401 is not renewed and retried within the run, so the
+    connection moves to `auth_required` and its next use renews it.
     Not counted: the first run on a new or upgrading database, which also applies one batch per
     pending migration. An upstream that needs more requests (several `tools/list` pages, or a
     redirect) is not refreshed by the cron: it fails with `budget_exceeded`, keeps its connection
@@ -150,7 +167,8 @@ only what the code in this repository does today.
     `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var, for example
     `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
     50 refreshes up to about 200 catalogs an hour when upstreams answer quickly. A run starts no
-    connection whose 10 s budget would end past its 5-minute deadline, so slow upstreams (10 s each)
+    connection whose 10 s budget (27 s for an OAuth connection, which allows 17 s for the lease waits and the renewal)
+    would end past its 5-minute deadline, so slow upstreams (10 s each)
     limit one run to about 30 connections and defer the rest, unclaimed, to the next run.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
   `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
@@ -186,6 +204,111 @@ only what the code in this repository does today.
     continues on later runs. The Node adapter runs the same scheduled maintenance at start and every
     15 minutes with the full purge size, up to 7,500 events, 7,500 payloads and 2,500 counters per
     run (720,000 events a day). Other embedders call `runScheduled` or `purgeExpiredGatewayData` themselves.
+- **Upstream connection auth**: a connection uses no credential, an API key, custom headers or
+  per-user **OAuth**.
+  - `POST /api/v1/connections/{id}/oauth/start` discovers the upstream's authorization server and
+    returns the URL to open in a browser. Discovery follows the upstream's `401` challenge, RFC 9728
+    protected resource metadata and RFC 8414 or OpenID Connect metadata, all through the SSRF-safe
+    fetch.
+  - The flow is an authorization code flow with PKCE S256, an RFC 8707 `resource` and
+    `prompt=consent`. The client is a pre-registered one (pass `client` in the body once; later
+    authorizations at the same server reuse it), else the gateway's client ID metadata document at
+    `/api/v1/oauth/client-metadata.json` (public HTTPS origins only), else dynamic registration.
+    Clients are kept per owner and authorization server, so re-authorizing or connecting a second
+    server behind it does not register again. A pre-registered client is kept only after a code
+    exchange with it succeeds. A dynamic client whose secret expired is registered again. A client
+    the server rejects as unknown (`invalid_client`) is forgotten, and the next start falls back to
+    the metadata document, dynamic registration or `client_required`; pass `client` again for a
+    replaced pre-registered client.
+  - Registered clients use a callback unique to the authorization server,
+    `/api/v1/oauth/callback/{key}`; the start response returns it as `redirectUri` (register that URI
+    for a pre-registered client). Metadata document clients use `/api/v1/oauth/callback`.
+  - Completing takes three steps, and tokens are stored only after the last one:
+    1. The browser returns to the callback. The single-use, 10-minute `state` (bound to the owner and
+       connection, stored only as a hash next to a sealed payload), the callback path and the RFC 9207
+       `iss` are checked. The code is parked, not exchanged, and a page names the connection and the
+       authorization server.
+    2. Pressing **Continue** on that page shows a one-time confirmation code (`XXXXX-XXXXX`). Only
+       the owner ever pastes it, into their own agent or API client; it is never sent to anyone
+       else, and nobody legitimate will ask for it.
+    3. The owner submits it with `POST /api/v1/connections/{id}/oauth/complete {"code": "..."}`
+       (`mcp:manage` without `mcp:invoke`). The code is exchanged, the grant is stored and the
+       connection is tested. Five wrong codes drop the pending authorization.
+  - Each owner may hold 20 pending authorizations (`429 too_many_pending`) and start 30 per hour (the
+    `oauth_start` rate limit bucket, `429 rate_limited` with `Retry-After`, on top of the management
+    change limits); both are checked before any request leaves the gateway, and the pending limit
+    is enforced inside the insert, so concurrent starts cannot exceed it. One start makes at most
+    10 outbound requests (discovery, metadata and registration; each metadata fetch follows at
+    most 1 redirect), so with its DNS lookups it fits the Workers Free limit of 50 external
+    fetches; a server that needs more fails with `discovery_failed`.
+  - The unauthenticated callback and confirm routes refuse a malformed state or nonce without
+    touching the database, and a state that matches no live flow costs one read and no write.
+    Requests that match a live flow are limited to 20 per minute per client network (an IPv4
+    address or an IPv6 /64; `429 rate_limited` with `Retry-After`), keyed by a hash of it; a
+    limiter error refuses the request. The Worker reads the address from `cf-connecting-ip`, the
+    Node adapter from the socket, never from a client-supplied header, so behind a reverse proxy
+    every Node request shares the proxy's one limit. For more protection, add a Cloudflare rate
+    limiting rule (or a proxy limit) on `/api/v1/oauth/callback*` in front of the gateway.
+  - Tokens are sealed like any credential. They are refreshed shortly before expiry, and after the
+    upstream rejects them. A refresh refused with `invalid_grant`, `invalid_client` or
+    `unauthorized_client` drops the refresh token and asks for a new authorization; the test result
+    and health view say which. A renewal is serialized across runtimes by a 30-second lease on
+    the credential row, so two runtimes never present the same refresh token (which servers with
+    refresh token reuse detection treat as theft); a request that waits out the lease without
+    seeing the renewed grant answers the retryable `renewal_busy` (`503` with `Retry-After` from
+    the refresh route) and changes nothing. A token the upstream rejects is renewed once:
+    the connection is marked with the rejected grant and moves to `auth_required`, its next use
+    renews that grant and later uses do not, and a successful call or test moves it back to
+    `connected` (a call only while the connection still holds the credential it used, so a call
+    finishing on a replaced credential never clears a rejection of the new one). A grant renewed while its connection was being deleted is revoked. Grants are revoked (RFC 7009, when the server
+    supports it) on delete, on credential replacement and on re-authorization with a different
+    server or client; re-authorizing with the same client keeps the old grant unrevoked, because
+    many servers would end the new grant too. A caller can never submit an `oauth` credential
+    directly, and tokens never appear in responses, logs or audit.
+  - **Threat: an owner targeting someone else.** On a multi-user gateway the attacker is another
+    gateway user. They start an authorization on their own connection and send the URL to a victim,
+    hoping the victim approves it so the victim's upstream account lands on the attacker's
+    connection. With a metadata document the client is the same for every gateway user, so the
+    consent screen cannot tell them apart. The gateway therefore never stores tokens from the
+    browser alone:
+    - `prompt=consent` asks the server to show its consent screen even for an approved client;
+    - the confirmation page warns the visitor not to continue a link someone sent them;
+    - the confirmation code is shown only to the browser that approved;
+    - only the owner, through the authenticated API, can redeem that code.
+  - **Residual risk.** A victim who approves, continues past the warning and then hands the
+    confirmation code to the attacker still attaches their account, which is a deliberate act the
+    page warns against. An authorization server that ignores `prompt=consent` may skip its own
+    screen, but the gateway's confirmation steps still apply.
+  - **Residual risk, mix-up without `iss`.** For metadata document clients, whose redirect URI is
+    fixed, a malicious upstream could route a victim to an honest server that sends no RFC 9207
+    `iss` and steer its code to the attacker's token endpoint. The owner confirms their own flow
+    here, so the confirmation code does not help; check that the confirmation page names the server
+    you just approved at. Registered clients are protected by
+    their per-server callback path, and servers that advertise `iss` are protected by the `iss`
+    check.
+- **Test and health**: `POST /api/v1/connections/{id}/test` runs a health check (initialize plus one
+  `tools/list` page; it never calls a tool or changes the catalog) and renews an OAuth grant once
+  after a `401`. `GET /api/v1/connections/{id}/health` reports status, last success, last error code,
+  message and time, an OAuth summary (issuer, scope, expiry, whether it can be refreshed) and a
+  next-step hint. Neither route returns a secret.
+- **Config import**: `POST /api/v1/connections/import/preview` takes an MCP client config
+  (`{"mcpServers": {...}}`, or VS Code's `{"servers": {...}}`) and lists what would be created.
+  `.../import/apply` re-plans on the server and creates the connections; `only` selects entries by
+  key. The import:
+  - accepts only remote Streamable HTTP entries;
+  - refuses stdio entries (the gateway never runs commands), SSE entries, unresolved `${...}`
+    variables and private destinations, each with a reason;
+  - redacts credential-like query values with a warning;
+  - previews header names only;
+  - seals header values in the vault;
+  - takes at most 20 entries, sized for the Workers Free per-invocation limits: each distinct host is
+    resolved once per request (2 DNS-over-HTTPS lookups), so a preview or apply makes at most 40
+    external fetches, and apply writes every new connection in one transaction (6 D1 queries plus
+    one audit event per created connection, 26 at the cap). If that write fails, apply answers
+    `503 import_failed` with the items saying which connections exist, and audits the outcome.
+
+  New connections start `pending`; check each with `.../test`.
+
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter and a Node 22.13+ adapter (SQLite storage, Docker image); one portable core
   (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
@@ -317,6 +440,10 @@ OAuth audience) and keep the proxy's `Host` header. Back up the volume together 
   `pnpm smoke:staging` checks the live endpoint with a real MCP client.
 - `LIVE_FIXTURE_URL=<fixture>/mcp LIVE_FIXTURE_KEY="$(cat <key file>)" pnpm --filter @agentkit-mcp/core exec vitest run test/live`
   runs the gateway end to end against the deployed fixture upstream over the real network.
+- Rolling back: migrations only add tables and columns, so an older build runs on a newer database.
+  A build from before upstream OAuth does not know the `oauth` credential type, though, so every
+  `oauth` connection fails on use there until it is deleted and re-added with another credential
+  type, or the gateway is upgraded again.
 
 ## Licensing boundary
 

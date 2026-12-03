@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
 import { parseConfig } from '../../src/config.js';
+import { diagnosticHint } from '../../src/modules/gateway/connection-health.js';
 import { contextLoader } from '../../src/modules/gateway/context.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { SCHEDULED_REFRESH_DEFAULTS } from '../../src/modules/gateway/scheduled-refresh.js';
@@ -9,52 +10,22 @@ import { BUDGET_EXCEEDED } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
+import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
+import { OAUTH_LEASE_WAITS } from '../../src/upstream/connection-store.js';
 import { parseCredential } from '../../src/upstream/credential.js';
+import { AS_ISSUER, createFakeOAuth, OAUTH_UPSTREAM_URL } from '../upstream/fake-oauth.js';
 import { API_KEY, createFakeUpstream } from '../upstream/fake-upstream.js';
-import { CREDENTIAL, defaultTools, KEYRING } from './gateway-harness.js';
+import {
+  CREDENTIAL,
+  countingDatabase,
+  defaultTools,
+  FREE_D1_QUERIES_PER_INVOCATION,
+  FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION,
+  KEYRING,
+} from './gateway-harness.js';
 
-/**
- * Workers Free allows 50 external subrequests per invocation: every fetch, including each
- * DNS-over-HTTPS lookup. D1 queries count separately, against D1's own limit of 50 queries per
- * invocation on Free (and the 1,000 internal-service subrequests); a `batch()` is one D1 query.
- */
-const FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION = 50;
-const FREE_D1_QUERIES_PER_INVOCATION = 50;
 const NOW = Date.UTC(2026, 11, 3, 12);
 const DAY = 24 * 60 * 60_000;
-
-/** Counts every D1 call (`run`, `all`, `first`, `batch`) made through the wrapped database. */
-function countingDatabase(inner: SqlDatabase) {
-  const counter = { calls: 0, statements: [] as string[] };
-  const wrap = (statement: SqlStatement): SqlStatement & { inner: SqlStatement } => ({
-    inner: statement,
-    bind: (...values) => wrap(statement.bind(...values)),
-    first: () => {
-      counter.calls += 1;
-      return statement.first();
-    },
-    all: () => {
-      counter.calls += 1;
-      return statement.all();
-    },
-    run: () => {
-      counter.calls += 1;
-      return statement.run();
-    },
-  });
-  const db: SqlDatabase = {
-    prepare: (sql) => {
-      counter.statements.push(sql.replace(/\s+/g, ' ').trim());
-      return wrap(inner.prepare(sql));
-    },
-    batch: (statements) => {
-      counter.calls += 1;
-      return inner.batch(statements.map((statement) => (statement as ReturnType<typeof wrap>).inner));
-    },
-  };
-  return { db, counter };
-}
 
 /** A DNS-over-HTTPS answer with one public address per record type. */
 function dohAnswer(url: URL): Response {
@@ -63,7 +34,8 @@ function dohAnswer(url: URL): Response {
   return Response.json({ Status: 0, Answer: [{ type: type === 'AAAA' ? 28 : 1, data }] });
 }
 
-type Upstream = 'healthy' | 'paginating' | 'redirecting';
+/** `oauth` holds an expired access token to renew; `oauth_revoked` one whose renewal is refused. */
+type Upstream = 'healthy' | 'paginating' | 'redirecting' | 'oauth' | 'oauth_revoked';
 
 /**
  * One cron run in the worst queue state: more due connections than the limit, alternating between
@@ -71,7 +43,10 @@ type Upstream = 'healthy' | 'paginating' | 'redirecting';
  * than one run purges, and an orphaned bookkeeping row. Counts every D1 call, upstream fetch and
  * DNS-over-HTTPS lookup.
  */
-async function worstCaseRun(owner0: Upstream) {
+async function worstCaseRun(
+  owner0: Upstream,
+  contention: { owner1?: Upstream; leaseHeld?: boolean; leaseKept?: boolean } = {},
+) {
   const raw = openNodeSqlite();
   await ensureSchema(raw);
   const fetches = { upstream: 0, doh: 0 };
@@ -83,10 +58,13 @@ async function worstCaseRun(owner0: Upstream) {
       return dohAnswer(new URL(String(input)));
     },
   });
+  const oauth = createFakeOAuth({ now: NOW });
+  const oauthHosts = new Set([new URL(OAUTH_UPSTREAM_URL).hostname, new URL(AS_ISSUER).hostname]);
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     fetches.upstream += 1;
     const request = new Request(input, init);
     const url = new URL(request.url);
+    if (oauthHosts.has(url.hostname)) return oauth.fetch(request);
     // An ordinary same-origin trailing-slash redirect.
     if (redirecting.has(url.hostname) && url.pathname === '/mcp') {
       return new Response(null, { status: 307, headers: { location: `${url.origin}/mcp/` } });
@@ -95,7 +73,21 @@ async function worstCaseRun(owner0: Upstream) {
     if (!upstream) throw new TypeError('unknown host');
     return upstream.fetch(request);
   };
-  const options: GatewayModuleOptions = { fetch, resolver, now: () => NOW };
+  // Another runtime holds every refresh lease and gives it up, without storing a grant, during the
+  // last pause the waiting run makes, so the run renews after the longest wait.
+  let pauses = 0;
+  const sleep = async () => {
+    pauses += 1;
+    if (contention.leaseKept || pauses % OAUTH_LEASE_WAITS !== 0) return;
+    // Only the connection this run has claimed, so the next one still finds its lease held.
+    await raw
+      .prepare(
+        `UPDATE upstream_credentials SET refresh_lease_until = NULL WHERE connection_id IN (
+           SELECT connection_id FROM catalog_refresh_state WHERE lease_until IS NOT NULL)`,
+      )
+      .run();
+  };
+  const options: GatewayModuleOptions = { fetch, resolver, now: () => NOW, sleep };
   const config = parseConfig(
     {
       MCP_RESOURCE_URL: 'https://gw.test/mcp',
@@ -111,7 +103,7 @@ async function worstCaseRun(owner0: Upstream) {
   const ids = new Map<string, string>();
   for (let i = 0; i < 9; i++) {
     const owner = `owner-${i % 2}`;
-    const kind = owner === 'owner-0' ? owner0 : 'healthy';
+    const kind = owner === 'owner-0' ? owner0 : (contention.owner1 ?? 'healthy');
     const host = `u${i}.example`;
     upstreams.set(
       host,
@@ -120,12 +112,37 @@ async function worstCaseRun(owner0: Upstream) {
         : createFakeUpstream({ requiredKey: API_KEY, tools: () => defaultTools() }),
     );
     if (kind === 'redirecting') redirecting.add(host);
+    const oauthKind = kind === 'oauth' || kind === 'oauth_revoked';
     const added = await setup.connections.add(owner, {
       name: `u${i}`,
-      url: `https://${host}/mcp`,
+      url: oauthKind ? OAUTH_UPSTREAM_URL : `https://${host}/mcp`,
       credential: parseCredential(CREDENTIAL),
     });
+    if (oauthKind) {
+      // A grant whose access token has expired, so the scheduled refresh must renew it first.
+      const tokens = oauth.issueTokens('budget-client');
+      await setup.connections.setCredential(owner, added.id, {
+        type: 'oauth',
+        oauth: {
+          issuer: AS_ISSUER,
+          tokenEndpoint: `${AS_ISSUER}/token`,
+          resource: OAUTH_UPSTREAM_URL,
+          client: { id: 'budget-client', authMethod: 'none', registration: 'dynamic' },
+          accessToken: tokens.access,
+          refreshToken: tokens.refresh,
+          expiresAt: NOW - 1,
+          obtainedAt: NOW - DAY,
+        },
+      });
+    }
     ids.set(added.id, owner);
+  }
+  if (owner0 === 'oauth_revoked') oauth.revokeAllRefreshTokens();
+  if (contention.leaseHeld) {
+    await raw
+      .prepare('UPDATE upstream_credentials SET refresh_lease_until = ?')
+      .bind(NOW + 30_000)
+      .run();
   }
   await markCatalogStale(raw, 'owner-gone', 'removed-connection', NOW - DAY);
   const insert = raw.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES (?, ?, 'test', 'success')");
@@ -146,7 +163,7 @@ async function worstCaseRun(owner0: Upstream) {
   const { db, counter } = countingDatabase(raw);
   const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate };
   const result = await createGatewayModule(options).runScheduled(services, { now: NOW });
-  return { raw, setup, ids, result, counter, fetches };
+  return { raw, setup, ids, result, counter, fetches, oauth, pauses: () => pauses };
 }
 
 function expectWithinFreeLimits(counter: { calls: number }, fetches: { upstream: number; doh: number }) {
@@ -167,6 +184,111 @@ async function refreshEvents(raw: SqlDatabase, ids: Map<string, string>) {
 }
 
 describe('scheduled maintenance budget', () => {
+  it('renews an expired OAuth grant within the budget and refreshes with the new token', async () => {
+    const { raw, setup, ids, result, counter, fetches, oauth } = await worstCaseRun('oauth');
+
+    expectWithinFreeLimits(counter, fetches);
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2, failed: 0 });
+    // The renewal costs the lease, the write storing the renewed grant (which releases the lease)
+    // and one token request with its two DNS lookups.
+    expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
+      d1: 10 + 7 * 2 + 2,
+      upstream: 4 * 2 + 1,
+      doh: 2 * (4 * 2 + 1),
+    });
+    expect(oauth.tokenRequests.map((form) => form.get('grant_type'))).toEqual(['refresh_token']);
+    expect(await refreshEvents(raw, ids)).toEqual(
+      expect.arrayContaining([
+        { owner: 'owner-0', outcome: 'success', code: undefined },
+        { owner: 'owner-1', outcome: 'success', code: undefined },
+      ]),
+    );
+    // Exactly the refreshed connection now holds a renewed grant; the others were never touched.
+    const expiries = await Promise.all(
+      [...ids]
+        .filter(([, owner]) => owner === 'owner-0')
+        .map(async ([id]) => (await setup.connections.peekCredential('owner-0', id))?.oauth?.expiresAt ?? 0),
+    );
+    expect(expiries.filter((expiry) => expiry > NOW)).toHaveLength(1);
+  });
+
+  it('waits for a refresh lease another runtime holds, then renews, within the budget', async () => {
+    const { result, counter, fetches, oauth, pauses } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      leaseHeld: true,
+    });
+
+    expectWithinFreeLimits(counter, fetches);
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2, failed: 0 });
+    expect(pauses()).toBe(2 * OAUTH_LEASE_WAITS);
+    // Per connection: each wait is a refused lease and a re-read, then the lease and the write.
+    const renewal = 2 * OAUTH_LEASE_WAITS + 2;
+    expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
+      d1: 10 + 2 * (7 + renewal),
+      upstream: 2 * (4 + 1),
+      doh: 2 * 2 * (4 + 1),
+    });
+    expect(oauth.tokenRequests.map((form) => form.get('grant_type'))).toEqual(['refresh_token', 'refresh_token']);
+    // The documented worst case adds the store's lost compare-and-swap rounds (two writes, two
+    // reads and a final read, instead of one write): 7 + 4 + 1 + 5 = 17 queries per connection.
+    expect(counter.calls + 2 * 4).toBe(10 + 2 * 17);
+    expect(10 + 2 * 17).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+  });
+
+  it('defers a connection whose grant another runtime keeps renewing, leaving its state alone', async () => {
+    const { raw, setup, ids, result, counter, fetches, oauth, pauses } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      leaseHeld: true,
+      leaseKept: true,
+    });
+
+    expectWithinFreeLimits(counter, fetches);
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 0, failed: 0, deferred: 2, renewalBusy: 2 });
+    expect(pauses()).toBe(2 * OAUTH_LEASE_WAITS);
+    // Nothing was sent: no token request, no upstream request.
+    expect(oauth.tokenRequests).toHaveLength(0);
+    expect(fetches.upstream).toBe(0);
+    // No status, error, refresh audit or backoff change; the claims are undone and both stay due.
+    for (const [id, owner] of ids) {
+      const connection = await setup.connections.get(owner, id);
+      expect(connection).toMatchObject({ status: 'pending', lastError: null, lastErrorCode: null });
+    }
+    expect(await refreshEvents(raw, ids)).toEqual([]);
+    const { results: state } = await raw
+      .prepare('SELECT failures, attempted_at, lease_until, stale_since FROM catalog_refresh_state WHERE owner <> ?')
+      .bind('owner-gone')
+      .all<{ failures: number; attempted_at: number | null; lease_until: number | null }>();
+    expect(state).toHaveLength(2);
+    for (const row of state)
+      expect(row).toEqual({ failures: 0, attempted_at: null, lease_until: null, stale_since: null });
+    // Per connection: the claim, the credential read, a refused lease and a re-read before each
+    // pause and once more after the last, and the write undoing the claim.
+    expect(counter.calls).toBe(10 + 2 * (1 + 1 + 2 * (OAUTH_LEASE_WAITS + 1) + 1));
+  });
+
+  it('moves a connection whose renewal is refused with invalid_grant to auth_required', async () => {
+    const { raw, setup, ids, result, counter, fetches } = await worstCaseRun('oauth_revoked');
+
+    expectWithinFreeLimits(counter, fetches);
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 1, failed: 1 });
+    expect(await refreshEvents(raw, ids)).toEqual(
+      expect.arrayContaining([
+        { owner: 'owner-0', outcome: 'error', code: 'auth_required' },
+        { owner: 'owner-1', outcome: 'success', code: undefined },
+      ]),
+    );
+    const statuses = await Promise.all(
+      [...ids].map(async ([id, owner]) => ({ owner, connection: await setup.connections.get(owner, id) })),
+    );
+    const failed = statuses.filter(({ connection }) => connection?.status === 'auth_required');
+    expect(failed.map(({ owner, connection }) => [owner, connection?.lastErrorCode])).toEqual([
+      ['owner-0', 'auth_required'],
+    ]);
+    // The refused refresh token is dropped, so it is not presented again.
+    const credential = await setup.connections.peekCredential('owner-0', failed[0]?.connection?.id ?? '');
+    expect(credential?.oauth?.refreshToken).toBeUndefined();
+  });
+
   it('keeps the default run within the Workers Free per-invocation D1 query and subrequest limits', async () => {
     const { result, counter, fetches } = await worstCaseRun('healthy');
 
@@ -216,6 +338,13 @@ describe('scheduled maintenance budget', () => {
         if (connection?.lastError) shown.push({ owner, lastError: connection.lastError });
       }
       expect(shown).toEqual([{ owner: 'owner-0', lastError: BUDGET_EXCEEDED.message }]);
+      // Its health names the code and tells the owner to refresh it by hand.
+      for (const [id, owner] of ids) {
+        const connection = await setup.connections.get(owner, id);
+        if (!connection?.lastError) continue;
+        expect(connection.lastErrorCode).toBe('budget_exceeded');
+        expect(diagnosticHint(connection)).toContain(`/api/v1/connections/${id}/refresh`);
+      }
       // The over-budget connection backs off like any failure.
       const { results } = await raw
         .prepare('SELECT owner, failures FROM catalog_refresh_state WHERE failures > 0')

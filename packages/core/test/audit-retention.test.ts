@@ -13,7 +13,7 @@ import type { Principal } from '../src/auth/verifier.js';
 import { createGatewayModule, purgeExpiredGatewayData } from '../src/modules/gateway/index.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase } from '../src/store/sql.js';
-import { credentialSecrets } from '../src/upstream/credential.js';
+import { credentialSecrets, parseStoredCredential } from '../src/upstream/credential.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 3);
@@ -254,6 +254,29 @@ describe('audit payloads', () => {
     const token = ['synthetic', 'bare', 'value'].join('-');
     const secrets = credentialSecrets({ type: 'api_key', headers: { authorization: `Bearer ${token}` } });
     expect(redactPayload({ note: `echo ${token}` }, secrets)).toEqual({ note: 'echo [redacted]' });
+  });
+
+  it('strips the access token, refresh token and client secret of an OAuth grant', () => {
+    const [access, refresh, secret] = ['access', 'refresh', 'client'].map((kind) =>
+      ['synthetic', kind, 'value'].join('-'),
+    ) as [string, string, string];
+    const secrets = credentialSecrets(
+      parseStoredCredential({
+        type: 'oauth',
+        oauth: {
+          issuer: 'https://auth.test',
+          tokenEndpoint: 'https://auth.test/token',
+          resource: 'https://up.test/mcp',
+          client: { id: 'client', secret, authMethod: 'client_secret_basic', registration: 'dynamic' },
+          accessToken: access,
+          refreshToken: refresh,
+          obtainedAt: 0,
+        },
+      }),
+    );
+    expect(redactPayload({ note: `${access} ${refresh} ${secret} Bearer ${access}` }, secrets)).toEqual({
+      note: '[redacted] [redacted] [redacted] [redacted]',
+    });
   });
 
   it('bounds the work for very wide payloads', () => {

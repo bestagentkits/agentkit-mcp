@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyIp, parseIPv4, parseIPv6 } from '../../src/net/ip.js';
+import { classifyIp, parseIPv4, parseIPv6, rateLimitNetwork } from '../../src/net/ip.js';
 
 describe('parseIPv4', () => {
   it('parses strict dotted quads only', () => {
@@ -103,5 +103,23 @@ describe('classifyIp', () => {
 
   it('returns null for hostnames', () => {
     expect(classifyIp('example.com')).toBeNull();
+  });
+});
+
+describe('rateLimitNetwork', () => {
+  it('keys IPv4 by address and IPv6 by its /64', () => {
+    expect(rateLimitNetwork(' 203.0.113.7 ')).toBe('203.0.113.7');
+    expect(rateLimitNetwork('::ffff:203.0.113.7')).toBe('203.0.113.7');
+    expect(rateLimitNetwork('::ffff:cb00:7107')).toBe('203.0.113.7');
+    expect(rateLimitNetwork('2001:DB8:1:2::1')).toBe('2001:db8:1:2::/64');
+    expect(rateLimitNetwork('2001:db8:1:2:ffff:ffff:ffff:ffff')).toBe('2001:db8:1:2::/64');
+    expect(rateLimitNetwork('[2001:db8:0:0:1::]')).toBe('2001:db8:0:0::/64');
+    expect(rateLimitNetwork('fe80::1%eth0')).toBe('fe80:0:0:0::/64');
+    expect(rateLimitNetwork('2001:db8:1:3::1')).not.toBe(rateLimitNetwork('2001:db8:1:2::1'));
+  });
+
+  it('keeps anything else as its own key and gives null for nothing', () => {
+    expect(rateLimitNetwork('Unix-Socket')).toBe('unix-socket');
+    expect(rateLimitNetwork('  ')).toBeNull();
   });
 });

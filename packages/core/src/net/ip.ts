@@ -98,3 +98,28 @@ export function classifyIp(address: string): AddressClass | null {
   const v6 = parseIPv6(address);
   return v6 === null ? null : classifyIPv6(v6);
 }
+
+/**
+ * The network a client address belongs to, for per-client rate limits: an IPv4 address (also when
+ * written IPv4-mapped, `::ffff:a.b.c.d`) stands for itself, an IPv6 address for its /64 prefix,
+ * since one subscriber usually holds a whole /64 and could otherwise rotate through it to get a
+ * fresh allowance per address. A zone index is dropped. Anything else is returned trimmed and
+ * lowercased, so it still keys a limit of its own; empty input gives null.
+ */
+export function rateLimitNetwork(address: string): string | null {
+  const trimmed = address.trim().toLowerCase();
+  if (!trimmed) return null;
+  const v4 = parseIPv4(trimmed);
+  if (v4 !== null) return trimmed;
+  const zone = trimmed.indexOf('%');
+  const v6 = parseIPv6(zone === -1 ? trimmed : trimmed.slice(0, zone));
+  if (v6 === null) return trimmed;
+  if (v6.slice(0, 5).every((word) => word === 0) && v6[5] === 0xffff) {
+    const [high = 0, low = 0] = v6.slice(6);
+    return [high >>> 8, high & 0xff, low >>> 8, low & 0xff].join('.');
+  }
+  return `${v6
+    .slice(0, 4)
+    .map((word) => word.toString(16))
+    .join(':')}::/64`;
+}

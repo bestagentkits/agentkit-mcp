@@ -17,6 +17,8 @@ export interface FakeUpstreamOptions {
   slowMs?: number;
   /** Called when tools/call `hang` sees its request signal abort (cancellation reached the upstream). */
   onHangAborted?: () => void;
+  /** Called when tools/call `hang` starts waiting, so a test can cancel only once the call is upstream. */
+  onHangStarted?: () => void;
   /** Replace the synthetic tool list; read on every tools/list so tests can simulate drift. */
   tools?: () => Array<{
     name: string;
@@ -90,6 +92,7 @@ function buildServer(options: FakeUpstreamOptions): Server {
           options.onHangAborted?.();
           resolve();
         });
+        options.onHangStarted?.();
       });
       return { content: [{ type: 'text', text: 'hung' }] };
     }

@@ -9,7 +9,9 @@ import type { SqlDatabase } from '../../store/sql.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
 import { credentialSecrets } from '../../upstream/credential.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
+import { createOAuthService, type OAuthService } from '../../upstream/oauth-service.js';
 import type { ModuleServices } from '../module.js';
+import { MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import {
   createRateLimiter,
   type RateLimitBucket,
@@ -52,6 +54,23 @@ export interface GatewayModuleOptions {
    * the purge cannot reach; their retention is the log platform's.
    */
   recordAuditPayloads?: boolean;
+  /**
+   * Waits between checks while another runtime renews a connection's OAuth grant; defaults to a
+   * timer. Tests inject one that does not wait.
+   */
+  sleep?: (ms: number) => Promise<void>;
+  /**
+   * The client's network address, which keys the rate limit of the unauthenticated OAuth callback
+   * routes. Defaults to Cloudflare's `CF-Connecting-IP` header, which only Cloudflare can set; a
+   * runtime not behind Cloudflare passes its own (the Node adapter passes the socket's address).
+   * Requests without a known address share one limit.
+   */
+  clientAddress?: (request: Request) => string | undefined;
+}
+
+/** The default {@link GatewayModuleOptions.clientAddress}: Cloudflare's connecting address. */
+export function cloudflareClientAddress(request: Request): string | undefined {
+  return request.headers.get('cf-connecting-ip') ?? undefined;
 }
 
 /** Everything a gateway tool or route needs, built once per runtime. */
@@ -62,6 +81,8 @@ export interface GatewayContext {
   connections: ConnectionStore;
   catalog: Catalog;
   approvals: ApprovalService;
+  /** Upstream OAuth: discovery, authorization flows, refresh and revocation. */
+  oauth: OAuthService;
   /** Per-owner rate limits and budgets for tool calls and management changes. */
   rateLimiter: RateLimiter;
   destinationPolicy: DestinationPolicy;
@@ -71,6 +92,8 @@ export interface GatewayContext {
    */
   upstreamFetch(credentialHeaders: readonly string[], options?: { maxRedirects?: number }): typeof fetch;
   now: () => number;
+  /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
+  clientAddress(request: Request): string | undefined;
 }
 
 export class GatewayUnavailableError extends Error {
@@ -122,7 +145,21 @@ async function build(
   const keyring = await parseKeyring(config.dataEncryptionKeys, config.dataEncryptionKeyId);
   const now = options.now ?? Date.now;
   const destinationPolicy = destinationPolicyFor(config, options.resolver ?? createDohResolver());
-  const connections = createConnectionStore(db, createCredentialVault(keyring), now);
+  const vault = createCredentialVault(keyring);
+  const oauth = createOAuthService({
+    db,
+    vault,
+    policy: destinationPolicy,
+    now,
+    publicOrigin: new URL(config.resourceUrl).origin,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  });
+  const connections = createConnectionStore(db, vault, now, {
+    refreshOAuth: oauth.refresh,
+    revokeOAuth: oauth.revoke,
+    maxConnections: MAX_CONNECTIONS_PER_OWNER,
+    ...(options.sleep ? { sleep: options.sleep } : {}),
+  });
   return {
     db,
     config,
@@ -131,6 +168,7 @@ async function build(
         ? stripConnectionSecrets(services.audit, connections)
         : withoutPayloads(services.audit),
     connections,
+    oauth,
     catalog: createCatalog(db, now),
     approvals: createApprovalService(db, {
       now,
@@ -146,6 +184,7 @@ async function build(
         ...(options.fetch ? { fetch: options.fetch } : {}),
       }),
     now,
+    clientAddress: options.clientAddress ?? cloudflareClientAddress,
   };
 }
 
@@ -162,7 +201,8 @@ function stripConnectionSecrets(sink: AuditSink, connections: ConnectionStore): 
       let secrets: string[] = [];
       if (principal && typeof connectionId === 'string') {
         try {
-          const credential = await connections.getCredential(principal.subject, connectionId);
+          // Read as stored: recording an audit event must never refresh an OAuth grant.
+          const credential = await connections.peekCredential(principal.subject, connectionId);
           if (credential) secrets = credentialSecrets(credential);
         } catch {
           const { payload: _unchecked, ...metadata } = event;

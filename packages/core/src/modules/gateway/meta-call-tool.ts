@@ -6,13 +6,19 @@ import { type CatalogTool, policyRow } from '../../catalog/index.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
-import { callTool } from '../../upstream/upstream-client.js';
+import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
 import { consumeToolCall } from './rate-limit.js';
 import { validateArguments } from './schema-validate.js';
-import { describeFailure, recordFailure, targetFor } from './upstream-ops.js';
+import {
+  describeFailure,
+  isRenewalBusy,
+  RENEWAL_BUSY_RETRY_AFTER_S,
+  recordFailure,
+  targetFor,
+} from './upstream-ops.js';
 
 const CallInput = z
   .object({
@@ -201,10 +207,12 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
           });
         }
         const startedAt = Date.now();
+        let upstream: UpstreamTarget | undefined;
         try {
           const progressToken = request.mcpReq._meta?.progressToken;
+          upstream = await targetFor(ctx, connection);
           const result = await callTool(
-            await targetFor(ctx, connection),
+            upstream,
             { name: tool.name, arguments: input.arguments },
             {
               signal: request.mcpReq.signal,
@@ -221,6 +229,11 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
                   }),
             },
           );
+          // The upstream accepted the credential (a tool-level error is still an authenticated
+          // answer), so a connection marked rejected earlier works again, if it still holds it.
+          if (connection.status === 'auth_required') {
+            await ctx.connections.restoreConnected(owner, connection.id, upstream.credential);
+          }
           await audit({
             outcome: result.isError ? 'error' : 'success',
             target,
@@ -234,13 +247,18 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
           return result;
         } catch (error) {
           const failure = describeFailure(error);
-          if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure);
+          if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
           await audit({
             outcome: 'error',
             target,
             detail: { ...detail, code: failure.code, durationMs: Date.now() - startedAt },
           });
-          return toolError(failure.code, failure.message);
+          return isRenewalBusy(failure)
+            ? toolError(failure.code, failure.message, 'Repeat the call in a few seconds; nothing was sent upstream.', {
+                retryable: true,
+                retryAfterSeconds: RENEWAL_BUSY_RETRY_AFTER_S,
+              })
+            : toolError(failure.code, failure.message);
         }
       }),
   );
