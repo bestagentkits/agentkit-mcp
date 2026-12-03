@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
-import { createConnectionStore } from '../../src/upstream/connection-store.js';
+import {
+  createConnectionStore,
+  OAUTH_LEASE_WAITS,
+  OAUTH_REFRESH_LEASE_MS,
+} from '../../src/upstream/connection-store.js';
 import { parseStoredCredential } from '../../src/upstream/credential.js';
 import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
 import {
@@ -251,11 +255,11 @@ describe('connection store: OAuth refresh', () => {
     expect((await store.peekCredential('u1', id))?.oauth?.refreshToken).toBe('refresh-2');
   });
 
-  it('lets a concurrent writer win instead of dropping a rotated refresh token', async () => {
+  it('lets a writer whose lease lapsed win instead of dropping a rotated refresh token', async () => {
     const shared = await storeWithGrant(async () => {
       throw new OAuthFlowError('invalid_grant', 'spent');
     });
-    // A second runtime (another isolate) refreshed first and stored a new grant meanwhile.
+    // A second runtime (another isolate) took the lease after ours lapsed and stored a new grant.
     const other = createConnectionStore(shared.db, shared.vault, () => shared.clock.now, {
       refreshOAuth: async (g) => ({
         ...g,
@@ -266,6 +270,7 @@ describe('connection store: OAuth refresh', () => {
     });
     const slow = createConnectionStore(shared.db, shared.vault, () => shared.clock.now, {
       refreshOAuth: async () => {
+        shared.clock.now += OAUTH_REFRESH_LEASE_MS + 1;
         await other.getCredential('u1', shared.id);
         throw new OAuthFlowError('invalid_grant', 'spent');
       },
@@ -273,6 +278,106 @@ describe('connection store: OAuth refresh', () => {
     const credential = await slow.getCredential('u1', shared.id);
     expect(credential?.headers?.Authorization).toBe('Bearer access-other');
     expect((await shared.store.peekCredential('u1', shared.id))?.oauth?.refreshToken).toBe('refresh-other');
+  });
+
+  it('lets only the lease holder present the refresh token; another runtime waits for its renewal', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered: () => void = () => undefined;
+    const renewing = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const shared = await storeWithGrant(
+      async (g) => {
+        entered();
+        await gate;
+        return { ...g, accessToken: 'access-2', refreshToken: 'refresh-2', expiresAt: 9e12, obtainedAt: 1_000_500 };
+      },
+      grant({ expiresAt: 1_000_000 - 1 }),
+    );
+    const holder = shared.store.getCredential('u1', shared.id);
+    await renewing;
+    let presented = 0;
+    let pauses = 0;
+    const other = createConnectionStore(shared.db, shared.vault, () => shared.clock.now, {
+      refreshOAuth: async (g) => {
+        presented += 1;
+        return g;
+      },
+      sleep: async () => {
+        pauses += 1;
+        release();
+        await holder;
+      },
+    });
+    // The access token has expired, so the other runtime waits instead of sending it.
+    expect((await other.getCredential('u1', shared.id))?.headers?.Authorization).toBe('Bearer access-2');
+    expect((await holder)?.headers?.Authorization).toBe('Bearer access-2');
+    expect({ presented, pauses }).toEqual({ presented: 0, pauses: 1 });
+    const lease = await shared.db
+      .prepare('SELECT refresh_lease_until FROM upstream_credentials WHERE connection_id = ?')
+      .bind(shared.id)
+      .first<{ refresh_lease_until: number | null }>();
+    expect(lease?.refresh_lease_until).toBeNull();
+  });
+
+  it('keeps sending a still valid token while another runtime renews, and gives up waiting on an expired one', async () => {
+    let entered: () => void = () => undefined;
+    const renewing = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    // The holder never finishes (a runtime that died mid-renewal, until its lease lapses).
+    const shared = await storeWithGrant(
+      async () => {
+        entered();
+        return new Promise<OAuthGrant>(() => undefined);
+      },
+      grant({ expiresAt: 1_000_000 + 10_000 }),
+    );
+    void shared.store.getCredential('u1', shared.id);
+    await renewing;
+    let presented = 0;
+    let pauses = 0;
+    const other = createConnectionStore(shared.db, shared.vault, () => shared.clock.now, {
+      refreshOAuth: async (g) => {
+        presented += 1;
+        return g;
+      },
+      sleep: async () => {
+        pauses += 1;
+      },
+    });
+    // Inside the expiry skew but not expired: used as is, without waiting.
+    expect((await other.getCredential('u1', shared.id))?.headers?.Authorization).toBe('Bearer access-1');
+    expect(pauses).toBe(0);
+    // Expired while the holder's lease still runs: wait, then give up without presenting the token.
+    shared.clock.now += 20_000;
+    await expect(other.getCredential('u1', shared.id)).rejects.toSatisfy(
+      (error) => error instanceof UpstreamError && error.code === 'timeout',
+    );
+    expect({ presented, pauses }).toEqual({ presented: 0, pauses: OAUTH_LEASE_WAITS });
+  });
+
+  it('renews after a rejection only the grant the upstream rejected', async () => {
+    let calls = 0;
+    const { store, id, clock } = await storeWithGrant(
+      async (g) => {
+        calls += 1;
+        return { ...g, accessToken: `access-r${calls}`, obtainedAt: clock.now };
+      },
+      grant({ expiresAt: 9e12 }),
+    );
+    clock.now += 61_000;
+    // Rejected, but an earlier grant: the stored one is used as is.
+    await store.update('u1', id, { status: 'auth_required', rejectedGrantAt: 999 });
+    expect((await store.getCredential('u1', id))?.headers?.Authorization).toBe('Bearer access-1');
+    await store.update('u1', id, { status: 'auth_required', rejectedGrantAt: 1_000_000 });
+    expect((await store.getCredential('u1', id))?.headers?.Authorization).toBe('Bearer access-r1');
+    clock.now += 61_000;
+    expect((await store.getCredential('u1', id))?.headers?.Authorization).toBe('Bearer access-r1');
+    expect(calls).toBe(1);
   });
 
   it('keeps a rotated grant when a concurrent refresh saw invalid_grant and stored its copy first', async () => {
@@ -284,8 +389,13 @@ describe('connection store: OAuth refresh', () => {
       throw new OAuthFlowError('invalid_grant', 'unused');
     });
     // The winner: the authorization server rotated for it, but its answer arrives late.
+    let entered: () => void = () => undefined;
+    const renewing = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
     const winner = createConnectionStore(shared.db, shared.vault, () => shared.clock.now, {
       refreshOAuth: async (g) => {
+        entered();
         await gate;
         return { ...g, accessToken: 'access-2', refreshToken: 'refresh-2', expiresAt: 9e12, obtainedAt: 1_000_500 };
       },
@@ -297,6 +407,9 @@ describe('connection store: OAuth refresh', () => {
       },
     });
     const pending = winner.getCredential('u1', shared.id);
+    await renewing;
+    // The loser runs once the winner's lease has lapsed (a stalled token request).
+    shared.clock.now += OAUTH_REFRESH_LEASE_MS + 1;
     await expect(loser.getCredential('u1', shared.id)).rejects.toBeInstanceOf(UpstreamError);
     expect((await shared.store.peekCredential('u1', shared.id))?.oauth?.refreshToken).toBeUndefined();
     release();
@@ -319,7 +432,12 @@ describe('connection store: OAuth refresh', () => {
     const pending = store.getCredential('u1', id);
     await store.setCredential('u1', id, {
       type: 'oauth',
-      oauth: grant({ accessToken: 'access-new-auth', refreshToken: 'refresh-new', obtainedAt: 1_000_200 }),
+      oauth: grant({
+        accessToken: 'access-new-auth',
+        refreshToken: 'refresh-new',
+        expiresAt: 9e12,
+        obtainedAt: 1_000_200,
+      }),
     });
     release();
     expect((await pending)?.headers?.Authorization).toBe('Bearer access-new-auth');

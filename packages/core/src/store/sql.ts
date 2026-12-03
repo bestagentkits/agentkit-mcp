@@ -228,6 +228,10 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'upstream_connections', column: 'last_success_at', definition: 'INTEGER' },
       { table: 'upstream_connections', column: 'last_error_code', definition: 'TEXT' },
       { table: 'upstream_connections', column: 'last_error_at', definition: 'INTEGER' },
+      // `obtainedAt` of the OAuth grant whose access token the upstream last rejected.
+      { table: 'upstream_connections', column: 'rejected_grant_at', definition: 'INTEGER' },
+      // End of the lease held by the one runtime renewing the connection's OAuth grant.
+      { table: 'upstream_credentials', column: 'refresh_lease_until', definition: 'INTEGER' },
       { table: 'oauth_flows', column: 'stage', definition: "TEXT NOT NULL DEFAULT 'authorizing'" },
       { table: 'oauth_flows', column: 'browser_hash', definition: 'TEXT' },
       { table: 'oauth_flows', column: 'confirm_hash', definition: 'TEXT' },

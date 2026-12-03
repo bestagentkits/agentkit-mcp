@@ -54,6 +54,11 @@ export interface GatewayModuleOptions {
    * the purge cannot reach; their retention is the log platform's.
    */
   recordAuditPayloads?: boolean;
+  /**
+   * Waits between checks while another runtime renews a connection's OAuth grant; defaults to a
+   * timer. Tests inject one that does not wait.
+   */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** Everything a gateway tool or route needs, built once per runtime. */
@@ -139,6 +144,7 @@ async function build(
     refreshOAuth: oauth.refresh,
     revokeOAuth: oauth.revoke,
     maxConnections: MAX_CONNECTIONS_PER_OWNER,
+    ...(options.sleep ? { sleep: options.sleep } : {}),
   });
   return {
     db,

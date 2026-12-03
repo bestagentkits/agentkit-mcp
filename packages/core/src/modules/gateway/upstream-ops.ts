@@ -3,7 +3,7 @@ import type { RefreshSummary } from '../../catalog/index.js';
 import { resetRefreshFailures, settleCatalogRefresh } from '../../catalog/refresh-state.js';
 import { SafeFetchError } from '../../net/errors.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
-import { describeCredential } from '../../upstream/credential.js';
+import { describeCredential, type UpstreamCredential } from '../../upstream/credential.js';
 import {
   type CallOptions,
   exceededResponseCap,
@@ -99,16 +99,23 @@ export function describeFailure(error: unknown): OpFailure {
   return { code: 'internal_error', message: 'The upstream operation failed unexpectedly' };
 }
 
-/** Record a failed upstream operation on the connection and return the updated row. */
+/**
+ * Record a failed upstream operation on the connection and return the updated row. `used` is the
+ * credential the operation sent: when the upstream rejected an OAuth grant, that grant is recorded
+ * as the rejected one, so only it is renewed on the next use (one write either way).
+ */
 export async function recordFailure(
   ctx: GatewayContext,
   connection: UpstreamConnection,
   failure: OpFailure,
+  used?: UpstreamCredential,
 ): Promise<UpstreamConnection> {
+  const rejected = failure.code === 'auth_required' ? used?.oauth : undefined;
   const updated = await ctx.connections.update(connection.owner, connection.id, {
     status: failure.code === 'auth_required' ? 'auth_required' : 'error',
     lastError: failure.message,
     lastErrorCode: failure.code,
+    ...(rejected ? { rejectedGrantAt: rejected.obtainedAt } : {}),
   });
   return updated ?? connection;
 }
@@ -120,8 +127,10 @@ export async function testUpstream(
 ): Promise<
   { ok: true; connection: UpstreamConnection } | { ok: false; connection: UpstreamConnection; error: OpFailure }
 > {
+  let target: UpstreamTarget | undefined;
   try {
-    const result = await testConnection(await targetFor(ctx, connection));
+    target = await targetFor(ctx, connection);
+    const result = await testConnection(target);
     const updated = await ctx.connections.update(connection.owner, connection.id, {
       status: 'connected',
       lastError: null,
@@ -133,7 +142,7 @@ export async function testUpstream(
     return { ok: true, connection: updated ?? connection };
   } catch (error) {
     const failure = describeFailure(error);
-    return { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };
+    return { ok: false, connection: await recordFailure(ctx, connection, failure, target?.credential), error: failure };
   }
 }
 
@@ -175,8 +184,10 @@ export async function refreshConnection(
   const budget = maxRequests === undefined ? undefined : requestBudget(maxRequests);
   const startedAt = ctx.now();
   let outcome: RefreshOutcome;
+  let target: UpstreamTarget | undefined;
   try {
-    const listed = await listAllTools(await targetFor(ctx, connection, budget), callOptions);
+    target = await targetFor(ctx, connection, budget);
+    const listed = await listAllTools(target, callOptions);
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
     });
@@ -203,7 +214,11 @@ export async function refreshConnection(
       outcome = { ok: false, connection: updated ?? connection, error: limit };
     } else {
       const failure = describeFailure(error);
-      outcome = { ok: false, connection: await recordFailure(ctx, connection, failure), error: failure };
+      outcome = {
+        ok: false,
+        connection: await recordFailure(ctx, connection, failure, target?.credential),
+        error: failure,
+      };
     }
   }
   // The catalog is already replaced (or the failure recorded), so a failed bookkeeping write is

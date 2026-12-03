@@ -613,6 +613,26 @@ describe('upstream OAuth: refresh and revocation', () => {
     await h.expectNoTokenLeak();
   });
 
+  it('renews a rejected grant once, then serves calls with the renewed one and reports the connection healthy', async () => {
+    const h = await setup();
+    const id = await h.authorized();
+    const renewals = () => h.as.tokenRequests.filter((form) => form.get('grant_type') === 'refresh_token').length;
+    h.as.expireAccessTokens();
+    const agent = await connectClient(h.fetchApp, await h.token('mcp:discover mcp:invoke', 'user-1', 'agent'));
+    const call = () => agent.callTool({ name: 'mcp_call_tool', arguments: { server: 'secure', tool: 'whoami' } });
+    expect(payload(await call()).error.code).toBe('auth_required');
+    expect((await h.api('GET', `/connections/${id}/health`)).json.health.status).toBe('auth_required');
+    const before = renewals();
+    for (let round = 0; round < 4; round += 1) {
+      h.clock.now += 61_000;
+      expect((await call()).content).toEqual([{ type: 'text', text: 'oauth-user' }]);
+    }
+    expect(renewals()).toBe(before + 1);
+    const health = (await h.api('GET', `/connections/${id}/health`)).json.health;
+    expect(health).toMatchObject({ status: 'connected', lastError: null, hint: null });
+    await h.expectNoTokenLeak();
+  });
+
   it('drops a refresh token the server rejects and asks for a new authorization', async () => {
     const h = await setup();
     const id = await h.authorized();

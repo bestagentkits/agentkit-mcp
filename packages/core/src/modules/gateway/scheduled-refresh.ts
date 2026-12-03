@@ -2,15 +2,16 @@ import type { Principal } from '../../auth/verifier.js';
 import { claimCatalogRefresh, purgeOrphanedRefreshState, releaseCatalogRefresh } from '../../catalog/refresh-state.js';
 import { MAX_SCHEDULED_REFRESH_LIMIT } from '../../config.js';
 import { type ConnectionRow, toConnection, type UpstreamConnection } from '../../upstream/connection-model.js';
+import { OAUTH_LEASE_WAIT_MS, OAUTH_LEASE_WAITS } from '../../upstream/connection-store.js';
 import { OAUTH_TIMEOUT_MS } from '../../upstream/oauth-http.js';
 import type { GatewayContext } from './context.js';
 import { auditRefresh, refreshConnection } from './upstream-ops.js';
 
 /**
- * Scheduled catalog refresh. A runtime timer (the Workers cron trigger, or the Node adapter's interval)
- * calls the gateway module's `runScheduled`, which runs {@link refreshStaleCatalogs}: it re-reads
- * the tool lists of due connections through the same discovery and drift-quarantine path as a
- * manual refresh.
+ * Scheduled catalog refresh. A runtime timer (the Workers cron trigger, or the Node adapter's
+ * interval) calls the gateway module's `runScheduled`, which runs {@link refreshStaleCatalogs}: it
+ * re-reads the tool lists of due connections through the same discovery and drift-quarantine path
+ * as a manual refresh.
  *
  * A connection is due when it is enabled, not waiting for its owner to fix authentication, its
  * catalog is marked stale or was last refreshed before `now - maxAgeMs` (or never), and it is not
@@ -37,19 +38,22 @@ import { auditRefresh, refreshConnection } from './upstream-ops.js';
  *
  * OAuth renewal: an `oauth` connection whose access token is expired or about to expire is renewed
  * before listing, outside the upstream request allowance, because otherwise the cron could never
- * refresh a connection with short-lived tokens. A renewal makes exactly one token request to the
- * grant's stored token endpoint (redirects refused, so 3 outbound fetches with its DNS lookups)
- * and one write storing the renewed grant. Only a concurrent writer racing it costs more, at most
- * 6 further D1 queries (the race-safe store retries 3 times, then reads the winner), so an OAuth
- * connection costs at most 14 D1 queries and 15 outbound fetches. A renewal the authorization
- * server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`,
- * as a manual refresh does. A token the upstream rejects with 401 is not renewed and retried within
- * the run (that would double the request allowance): the connection moves to `auth_required`, and
- * its next use renews it.
+ * refresh a connection with short-lived tokens. A renewal takes the connection's refresh lease (one
+ * write), makes exactly one token request to the grant's stored token endpoint (redirects refused,
+ * so 3 outbound fetches with its DNS lookups) and stores the renewed grant with one write that also
+ * releases the lease. While another runtime holds the lease the run waits, at most 2 pauses of 1 s,
+ * each after a refused lease write and a re-read (4 queries in all), then uses the grant that
+ * runtime stored, takes the lease once it is free, or fails the connection with `timeout`. A
+ * re-authorization racing the store costs at most 4 more (a second compare-and-swap round, then a
+ * read of the winner). So an OAuth connection costs at most 17 D1 queries and 15 outbound fetches.
+ * A renewal the authorization server refuses for good (`invalid_grant` and the like) moves the
+ * connection to `auth_required`, as a manual refresh does. A token the upstream rejects with 401 is
+ * not renewed and retried within the run (that would double the request allowance): the connection
+ * moves to `auth_required`, and its next use renews it.
  *
  * On Workers Free an invocation may make 50 external subrequests (the fetches) and, separately, 50
  * D1 queries. A run adds 10 D1 queries of its own, so at the default `limit` of 2 it makes at most
- * 38 D1 queries and 30 fetches even when both connections renew an OAuth grant under a race.
+ * 44 D1 queries and 30 fetches even when both connections wait for a lease and renew under a race.
  *
  * Connections are refreshed one at a time, so a run holds at most one claim: if the platform kills
  * the invocation (a CPU or memory limit), only the connection in flight is charged with the failure
@@ -89,11 +93,11 @@ const BOUNDS = {
 export const SCHEDULED_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 /**
- * Extra time an `oauth` connection may need before listing: one token request, bounded by the
- * OAuth client's own timeout. Counted in its lease and when deciding whether it still fits before
- * the run deadline.
+ * Extra time an `oauth` connection may need before listing: the pauses while another runtime holds
+ * its refresh lease, then one token request bounded by the OAuth client's own timeout (17 s). Counted
+ * in its lease and when deciding whether it still fits before the run deadline.
  */
-const OAUTH_RENEWAL_ALLOWANCE_MS = OAUTH_TIMEOUT_MS;
+const OAUTH_RENEWAL_ALLOWANCE_MS = OAUTH_LEASE_WAITS * OAUTH_LEASE_WAIT_MS + OAUTH_TIMEOUT_MS;
 
 /** The time one connection may take in a scheduled refresh, renewal included. */
 function connectionBudgetMs(run: Resolved, connection: UpstreamConnection): number {
@@ -279,7 +283,8 @@ export async function refreshStaleCatalogs(
     try {
       result = await refreshOne(ctx, run, connection, totals);
     } catch (error) {
-      // Upstream failures are already outcomes; this is storage or bookkeeping. Name only, never detail.
+      // Upstream failures are already outcomes; this is storage or bookkeeping. Name only, never
+      // detail.
       console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
       result = 'failed';
     }

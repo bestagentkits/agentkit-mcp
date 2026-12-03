@@ -6,7 +6,7 @@ import { type CatalogTool, policyRow } from '../../catalog/index.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
-import { callTool } from '../../upstream/upstream-client.js';
+import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
@@ -201,10 +201,12 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
           });
         }
         const startedAt = Date.now();
+        let upstream: UpstreamTarget | undefined;
         try {
           const progressToken = request.mcpReq._meta?.progressToken;
+          upstream = await targetFor(ctx, connection);
           const result = await callTool(
-            await targetFor(ctx, connection),
+            upstream,
             { name: tool.name, arguments: input.arguments },
             {
               signal: request.mcpReq.signal,
@@ -221,6 +223,11 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
                   }),
             },
           );
+          // The upstream accepted the credential (a tool-level error is still an authenticated
+          // answer), so a connection marked rejected earlier works again.
+          if (connection.status === 'auth_required') {
+            await ctx.connections.restoreConnected(owner, connection.id);
+          }
           await audit({
             outcome: result.isError ? 'error' : 'success',
             target,
@@ -234,7 +241,7 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
           return result;
         } catch (error) {
           const failure = describeFailure(error);
-          if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure);
+          if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
           await audit({
             outcome: 'error',
             target,

@@ -46,6 +46,11 @@ export interface ConnectionUpdate {
   negotiatedVersion?: string | null;
   serverInfo?: Record<string, unknown> | null;
   lastRefreshedAt?: number | null;
+  /**
+   * `obtainedAt` of the OAuth grant whose access token the upstream rejected. Only that grant is
+   * renewed on the connection's next use; a grant renewed since is used as is.
+   */
+  rejectedGrantAt?: number;
 }
 
 export type ConnectionStoreErrorCode =
@@ -130,6 +135,10 @@ export function updateColumns(patch: ConnectionUpdate, at: number): [string, Sql
   if (patch.lastError !== undefined) columns.push(['last_error', patch.lastError?.slice(0, MAX_LAST_ERROR) ?? null]);
   if (patch.negotiatedVersion !== undefined) columns.push(['negotiated_version', patch.negotiatedVersion]);
   if (patch.lastRefreshedAt !== undefined) columns.push(['last_refreshed_at', patch.lastRefreshedAt]);
+  if (patch.rejectedGrantAt !== undefined) {
+    if (!Number.isSafeInteger(patch.rejectedGrantAt)) throw new ConnectionStoreError('invalid_update', 'invalid time');
+    columns.push(['rejected_grant_at', patch.rejectedGrantAt]);
+  }
   if (patch.serverInfo !== undefined) {
     const json = patch.serverInfo === null ? null : JSON.stringify(patch.serverInfo);
     if (json && new TextEncoder().encode(json).length > MAX_SERVER_INFO_BYTES) {

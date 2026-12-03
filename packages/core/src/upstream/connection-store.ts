@@ -46,6 +46,8 @@ export interface ConnectionStoreOptions {
   revokeOAuth?: (grant: OAuthGrant) => Promise<boolean>;
   /** Most connections one owner may hold; enforced atomically inside {@link ConnectionStore.add}. */
   maxConnections?: number;
+  /** Waits between checks of a renewal another runtime holds the lease for; tests inject their own. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** An access token this close to expiry is renewed before use. */
@@ -53,15 +55,36 @@ export const OAUTH_REFRESH_SKEW_MS = 60_000;
 /**
  * After the upstream rejected a token, it is renewed on next use only if it is older than this, so a
  * freshly issued token the upstream refuses (wrong scope, revoked consent) does not hammer the
- * authorization server on every call.
+ * authorization server on every call. Only the rejected grant is renewed, so a grant renewed since
+ * is used as is until the upstream rejects it too.
  */
 export const OAUTH_REJECTED_MIN_AGE_MS = 60_000;
+
+/**
+ * How long a renewal holds the connection's refresh lease: longer than the token request's own
+ * timeout, so a lease only lapses when its holder died. Other runtimes do not present the refresh
+ * token meanwhile, because an authorization server that detects refresh token reuse revokes the
+ * whole grant when two of them present the same one.
+ */
+export const OAUTH_REFRESH_LEASE_MS = 30_000;
+/** Pause between checks while another runtime holds the refresh lease. */
+export const OAUTH_LEASE_WAIT_MS = 1_000;
+/** Most pauses before giving up on another runtime's renewal (each check is two queries). */
+export const OAUTH_LEASE_WAITS = 2;
+
+/**
+ * Compare-and-swap attempts to store a renewed grant before reading the winner. The refresh lease
+ * leaves only a re-authorization or a lapsed lease to race with, so two attempts suffice.
+ */
+const STORE_ATTEMPTS = 2;
 
 interface CredentialRow {
   key_id: string;
   iv: string;
   ciphertext: string;
   status: string;
+  /** `obtainedAt` of the grant the upstream last rejected, if any. */
+  rejected_grant_at: number | null;
 }
 
 /**
@@ -77,6 +100,7 @@ export function createConnectionStore(
 ) {
   /** In-flight refreshes per connection, so concurrent calls in one runtime share one refresh. */
   const refreshing = new Map<string, Promise<UpstreamCredential>>();
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   async function get(owner: string, id: string): Promise<UpstreamConnection | null> {
     requireOwner(owner);
@@ -113,7 +137,7 @@ export function createConnectionStore(
           `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
            VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT (connection_id) DO UPDATE SET key_id = excluded.key_id, iv = excluded.iv,
-             ciphertext = excluded.ciphertext, created_at = excluded.created_at
+             ciphertext = excluded.ciphertext, created_at = excluded.created_at, refresh_lease_until = NULL
            WHERE upstream_credentials.owner = excluded.owner`,
         )
         .bind(id, owner, sealed.keyId, sealed.iv, sealed.ciphertext, at),
@@ -127,7 +151,7 @@ export function createConnectionStore(
   async function readCredentialRow(owner: string, id: string): Promise<CredentialRow | null> {
     return db
       .prepare(
-        `SELECT c.key_id, c.iv, c.ciphertext, u.status FROM upstream_credentials c
+        `SELECT c.key_id, c.iv, c.ciphertext, u.status, u.rejected_grant_at FROM upstream_credentials c
          JOIN upstream_connections u ON u.id = c.connection_id AND u.owner = c.owner
          WHERE c.owner = ? AND c.connection_id = ?`,
       )
@@ -141,11 +165,51 @@ export function createConnectionStore(
     ciphertext: row.ciphertext,
   });
 
-  function needsRefresh(grant: OAuthGrant, status: string): boolean {
+  /** Whether the upstream rejected this very grant (and the connection still says so). */
+  const rejected = (grant: OAuthGrant, row: CredentialRow) =>
+    row.status === 'auth_required' && row.rejected_grant_at === grant.obtainedAt;
+
+  function needsRefresh(grant: OAuthGrant, row: CredentialRow): boolean {
     if (!grant.refreshToken) return false;
     const at = now();
     if (grant.expiresAt !== undefined && grant.expiresAt - at <= OAUTH_REFRESH_SKEW_MS) return true;
-    return status === 'auth_required' && at - grant.obtainedAt >= OAUTH_REJECTED_MIN_AGE_MS;
+    return rejected(grant, row) && at - grant.obtainedAt >= OAUTH_REJECTED_MIN_AGE_MS;
+  }
+
+  /** Whether the grant's access token can still be sent: unexpired and not rejected by the upstream. */
+  function usable(grant: OAuthGrant, row: CredentialRow): boolean {
+    return (grant.expiresAt === undefined || grant.expiresAt > now()) && !rejected(grant, row);
+  }
+
+  const sameRow = (a: CredentialRow, b: CredentialRow) =>
+    a.key_id === b.key_id && a.iv === b.iv && a.ciphertext === b.ciphertext;
+
+  /**
+   * Take the connection's refresh lease, only while it still holds the credential that was read and
+   * no unexpired lease exists. Returns the lease's end, or null when another writer got there first.
+   */
+  async function acquireLease(owner: string, id: string, row: CredentialRow): Promise<number | null> {
+    const at = now();
+    const until = at + OAUTH_REFRESH_LEASE_MS;
+    const result = await db
+      .prepare(
+        `UPDATE upstream_credentials SET refresh_lease_until = ?
+         WHERE owner = ? AND connection_id = ? AND key_id = ? AND iv = ? AND ciphertext = ?
+           AND (refresh_lease_until IS NULL OR refresh_lease_until <= ?)`,
+      )
+      .bind(until, owner, id, row.key_id, row.iv, row.ciphertext, at)
+      .run();
+    return result.meta.changes > 0 ? until : null;
+  }
+
+  /** Give back a lease that stored nothing; a newer lease or credential is left alone. */
+  async function releaseLease(owner: string, id: string, until: number): Promise<void> {
+    await db
+      .prepare(
+        'UPDATE upstream_credentials SET refresh_lease_until = NULL WHERE owner = ? AND connection_id = ? AND refresh_lease_until = ?',
+      )
+      .bind(owner, id, until)
+      .run();
   }
 
   /**
@@ -157,11 +221,14 @@ export function createConnectionStore(
     id: string,
     row: CredentialRow,
     credential: UpstreamCredential,
+    { endsRenewal = true }: { endsRenewal?: boolean } = {},
   ): Promise<boolean> {
     const sealed = await vault.encrypt(credential, { owner, connectionId: id });
+    // A renewal's write also gives back the refresh lease; re-sealing for key rotation keeps it.
+    const lease = endsRenewal ? ', refresh_lease_until = NULL' : '';
     const result = await db
       .prepare(
-        `UPDATE upstream_credentials SET key_id = ?, iv = ?, ciphertext = ?
+        `UPDATE upstream_credentials SET key_id = ?, iv = ?, ciphertext = ?${lease}
          WHERE owner = ? AND connection_id = ? AND key_id = ? AND iv = ? AND ciphertext = ?`,
       )
       .bind(sealed.keyId, sealed.iv, sealed.ciphertext, owner, id, row.key_id, row.iv, row.ciphertext)
@@ -223,7 +290,7 @@ export function createConnectionStore(
     next: UpstreamCredential,
   ): Promise<UpstreamCredential> {
     let expected = row;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < STORE_ATTEMPTS; attempt += 1) {
       if (await reseal(owner, id, expected, next)) return next;
       const latestRow = await readCredentialRow(owner, id);
       if (!latestRow) {
@@ -250,16 +317,63 @@ export function createConnectionStore(
   }
 
   /**
-   * Renew the grant and store it race-safely (see {@link storeRenewed}). A refresh the server
-   * refuses for good (`invalid_grant`, or `invalid_client` for a deleted client or expired secret)
-   * drops the refresh token, only over the row that was read, so it is not retried on every call;
-   * the connection then needs a new authorization.
+   * Renew the grant under the connection's refresh lease (see {@link OAUTH_REFRESH_LEASE_MS}). The
+   * runtime that takes the lease presents the refresh token; another one never does while the lease
+   * holds. It keeps sending an access token that is still usable, and otherwise waits for the
+   * holder's renewal and uses the grant it stored, up to {@link OAUTH_LEASE_WAITS} pauses.
    */
   async function refreshGrant(
     owner: string,
     id: string,
     row: CredentialRow,
     credential: UpstreamCredential,
+  ): Promise<UpstreamCredential> {
+    let expected = row;
+    let current = credential;
+    for (let pauses = 0; ; ) {
+      const lease = await acquireLease(owner, id, expected);
+      if (lease !== null) return renewUnderLease(owner, id, expected, current, lease);
+      const latest = await readCredentialRow(owner, id);
+      if (!latest)
+        throw new UpstreamError('auth_required', 'The connection was deleted while its authorization was renewed');
+      if (!sameRow(latest, expected)) {
+        // Another writer stored a credential, usually the lease holder's renewed grant.
+        const stored = await vault.decrypt(envelopeOf(latest), { owner, connectionId: id });
+        if (!stored.oauth || !needsRefresh(stored.oauth, latest)) return stored;
+        // It still needs renewing (re-sealed for key rotation, say): try for the lease on it at once.
+        expected = latest;
+        current = stored;
+        if (pauses < OAUTH_LEASE_WAITS) {
+          pauses += 1;
+          continue;
+        }
+      } else if (current.oauth && usable(current.oauth, latest)) {
+        return current;
+      }
+      if (pauses >= OAUTH_LEASE_WAITS) {
+        throw new UpstreamError(
+          'timeout',
+          'Another request is still renewing the upstream authorization; try again in a few seconds',
+        );
+      }
+      pauses += 1;
+      await sleep(OAUTH_LEASE_WAIT_MS);
+    }
+  }
+
+  /**
+   * Renew the grant while holding the refresh lease and store it race-safely (see
+   * {@link storeRenewed}); every write that stores a credential also releases the lease. A refresh
+   * the server refuses for good (`invalid_grant`, or `invalid_client` for a deleted client or
+   * expired secret) drops the refresh token, only over the row that was read, so it is not retried
+   * on every call; the connection then needs a new authorization.
+   */
+  async function renewUnderLease(
+    owner: string,
+    id: string,
+    row: CredentialRow,
+    credential: UpstreamCredential,
+    lease: number,
   ): Promise<UpstreamCredential> {
     const grant = credential.oauth as OAuthGrant;
     const refresh = options.refreshOAuth as OAuthRefresher;
@@ -269,14 +383,14 @@ export function createConnectionStore(
     } catch (error) {
       const replaced = await replacedSince(owner, id, row);
       if (replaced) return replaced;
-      const expired = grant.expiresAt !== undefined && grant.expiresAt <= now();
       const permanent = permanentRefreshFailure(error);
       if (permanent) {
         const { refreshToken: _dropped, ...rest } = grant;
         await reseal(owner, id, row, { type: 'oauth', oauth: rest });
         throw new UpstreamError('auth_required', permanent);
       }
-      if (!expired) return credential;
+      await releaseLease(owner, id, lease);
+      if (grant.expiresAt === undefined || grant.expiresAt > now()) return credential;
       const reason = error instanceof OAuthFlowError ? error.message : 'the authorization server failed';
       throw new UpstreamError('transport_error', `Could not renew the upstream access token: ${reason}`);
     }
@@ -369,12 +483,28 @@ export function createConnectionStore(
     },
 
     /**
+     * Move a connection the upstream had rejected back to `connected` after an upstream call
+     * succeeded with its credential. Conditional, so it never overrides any other status.
+     */
+    async restoreConnected(owner: string, id: string): Promise<void> {
+      requireOwner(owner);
+      const at = now();
+      await db
+        .prepare(
+          `UPDATE upstream_connections SET status = 'connected', last_error = NULL, last_success_at = ?, updated_at = ?
+           WHERE owner = ? AND id = ? AND status = 'auth_required'`,
+        )
+        .bind(at, at, owner, id)
+        .run();
+    },
+
+    /**
      * Decrypt the connection's credential. A credential sealed with an old key is re-encrypted with
-     * the current key in place, so rotation completes as connections are used, unless
-     * `read.reseal` is false (a caller with a fixed query budget, such as a scheduled run). An
-     * `oauth` grant is renewed first when its access token is about to expire, or when the upstream
-     * rejected it (status `auth_required`) and it is not brand new; a renewal always stores the
-     * renewed grant.
+     * the current key in place, so rotation completes as connections are used, unless `read.reseal`
+     * is false (a caller with a fixed query budget, such as a scheduled run). An `oauth` grant is
+     * renewed first when its access token is about to expire, or when the upstream rejected this
+     * very grant (status `auth_required`, recorded rejected grant) and it is not brand new; a
+     * renewal always stores the renewed grant.
      */
     async getCredential(
       owner: string,
@@ -386,10 +516,12 @@ export function createConnectionStore(
       if (!row) return null;
       const envelope = envelopeOf(row);
       const credential = await vault.decrypt(envelope, { owner, connectionId: id });
-      if (credential.oauth && options.refreshOAuth && needsRefresh(credential.oauth, row.status)) {
+      if (credential.oauth && options.refreshOAuth && needsRefresh(credential.oauth, row)) {
         return refreshOnce(owner, id, row, credential);
       }
-      if (read.reseal !== false && vault.needsRotation(envelope)) await reseal(owner, id, row, credential);
+      if (read.reseal !== false && vault.needsRotation(envelope)) {
+        await reseal(owner, id, row, credential, { endsRenewal: false });
+      }
       return credential;
     },
 
