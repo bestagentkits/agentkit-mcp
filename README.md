@@ -144,8 +144,9 @@ only what the code in this repository does today.
     status, shows the reason as the connection's `lastError` and backs off, and its owner refreshes
     it manually. An upstream that sends more than 1 MiB fails fast with `too_large` the same way:
     its status stays, `lastError` says the scheduled 1 MiB limit was exceeded, it backs off, and a
-    manual refresh (which has no such cap) still reads it. Because connections are refreshed one at a time, a run the platform kills (for
-    example on the 10 ms Free CPU limit) charges only the connection in flight. On Workers Paid set
+    manual refresh (which has no such cap) still reads it. Because connections are refreshed one at
+    a time, a run the platform kills (for example on the 10 ms Free CPU limit) charges only the
+    connection in flight. On Workers Paid set
     `SCHEDULED_REFRESH_LIMIT` (up to 100) as a Worker var, for example
     `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
     50 refreshes up to about 200 catalogs an hour when upstreams answer quickly. A run starts no

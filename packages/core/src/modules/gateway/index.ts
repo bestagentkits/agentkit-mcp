@@ -135,7 +135,8 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * then refresh due catalogs when the module is enabled and available on this instance, up to the
    * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it. The purge is bounded
    * to the Workers Free rounds unless `options` sets more. A failing step never skips the other;
-   * out-of-range options throw before either runs.
+   * out-of-range purge-round options throw before either runs, while an out-of-range refresh option
+   * fails only the refresh step.
    */
   runScheduled(services: ModuleServices, options?: GatewayMaintenanceOptions): Promise<GatewayMaintenanceResult>;
 }
