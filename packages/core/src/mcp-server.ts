@@ -2,6 +2,7 @@ import type { AuthInfo, ServerContext } from '@modelcontextprotocol/server';
 import { McpServer } from '@modelcontextprotocol/server';
 import { principalOf } from './auth/verifier.js';
 import type { GatewayConfig } from './config.js';
+import type { GatewayModule, ModuleServices } from './modules/module.js';
 import { createSkillsExtension, type SkillProvider } from './skills/skill-provider.js';
 import { registerDiagnosticsTools } from './tools/diagnostics-tools.js';
 import { registerSkillCompatTools } from './tools/skill-compat-tools.js';
@@ -19,6 +20,19 @@ export interface ServerDeps {
   skills: SkillProvider;
 }
 
+/** A module's resolved state on this instance, shown by server_info. */
+export interface ModuleState {
+  module: GatewayModule;
+  enabled: boolean;
+  status: string;
+}
+
+/** What the HTTP app resolved once: shared services and every module's state. */
+export interface ResolvedRuntime {
+  services: ModuleServices;
+  modules: ModuleState[];
+}
+
 /** Context the HTTP handler passes to the per-request factory. */
 export interface FactoryContext {
   authInfo?: AuthInfo | undefined;
@@ -27,14 +41,17 @@ export interface FactoryContext {
 const principalFromContext = (ctx: unknown) => principalOf((ctx as ServerContext | undefined)?.http?.authInfo);
 
 /** Build one MCP server instance. Called once per HTTP request (stateless). */
-export function buildMcpServer(deps: ServerDeps, ctx: FactoryContext = {}): McpServer {
+export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: FactoryContext = {}): McpServer {
   const server = new McpServer(
     { name: SERVER_NAME, title: 'AgentKit MCP', version: deps.config.version },
     { instructions: SERVER_INSTRUCTIONS },
   );
   const principal = principalOf(ctx.authInfo);
   createSkillsExtension(deps.skills, principalFromContext).attach(server);
-  registerDiagnosticsTools(server, { config: deps.config, principal });
+  registerDiagnosticsTools(server, { config: deps.config, principal, modules: runtime.modules });
   registerSkillCompatTools(server, { skills: deps.skills, principal });
+  for (const state of runtime.modules) {
+    if (state.enabled) state.module.registerTools?.(server, runtime.services, principal);
+  }
   return server;
 }

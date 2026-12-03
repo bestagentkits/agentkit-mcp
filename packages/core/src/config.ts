@@ -21,6 +21,8 @@ export interface GatewayConfig {
    * for any. A request with any other Origin gets 403; requests without an Origin are unaffected.
    */
   allowedOrigins: string[];
+  /** Optional modules switched on for this instance (`MODULES=gateway`). Skills are always on. */
+  enabledModules: string[];
   /** Deployment label shown by diagnostics, e.g. `staging`. */
   environment: string;
   version: string;
@@ -51,6 +53,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     allowedOrigins: [
       ...new Set([...servedOrigins(resourceUrl, loopbackAliases), ...parseOrigins(env.ALLOWED_ORIGINS)]),
     ],
+    enabledModules: [...new Set(csv(env.MODULES))],
     environment: env.DEPLOY_ENV ?? 'development',
     version: env.APP_VERSION ?? defaults.version,
   };
@@ -75,7 +78,7 @@ function parseOrigins(value: string | undefined): string[] {
     } catch {
       throw new Error(`ALLOWED_ORIGINS entries must be origins like https://app.example (got ${entry})`);
     }
-    if (url.origin === 'null' || url.pathname !== '/' || url.search || url.hash || url.username) {
+    if (url.origin === 'null' || url.pathname !== '/' || url.search || url.hash || url.username || url.password) {
       throw new Error(`ALLOWED_ORIGINS entries must be bare origins like https://app.example (got ${entry})`);
     }
     return url.origin;

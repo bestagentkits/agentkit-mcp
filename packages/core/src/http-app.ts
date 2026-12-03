@@ -6,13 +6,59 @@ import {
   requireBearerAuth,
 } from '@modelcontextprotocol/server';
 import { Hono } from 'hono';
-import { createTokenVerifier, TokenVerificationUnavailableError } from './auth/verifier.js';
+import { type AuditSink, logAuditSink, sqlAuditSink } from './audit/audit.js';
+import { SCOPES } from './auth/scopes.js';
+import {
+  createTokenVerifier,
+  type Principal,
+  principalOf,
+  TokenVerificationUnavailableError,
+} from './auth/verifier.js';
 import type { GatewayConfig } from './config.js';
-import { buildMcpServer, type ServerDeps } from './mcp-server.js';
+import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps } from './mcp-server.js';
+import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
+import { ensureSchema, type SqlDatabase } from './store/sql.js';
 
 export interface GatewayAppDeps extends ServerDeps {
   /** Override token verification (tests). Defaults to JWKS verification against the configured issuer. */
   verifyAccessToken?: (token: string) => Promise<AuthInfo>;
+  /** Database binding (D1 on Workers, SQLite on Node). Modules that need state are unavailable without it. */
+  db?: SqlDatabase;
+  /** Audit sink; defaults to the database when bound, else structured log lines. */
+  audit?: AuditSink;
+  /** Every module this build ships. Each runs only when listed in `MODULES` and available. */
+  modules?: readonly GatewayModule[];
+}
+
+/** Resolve module state once per app. Unknown ids in `MODULES` are a configuration error. */
+const unauthenticated = async (): Promise<Response> =>
+  Response.json({ error: { code: 'unauthorized', message: 'Authentication is not available' } }, { status: 401 });
+
+export function resolveRuntime(
+  deps: GatewayAppDeps,
+  authenticate: ModuleServices['authenticate'] = unauthenticated,
+): ResolvedRuntime {
+  const { config } = deps;
+  const registry = deps.modules ?? [];
+  const known = new Set(registry.map((module) => module.id));
+  const unknown = config.enabledModules.filter((id) => !known.has(id));
+  if (unknown.length > 0) throw new Error(`MODULES names unknown modules: ${unknown.join(', ')}`);
+  const services: ModuleServices = {
+    config,
+    db: deps.db,
+    audit: deps.audit ?? (deps.db ? sqlAuditSink(deps.db) : logAuditSink),
+    authenticate,
+  };
+  const modules: ModuleState[] = registry.map((module) => {
+    if (!config.enabledModules.includes(module.id)) {
+      return { module, enabled: false, status: 'not enabled on this instance' };
+    }
+    const availability = module.available(services);
+    return availability.ok
+      ? { module, enabled: true, status: module.description }
+      : { module, enabled: false, status: `unavailable: ${availability.reason}` };
+  });
+  return { services, modules };
 }
 
 /**
@@ -30,7 +76,8 @@ export function isAllowedHost(request: Request, allowedHosts: readonly string[])
   return allowedHosts.includes(hostname);
 }
 
-export const SUPPORTED_SCOPES = ['skills:read'] as const;
+/** Scopes enforced with every module disabled. */
+export const SUPPORTED_SCOPES = [SCOPES.skillsRead] as const;
 
 const MCP_CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
@@ -59,13 +106,13 @@ export function protectedResourceMetadataUrl(config: GatewayConfig): string {
   return `${url.origin}/.well-known/oauth-protected-resource${url.pathname === '/' ? '' : url.pathname}`;
 }
 
-export function protectedResourceMetadata(config: GatewayConfig) {
+export function protectedResourceMetadata(config: GatewayConfig, scopes: readonly string[] = SUPPORTED_SCOPES) {
   return {
     resource: config.resourceUrl,
     authorization_servers: [config.issuer],
     bearer_methods_supported: ['header'],
     // Only scopes this build enforces are advertised; new scopes are added with the tools that check them.
-    scopes_supported: [...SUPPORTED_SCOPES],
+    scopes_supported: [...scopes],
     resource_name: 'AgentKit MCP',
     resource_documentation: 'https://github.com/bestagentkits/agentkit-mcp',
   };
@@ -110,10 +157,32 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     }
     return result;
   }
+  /** Module routes: Origin check, then a bearer token is always required. */
+  async function authenticateRoute(request: Request): Promise<Principal | Response> {
+    const origin = request.headers.get('origin');
+    if (origin && !isAllowedOrigin(origin, config.allowedOrigins)) {
+      return Response.json({ error: { code: 'forbidden_origin', message: 'Origin not allowed' } }, { status: 403 });
+    }
+    const auth = await authenticate(request);
+    if (auth instanceof Response) return auth;
+    return principalOf(auth) ?? unauthenticated();
+  }
   const mcpPath = new URL(config.resourceUrl).pathname;
-  const handler = createMcpHandler((ctx) => buildMcpServer(deps, { authInfo: ctx?.authInfo }), {
-    legacy: 'stateless',
-  });
+  const runtime = resolveRuntime(deps, authenticateRoute);
+  const advertisedScopes = [
+    ...new Set([...SUPPORTED_SCOPES, ...runtime.modules.filter((m) => m.enabled).flatMap((m) => m.module.scopes)]),
+  ];
+  // Without a ready schema, module tools are left out of that request; skills still work.
+  const degraded: ResolvedRuntime = {
+    ...runtime,
+    modules: runtime.modules.map((m) =>
+      m.enabled ? { ...m, enabled: false, status: 'unavailable: storage is not ready' } : m,
+    ),
+  };
+  const handlerFor = (resolved: ResolvedRuntime) =>
+    createMcpHandler((ctx) => buildMcpServer(deps, resolved, { authInfo: ctx?.authInfo }), { legacy: 'stateless' });
+  const handler = handlerFor(runtime);
+  const degradedHandler = handlerFor(degraded);
 
   const app = new Hono();
 
@@ -124,6 +193,21 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
   });
+
+  // Apply schema migrations before any request that can reach a module. A storage failure never
+  // takes skills down: the MCP endpoint drops module tools and module routes answer 503.
+  const { db } = runtime.services;
+  const needsSchema = Boolean(db) && runtime.modules.some((m) => m.enabled);
+  async function schemaReady(): Promise<boolean> {
+    if (!db || !needsSchema) return true;
+    try {
+      await ensureSchema(db);
+      return true;
+    } catch (error) {
+      console.error('gateway storage unavailable', error instanceof Error ? error.name : 'unknown');
+      return false;
+    }
+  }
 
   app.get('/healthz', (c) =>
     c.json({
@@ -137,7 +221,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   const metadata = (c: { json: (v: unknown) => Response; header: (k: string, v: string) => void }) => {
     c.header('Access-Control-Allow-Origin', '*');
     c.header('Cache-Control', 'public, max-age=300');
-    return c.json(protectedResourceMetadata(config));
+    return c.json(protectedResourceMetadata(config, advertisedScopes));
   };
   app.get(new URL(resourceMetadataUrl).pathname, metadata);
   app.get('/.well-known/oauth-protected-resource', metadata);
@@ -166,7 +250,8 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     if (auth instanceof Response) response = auth;
     else {
       authInfo = auth;
-      response = await handler.fetch(request, authInfo ? { authInfo } : undefined);
+      const ready = await schemaReady();
+      response = await (ready ? handler : degradedHandler).fetch(request, authInfo ? { authInfo } : undefined);
     }
     if (!origin) return response;
     const headers = new Headers(response.headers);
@@ -183,6 +268,21 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       source: 'https://github.com/bestagentkits/agentkit-mcp',
     }),
   );
+
+  const enabledWithRoutes = runtime.modules.filter((state) => state.enabled && state.module.registerRoutes);
+  if (enabledWithRoutes.length > 0) {
+    // Modules mount their routes under MODULE_ROUTE_PREFIX, so only those answer 503 while storage is
+    // down; the landing page, health and unknown paths keep their normal answers.
+    app.use(`${MODULE_ROUTE_PREFIX}*`, async (c, next) => {
+      if (!(await schemaReady())) {
+        return c.json({ error: { code: 'storage_unavailable', message: 'Storage is not ready; retry shortly' } }, 503, {
+          'Retry-After': '5',
+        });
+      }
+      await next();
+    });
+    for (const state of enabledWithRoutes) state.module.registerRoutes?.(app, runtime.services);
+  }
 
   app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such route' } }, 404));
   app.onError((err, c) => {

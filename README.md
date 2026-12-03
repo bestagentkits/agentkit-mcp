@@ -65,7 +65,7 @@ Configuration (Worker vars or environment):
 | `OAUTH_ISSUER`     | AgentKit authorization server, e.g. `https://agentkit.best`                                             |
 | `OAUTH_JWKS_URL`   | Optional JWKS override; defaults to `<issuer>/.well-known/jwks.json`                                    |
 | `AUTH_MODE`        | `required` (default), `optional` (anonymous public capabilities) or `disabled` (loopback only)          |
-| `ALLOWED_HOSTS`    | Extra Host header values to accept (comma separated)                                                    |
+| `ALLOWED_HOSTS`    | Extra Host header values to accept (comma separated); browser origins for them go in `ALLOWED_ORIGINS`  |
 | `ALLOWED_ORIGINS`  | Extra browser origins allowed to call `/mcp`, e.g. `https://app.example` (comma separated, `*` for any) |
 | `DEPLOY_ENV`       | Label shown by diagnostics                                                                              |
 
