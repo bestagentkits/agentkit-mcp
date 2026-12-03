@@ -158,3 +158,9 @@ vite.config.ts.timestamp-*
 
 # Wrangler local state
 .wrangler/
+
+# Node adapter gateway state (SQLite database and its WAL files)
+data/
+*.db
+*.db-wal
+*.db-shm

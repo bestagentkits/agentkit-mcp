@@ -8,5 +8,9 @@
 **/.env
 **/.env.*
 **/.dev.vars
-data
+**/data
+**/*.db
+**/*.db-wal
+**/*.db-shm
 plans
+.claude
