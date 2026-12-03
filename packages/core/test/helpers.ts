@@ -13,10 +13,13 @@ export async function createTestIssuer() {
   const { publicKey, privateKey } = await generateKeyPair('ES256');
   const jwk = { ...(await exportJWK(publicKey)), kid: 'test-key', alg: 'ES256' };
   const keySet = createLocalJWKSet({ keys: [jwk] });
-  async function sign(claims: JWTPayload & { scope?: string } = {}, opts: { expiresIn?: string | number } = {}) {
+  async function sign(
+    claims: JWTPayload & { scope?: string } = {},
+    opts: { expiresIn?: string | number; typ?: string } = {},
+  ) {
     const { iss = ISSUER, aud = RESOURCE, sub = 'user-1', ...rest } = claims;
     return new SignJWT({ client_id: 'client-1', scope: 'skills:read', ...rest })
-      .setProtectedHeader({ alg: 'ES256', kid: 'test-key' })
+      .setProtectedHeader({ alg: 'ES256', typ: opts.typ ?? 'at+jwt', kid: 'test-key' })
       .setIssuer(iss)
       .setAudience(aud)
       .setSubject(sub)

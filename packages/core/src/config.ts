@@ -16,6 +16,11 @@ export interface GatewayConfig {
   authMode: AuthMode;
   /** Hostnames allowed in the Host header (DNS-rebinding protection). */
   allowedHosts: string[];
+  /**
+   * Origin hostnames allowed to call the MCP endpoint from a browser (`*` allows any). A request
+   * with any other Origin gets 403; requests without an Origin are unaffected.
+   */
+  allowedOrigins: string[];
   /** Deployment label shown by diagnostics, e.g. `staging`. */
   environment: string;
   version: string;
@@ -35,21 +40,28 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (authMode === 'disabled' && !isLoopback(resourceHost)) {
     throw new Error('AUTH_MODE=disabled is only allowed when MCP_RESOURCE_URL is a loopback address');
   }
-  const extraHosts = (env.ALLOWED_HOSTS ?? '')
-    .split(',')
-    .map((h) => h.trim())
-    .filter(Boolean);
+  // Loopback is one machine: a server on 127.0.0.1 is also reached as localhost and [::1].
+  const loopbackAliases = isLoopback(resourceHost) ? ['127.0.0.1', 'localhost', '[::1]'] : [];
+  const allowedHosts = [...new Set([resourceHost, ...loopbackAliases, ...csv(env.ALLOWED_HOSTS)])];
   const config: GatewayConfig = {
     resourceUrl,
     issuer: issuer.replace(/\/$/, ''),
     authMode,
-    allowedHosts: [...new Set([resourceHost, ...extraHosts])],
+    allowedHosts,
+    allowedOrigins: [...new Set([...allowedHosts, ...csv(env.ALLOWED_ORIGINS)])],
     environment: env.DEPLOY_ENV ?? 'development',
     version: env.APP_VERSION ?? defaults.version,
   };
   if (env.OAUTH_JWKS_URL) config.jwksUrl = requireUrl(env, 'OAUTH_JWKS_URL');
   if (env.APP_COMMIT) config.commit = env.APP_COMMIT;
   return config;
+}
+
+function csv(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 function requireUrl(env: Record<string, string | undefined>, key: string): string {

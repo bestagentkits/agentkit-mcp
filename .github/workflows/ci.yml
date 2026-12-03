@@ -1,5 +1,9 @@
 name: CI
 
+# Pull requests run lint, blast-radius tests and the secret scan. Pushes to dev and main run the
+# full suite, then release (dev: beta prerelease, main: stable) and, on dev, deploy staging.
+# Release and deploy are jobs of this workflow, not workflow_run workflows, so they run from the
+# pushed branch with the correct GITHUB_REF and only after every check passed.
 on:
   pull_request:
     branches: [dev, main]
@@ -8,7 +12,7 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -31,11 +35,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: pnpm
@@ -56,7 +60,7 @@ jobs:
   secret-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       # gitleaks CLI via its official image; the action needs a paid license for organizations.
@@ -64,3 +68,79 @@ jobs:
         run: >-
           docker run --rm -v "$PWD:/repo" -w /repo --entrypoint sh ghcr.io/gitleaks/gitleaks:v8.28.0
           -c 'git config --global --add safe.directory /repo && gitleaks git . --redact --no-banner --exit-code 1'
+
+  release:
+    if: github.event_name == 'push'
+    needs: [checks, secret-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: release-${{ github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Without any version tag semantic-release starts at 1.0.0. The project is pre-1.0, so the
+      # first run tags the repository's root commit as the v0.0.0 baseline and the first beta
+      # becomes 0.1.0-beta.1. This is a no-op once any v* tag exists.
+      - name: Version baseline
+        run: |
+          if [ -z "$(git tag --list 'v*')" ]; then
+            root="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
+            git tag v0.0.0 "$root"
+            git push origin refs/tags/v0.0.0
+          fi
+      - name: semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm exec semantic-release
+
+  # Deploys dev to https://staging.mcp.agentkit.best. Runs only when the repository has
+  # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets; otherwise maintainers deploy with
+  # `pnpm deploy:staging`. There is no production deploy job.
+  deploy-staging:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Skip when Cloudflare credentials are not configured
+        id: creds
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Cloudflare secrets are not configured; staging deploys run from a maintainer machine."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.creds.outputs.skip != 'true'
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        if: steps.creds.outputs.skip != 'true'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.creds.outputs.skip != 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.creds.outputs.skip != 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.creds.outputs.skip != 'true'
+        run: pnpm deploy:staging && pnpm smoke:staging

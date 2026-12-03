@@ -1,6 +1,6 @@
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { OAuthError, OAuthErrorCode } from '@modelcontextprotocol/server';
-import { createRemoteJWKSet, type JWTPayload, type JWTVerifyGetKey, jwtVerify } from 'jose';
+import { createRemoteJWKSet, errors, type JWTPayload, type JWTVerifyGetKey, jwtVerify } from 'jose';
 import type { GatewayConfig } from '../config.js';
 
 /** Claims the AgentKit authorization server puts on access tokens. */
@@ -20,10 +20,29 @@ export interface Principal {
   expiresAt: number;
 }
 
+/** Raised when the issuer's keys cannot be fetched; the gateway answers 503, not 401. */
+export class TokenVerificationUnavailableError extends Error {
+  override name = 'TokenVerificationUnavailableError';
+}
+
+/** jose errors that mean the token itself is bad, as opposed to the key set being unreachable. */
+const TOKEN_ERRORS = [
+  errors.JWTExpired,
+  errors.JWTClaimValidationFailed,
+  errors.JWTInvalid,
+  errors.JWSInvalid,
+  errors.JWSSignatureVerificationFailed,
+  errors.JOSEAlgNotAllowed,
+  errors.JOSENotSupported,
+  errors.JWKSNoMatchingKey,
+  errors.JWKSMultipleMatchingKeys,
+];
+
 /**
  * Verifies AgentKit access tokens locally: signature against the issuer JWKS, exact issuer,
  * exact audience (this instance's resource URL, RFC 8707) and expiry. The token is never
- * forwarded upstream.
+ * forwarded upstream. Only ES256 access tokens typed `at+jwt` (RFC 9068) are accepted, matching
+ * the AgentKit authorization server.
  */
 export function createTokenVerifier(config: GatewayConfig, keySet?: JWTVerifyGetKey) {
   const jwks = keySet ?? createRemoteJWKSet(new URL(config.jwksUrl ?? `${config.issuer}/.well-known/jwks.json`));
@@ -34,10 +53,15 @@ export function createTokenVerifier(config: GatewayConfig, keySet?: JWTVerifyGet
         ({ payload } = await jwtVerify<AccessTokenClaims>(token, jwks, {
           issuer: config.issuer,
           audience: config.resourceUrl,
+          algorithms: ['ES256'],
+          typ: 'at+jwt',
           requiredClaims: ['sub', 'exp'],
           clockTolerance: 5,
         }));
-      } catch {
+      } catch (error) {
+        if (!TOKEN_ERRORS.some((type) => error instanceof type)) {
+          throw new TokenVerificationUnavailableError('Authorization server keys are unavailable');
+        }
         throw new OAuthError(
           OAuthErrorCode.InvalidToken,
           'Access token is invalid, expired or not issued for this server',

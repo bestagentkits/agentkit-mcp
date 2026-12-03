@@ -1,3 +1,4 @@
+import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { SkillSource } from '@modelcontextprotocol/server/ext/skills';
 import { SkillsExtension, skillEntry } from '@modelcontextprotocol/server/ext/skills';
 import type { Principal } from '../auth/verifier.js';
@@ -80,8 +81,10 @@ export function createSkillsExtension(provider: SkillProvider, principalFor: (ct
   const source: SkillSource = {
     async list({ cursor }, ctx) {
       const all = await provider.list(principalFor(ctx));
-      const start = cursor ? Number.parseInt(cursor, 10) : 0;
-      if (!Number.isInteger(start) || start < 0 || start > all.length) throw new Error('invalid cursor');
+      const start = cursor === undefined ? 0 : /^\d{1,9}$/.test(cursor) ? Number(cursor) : Number.NaN;
+      if (!Number.isInteger(start) || start > all.length) {
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid cursor; restart listing without one');
+      }
       const page = all.slice(start, start + PAGE_SIZE);
       const next = start + PAGE_SIZE;
       return next < all.length ? { skills: page, nextCursor: String(next) } : { skills: page };

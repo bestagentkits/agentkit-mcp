@@ -14,6 +14,7 @@ export interface Env {
   OAUTH_JWKS_URL?: string;
   AUTH_MODE?: string;
   ALLOWED_HOSTS?: string;
+  ALLOWED_ORIGINS?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -33,11 +34,15 @@ function appFor(env: Env): Promise<App> {
     env.OAUTH_JWKS_URL,
     env.AUTH_MODE,
     env.ALLOWED_HOSTS,
+    env.ALLOWED_ORIGINS,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;
   const config: GatewayConfig = parseConfig(env as unknown as Record<string, string | undefined>, { version: VERSION });
-  skillsPromise ??= createStaticSkillProvider(BUILTIN_SKILL_FILES);
+  skillsPromise ??= createStaticSkillProvider(BUILTIN_SKILL_FILES).catch((error: unknown) => {
+    skillsPromise = undefined; // let the next request retry instead of failing forever
+    throw error;
+  });
   const app = skillsPromise.then((skills) => createGatewayApp({ config, skills }));
   cached = { key, app };
   return app;
