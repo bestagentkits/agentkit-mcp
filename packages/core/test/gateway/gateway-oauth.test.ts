@@ -627,6 +627,24 @@ describe('upstream OAuth: refresh and revocation', () => {
     expect(h.as.tokenRequests).toHaveLength(attempts);
   });
 
+  it('clears the scheduled refresh backoff when the owner authorizes the connection again', async () => {
+    const h = await setup();
+    const id = await h.authorized();
+    await h.db
+      .prepare(
+        `INSERT INTO catalog_refresh_state (connection_id, owner, attempted_at, failures) VALUES (?, 'user-1', 0, 6)
+         ON CONFLICT (connection_id) DO UPDATE SET failures = excluded.failures`,
+      )
+      .bind(id)
+      .run();
+    await h.authorized('secure', id);
+    const state = await h.db
+      .prepare('SELECT failures FROM catalog_refresh_state WHERE connection_id = ?')
+      .bind(id)
+      .first<{ failures: number }>();
+    expect(state?.failures).toBe(0);
+  });
+
   it('keeps using an unexpired token when the authorization server is briefly down', async () => {
     const h = await setup({ expiresIn: 120 });
     const id = await h.authorized();

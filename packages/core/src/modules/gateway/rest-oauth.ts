@@ -2,6 +2,7 @@ import type { Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
 import type { Principal } from '../../auth/verifier.js';
+import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { isOpaqueValue, isScope, OAUTH_LIMITS, type OAuthGrant } from '../../upstream/oauth-grant.js';
 import { OAuthFlowError, type OAuthFlowErrorCode } from '../../upstream/oauth-http.js';
@@ -178,6 +179,8 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
       await gateway.oauth.revoke(grant);
       return fail(404, 'not_found', 'The connection was deleted before the authorization finished');
     }
+    // A new authorization fixes the connection, so earlier failures no longer back off the scheduler.
+    await resetRefreshFailures(gateway.db, owner, id);
     // The same client at the same server: many servers end every token of that client and user on
     // any revocation, which would kill the new grant. The old refresh token was replaced or lapses.
     const replacesClient = previous && (previous.issuer !== grant.issuer || previous.client.id !== grant.client.id);
