@@ -1,6 +1,8 @@
 import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ensureSchema } from '@agentkit-mcp/core';
+import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createInFlightTracker,
@@ -409,18 +411,59 @@ describe('SkillX packages on Node', () => {
   });
 });
 
-describe('expired gateway data purge', () => {
-  it('offers the purge only when the gateway module is enabled and available', async () => {
+describe('scheduled gateway maintenance', () => {
+  it('offers the purge and the scheduled run only when the gateway module is enabled and available', async () => {
     const plain = await createNodeGateway(BASE_ENV);
     expect(plain.purgeExpired).toBeUndefined();
+    expect(plain.runScheduled).toBeUndefined();
     plain.close();
 
     const gateway = await createNodeGateway({ ...BASE_ENV, MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING });
     expect(await gateway.purgeExpired?.()).toMatchObject({ complete: true, rateLimitCountersDeleted: 0 });
+    expect(await gateway.runScheduled?.()).toMatchObject({
+      failed: [],
+      purge: { complete: true },
+      refresh: { selected: 0, refreshed: 0 },
+    });
     gateway.close();
   });
 
-  it('runs the purge on a timer without warnings and stops it on close', async () => {
+  it('runs the catalog refresh step of the scheduled maintenance from the server timer', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentkit-node-maintenance-'));
+    tempDirs.push(dir);
+    const databasePath = join(dir, 'gateway.db');
+    // Seed refresh bookkeeping left behind by a removed connection; only the refresh step deletes it.
+    const seed = openNodeSqlite(databasePath);
+    await ensureSchema(seed);
+    await seed
+      .prepare("INSERT INTO catalog_refresh_state (connection_id, owner, stale_since) VALUES ('gone', 'user-1', 1)")
+      .run();
+    seed.close();
+
+    const warnings: string[] = [];
+    const server = await startNodeServer(
+      { ...BASE_ENV, DATABASE_PATH: databasePath, MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { warn: (message) => warnings.push(message) },
+    );
+    running.push(server);
+    const check = openNodeSqlite(databasePath);
+    try {
+      const summary = async () =>
+        check
+          .prepare("SELECT detail FROM audit_events WHERE action = 'gateway.catalog.scheduled_refresh'")
+          .first<{ detail: string }>();
+      for (let attempt = 0; attempt < 100 && !(await summary()); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(JSON.parse((await summary())?.detail ?? '{}')).toMatchObject({ orphansDeleted: 1 });
+      expect(await check.prepare('SELECT COUNT(*) AS n FROM catalog_refresh_state').first()).toEqual({ n: 0 });
+    } finally {
+      check.close();
+    }
+    expect(warnings).toEqual([]);
+  });
+
+  it('runs the maintenance on a timer without warnings and stops it on close', async () => {
     const warnings: string[] = [];
     const server = await startNodeServer(
       { ...BASE_ENV, MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
@@ -428,7 +471,7 @@ describe('expired gateway data purge', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
     await server.close();
-    // Any purge still scheduled after close would hit a closed database and warn.
+    // Any run still scheduled after close would hit a closed database and warn.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(warnings).toEqual([]);
   });
