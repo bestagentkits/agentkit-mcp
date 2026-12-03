@@ -3,13 +3,17 @@ import { dirname } from 'node:path';
 import {
   BUILTIN_SKILL_FILES,
   createGatewayApp,
+  createGatewayModule,
   createStaticSkillProvider,
+  DEFAULT_MODULES,
   type GatewayConfig,
+  type GatewayPurgeResult,
   parseConfig,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { parseNodeOptions, withoutEmptyValues } from './options.js';
+import { createPinnedFetch } from './pinned-egress.js';
 
 /** Fallback version when `APP_VERSION` is unset; matches the Worker adapter. */
 export const VERSION = '0.0.0-development';
@@ -17,7 +21,12 @@ export const VERSION = '0.0.0-development';
 export interface NodeGateway {
   app: ReturnType<typeof createGatewayApp>;
   config: GatewayConfig;
-  /** Closes the database. Call it only after the HTTP server stopped serving requests. */
+  /**
+   * Deletes expired audit events, payloads and rate limit counters. Present only when the gateway
+   * module is enabled and available; the server runs it on a timer.
+   */
+  purgeExpired?: () => Promise<GatewayPurgeResult>;
+  /** Closes the database and pooled upstream connections. Call it only after serving stopped. */
   close(): void;
 }
 
@@ -32,13 +41,29 @@ export async function createNodeGateway(env: Record<string, string | undefined>)
   const { databasePath } = parseNodeOptions(vars);
   // A long-lived process keeps background SkillX refreshes alive on its own; no onRefresh needed.
   const skills = withSkillxSkills(await createStaticSkillProvider(BUILTIN_SKILL_FILES), config.skillx);
+  // Upstream connections go through the SSRF guard on top of a fetch that pins every socket to an
+  // address the same policy allows, closing the gap between the DNS check and the connection.
+  const egress = createPinnedFetch({ allowPrivateNetworks: config.upstreamAllowPrivateNetworks });
+  const gatewayModule = createGatewayModule({ fetch: egress.fetch });
+  const modules = DEFAULT_MODULES.map((module) => (module.id === gatewayModule.id ? gatewayModule : module));
   if (databasePath !== ':memory:') prepareDatabaseFile(databasePath);
   const db = openNodeSqlite(databasePath);
+  const close = () => {
+    db.close();
+    egress.close().catch(() => undefined);
+  };
   try {
     if (databasePath !== ':memory:') restrictSidecarFiles(databasePath);
-    return { app: createGatewayApp({ config, skills, db }), config, close: () => db.close() };
+    const app = createGatewayApp({ config, skills, db, modules });
+    const gatewayOn = config.enabledModules.includes(gatewayModule.id) && Boolean(config.dataEncryptionKeys);
+    return {
+      app,
+      config,
+      ...(gatewayOn ? { purgeExpired: () => gatewayModule.purgeExpired(db) } : {}),
+      close,
+    };
   } catch (error) {
-    db.close();
+    close();
     throw error;
   }
 }

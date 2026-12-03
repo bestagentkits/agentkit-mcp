@@ -10,6 +10,7 @@ export {
   parseNodeOptions,
   withoutEmptyValues,
 } from './options.js';
+export { createGuardedLookup, createPinnedFetch, type PinnedFetch } from './pinned-egress.js';
 export {
   type RunningServer,
   SHUTDOWN_DRAIN_MS,

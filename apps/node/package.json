@@ -19,7 +19,8 @@
   "dependencies": {
     "@agentkit-mcp/core": "workspace:*",
     "@hono/node-server": "2.1.11",
-    "hono": "4.13.23"
+    "hono": "4.13.23",
+    "undici": "6.29.1"
   },
   "devDependencies": {
     "esbuild": "0.28.2"
