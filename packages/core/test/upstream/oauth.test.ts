@@ -18,6 +18,7 @@ import {
 import {
   createOAuthFlowStore,
   MAX_CONFIRMATION_ATTEMPTS,
+  MAX_PENDING_FLOWS_PER_OWNER,
   normalizeConfirmationCode,
 } from '../../src/upstream/oauth-flow-store.js';
 import type { OAuthGrant } from '../../src/upstream/oauth-grant.js';
@@ -209,6 +210,23 @@ describe('pending flow steps', () => {
     const redeemed = await flows.redeem('u1', 'c1', code);
     expect(redeemed?.flow.code).toBe('the-code');
     expect(await flows.redeem('u1', 'c1', code)).toBeNull();
+  });
+
+  it('enforces the pending-flow limit inside the insert, for concurrent starts too', async () => {
+    const { db, vault } = await stores();
+    const flows = createOAuthFlowStore(db, vault, () => 5_000);
+    await Promise.all(Array.from({ length: MAX_PENDING_FLOWS_PER_OWNER - 1 }, () => flows.create('u1', 'c1', flow)));
+    // Both pass the early check; only one insert finds room.
+    await flows.assertRoom('u1');
+    const racing = await Promise.allSettled([flows.create('u1', 'c1', flow), flows.create('u1', 'c1', flow)]);
+    expect(racing.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const refused = racing.find((result) => result.status === 'rejected') as PromiseRejectedResult;
+    expect(refused.reason).toMatchObject({ code: 'too_many_pending' });
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM oauth_flows').first()).toEqual({
+      n: MAX_PENDING_FLOWS_PER_OWNER,
+    });
+    // Another owner has its own room.
+    await expect(flows.create('u2', 'c9', flow)).resolves.toMatchObject({ state: expect.any(String) });
   });
 
   it('drops a confirmed flow after too many wrong codes', async () => {

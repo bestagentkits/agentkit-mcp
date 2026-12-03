@@ -57,6 +57,12 @@ export const MAX_CONFIRMATION_ATTEMPTS = 5;
 export const MAX_AUTHORIZATION_CODE_LENGTH = 4096;
 
 const PURPOSE = 'oauth-flow';
+
+const tooManyPending = () =>
+  new OAuthFlowError(
+    'too_many_pending',
+    `${MAX_PENDING_FLOWS_PER_OWNER} authorizations are already pending; finish one or wait ${OAUTH_FLOW_TTL_MS / 60_000} minutes`,
+  );
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** Crockford base32: no I, L, O or U, so a code read aloud or retyped is unambiguous. */
 const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -133,32 +139,30 @@ export function createOAuthFlowStore(db: SqlDatabase, vault: CredentialVault, no
       .prepare('SELECT COUNT(*) AS n FROM oauth_flows WHERE owner = ? AND expires_at > ?')
       .bind(owner, at)
       .first<{ n: number }>();
-    if ((pending?.n ?? 0) >= MAX_PENDING_FLOWS_PER_OWNER) {
-      throw new OAuthFlowError(
-        'too_many_pending',
-        `${MAX_PENDING_FLOWS_PER_OWNER} authorizations are already pending; finish one or wait ${OAUTH_FLOW_TTL_MS / 60_000} minutes`,
-      );
-    }
+    if ((pending?.n ?? 0) >= MAX_PENDING_FLOWS_PER_OWNER) throw tooManyPending();
   }
 
   return {
     assertRoom,
 
-    /** Record a flow and return the `state` to send. Refuses when the owner has too many pending. */
+    /**
+     * Record a flow and return the `state` to send. Refuses when the owner has too many pending; the
+     * count and the insert are one statement, so concurrent starts cannot pass the limit together.
+     */
     async create(
       owner: string,
       connectionId: string,
       flow: PendingFlow,
     ): Promise<{ state: string; expiresAt: number }> {
-      await assertRoom(owner);
       const at = now();
       const state = randomToken(32);
       const expiresAt = at + OAUTH_FLOW_TTL_MS;
       const sealed = await vault.sealData(flow, { owner, connectionId }, PURPOSE);
-      await db
+      const result = await db
         .prepare(
           `INSERT INTO oauth_flows (state_hash, owner, connection_id, key_id, iv, ciphertext, created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?
+           WHERE (SELECT COUNT(*) FROM oauth_flows WHERE owner = ? AND expires_at > ?) < ?`,
         )
         .bind(
           await sha256Base64Url(state),
@@ -169,8 +173,12 @@ export function createOAuthFlowStore(db: SqlDatabase, vault: CredentialVault, no
           sealed.ciphertext,
           at,
           expiresAt,
+          owner,
+          at,
+          MAX_PENDING_FLOWS_PER_OWNER,
         )
         .run();
+      if (result.meta.changes === 0) throw tooManyPending();
       return { state, expiresAt };
     },
 
