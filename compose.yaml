@@ -16,6 +16,11 @@ services:
       - path: .env
         required: false
     environment:
+      # Process settings are pinned: they must match the published port, the healthcheck and the
+      # /data volume, so a value in .env cannot override them. AGENTKIT_MCP_PORT moves the port.
+      PORT: "8787"
+      AGENTKIT_MCP_HOST: 0.0.0.0
+      DATABASE_PATH: /data/agentkit-mcp.db
       MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-http://127.0.0.1:${AGENTKIT_MCP_PORT:-8787}/mcp}
       OAUTH_ISSUER: ${OAUTH_ISSUER:-https://agentkit.best}
       OAUTH_JWKS_URL: ${OAUTH_JWKS_URL:-}
@@ -55,4 +60,4 @@ volumes:
 
 # secrets:
 #   agentkit_mcp_keys:
-#     file: ./agentkit-mcp-keys.json  # never commit this file
+#     file: ./agentkit-mcp-keys.json  # readable by UID 1000 (chown 1000, chmod 0400); never commit it
