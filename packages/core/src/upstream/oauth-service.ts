@@ -17,7 +17,7 @@ import {
   MAX_AUTHORIZATION_CODE_LENGTH,
   normalizeConfirmationCode,
 } from './oauth-flow-store.js';
-import { type ClientRegistrationKind, isOpaqueValue, type OAuthGrant } from './oauth-grant.js';
+import { type ClientRegistrationKind, isOpaqueValue, type OAuthClient, type OAuthGrant } from './oauth-grant.js';
 import {
   MAX_OAUTH_RESPONSE_BYTES,
   OAUTH_TIMEOUT_MS,
@@ -136,9 +136,15 @@ export function createOAuthService(options: OAuthServiceOptions) {
   const identity = gatewayClientIdentity(options.publicOrigin);
   const origin = new URL(options.publicOrigin).origin;
 
-  /** A client the server rejects (deleted, or its secret expired) is forgotten so the next start registers again. */
-  async function forgetRejectedClient(error: unknown, owner: string, issuer: string): Promise<void> {
-    if (error instanceof OAuthFlowError && error.code === 'invalid_client') await clients.forget(owner, issuer);
+  /**
+   * A client the server rejects as unknown (`invalid_client`: deleted, or its secret expired) is
+   * forgotten, if it is still the stored one, so the next start picks or registers another.
+   * `unauthorized_client` (this client may not use the grant type) keeps the client.
+   */
+  async function forgetRejectedClient(error: unknown, owner: string, issuer: string, rejected: OAuthClient) {
+    if (error instanceof OAuthFlowError && error.code === 'invalid_client') {
+      await clients.forget(owner, issuer, rejected.id);
+    }
   }
 
   return {
@@ -163,7 +169,9 @@ export function createOAuthService(options: OAuthServiceOptions) {
         },
       );
       const redirectUri = oauthClient.registration === 'metadata_document' ? identity.redirectUri : issuerRedirect;
-      if (oauthClient.registration !== 'metadata_document' && oauthClient !== stored) {
+      // A new registration is kept at once (it already exists at the server). A pre-registered
+      // client is kept only once a code exchange proves it works, so a mistyped id is not reused.
+      if (oauthClient.registration === 'dynamic' && oauthClient !== stored) {
         await clients.put(owner, issuer, issuerRedirect, oauthClient);
       }
       let scope = input.scope ?? found.scope;
@@ -285,8 +293,9 @@ export function createOAuthService(options: OAuthServiceOptions) {
       const redeemed = normalized ? await flows.redeem(owner, connectionId, normalized) : null;
       if (!redeemed?.flow.code) return { ok: false, error: invalid, exchanged: false };
       const { flow } = redeemed;
+      let grant: OAuthGrant;
       try {
-        const grant = await client.exchangeCode({
+        grant = await client.exchangeCode({
           issuer: flow.issuer,
           tokenEndpoint: flow.tokenEndpoint,
           ...(flow.revocationEndpoint ? { revocationEndpoint: flow.revocationEndpoint } : {}),
@@ -297,19 +306,24 @@ export function createOAuthService(options: OAuthServiceOptions) {
           resource: flow.resource,
           ...(flow.scope ? { scope: flow.scope } : {}),
         });
-        return { ok: true, grant };
       } catch (caught) {
         if (!(caught instanceof OAuthFlowError)) throw caught;
-        await forgetRejectedClient(caught, owner, flow.issuer);
+        await forgetRejectedClient(caught, owner, flow.issuer, flow.client);
         return { ok: false, error: caught, exchanged: true };
       }
+      if (flow.client.registration === 'preregistered') {
+        // Remembering the client only saves the owner passing it again on the next start. Failing to
+        // store it must not throw away the grant the exchange just issued, so the error is dropped.
+        await clients.put(owner, flow.issuer, flow.redirectUri, flow.client).catch(() => undefined);
+      }
+      return { ok: true, grant };
     },
 
     async refresh(grant: OAuthGrant, owner: string): Promise<OAuthGrant> {
       try {
         return await client.refresh(grant);
       } catch (error) {
-        await forgetRejectedClient(error, owner, grant.issuer);
+        await forgetRejectedClient(error, owner, grant.issuer, grant.client);
         throw error;
       }
     },

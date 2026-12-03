@@ -360,7 +360,7 @@ describe('connection store: OAuth refresh', () => {
     );
     await store.getCredential('u1', id);
     expect(calls).toBe(0);
-    expect(await store.refreshOAuth('u1', id)).toBe(false);
+    expect(await store.refreshOAuth('u1', id)).toEqual({ renewed: false });
     expect(calls).toBe(1);
   });
 });

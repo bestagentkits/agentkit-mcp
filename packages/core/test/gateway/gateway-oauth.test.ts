@@ -451,8 +451,12 @@ describe('upstream OAuth: discovery and the authorization code flow', () => {
     });
     expect(pre.json).toMatchObject({ registration: 'preregistered', redirectUri: CALLBACK });
     expect(new URL(pre.json.authorizationUrl).searchParams.get('client_id')).toBe('my-registered-client');
-    // Re-authorizing (or a sibling connection) reuses the pre-registered client without passing it again.
+    // Until a code exchange proves the client works it is not kept: a mistyped id is not reused.
     const sibling = (await closed.addConnection('sibling')).json.connection.id as string;
+    expect((await closed.api('POST', `/connections/${sibling}/oauth/start`)).json.error).toBe('client_required');
+    const first = await closed.approveInBrowser(pre.json.authorizationUrl);
+    expect((await closed.complete(other, first.code)).status).toBe(200);
+    // Once it worked, re-authorizing (or a sibling connection) reuses it without passing it again.
     const reused = await closed.api('POST', `/connections/${sibling}/oauth/start`);
     expect(reused.json.registration).toBe('preregistered');
     expect(new URL(reused.json.authorizationUrl).searchParams.get('client_id')).toBe('my-registered-client');
@@ -504,6 +508,21 @@ describe('upstream OAuth: discovery and the authorization code flow', () => {
     for (const secret of ['secret-1', 'secret-2']) {
       expect(JSON.stringify(await h.db.prepare('SELECT * FROM oauth_clients').all())).not.toContain(secret);
     }
+  });
+
+  it('never lets one owner use a client another owner registered at the same server', async () => {
+    const h = await setup();
+    await h.authorized('first');
+    const other = await h.token(MANAGE, 'user-2', 'client-2');
+    const added = await h.api('POST', '/connections', other, { name: 'theirs', url: OAUTH_UPSTREAM_URL });
+    const id = added.json.connection.id as string;
+    const started = await h.api('POST', `/connections/${id}/oauth/start`, other);
+    expect(started.status).toBe(200);
+    expect(started.json.registration).toBe('dynamic');
+    expect(new URL(started.json.authorizationUrl).searchParams.get('client_id')).toBe('dcr-client-2');
+    expect(h.as.registrations).toHaveLength(2);
+    const { results } = await h.db.prepare('SELECT owner FROM oauth_clients ORDER BY owner').all<{ owner: string }>();
+    expect(results.map((row) => row.owner)).toEqual(['user-1', 'user-2']);
   });
 
   it('never follows a redirect from the registration or token endpoint, and caps response sizes', async () => {
@@ -670,6 +689,39 @@ describe('upstream OAuth: refresh and revocation', () => {
     expect(h.as.tokenRequests).toHaveLength(attempts);
     const again = await h.api('POST', `/connections/${id}/oauth/start`);
     expect(new URL(again.json.authorizationUrl).searchParams.get('client_id')).toBe('dcr-client-2');
+  });
+
+  it('forgets a rejected client only while it is still the stored one', async () => {
+    const h = await setup({ dcrSecretExpiresIn: 3600 });
+    const old = await h.authorized('first');
+    // The secret of the first client expires, so the next connection registers a second client.
+    h.clock.now += 3600 * 1000;
+    await h.authorized('second');
+    expect(h.as.registrations).toHaveLength(2);
+    // The old connection's grant still names the first client, which the server now rejects.
+    h.as.expireAccessTokens();
+    h.as.state.rejectClient = 'dcr-client-1';
+    expect((await h.api('POST', `/connections/${old}/test`)).json).toMatchObject({ ok: false, error: 'auth_required' });
+    // The current client survives: the next start reuses it instead of registering again.
+    const third = (await h.addConnection('third')).json.connection.id as string;
+    const started = await h.api('POST', `/connections/${third}/oauth/start`);
+    expect(new URL(started.json.authorizationUrl).searchParams.get('client_id')).toBe('dcr-client-2');
+    expect(h.as.registrations).toHaveLength(2);
+  });
+
+  it('keeps the client but asks for a new authorization when it may not refresh', async () => {
+    const h = await setup();
+    const id = await h.authorized();
+    h.as.expireAccessTokens();
+    h.as.state.refuseRefreshGrant = true;
+    const tested = await h.api('POST', `/connections/${id}/test`);
+    expect(tested.json).toMatchObject({ ok: false, error: 'auth_required' });
+    expect(tested.json.message).toContain('does not let this client renew');
+    expect(tested.json.health.auth.oauth.refreshable).toBe(false);
+    expect(tested.json.health.hint).toContain('/oauth/start');
+    const again = await h.api('POST', `/connections/${id}/oauth/start`);
+    expect(new URL(again.json.authorizationUrl).searchParams.get('client_id')).toBe('dcr-client-1');
+    expect(h.as.registrations).toHaveLength(1);
   });
 });
 

@@ -69,8 +69,13 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
   const state: {
     failRefresh: boolean;
     rejectAll: boolean;
-    /** Refresh requests are refused with `invalid_client`, as for a deleted client. */
-    rejectClient: boolean;
+    /**
+     * Refresh requests are refused with `invalid_client`, as for a deleted client: every client
+     * (`true`) or only the client with this id.
+     */
+    rejectClient: boolean | string;
+    /** Refresh requests are refused with `unauthorized_client`: the client may not use the grant type. */
+    refuseRefreshGrant?: boolean;
     /** The token endpoint answers with a redirect. */
     tokenRedirect: boolean;
     /** The token endpoint answers with a body past the gateway's response cap. */
@@ -143,7 +148,10 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
       });
     }
     if (form.get('grant_type') === 'refresh_token') {
-      if (state.rejectClient) return json({ error: 'invalid_client' }, 401);
+      if (state.rejectClient === true || state.rejectClient === clientId) {
+        return json({ error: 'invalid_client' }, 401);
+      }
+      if (state.refuseRefreshGrant) return json({ error: 'unauthorized_client' }, 400);
       if (state.failRefresh) return json({ error: 'temporarily_unavailable' }, 503);
       const presented = form.get('refresh_token') ?? '';
       const known = refreshTokens.get(presented);

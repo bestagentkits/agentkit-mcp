@@ -30,6 +30,12 @@ export {
 /** Renews an OAuth grant of `owner` at its authorization server (the OAuth service's `refresh`). */
 export type OAuthRefresher = (grant: OAuthGrant, owner: string) => Promise<OAuthGrant>;
 
+/** The result of renewing a grant on demand; `failure` says why a renewal was refused. */
+export interface OAuthRenewal {
+  renewed: boolean;
+  failure?: UpstreamError;
+}
+
 export interface ConnectionStoreOptions {
   /** Enables refreshing `oauth` credentials before expiry and after the upstream rejected them. */
   refreshOAuth?: OAuthRefresher;
@@ -180,9 +186,22 @@ export function createConnectionStore(
     return pending;
   }
 
-  /** A refresh failure that will repeat until the connection is authorized again. */
-  function isPermanentRefreshFailure(error: unknown): boolean {
-    return error instanceof OAuthFlowError && (error.code === 'invalid_grant' || error.code === 'invalid_client');
+  /**
+   * Why a refresh will keep failing until the connection is authorized again, as the message to
+   * report, or null for a failure worth retrying.
+   */
+  function permanentRefreshFailure(error: unknown): string | null {
+    if (!(error instanceof OAuthFlowError)) return null;
+    switch (error.code) {
+      case 'invalid_grant':
+        return 'The upstream authorization can no longer be renewed; authorize the connection again';
+      case 'invalid_client':
+        return 'The authorization server no longer accepts the gateway client for this connection; authorize the connection again';
+      case 'unauthorized_client':
+        return 'The authorization server does not let this client renew the authorization (refresh is not allowed for it); authorize the connection again';
+      default:
+        return null;
+    }
   }
 
   /**
@@ -242,13 +261,11 @@ export function createConnectionStore(
       const replaced = await replacedSince(owner, id, row);
       if (replaced) return replaced;
       const expired = grant.expiresAt !== undefined && grant.expiresAt <= now();
-      if (isPermanentRefreshFailure(error)) {
+      const permanent = permanentRefreshFailure(error);
+      if (permanent) {
         const { refreshToken: _dropped, ...rest } = grant;
         await reseal(owner, id, row, { type: 'oauth', oauth: rest });
-        throw new UpstreamError(
-          'auth_required',
-          'The upstream authorization can no longer be renewed; authorize the connection again',
-        );
+        throw new UpstreamError('auth_required', permanent);
       }
       if (!expired) return credential;
       const reason = error instanceof OAuthFlowError ? error.message : 'the authorization server failed';
@@ -374,18 +391,18 @@ export function createConnectionStore(
      * false when the connection has no refreshable grant or the renewal failed; the failure is left
      * for the next upstream call to report.
      */
-    async refreshOAuth(owner: string, id: string): Promise<boolean> {
+    async refreshOAuth(owner: string, id: string): Promise<OAuthRenewal> {
       requireOwner(owner);
-      if (!options.refreshOAuth) return false;
+      if (!options.refreshOAuth) return { renewed: false };
       const row = await readCredentialRow(owner, id);
-      if (!row) return false;
+      if (!row) return { renewed: false };
       const credential = await vault.decrypt(envelopeOf(row), { owner, connectionId: id });
-      if (!credential.oauth?.refreshToken) return false;
+      if (!credential.oauth?.refreshToken) return { renewed: false };
       try {
         const renewed = await refreshOnce(owner, id, row, credential);
-        return renewed.oauth?.accessToken !== credential.oauth.accessToken;
+        return { renewed: renewed.oauth?.accessToken !== credential.oauth.accessToken };
       } catch (error) {
-        if (error instanceof UpstreamError) return false;
+        if (error instanceof UpstreamError) return { renewed: false, failure: error };
         throw error;
       }
     },

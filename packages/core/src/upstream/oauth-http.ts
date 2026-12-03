@@ -16,6 +16,7 @@ export type OAuthFlowErrorCode =
   | 'token_request_failed'
   | 'invalid_grant'
   | 'invalid_client'
+  | 'unauthorized_client'
   | 'too_many_pending'
   | 'blocked_destination';
 

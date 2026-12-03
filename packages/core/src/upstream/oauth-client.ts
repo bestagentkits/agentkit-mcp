@@ -106,9 +106,11 @@ function parseTokenResponse(status: number, body: unknown, what: string): TokenR
     throw new OAuthFlowError(
       code === 'invalid_grant'
         ? 'invalid_grant'
-        : code === 'invalid_client' || code === 'unauthorized_client'
+        : code === 'invalid_client'
           ? 'invalid_client'
-          : 'token_request_failed',
+          : code === 'unauthorized_client'
+            ? 'unauthorized_client'
+            : 'token_request_failed',
       `The authorization server refused the ${what} (HTTP ${status}${code ? `, ${code}` : ''})`,
     );
   }

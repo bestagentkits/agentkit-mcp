@@ -28,27 +28,40 @@ export function createOAuthClientStore(db: SqlDatabase, vault: CredentialVault, 
   // The vault binding names a connection; for a client the issuer takes that slot, under its own purpose.
   const binding = (owner: string, issuer: string) => ({ owner, connectionId: issuer });
 
+  interface ClientRow {
+    key_id: string;
+    iv: string;
+    ciphertext: string;
+  }
+
+  function readRow(owner: string, issuer: string): Promise<ClientRow | null> {
+    return db
+      .prepare('SELECT key_id, iv, ciphertext FROM oauth_clients WHERE owner = ? AND issuer = ?')
+      .bind(owner, issuer)
+      .first<ClientRow>();
+  }
+
+  /** The stored client, or null when the row is unreadable (for example a retired key). */
+  async function openRow(owner: string, issuer: string, row: ClientRow): Promise<StoredClient | null> {
+    try {
+      return parseStoredClient(
+        await vault.openData(
+          { keyId: row.key_id, iv: row.iv, ciphertext: row.ciphertext },
+          binding(owner, issuer),
+          PURPOSE,
+        ),
+      );
+    } catch {
+      return null;
+    }
+  }
+
   return {
     /** The stored client for this owner, issuer and redirect URI, or undefined. */
     async get(owner: string, issuer: string, redirectUri: string): Promise<OAuthClient | undefined> {
-      const row = await db
-        .prepare('SELECT key_id, iv, ciphertext FROM oauth_clients WHERE owner = ? AND issuer = ?')
-        .bind(owner, issuer)
-        .first<{ key_id: string; iv: string; ciphertext: string }>();
-      if (!row) return undefined;
-      try {
-        const stored = parseStoredClient(
-          await vault.openData(
-            { keyId: row.key_id, iv: row.iv, ciphertext: row.ciphertext },
-            binding(owner, issuer),
-            PURPOSE,
-          ),
-        );
-        return stored.redirectUri === redirectUri ? stored.client : undefined;
-      } catch {
-        // An unreadable row (for example a retired key) is replaced by the next registration.
-        return undefined;
-      }
+      const row = await readRow(owner, issuer);
+      const stored = row ? await openRow(owner, issuer, row) : null;
+      return stored?.redirectUri === redirectUri ? stored.client : undefined;
     },
 
     async put(owner: string, issuer: string, redirectUri: string, client: OAuthClient): Promise<void> {
@@ -63,9 +76,21 @@ export function createOAuthClientStore(db: SqlDatabase, vault: CredentialVault, 
         .run();
     },
 
-    /** Forget the owner's client at this issuer, after the server rejected it (`invalid_client`). */
-    async forget(owner: string, issuer: string): Promise<void> {
-      await db.prepare('DELETE FROM oauth_clients WHERE owner = ? AND issuer = ?').bind(owner, issuer).run();
+    /**
+     * Forget the owner's client at this issuer after the server rejected it (`invalid_client`), but
+     * only when the stored client is the one rejected: an old grant's replaced client must not take
+     * the current one with it. The delete is conditional on the row that was read.
+     */
+    async forget(owner: string, issuer: string, clientId: string): Promise<boolean> {
+      const row = await readRow(owner, issuer);
+      if (!row) return false;
+      const stored = await openRow(owner, issuer, row);
+      if (stored && stored.client.id !== clientId) return false;
+      const result = await db
+        .prepare('DELETE FROM oauth_clients WHERE owner = ? AND issuer = ? AND iv = ? AND ciphertext = ?')
+        .bind(owner, issuer, row.iv, row.ciphertext)
+        .run();
+      return result.meta.changes > 0;
     },
   };
 }

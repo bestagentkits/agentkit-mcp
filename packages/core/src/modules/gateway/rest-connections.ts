@@ -11,7 +11,14 @@ import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, parseBody } from './rest-helpers.js';
 import { revokeConnectionGrant } from './rest-oauth.js';
-import { auditRefresh, type OpFailure, type RefreshOutcome, refreshConnection, testUpstream } from './upstream-ops.js';
+import {
+  auditRefresh,
+  describeFailure,
+  type OpFailure,
+  type RefreshOutcome,
+  refreshConnection,
+  testUpstream,
+} from './upstream-ops.js';
 import { connectionView } from './views.js';
 
 const NewConnectionBody = z
@@ -68,16 +75,16 @@ type TestOutcome =
   | { ok: true; connection: UpstreamConnection }
   | { ok: false; connection: UpstreamConnection; error: OpFailure };
 
-/** Record the exact failure code next to the message upstream-ops stored. */
+/** Record the exact failure code and message on the connection. */
 async function noteFailure(gateway: GatewayContext, connection: UpstreamConnection, error: OpFailure) {
-  return (
-    (await gateway.connections.update(connection.owner, connection.id, { lastErrorCode: error.code })) ?? connection
-  );
+  const patch = { lastErrorCode: error.code, lastError: error.message };
+  return (await gateway.connections.update(connection.owner, connection.id, patch)) ?? connection;
 }
 
 /**
  * Run an upstream operation; when it fails with `auth_required` on an `oauth` connection, renew the
- * grant once and retry. A 401 is answered before the upstream acts, so retrying is safe.
+ * grant once and retry. A 401 is answered before the upstream acts, so retrying is safe. When the
+ * authorization server refuses the renewal for good, its reason replaces the upstream's 401.
  */
 async function withRenewal<T extends TestOutcome | RefreshOutcome>(
   gateway: GatewayContext,
@@ -85,13 +92,12 @@ async function withRenewal<T extends TestOutcome | RefreshOutcome>(
   run: (connection: UpstreamConnection) => Promise<T>,
 ): Promise<T> {
   let outcome = await run(connection);
-  if (
-    !outcome.ok &&
-    outcome.error.code === 'auth_required' &&
-    connection.authType === 'oauth' &&
-    (await gateway.connections.refreshOAuth(connection.owner, connection.id))
-  ) {
-    outcome = await run(outcome.connection);
+  if (!outcome.ok && outcome.error.code === 'auth_required' && connection.authType === 'oauth') {
+    const renewal = await gateway.connections.refreshOAuth(connection.owner, connection.id);
+    if (renewal.renewed) outcome = await run(outcome.connection);
+    else if (renewal.failure?.code === 'auth_required') {
+      outcome = { ...outcome, error: describeFailure(renewal.failure) };
+    }
   }
   if (!outcome.ok) return { ...outcome, connection: await noteFailure(gateway, outcome.connection, outcome.error) };
   return outcome;

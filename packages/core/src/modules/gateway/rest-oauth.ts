@@ -55,6 +55,7 @@ const FLOW_STATUS: Record<OAuthFlowErrorCode, ContentfulStatusCode> = {
   unsupported_server: 422,
   too_many_pending: 429,
   invalid_client: 502,
+  unauthorized_client: 502,
   discovery_failed: 502,
   client_registration_failed: 502,
   issuer_mismatch: 502,
@@ -333,10 +334,11 @@ export function registerOAuthPublicRoutes(
       outcome: 'success',
       target: binding.connectionId,
     });
-    const minutes = Math.max(1, Math.floor((expiresAt - gateway.now()) / 60_000));
+    const left = Math.max(1, Math.floor((expiresAt - gateway.now()) / 60_000));
+    const minutes = left === 1 ? '1 minute' : `${left} minutes`;
     return render(c, 200, 'One more step', [
       `Confirmation code: ${confirmationCode}`,
-      `Submit it from your own management client within ${minutes} minutes: POST /api/v1/connections/${binding.connectionId}/oauth/complete with {"code": "${confirmationCode}"}.`,
+      `Submit it from your own management client within ${minutes}: POST /api/v1/connections/${binding.connectionId}/oauth/complete with {"code": "${confirmationCode}"}.`,
       'Never give this code to anyone else: whoever submits it gets access to your upstream account.',
     ]);
   };
