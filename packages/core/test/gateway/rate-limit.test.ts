@@ -7,6 +7,7 @@ import {
   createRateLimiter,
   DEFAULT_RATE_LIMITS,
   purgeExpiredRateLimits,
+  RateLimitConfigError,
   type RateLimitRules,
   resolveRateLimitRules,
 } from '../../src/modules/gateway/rate-limit.js';
@@ -59,14 +60,19 @@ describe('rate limiter: fixed windows', () => {
       retryAfter: 55,
       limit: 3,
       windowMs: MINUTE,
+      firstRefusal: true,
     });
-    // A refusal is not counted.
+    // A refusal is not counted, and only the first one in a window asks to be audited.
+    expect(await limiter.checkAndConsume('alice', 'tool_call')).toMatchObject({ ok: false, firstRefusal: false });
     expect(await counter(db, 'alice', MINUTE)).toBe(3);
     // Other owners and other buckets have their own counters.
     expect((await limiter.checkAndConsume('bob', 'tool_call')).ok).toBe(true);
     expect((await limiter.checkAndConsume('alice', 'api_mutation')).ok).toBe(true);
     now = T0 + MINUTE;
     expect((await limiter.checkAndConsume('alice', 'tool_call')).ok).toBe(true);
+    for (let i = 0; i < 2; i++) await limiter.checkAndConsume('alice', 'tool_call');
+    // A new window audits its own first refusal again.
+    expect(await limiter.checkAndConsume('alice', 'tool_call')).toMatchObject({ ok: false, firstRefusal: true });
   });
 
   it('reports retryAfter as whole seconds until the window ends, at least 1', async () => {
@@ -109,7 +115,7 @@ describe('rate limiter: fixed windows', () => {
     });
   });
 
-  it('gives back the budget it took when a shorter window refuses the call', async () => {
+  it('refuses a full short window without touching the longer windows', async () => {
     const db = await freshDb();
     const now = T0;
     const limiter = createRateLimiter(db, {
@@ -123,6 +129,58 @@ describe('rate limiter: fixed windows', () => {
     expect(await limiter.checkAndConsume('alice', 'tool_call')).toMatchObject({ ok: false, windowMs: MINUTE });
     expect(await counter(db, 'alice', DAY)).toBe(1);
     expect(await counter(db, 'alice', MINUTE)).toBe(1);
+  });
+
+  it('gives back the shorter windows it took when a longer window refuses the call', async () => {
+    const db = await freshDb();
+    let now = T0;
+    const limiter = createRateLimiter(db, {
+      now: () => now,
+      rules: rules([
+        { windowMs: MINUTE, limit: 5 },
+        { windowMs: DAY, limit: 2 },
+      ]),
+    });
+    await limiter.checkAndConsume('alice', 'tool_call');
+    await limiter.checkAndConsume('alice', 'tool_call');
+    now = T0 + MINUTE;
+    expect(await limiter.checkAndConsume('alice', 'tool_call')).toMatchObject({ ok: false, windowMs: DAY });
+    const { results } = await db
+      .prepare(
+        'SELECT window_ms, window_start, count FROM rate_limit_counters WHERE window_start = ? ORDER BY window_ms',
+      )
+      .bind(T0 + MINUTE)
+      .all();
+    expect(results).toEqual([{ window_ms: MINUTE, window_start: T0 + MINUTE, count: 0 }]);
+  });
+
+  it('reports the longest full window when several are full', async () => {
+    const db = await freshDb();
+    const limiter = createRateLimiter(db, {
+      now: () => T0 + 30_000,
+      rules: rules([
+        { windowMs: MINUTE, limit: 1 },
+        { windowMs: DAY, limit: 1 },
+      ]),
+    });
+    await limiter.checkAndConsume('alice', 'tool_call');
+    expect(await limiter.checkAndConsume('alice', 'tool_call')).toMatchObject({
+      ok: false,
+      windowMs: DAY,
+      retryAfter: (DAY - 30_000) / 1000,
+    });
+  });
+
+  it('answers firstInWindow once per owner, key and window', async () => {
+    const db = await freshDb();
+    let now = T0;
+    const limiter = createRateLimiter(db, { now: () => now });
+    expect(await limiter.firstInWindow('alice', 'refusal:x', MINUTE)).toBe(true);
+    expect(await limiter.firstInWindow('alice', 'refusal:x', MINUTE)).toBe(false);
+    expect(await limiter.firstInWindow('alice', 'refusal:y', MINUTE)).toBe(true);
+    expect(await limiter.firstInWindow('bob', 'refusal:x', MINUTE)).toBe(true);
+    now = T0 + MINUTE;
+    expect(await limiter.firstInWindow('alice', 'refusal:x', MINUTE)).toBe(true);
   });
 
   it('turns a bucket off with an empty rule list', async () => {
@@ -144,7 +202,7 @@ describe('rate limiter: fixed windows', () => {
     await limiter.checkAndConsume('alice', 'tool_call');
     now = T0 + MINUTE;
     await limiter.checkAndConsume('alice', 'tool_call');
-    expect(await purgeExpiredRateLimits(db, now)).toBe(1);
+    expect(await purgeExpiredRateLimits(db, now)).toEqual({ deleted: 1, complete: true });
     const { results } = await db
       .prepare('SELECT window_ms, window_start, count FROM rate_limit_counters ORDER BY window_ms, window_start')
       .all();
@@ -155,20 +213,103 @@ describe('rate limiter: fixed windows', () => {
   });
 });
 
-describe('rate limiter: concurrency', () => {
-  it('never exceeds the limit across separate database handles (no shared memory)', async () => {
-    const path = tempPath();
-    const handles = await Promise.all([freshDb(path), freshDb(path), freshDb(path)]);
-    const limiters = handles.map((db) =>
-      createRateLimiter(db, { now: () => T0, rules: rules([{ windowMs: MINUTE, limit: 7 }]) }),
+describe('rate limiter: counter purge bounds', () => {
+  it('deletes at most 500 counters per round and reports a remaining backlog', async () => {
+    const db = await freshDb();
+    await db.batch(
+      Array.from({ length: 1_200 }, (_, i) =>
+        db
+          .prepare(
+            "INSERT INTO rate_limit_counters (owner, bucket, window_ms, window_start, count, expires_at) VALUES (?, 'tool_call', 60000, 0, 1, 60000)",
+          )
+          .bind(`owner-${i}`),
+      ),
     );
-    const decisions = await Promise.all(
-      Array.from({ length: 30 }, (_, i) => limiters[i % limiters.length]?.checkAndConsume('alice', 'tool_call')),
-    );
-    expect(decisions.filter((d) => d?.ok)).toHaveLength(7);
-    expect(await counter(handles[0] as SqlDatabase, 'alice', MINUTE)).toBe(7);
-    for (const db of handles) db.close();
+    expect(await purgeExpiredRateLimits(db, T0, 2)).toEqual({ deleted: 1_000, complete: false });
+    expect(await purgeExpiredRateLimits(db, T0, 2)).toEqual({ deleted: 200, complete: true });
   });
+});
+
+/**
+ * A database whose every statement first yields to the event loop for a random number of turns, so
+ * concurrent limiter calls interleave statement by statement, the way separate D1 round trips from
+ * separate isolates do. Each statement itself stays atomic, as it is on D1.
+ */
+function interleaving(db: SqlDatabase, random: () => number): SqlDatabase {
+  const pause = async () => {
+    for (let turns = Math.floor(random() * 4); turns > 0; turns--) await new Promise((r) => setTimeout(r, 0));
+  };
+  type Statement = ReturnType<SqlDatabase['prepare']>;
+  const inner = new WeakMap<Statement, Statement>();
+  const wrap = (statement: Statement): Statement => {
+    const wrapped: Statement = {
+      bind: (...values) => wrap(statement.bind(...values)),
+      first: async () => {
+        await pause();
+        return statement.first();
+      },
+      all: async () => {
+        await pause();
+        return statement.all();
+      },
+      run: async () => {
+        await pause();
+        return statement.run();
+      },
+    };
+    inner.set(wrapped, statement);
+    return wrapped;
+  };
+  return {
+    prepare: (sql) => wrap(db.prepare(sql)),
+    batch: async (statements) => {
+      await pause();
+      return db.batch(statements.map((statement) => inner.get(statement) ?? statement));
+    },
+  };
+}
+
+/** Deterministic pseudo-random numbers (mulberry32), so a failing interleaving can be replayed. */
+function seeded(seed: number): () => number {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+describe('rate limiter: concurrency', () => {
+  it.each([1, 2, 3, 4, 5])(
+    'keeps every window within its limit and leaks no count when a longer window refuses (seed %i)',
+    async (seed) => {
+      const path = tempPath();
+      const handles = await Promise.all([freshDb(path), freshDb(path), freshDb(path)]);
+      const random = seeded(seed);
+      // The day budget is the binding limit, so most refusals come from it and exercise the give-back.
+      const limiters = handles.map((db) =>
+        createRateLimiter(interleaving(db, random), {
+          now: () => T0,
+          rules: rules([
+            // Never full on its own, even with every attempt in flight at once.
+            { windowMs: MINUTE, limit: 40 },
+            { windowMs: DAY, limit: 9 },
+          ]),
+        }),
+      );
+      const decisions = await Promise.all(
+        Array.from({ length: 40 }, (_, i) => limiters[i % limiters.length]?.checkAndConsume('alice', 'tool_call')),
+      );
+      const granted = decisions.filter((d) => d?.ok).length;
+      expect(granted).toBe(9);
+      const db = handles[0] as SqlDatabase;
+      // The minute window holds exactly the granted calls: every refused attempt gave its count back.
+      expect(await counter(db, 'alice', MINUTE)).toBe(granted);
+      expect(await counter(db, 'alice', DAY)).toBe(granted);
+      for (const handle of handles) handle.close();
+    },
+  );
 
   it('never exceeds the limit when threads race on the same database', async () => {
     const path = tempPath();
@@ -257,7 +398,12 @@ describe('rate limiter: rule validation', () => {
       },
     ],
     [{ unknown: [] }],
-  ])('refuses invalid rules %j', (overrides) => {
-    expect(() => resolveRateLimitRules(overrides as Parameters<typeof resolveRateLimitRules>[0])).toThrow();
+    [{ tool_call: undefined }],
+    [{ tool_call: { windowMs: MINUTE, limit: 1 } }],
+    [{ tool_call: [null] }],
+  ])('refuses invalid rules %j with a typed error', (overrides) => {
+    expect(() => resolveRateLimitRules(overrides as Parameters<typeof resolveRateLimitRules>[0])).toThrow(
+      RateLimitConfigError,
+    );
   });
 });

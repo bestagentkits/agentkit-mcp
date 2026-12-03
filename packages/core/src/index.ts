@@ -37,6 +37,7 @@ export {
   MAX_POLICIES_PER_OWNER,
   purgeExpiredGatewayData,
   type RateLimitBucket,
+  RateLimitConfigError,
   type RateLimitDecision,
   type RateLimitRule,
 } from './modules/gateway/index.js';

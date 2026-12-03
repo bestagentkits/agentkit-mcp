@@ -3,7 +3,14 @@ import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import type { GatewayModule } from '../module.js';
 import { contextLoader, type GatewayModuleOptions } from './context.js';
-import { DEFAULT_AUDIT_RETENTION_DAYS, MAX_AUDIT_RETENTION_DAYS, MIN_AUDIT_RETENTION_DAYS } from './limits.js';
+import {
+  DAY_MS,
+  DEFAULT_AUDIT_RETENTION_DAYS,
+  MAX_AUDIT_RETENTION_DAYS,
+  MIN_AUDIT_RETENTION_DAYS,
+  PURGE_AUDIT_ROUNDS,
+  PURGE_COUNTER_ROUNDS,
+} from './limits.js';
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { purgeExpiredRateLimits } from './rate-limit.js';
@@ -23,13 +30,12 @@ export {
 export {
   DEFAULT_RATE_LIMITS,
   type RateLimitBucket,
+  RateLimitConfigError,
   type RateLimitDecision,
   type RateLimiter,
   type RateLimitRule,
 } from './rate-limit.js';
 export { MAX_BODY_BYTES } from './rest-helpers.js';
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A configured audit retention in whole days, or the default; out-of-range values are refused. */
 export function resolveAuditRetentionDays(days: number | undefined): number {
@@ -50,7 +56,9 @@ export interface GatewayPurgeResult extends AuditPurgeResult {
 /**
  * Housekeeping for a scheduled job (for example a Workers cron trigger): deletes audit events and
  * recorded payloads older than the retention, and rate limit counters whose window has ended.
- * Idempotent; when `complete` is false a backlog remains and the next run continues it.
+ * One run issues at most 2 schema-check queries, 2 × PURGE_AUDIT_ROUNDS audit deletes and
+ * PURGE_COUNTER_ROUNDS counter deletes (37 by default), inside the 50-query D1 Free plan budget.
+ * Idempotent; when `complete` is false a backlog may remain and the next run continues it.
  */
 export async function purgeExpiredGatewayData(
   db: SqlDatabase,
@@ -59,8 +67,9 @@ export async function purgeExpiredGatewayData(
   const retentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
   const now = options.now ?? Date.now();
   await ensureSchema(db);
-  const audit = await purgeAuditBefore(db, now - retentionDays * DAY_MS);
-  return { ...audit, rateLimitCountersDeleted: await purgeExpiredRateLimits(db, now) };
+  const audit = await purgeAuditBefore(db, now - retentionDays * DAY_MS, PURGE_AUDIT_ROUNDS);
+  const counters = await purgeExpiredRateLimits(db, now, PURGE_COUNTER_ROUNDS);
+  return { ...audit, rateLimitCountersDeleted: counters.deleted, complete: audit.complete && counters.complete };
 }
 
 /** The gateway module plus the purge bound to its configured retention and clock. */

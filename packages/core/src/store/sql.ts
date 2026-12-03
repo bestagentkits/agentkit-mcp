@@ -130,6 +130,7 @@ export const MIGRATIONS: readonly Migration[] = [
         window_ms INTEGER NOT NULL,
         window_start INTEGER NOT NULL,
         count INTEGER NOT NULL,
+        refused INTEGER NOT NULL DEFAULT 0,
         expires_at INTEGER NOT NULL,
         PRIMARY KEY (owner, bucket, window_ms, window_start)
       )`,

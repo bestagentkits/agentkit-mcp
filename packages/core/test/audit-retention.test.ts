@@ -68,6 +68,40 @@ describe('audit purge', () => {
     expect(await remaining(db, 'audit_events')).toEqual([NOW]);
   });
 
+  it('stops after maxRounds and reports the backlog honestly', async () => {
+    const db = await freshDb();
+    await seed(
+      db,
+      Array.from({ length: 1_100 }, (_, i) => NOW - 400 * DAY + i),
+      false,
+    );
+    // Two rounds of two statements: 1,000 events go, the rest wait for the next run.
+    expect(await purgeAuditBefore(db, NOW, 2)).toEqual({ deleted: 1_000, payloadsDeleted: 0, complete: false });
+    expect(await purgeAuditBefore(db, NOW, 2)).toEqual({ deleted: 100, payloadsDeleted: 0, complete: true });
+  });
+
+  it('keeps one gateway purge run within the D1 Free plan query budget', async () => {
+    const db = await freshDb();
+    await seed(
+      db,
+      Array.from({ length: 20_000 }, (_, i) => NOW - 400 * DAY + i),
+      false,
+    );
+    let queries = 0;
+    const counting: SqlDatabase = {
+      prepare(sql) {
+        queries++;
+        return db.prepare(sql);
+      },
+      batch: (statements) => db.batch(statements),
+    };
+    await ensureSchema(counting);
+    queries = 0;
+    const result = await purgeExpiredGatewayData(counting, { now: NOW });
+    expect(result.complete).toBe(false);
+    expect(queries).toBeLessThanOrEqual(40);
+  });
+
   it('refuses a cutoff that is not a Unix time in milliseconds', async () => {
     const db = await freshDb();
     await expect(purgeAuditBefore(db, Number.NaN)).rejects.toThrow(RangeError);
@@ -130,6 +164,84 @@ describe('audit payloads', () => {
       deep: { headers: '[redacted]' },
       weird: null,
     });
+  });
+
+  it.each([
+    'auth',
+    'key',
+    'private_key',
+    'privateKey',
+    'access_key',
+    'accessKey',
+    'bearer',
+    'jwt',
+    'session',
+    'sessionId',
+    'passwd',
+    'pwd',
+    'passphrase',
+    'signature',
+    'otp',
+    'pin',
+    'dsn',
+    'connectionString',
+    'connection_string',
+    'client_secret',
+    'Authorization',
+  ])('redacts the value under the key %s', (key) => {
+    expect(redactPayload({ [key]: 'value-1234', keep: 'ok' })).toEqual({ [key]: '[redacted]', keep: 'ok' });
+  });
+
+  it('keeps ordinary keys such as query, text and pinned', () => {
+    const plain = { query: 'q', text: 't', pinned: true, keyword: 'k', fingerprint: 'f' };
+    expect(redactPayload(plain)).toEqual(plain);
+  });
+
+  it('scrubs bearer, basic and JWT-shaped values under innocuous keys and in arrays', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1In0.c2lnbmF0dXJlLXZhbHVl';
+    const out = JSON.stringify(
+      redactPayload({
+        query: 'use Bearer sk-abcdefgh12345678 please',
+        list: ['Basic dXNlcjpwYXNzd29yZA==', jwt, 'plain text'],
+      }),
+    );
+    expect(out).not.toContain('sk-abcdefgh12345678');
+    expect(out).not.toContain('dXNlcjpwYXNzd29yZA==');
+    expect(out).not.toContain(jwt);
+    expect(JSON.parse(out)).toEqual({
+      query: 'use Bearer [redacted] please',
+      list: ['Basic [redacted]', '[redacted]', 'plain text'],
+    });
+  });
+
+  it('removes userinfo and sensitive query values from URLs in text', () => {
+    const out = redactPayload({
+      url: 'https://user:hunter2@example.com/path?token=abc123&page=2',
+      note: 'connect to postgres://admin:s3cret@db.internal:5432/app now',
+      plain: 'https://example.com/docs',
+    }) as Record<string, string>;
+    expect(out.url).toBe('https://example.com/path?token=REDACTED&page=2');
+    expect(out.note).not.toContain('s3cret');
+    expect(out.plain).toBe('https://example.com/docs');
+  });
+
+  it('strips the given credential values wherever they appear', () => {
+    const secret = 'synthetic-upstream-key-0001';
+    expect(redactPayload({ text: `my key is ${secret}`, [`k-${secret}`]: 1 }, [secret])).toEqual({
+      text: 'my key is [redacted]',
+      'k-[redacted]': 1,
+    });
+  });
+
+  it('bounds the work for very wide payloads', () => {
+    const wide = Array.from({ length: 50_000 }, (_, i) => i);
+    const out = redactPayload({ wide }) as { wide: unknown[] };
+    expect(out.wide.length).toBe(1_001);
+    expect(out.wide.at(-1)).toBe('[truncated] 49000 more');
+    const many = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`k${i}`, i]));
+    expect(Object.keys(redactPayload(many) as object)).toHaveLength(1_001);
+    const grid = Array.from({ length: 20 }, () => Array.from({ length: 1_000 }, () => 1));
+    expect(JSON.stringify(redactPayload(grid))).toContain('[truncated]');
   });
 
   it('caps nesting depth', () => {

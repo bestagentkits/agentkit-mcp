@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import { API_KEY } from '../upstream/fake-upstream.js';
 import { auditRows, createGatewayHarness, payload } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
@@ -37,6 +38,8 @@ describe('gateway: mcp_call_tool rate limit', () => {
     const refused = await call();
     expect(refused).toMatchObject({ code: 'rate_limited', retryAfter: 40 });
     expect(refused?.message).toContain('2 tool calls per minute');
+    // A flood of refusals in the same window is audited once.
+    for (let i = 0; i < 3; i++) expect((await call())?.code).toBe('rate_limited');
 
     // Another owner keeps its own budget: its call reaches the connection lookup.
     const other = await h.mcp(await h.token(AGENT, 'user-2', 'agent'));
@@ -75,19 +78,30 @@ describe('gateway: management API rate limit', () => {
     expect(limited.headers.get('retry-after')).toBe('30');
     expect(limited.json).toMatchObject({ error: 'rate_limited', retryAfter: 30 });
     expect(limited.json.message).toContain('2 management changes per minute');
+    expect((await h.api('POST', '/policies', h.manager, rule)).status).toBe(429);
 
     expect((await h.api('GET', '/policies', h.manager)).json.items).toHaveLength(2);
     const other = await h.token(MANAGE, 'user-2', 'console');
     expect((await h.api('POST', '/policies', other, rule)).status).toBe(201);
 
-    const [row] = (await auditRows(h, 'gateway.api.post')).filter((r) => r.detail.reason === 'rate_limited');
-    expect(row).toMatchObject({ outcome: 'denied', target: '/api/v1/policies', detail: { bucket: 'api_mutation' } });
+    const limitedRows = (await auditRows(h, 'gateway.api.post')).filter((r) => r.detail.reason === 'rate_limited');
+    expect(limitedRows).toHaveLength(1);
+    expect(limitedRows[0]).toMatchObject({
+      outcome: 'denied',
+      target: '/api/v1/policies',
+      detail: { bucket: 'api_mutation' },
+    });
   });
 });
 
 describe('gateway: audit payload recording', () => {
   const SECRET = 'sk-live-do-not-store';
-  const args = { text: 'hello', apiKey: SECRET, nested: { password: SECRET, items: [{ token: SECRET, n: 1 }] } };
+  const args = {
+    text: 'hello',
+    apiKey: SECRET,
+    nested: { password: SECRET, items: [{ token: SECRET, n: 1 }] },
+    echoed: `the upstream key is ${API_KEY}`,
+  };
 
   async function callWith(options: GatewayModuleOptions) {
     const h = await setup(options);
@@ -111,11 +125,14 @@ describe('gateway: audit payload recording', () => {
     expect(rows).toHaveLength(1);
     const stored = rows[0]?.payload ?? '';
     expect(stored).not.toContain(SECRET);
+    // The connection's own stored credential is stripped even under an innocuous key.
+    expect(stored).not.toContain(API_KEY);
     expect(JSON.parse(stored)).toEqual({
       arguments: {
         text: 'hello',
         apiKey: '[redacted]',
         nested: { password: '[redacted]', items: [{ token: '[redacted]', n: 1 }] },
+        echoed: 'the upstream key is [redacted]',
       },
     });
   });

@@ -4,6 +4,7 @@ import type * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayContext } from './context.js';
+import { REFUSAL_AUDIT_WINDOW_MS } from './limits.js';
 
 /** Hono environment of the management API: the authenticated principal and the gateway context. */
 export interface ApiEnv {
@@ -103,18 +104,27 @@ export async function readBody<T extends z.ZodType>(c: Context, schema: T): Prom
 
 /**
  * Separation of duties: a management change is refused when the caller's token can also invoke
- * tools, so an agent cannot lift or undo the controls on its own calls. The refusal is audited.
+ * tools, so an agent cannot lift or undo the controls on its own calls. The first refusal per
+ * subject, client and minute is audited.
  * Returns null when the caller may proceed.
  */
 export async function refuseIfInvoker(c: ApiContext, action: string, target?: string): Promise<Response | null> {
   const { gateway, principal } = c.var;
   if (!hasScope(principal, SCOPES.mcpInvoke)) return null;
-  await gateway.audit.record(principal, {
-    action,
-    outcome: 'denied',
-    ...(target !== undefined ? { target } : {}),
-    detail: { reason: 'separation_of_duties' },
-  });
+  // Audited once per client and window: a token that keeps retrying cannot flood the audit table.
+  const first = await gateway.rateLimiter.firstInWindow(
+    principal.subject,
+    `refusal:separation_of_duties:${principal.clientId}`,
+    REFUSAL_AUDIT_WINDOW_MS,
+  );
+  if (first) {
+    await gateway.audit.record(principal, {
+      action,
+      outcome: 'denied',
+      ...(target !== undefined ? { target } : {}),
+      detail: { reason: 'separation_of_duties' },
+    });
+  }
   return apiError(
     c,
     403,
