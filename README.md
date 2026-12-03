@@ -55,7 +55,9 @@ only what the code in this repository does today.
   - Refused requests and every gateway decision are audited with error codes, never credentials or
     argument values.
 - Diagnostics tools: `server_info`, `server_health`.
-- Cloudflare Workers adapter; one portable core (`packages/core`) using Web-standard APIs only.
+- Cloudflare Workers adapter and a Node 22+ adapter (SQLite storage, Docker image); one portable core
+  (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
+  against both.
 
 ## Connect a host
 
@@ -73,8 +75,10 @@ Then call `server_info` to see the protocol versions, enabled modules and your g
 | ----------------------- | ------------------------------------------------------------------------- |
 | `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app |
 | `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging only)            |
+| `apps/node`             | Node 22+ self-host adapter (`node:sqlite` storage), used by `Dockerfile`  |
 | `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests         |
 | `scripts/`              | Staging deploy guard, live smoke test, blast-radius test runner           |
+| `test/conformance`      | MCP conformance suite run against the Worker and Node adapters            |
 | `docs/adr/`             | Architecture decisions                                                    |
 
 ## Develop
@@ -105,6 +109,34 @@ Configuration (Worker vars or environment):
 | `DATA_ENCRYPTION_KEY_ID`          | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)     |
 | `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                       |
 | `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                      |
+
+## Self-host with Node or Docker
+
+`apps/node` serves the same gateway as the Worker on Node 22+, with gateway state in a SQLite file
+(`node:sqlite`, no native modules). It reads the variables in the configuration table above from the
+environment, plus:
+
+| Variable        | Meaning                                                                           |
+| --------------- | --------------------------------------------------------------------------------- |
+| `PORT`          | Listen port, default `8787`                                                       |
+| `HOST`          | Bind address, default `127.0.0.1` (the Docker image sets `0.0.0.0`)               |
+| `DATABASE_PATH` | SQLite file, default `./data/agentkit-mcp.db` (`/data/agentkit-mcp.db` in Docker) |
+
+Empty variables count as unset. `SIGTERM` or `SIGINT` stops accepting connections, lets in-flight
+requests finish for up to 8 seconds, then closes the database. `/healthz` answers as on the Worker.
+
+```bash
+pnpm --filter @agentkit-mcp/node build
+MCP_RESOURCE_URL=http://127.0.0.1:8787/mcp OAUTH_ISSUER=https://agentkit.best AUTH_MODE=disabled \
+  pnpm --filter @agentkit-mcp/node start
+```
+
+With Docker, `docker compose up -d --build` builds a non-root image from the pinned `Dockerfile` and
+publishes the port on `127.0.0.1` only, with the database on the `agentkit-mcp-data` volume. Put
+your settings in a `.env` file next to `compose.yaml` and never commit it. To serve remote clients,
+put a TLS reverse proxy in front, set `MCP_RESOURCE_URL` to the public `https` URL it serves (the
+OAuth audience) and keep the proxy's `Host` header. Back up the volume together with
+`DATA_ENCRYPTION_KEYS`: sealed upstream credentials cannot be read without the keyring.
 
 ## Release and deploy
 
