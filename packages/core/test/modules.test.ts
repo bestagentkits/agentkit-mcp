@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
 import { type AuditSink, redactDetail, sqlAuditSink } from '../src/audit/audit.js';
@@ -75,6 +78,42 @@ describe('schema migrations', () => {
     };
     await expect(ensureSchema(stale)).resolves.toBeUndefined();
     db.close();
+  });
+
+  it('lets two runtimes migrate the same database file at once', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'akmcp-migrate-'));
+    const file = join(dir, 'gateway.sqlite');
+    const first = openNodeSqlite(file);
+    const second = openNodeSqlite(file);
+    try {
+      // The second runtime has read every migration as pending; the first one then applies them all
+      // before the second runs its first batch, so its duplicate ALTER TABLE statements fail.
+      let raced = false;
+      let failedBatches = 0;
+      const racing: SqlDatabase = {
+        prepare: (sql) => second.prepare(sql),
+        batch: async (statements) => {
+          if (!raced) {
+            raced = true;
+            await ensureSchema(first);
+          }
+          try {
+            return await second.batch(statements);
+          } catch (error) {
+            failedBatches += 1;
+            throw error;
+          }
+        },
+      };
+      await expect(ensureSchema(racing)).resolves.toBeUndefined();
+      expect(failedBatches).toBeGreaterThan(0);
+      const { results } = await second.prepare('SELECT id FROM schema_migrations').all<{ id: string }>();
+      expect(results.map((r) => r.id)).toEqual(MIGRATIONS.map((m) => m.id));
+    } finally {
+      first.close();
+      second.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('still fails a migration that is not applied anywhere', async () => {
