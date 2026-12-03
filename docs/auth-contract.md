@@ -150,6 +150,17 @@ counts, including a management change that then fails validation and a tool call
 refused by policy or answers `approval_required`; a call refused by the limit itself, by scope or
 by separation of duties does not count.
 
+Other `mcp_call_tool` refusals use the same tool-error envelope. After policy, the arguments are
+validated against the catalogued input schema
+([`schema-validate.ts`](../packages/core/src/modules/gateway/schema-validate.ts)):
+`invalid_arguments` names the failing argument as a JSON Pointer and the failing keyword, and
+`schema_unsupported` means the schema cannot be checked within the gateway's bounds. Both come
+before any approval is requested or consumed and before the upstream is called, and both count
+against the limit. An upstream result over `UPSTREAM_MAX_RESULT_BYTES` is refused with
+`too_large` (the tool may still have run). Closing the caller's HTTP request aborts the upstream
+call (`cancelled`); upstream progress is relayed as `notifications/progress` only when the caller
+sent a `progressToken` and accepts a streamed response.
+
 ## Open items
 
 These need an owner decision or work outside this repository. Until settled, the contract stays at
