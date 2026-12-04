@@ -790,6 +790,28 @@ describe('scheduled maintenance budget with an abandoned job', () => {
     expect(await job(raw)).toMatchObject({ status: 'working', attempts: 2 });
   });
 
+  it('gives back a resumed job whose grant another runtime keeps renewing, instead of ending it', async () => {
+    const { raw, result, counter, fetches, oauth } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      leaseHeld: true,
+      leaseKept: true,
+      limit: null,
+      abandonedJob: true,
+      fresh: true,
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(result.jobs).toMatchObject({ recovered: 0, deferred: 1 });
+    // Nothing was sent while the other runtime held the renewal.
+    expect(oauth.tokenRequests).toHaveLength(0);
+    expect(fetches.upstream).toBe(0);
+    expectWithinFreeLimits(counter, fetches, result);
+    // Paused for a poll, not settled with a renewal_busy tool error.
+    const paused = await job(raw);
+    expect(paused).toMatchObject({ status: 'working', attempts: 2, lease_until: NOW, result: null });
+    expect(paused?.status_message).toContain('Paused');
+  });
+
   it('gives back a resumed job whose upstream needs more than the scheduled limits', async () => {
     const { raw, result, counter, fetches } = await worstCaseRun('paginating', {
       limit: null,

@@ -36,6 +36,7 @@ import {
   auditRefresh,
   BUDGET_EXCEEDED,
   isRenewalBusy,
+  type OpFailure,
   RENEWAL_BUSY_RETRY_AFTER_S,
   refreshConnection,
   SCHEDULED_TOO_LARGE,
@@ -109,10 +110,14 @@ function auditPrincipal(job: Job): Principal {
   };
 }
 
-/** Whether a bounded attempt that failed with `code` is given back rather than settled. */
-function boundedDeferral(connection: UpstreamConnection, code: string): boolean {
-  if (code === BUDGET_EXCEEDED.code || code === SCHEDULED_TOO_LARGE.code) return true;
-  return code === 'auth_required' && connection.authType === 'oauth';
+/**
+ * Whether a bounded attempt that failed this way is given back rather than settled: the scheduled
+ * limits stopped it, another runtime is renewing its grant, or its OAuth grant needs a renewal.
+ */
+function boundedDeferral(connection: UpstreamConnection, failure: OpFailure): boolean {
+  if (failure.code === BUDGET_EXCEEDED.code || failure.code === SCHEDULED_TOO_LARGE.code) return true;
+  if (isRenewalBusy(failure)) return true;
+  return failure.code === 'auth_required' && connection.authType === 'oauth';
 }
 
 /**
@@ -148,9 +153,10 @@ async function refreshCatalog(
       })
     : await withRenewal(gateway, connection, (current) => refreshConnection(gateway, current, options));
   await auditRefresh(gateway, principal, outcome);
-  if (bounded && !outcome.ok && boundedDeferral(connection, outcome.error.code)) {
-    // The scheduled limits stopped it, or its grant needs a renewal the run does not make: give the
-    // job back for the next poll, which renews and retries without those limits.
+  if (bounded && !outcome.ok && boundedDeferral(connection, outcome.error)) {
+    // The scheduled limits stopped it, another runtime holds its grant's renewal, or its grant needs
+    // a renewal the run does not make: give the job back for the next poll, which renews and
+    // retries without those limits.
     throw new JobDeferred(outcome.error.message);
   }
   if (outcome.ok) {
