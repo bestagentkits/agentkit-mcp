@@ -21,7 +21,8 @@ import {
  *
  * - reads: one GET;
  * - changes: one mutation with an `Idempotency-Key` the caller may supply (`idempotencyKey`) or the
- *   gateway generates per call; the key used is returned so a retry repeats the same logical request;
+ *   gateway generates per call; the key used is returned in the result and in any error, so a retry
+ *   after an unclear failure repeats the same logical request;
  * - confirmed changes: the API's two-step destructive flow. Without `confirmationToken` the API
  *   changes nothing and returns a preview; the tool adds the exact arguments of the confirming call
  *   (with the token and a fresh idempotency key). The second call commits.
@@ -35,7 +36,7 @@ export const idempotencyKeySchema = z
   .regex(IDEMPOTENCY_KEY)
   .optional()
   .describe(
-    'Optional Idempotency-Key (8-128 of A-Z a-z 0-9 . _ : -). Omit it for a new change; the gateway generates one and returns it. Reuse the returned key only to retry the same request after an unclear failure.',
+    'Optional Idempotency-Key (8-128 of A-Z a-z 0-9 . _ : -). Omit it for a new change; the gateway generates one and returns it as idempotency.key, in the result and in an error. After an unclear failure (timeout, transport error, 5xx), retry the same request with that key, never a new one.',
   );
 
 const confirmationTokenSchema = z
@@ -67,10 +68,21 @@ export const DESTRUCTIVE = { ...WRITE, destructiveHint: true, idempotentHint: tr
 type Annotations = typeof READ | typeof WRITE | typeof DESTRUCTIVE | Record<string, boolean>;
 
 /** What a running tool knows about its own call. */
-interface ToolCall {
+export interface ToolCall {
   name: string;
   /** Set a non-sensitive audit fact for this call (for example `phase`). */
   note(detail: AuditDetail): void;
+  /**
+   * Add fields the error reply carries if the call fails from here on, for example the idempotency
+   * key a change was sent with, so the caller can retry it as the same request. Never audited.
+   */
+  attach(fields: Record<string, unknown>): void;
+}
+
+/** One argument the gateway refuses before calling the API, in the API's `issues` shape. */
+export interface InputIssue {
+  path: string;
+  message: string;
 }
 
 export interface ToolSpec<S extends z.ZodObject = z.ZodObject> {
@@ -144,8 +156,9 @@ export function changeTool<S extends z.ZodObject>(spec: {
     inputSchema: spec.inputSchema.extend({ idempotencyKey: idempotencyKeySchema }),
     scopes: spec.scopes,
     annotations: spec.idempotent ? { ...WRITE, idempotentHint: true } : WRITE,
-    run: async (session, { idempotencyKey, ...input }) => {
+    run: async (session, { idempotencyKey, ...input }, call) => {
       const key = typeof idempotencyKey === 'string' ? idempotencyKey : crypto.randomUUID();
+      call.attach({ idempotency: { key } });
       const response = await session.call({ ...spec.request(input as z.infer<S>), idempotencyKey: key });
       return changeResult(response.body, key, response.replayed);
     },
@@ -193,6 +206,7 @@ export function confirmedTool<S extends z.ZodObject>(spec: {
         };
       }
       call.note({ phase: 'commit' });
+      call.attach({ idempotency: { key } });
       const response = await session.call({ method: 'POST', path, body: { confirmationToken }, idempotencyKey: key });
       return changeResult(response.body, key, response.replayed);
     },
@@ -206,10 +220,19 @@ function okResult(value: unknown): CallToolResult {
   return { content: [{ type: 'text', text }], ...structured };
 }
 
-/** The gateway's typed error envelope, with the API status, code and details when there are some. */
-function failureResult(failure: DelegationFailure): CallToolResult {
+/**
+ * The gateway's typed error envelope, with the API status, code and details when there are some, and
+ * the fields the tool attached (the idempotency key or quote request id it sent).
+ */
+function failureResult(failure: DelegationFailure, attached: Record<string, unknown> = {}): CallToolResult {
   const body = {
-    error: { ...failure.extra, code: failure.code, message: failure.message, remediation: failure.remediation },
+    error: {
+      ...failure.extra,
+      ...attached,
+      code: failure.code,
+      message: failure.message,
+      remediation: failure.remediation,
+    },
   };
   return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true };
 }
@@ -251,7 +274,12 @@ export function registerFirstPartyTools(
         const ctx = load();
         const scopes = [...spec.scopes, ...(spec.optionalScopes ?? []).filter((scope) => hasScope(principal, scope))];
         const detail: AuditDetail = {};
-        const call: ToolCall = { name: spec.name, note: (more) => Object.assign(detail, more) };
+        const attached: Record<string, unknown> = {};
+        const call: ToolCall = {
+          name: spec.name,
+          note: (more) => Object.assign(detail, more),
+          attach: (fields) => Object.assign(attached, fields),
+        };
         try {
           const value = await withDelegation(
             ctx,
@@ -263,7 +291,7 @@ export function registerFirstPartyTools(
           );
           return okResult(value);
         } catch (error) {
-          return failureResult(describeDelegationFailure(error, ctx.target.label));
+          return failureResult(describeDelegationFailure(error, ctx.target.label), attached);
         }
       },
     );

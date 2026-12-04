@@ -136,7 +136,7 @@ export const ACCOUNT_TOOLS: readonly ToolSpec[] = [
   tool({
     name: 'account_create_upgrade_quote',
     title: 'Create Upgrade Quote',
-    description: `Create a binding upgrade quote for one of your orders, priced by the upgrade engine from the net actually paid. Paying it is a website handoff that expires with the quote. Retrying with the same requestId returns the same quote (replayed: true). ${MONEY} ${HANDOFF}`,
+    description: `Create a binding upgrade quote for one of your orders, priced by the upgrade engine from the net actually paid. Paying it is a website handoff that expires with the quote. The result, and an error, carry the requestId used; after an unclear failure (timeout, transport error, 5xx), retry with that requestId, which returns the same quote (replayed: true). ${MONEY} ${HANDOFF}`,
     inputSchema: z.object({
       sourceOrderId: uuidSchema('Order id to upgrade, from account_list_eligible_upgrades or account_list_orders.'),
       targetProductType: z.enum(['combo']).optional().describe('Target product (default combo, the Bundle).'),
@@ -145,13 +145,14 @@ export const ACCOUNT_TOOLS: readonly ToolSpec[] = [
         .uuid()
         .optional()
         .describe(
-          'Optional UUID that makes this quote idempotent. Omit it for a new quote; the gateway generates one and returns it. Reuse it only to retry the same quote.',
+          'Optional UUID that makes this quote idempotent. Omit it for a new quote; the gateway generates one and returns it, in the result and in an error. Reuse it only to retry the same quote.',
         ),
     }),
     annotations: WRITE,
     scopes: [S.accountUpgradesWrite, S.accountFinancialRead],
-    run: async (session, input) => {
+    run: async (session, input, call) => {
       const requestId = input.requestId ?? crypto.randomUUID();
+      call.attach({ requestId });
       const body: Record<string, string> = { sourceOrderId: input.sourceOrderId, requestId };
       if (input.targetProductType) body.targetProductType = input.targetProductType;
       const response = await session.call({ method: 'POST', path: '/upgrades/quotes', body });

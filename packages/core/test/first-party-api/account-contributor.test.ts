@@ -442,6 +442,98 @@ describe('account and contributor modules: confirmation and idempotency', () => 
   });
 });
 
+describe('account and contributor modules: unclear failures after a change', () => {
+  const KEY = /^[A-Za-z0-9._:-]{8,128}$/;
+  /** A short API budget for the hanging answer; the test budget leaves room for a loaded machine. */
+  const TIMEOUT_MS = 1_000;
+  const TEST_BUDGET_MS = 20_000;
+  const failures: [string, 'hang' | (() => Response), string][] = [
+    ['no answer in time', 'hang', 'timeout'],
+    [
+      'a transport error',
+      () => {
+        throw new TypeError('connection reset');
+      },
+      'transport_error',
+    ],
+    ['a 5xx', () => Response.json({ code: 'internal_error', error: 'boom' }, { status: 503 }), 'upstream_unavailable'],
+    ['a malformed answer', () => new Response('<html>', { status: 201 }), 'protocol_error'],
+    ['an oversize answer', () => Response.json({ blob: 'x'.repeat(1024 * 1024 + 10) }, { status: 201 }), 'too_large'],
+  ];
+
+  it.each(failures)(
+    'returns the idempotency key after %s, and a retry with it replays the committed change',
+    async (_, after, code) => {
+      const h = await createAccountHarness({ timeoutMs: TIMEOUT_MS });
+      const client = await h.mcp(await h.token('account:teams:manage'));
+      h.fake.state.afterCommit = after;
+      const failed = await client.callTool({ name: 'account_create_team', arguments: { name: 'Docs' } });
+      expect(failed.isError).toBe(true);
+      const error = payload(failed).error;
+      expect(error.code).toBe(code);
+      expect(error.idempotency).toEqual({ key: expect.stringMatching(KEY) });
+      expect(error.idempotency.key).toBe(h.fake.state.apiRequests.at(-1)?.idempotencyKey);
+      expect(error.remediation).toContain('idempotency.key');
+      // The change committed even though the caller never saw the answer.
+      expect(h.fake.state.executed).toEqual(['teams.create']);
+      const retry = payload(
+        await client.callTool({
+          name: 'account_create_team',
+          arguments: { name: 'Docs', idempotencyKey: error.idempotency.key },
+        }),
+      );
+      expect(retry.idempotency).toEqual({ key: error.idempotency.key, replayed: true });
+      expect(retry.team.name).toBe('Docs');
+      expect(h.fake.state.executed).toEqual(['teams.create']);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    'returns the key of a confirmed change that timed out after committing, and its retry replays',
+    async () => {
+      const h = await createAccountHarness({ timeoutMs: TIMEOUT_MS });
+      const client = await h.mcp(await h.token('account:security:manage'));
+      const preview = payload(
+        await client.callTool({ name: 'account_revoke_device', arguments: { deviceId: U1.device } }),
+      );
+      h.fake.state.afterCommit = 'hang';
+      const failed = payload(
+        await client.callTool({ name: 'account_revoke_device', arguments: preview.confirm.arguments }),
+      ).error;
+      expect(failed).toMatchObject({ code: 'timeout', idempotency: { key: preview.confirm.arguments.idempotencyKey } });
+      const retry = payload(
+        await client.callTool({ name: 'account_revoke_device', arguments: preview.confirm.arguments }),
+      );
+      expect(retry).toMatchObject({ status: 'revoked', idempotency: { replayed: true } });
+      expect(h.fake.state.executed).toEqual(['revoke.device']);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it('returns the quote requestId after a 5xx, and a retry with it returns the same quote', async () => {
+    const h = await createAccountHarness();
+    const client = await h.mcp(await h.token('account:upgrades:write account:financial:read'));
+    h.fake.state.afterCommit = () => Response.json({ code: 'internal_error', error: 'boom' }, { status: 504 });
+    const failed = payload(
+      await client.callTool({ name: 'account_create_upgrade_quote', arguments: { sourceOrderId: U1.order } }),
+    ).error;
+    expect(failed.code).toBe('upstream_unavailable');
+    expect(failed.requestId).toBe(
+      (h.fake.state.apiRequests.at(-1)?.body as { requestId?: string } | undefined)?.requestId,
+    );
+    expect(failed.remediation).toContain('requestId');
+    const retry = payload(
+      await client.callTool({
+        name: 'account_create_upgrade_quote',
+        arguments: { sourceOrderId: U1.order, requestId: failed.requestId },
+      }),
+    );
+    expect(retry).toMatchObject({ replayed: true, requestId: failed.requestId });
+    expect(h.fake.state.executed).toEqual(['upgrades.quote']);
+  });
+});
+
 describe('account and contributor modules: handoffs and secrecy', () => {
   it('returns website handoff links for website-only actions instead of performing them', async () => {
     const h = await createAccountHarness();

@@ -6,6 +6,7 @@ import type { Principal } from '../../auth/verifier.js';
 import type { GatewayConfig } from '../../config.js';
 import type { ModuleServices } from '../module.js';
 import {
+  API_TIMEOUT_MS,
   type ApiRequest,
   type ApiResponse,
   createApiClient,
@@ -19,6 +20,8 @@ export interface FirstPartyApiModuleOptions {
   fetch?: typeof fetch;
   /** Clock in Unix milliseconds. */
   now?: () => number;
+  /** Per-request API budget in milliseconds (tests); defaults to {@link API_TIMEOUT_MS}. */
+  timeoutMs?: number;
 }
 
 /** Which first-party API a module calls and where its configuration lives. */
@@ -59,7 +62,12 @@ export function contextLoader(
         config,
         audit: services.audit,
         exchanger: createTokenExchanger(config, { ...fetchOption, now }),
-        api: createApiClient({ label: target.label, baseUrl: target.baseUrl(config), ...fetchOption }),
+        api: createApiClient({
+          label: target.label,
+          baseUrl: target.baseUrl(config),
+          timeoutMs: options.timeoutMs ?? API_TIMEOUT_MS,
+          ...fetchOption,
+        }),
         now,
       };
       cache.set(services, context);

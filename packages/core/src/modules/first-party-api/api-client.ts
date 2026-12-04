@@ -134,6 +134,14 @@ function boundedDetails(details: Record<string, unknown>, secrets: readonly stri
   }
 }
 
+/**
+ * After a change, an unclear failure (no answer, a 5xx, or an answer the gateway could not read) may
+ * follow a change that did commit. The tool error then carries the key it sent (`idempotency.key`, or
+ * the quote's `requestId`), so the retry is the same logical request.
+ */
+const RETRY_CHANGE =
+  'For a change, retry with the idempotency.key (or requestId) this error carries, never a new one: the API then replays a change that already ran instead of making it again.';
+
 const REMEDIATION: Record<FirstPartyErrorCode, string> = {
   invalid_arguments: 'Fix the arguments named in the message and repeat the call.',
   auth_required: 'Sign in to AgentKit MCP again.',
@@ -147,14 +155,14 @@ const REMEDIATION: Record<FirstPartyErrorCode, string> = {
     'Call the tool again without confirmationToken for a fresh preview, show its impact to the person, and confirm with the new token.',
   expired: 'The prepared state expired; prepare it again.',
   refused: 'The message says why the request was refused; do not retry it unchanged.',
-  too_large: 'Reduce the request or response size and retry.',
+  too_large: `Reduce the request or response size and retry. ${RETRY_CHANGE}`,
   rate_limited: 'Wait before retrying.',
-  upstream_unavailable: 'Retry shortly.',
+  upstream_unavailable: `Retry shortly. ${RETRY_CHANGE}`,
   upstream_error: 'Retry later; if it persists, report it.',
-  protocol_error: 'Retry later; if it persists, report it.',
-  transport_error: 'Retry shortly with the same idempotencyKey for a change.',
-  timeout: 'Retry shortly with the same idempotencyKey for a change.',
-  cancelled: 'Repeat the call if it is still needed.',
+  protocol_error: `Retry later; if it persists, report it. ${RETRY_CHANGE}`,
+  transport_error: `Retry shortly. ${RETRY_CHANGE}`,
+  timeout: `Retry shortly. ${RETRY_CHANGE}`,
+  cancelled: `Repeat the call if it is still needed. ${RETRY_CHANGE}`,
 };
 
 /** Remediation for API codes that need more precise guidance than their gateway code. */

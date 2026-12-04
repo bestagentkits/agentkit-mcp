@@ -130,6 +130,11 @@ export function createFakeAccountApi() {
     pilot: true,
     /** Executed mutations, by operation (replays and previews excluded). */
     executed: [] as string[],
+    /**
+     * What the next mutation that commits answers instead of its reply, consumed once: `hang` waits
+     * until the caller gives up (a timeout after the commit), a function replaces the response.
+     */
+    afterCommit: undefined as 'hang' | (() => Response) | undefined,
   };
   const grants = new Map<string, Grant>();
   const tenants = new Map<string, Tenant>();
@@ -771,6 +776,19 @@ export function createFakeAccountApi() {
     return json(reply.body, reply.status, reply.headers ?? {});
   }
 
+  /** The reply of a mutation that has just committed, unless `afterCommit` replaces it. */
+  async function committed(reply: Reply, signal: AbortSignal): Promise<Response> {
+    const after = reply.status < 300 ? state.afterCommit : undefined;
+    state.afterCommit = undefined;
+    if (after === undefined) return send(reply);
+    if (after !== 'hang') return after();
+    await new Promise<void>((resolve) => {
+      if (signal.aborted) resolve();
+      else signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    throw new DOMException('The caller gave up', 'AbortError');
+  }
+
   async function api(request: Request, url: URL, which: 'account' | 'contributor'): Promise<Response> {
     state.counts.api += 1;
     const base = which === 'account' ? ACCOUNT_BASE : CONTRIBUTOR_BASE;
@@ -871,9 +889,10 @@ export function createFakeAccountApi() {
       }
       const reply = route.handle(ctx);
       if (reply.status < 300) ledger.set(ledgerKey, { fingerprint, reply });
-      return send(reply);
+      return committed(reply, request.signal);
     }
-    return send(route.handle(ctx));
+    const reply = route.handle(ctx);
+    return route.mutation ? committed(reply, request.signal) : send(reply);
   }
 
   const fetchImpl = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {

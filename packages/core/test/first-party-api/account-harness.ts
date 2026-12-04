@@ -29,7 +29,7 @@ export interface RecordedAudit {
   event: AuditEvent;
 }
 
-export async function createAccountHarness(options: { env?: Record<string, string> } = {}) {
+export async function createAccountHarness(options: { env?: Record<string, string>; timeoutMs?: number } = {}) {
   const fake = createFakeAccountApi();
   const clock = { now: Date.now() };
   const audits: RecordedAudit[] = [];
@@ -38,7 +38,11 @@ export async function createAccountHarness(options: { env?: Record<string, strin
       audits.push({ principal, event });
     },
   };
-  const moduleOptions = { fetch: fake.fetch, now: () => clock.now };
+  const moduleOptions = {
+    fetch: fake.fetch,
+    now: () => clock.now,
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+  };
   const { issuer, fetchApp } = await createTestApp(
     {
       MODULES: 'account,contributor',
