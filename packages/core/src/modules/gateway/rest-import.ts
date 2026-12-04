@@ -13,6 +13,7 @@ import {
   type UpstreamCredential,
 } from '../../upstream/credential.js';
 import { redactUpstreamUrl, UpstreamUrlError } from '../../upstream/upstream-url.js';
+import { duplicateBuildWithAkWarning } from '../build-with-ak/legacy-endpoint.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, parseBody } from './rest-helpers.js';
@@ -259,6 +260,8 @@ async function plan(gateway: GatewayContext, principal: Principal, config: unkno
     if (next.create) {
       seen.add(next.create.name);
       room -= 1;
+      const duplicate = duplicateBuildWithAkWarning(gateway.config, next.create.url);
+      if (duplicate) next.item.warnings.push(duplicate);
     }
     planned.push(next);
   }
