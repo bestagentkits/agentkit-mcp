@@ -294,7 +294,7 @@ only what the code in this repository does today.
   validators with `pnpm openapi` (a test fails when it is stale); it declares each operation's scope,
   error codes and rate limit buckets for API clients such as the `ak` CLI.
   - `GET /api/v1/capabilities` is public on every instance: the protocol versions, extensions, tools,
-    OAuth and telemetry state this instance serves, with no secret or caller data
+    resources, prompts and completions, OAuth and telemetry state this instance serves, with no secret or caller data
     ([support matrix](docs/support-matrix.md#capability-registry)).
   - Approving a tool requires the `fingerprint` you reviewed (`400 fingerprint_required` without it,
     `409 fingerprint_mismatch` if the tool changed since).

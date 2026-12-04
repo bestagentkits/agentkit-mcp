@@ -154,7 +154,8 @@ const OPERATIONS: readonly Operation[] = [
     path: '/capabilities',
     operationId: 'getCapabilities',
     tag: 'capabilities',
-    summary: 'What this instance serves: protocol versions, extensions, tools, OAuth and telemetry',
+    summary:
+      'What this instance serves: protocol versions, extensions, tools, resources, prompts and completions, OAuth and telemetry',
     description:
       'Public and read-only; answered on every instance, whatever modules are enabled. Holds no secret and no per-caller data.',
     access: 'public',

@@ -52,8 +52,12 @@ import { FIRST_PARTY_URI_PREFIX, isGatewayUri, UPSTREAM_URI_PREFIX } from './res
 /** Entries in one page of a gateway resource, template or prompt list. */
 export const CONTENT_PAGE_SIZE = 100;
 
-const DISCOVER: readonly Scope[] = [SCOPES.mcpDiscover];
-const DISCOVER_INVOKE: readonly Scope[] = [SCOPES.mcpDiscover, SCOPES.mcpInvoke];
+/** Scopes a first-party (gateway-authored) resource or prompt needs. */
+export const FIRST_PARTY_CONTENT_SCOPES: readonly Scope[] = [SCOPES.mcpDiscover];
+/** Scopes a federated (upstream) resource, prompt or completion needs: it contacts the upstream. */
+export const FEDERATED_CONTENT_SCOPES: readonly Scope[] = [SCOPES.mcpDiscover, SCOPES.mcpInvoke];
+const DISCOVER = FIRST_PARTY_CONTENT_SCOPES;
+const DISCOVER_INVOKE = FEDERATED_CONTENT_SCOPES;
 
 /** The scopes reading a gateway resource URI needs: discover, plus invoke for an upstream one. */
 function uriScopes(uri: string): readonly Scope[] {

@@ -2,8 +2,16 @@ import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { SCOPES } from './auth/scopes.js';
 import type { Principal } from './auth/verifier.js';
+import { MAX_CATALOG_ITEMS_PER_LIST } from './catalog/catalog-items.js';
 import type { GatewayConfig } from './config.js';
 import type { ModuleState } from './mcp-server.js';
+import {
+  CONTENT_PAGE_SIZE,
+  FEDERATED_CONTENT_SCOPES,
+  FIRST_PARTY_CONTENT_SCOPES,
+} from './modules/gateway/content-source.js';
+import { MAX_COMPLETION_VALUES } from './modules/gateway/federated-content.js';
+import { FIRST_PARTY_PROMPT_NAMES } from './modules/gateway/first-party-prompts.js';
 import {
   DEFAULT_EXPOSURE_MODE,
   DEFAULT_HYBRID_LIMIT,
@@ -17,7 +25,7 @@ import { SKILL_COMPAT_TOOL_NAMES } from './tools/skill-compat-tools.js';
 
 /**
  * The capability registry: one description of what this instance serves (protocol versions,
- * extensions, tools, OAuth, telemetry), built from its configuration and resolved module state.
+ * extensions, tools, resources, prompts and completions, OAuth, telemetry), built from its configuration and resolved module state.
  * `GET /api/v1/capabilities` serves it publicly and `server_info` embeds it, so it holds labels and
  * booleans only: never a secret, a key, a collector URL or header, a caller identity or per-user data.
  * Module tools are read from the modules themselves (see {@link moduleTools}), not from a list kept
@@ -67,6 +75,16 @@ export const CapabilitiesDocument = z
     ),
     modules: z.array(z.object({ id: z.string(), enabled: z.boolean(), status: z.string() })),
     tools: z.array(ToolRef).describe('Tools this instance serves to a caller holding every listed scope'),
+    content: z
+      .object({
+        resources: z.boolean().describe('resources/list, resources/templates/list and resources/read are served'),
+        prompts: z.boolean().describe('prompts/list and prompts/get are served'),
+        completions: z.boolean().describe('completion/complete is served'),
+        modules: z
+          .array(z.string())
+          .describe('Running modules that serve resources, resource templates, prompts and completions'),
+      })
+      .describe('MCP content methods served next to tools; the skills resources are always served'),
     auth: z.object({
       mode: z.enum(['required', 'optional', 'disabled']),
       resource: z.string(),
@@ -77,7 +95,9 @@ export const CapabilitiesDocument = z
     upstream: z
       .object({
         oauth: z.boolean().describe('Connections can authorize at their upstream authorization server'),
-        toolApprovalRequired: z.boolean().describe('Newly discovered upstream tools stay quarantined until approved'),
+        toolApprovalRequired: z
+          .boolean()
+          .describe('Newly discovered upstream tools, resources and prompts stay quarantined until approved'),
         maxResultBytes: z.number().int(),
         exposure: z
           .object({
@@ -92,6 +112,23 @@ export const CapabilitiesDocument = z
             directToolScopesAnyOf: ScopeSets.optional(),
           })
           .describe("How a caller's upstream tools are exposed; chosen per owner with an exposure profile"),
+        content: z
+          .object({
+            firstPartyPrompts: z.array(z.string()).describe('Prompts the gateway itself serves'),
+            firstPartyScopes: z.array(z.string()).describe('Scopes a gateway resource or prompt needs'),
+            federatedScopes: z
+              .array(z.string())
+              .describe('Scopes an upstream resource read, prompt or completion needs (it contacts the upstream)'),
+            pageSize: z.number().int().describe('Entries in one page of a resource, template or prompt list'),
+            maxItemsPerList: z
+              .number()
+              .int()
+              .describe('Upstream resources, templates or prompts stored per connection and kind at refresh'),
+            maxCompletionValues: z.number().int().describe('Completion values returned for one request'),
+          })
+          .describe(
+            'Gateway and upstream resources, templates, prompts and completions; a changed upstream item stays quarantined until approved',
+          ),
       })
       .nullable()
       .describe('Upstream gateway features, or null when the gateway module is not running'),
@@ -214,6 +251,13 @@ function directToolScopes(module: GatewayModule, services: ModuleServices): Scop
 interface ModuleContribution {
   tools: ToolRecord[];
   direct: ScopeRequirement | null;
+  /** Whether the module serves resources, prompts and completions (it does so for every caller). */
+  content: boolean;
+}
+
+/** Whether the module serves dynamic content; the module contract returns it for every principal. */
+function servesContent(module: GatewayModule, services: ModuleServices): boolean {
+  return module.dynamicContent?.(services, undefined) !== undefined;
 }
 
 /**
@@ -223,7 +267,11 @@ interface ModuleContribution {
  */
 function contributionOf(module: GatewayModule, services: ModuleServices): ModuleContribution | undefined {
   try {
-    return { tools: moduleTools(module, services), direct: directToolScopes(module, services) };
+    return {
+      tools: moduleTools(module, services),
+      direct: directToolScopes(module, services),
+      content: servesContent(module, services),
+    };
   } catch (error) {
     console.error('capability probe failed', module.id, error instanceof Error ? error.name : 'unknown');
     return undefined;
@@ -240,6 +288,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
   const contributions = new Map(running.map((state) => [state.module, contributionOf(state.module, services)]));
   const gateway = running.find((state) => state.module.id === GATEWAY_MODULE_ID)?.module;
   const direct = gateway ? contributions.get(gateway)?.direct : null;
+  const contentModules = running.filter((state) => contributions.get(state.module)?.content).map((s) => s.module.id);
   return {
     server: {
       name: 'agentkit-mcp',
@@ -268,6 +317,12 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       ...SKILL_COMPAT_TOOL_NAMES.map((name) => ({ name, module: 'skills', scopes: [SCOPES.skillsRead] })),
       ...running.flatMap((state) => contributions.get(state.module)?.tools ?? []),
     ],
+    content: {
+      resources: true,
+      prompts: contentModules.length > 0,
+      completions: contentModules.length > 0,
+      modules: contentModules,
+    },
     auth: {
       mode: config.authMode,
       resource: config.resourceUrl,
@@ -288,6 +343,14 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
             maxDirectTools: MAX_DIRECT_TOOLS,
             directToolScopes: direct?.scopes ?? [],
             ...(direct?.scopesAnyOf ? { directToolScopesAnyOf: direct.scopesAnyOf } : {}),
+          },
+          content: {
+            firstPartyPrompts: [...FIRST_PARTY_PROMPT_NAMES],
+            firstPartyScopes: [...FIRST_PARTY_CONTENT_SCOPES],
+            federatedScopes: [...FEDERATED_CONTENT_SCOPES],
+            pageSize: CONTENT_PAGE_SIZE,
+            maxItemsPerList: MAX_CATALOG_ITEMS_PER_LIST,
+            maxCompletionValues: MAX_COMPLETION_VALUES,
           },
         }
       : null,
