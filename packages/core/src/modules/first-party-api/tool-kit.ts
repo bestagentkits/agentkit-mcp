@@ -217,10 +217,17 @@ export function confirmedTool<S extends z.ZodObject>(spec: {
   });
 }
 
-/** A successful result: the JSON as text, and as structured content when it is an object. */
+/**
+ * Largest serialized result also sent as structured content. A larger answer (an API response can
+ * reach 1 MiB) is sent once, as text only: these tools declare no output schema, so the text is the
+ * complete result and clients read it; structured content is a convenience for small objects.
+ */
+export const MAX_STRUCTURED_RESULT_CHARS = 64 * 1024;
+
+/** A successful result: the JSON as text, and as structured content when it is a small object. */
 function okResult(value: unknown): CallToolResult {
   const text = JSON.stringify(value ?? null);
-  const structured = isObject(value) ? { structuredContent: value } : {};
+  const structured = isObject(value) && text.length <= MAX_STRUCTURED_RESULT_CHARS ? { structuredContent: value } : {};
   return { content: [{ type: 'text', text }], ...structured };
 }
 
