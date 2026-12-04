@@ -87,7 +87,15 @@ export const CALL_BUDGET_EXCEEDED: OpFailure = {
 
 export function requestBudget(
   maxRequests: number,
-  options: { maxRedirects?: number; reseal?: boolean } = {},
+  options: {
+    maxRedirects?: number;
+    reseal?: boolean;
+    /**
+     * Called for each request the budget let through once a final (non-redirect) response
+     * arrived. A request refused after redirects only never reached a handler that answers it.
+     */
+    onAnswer?: (init: RequestInit | undefined) => void;
+  } = {},
 ): RequestBudget {
   let used = 0;
   let allowance = maxRequests;
@@ -108,7 +116,9 @@ export function requestBudget(
       }
       used += 1;
       try {
-        return await inner(input, init);
+        const response = await inner(input, init);
+        options.onAnswer?.(init);
+        return response;
       } catch (error) {
         if (error instanceof SafeFetchError && error.code === 'too_many_redirects') refusals.add(error);
         throw error;
@@ -186,7 +196,7 @@ export async function testUpstream(
   const span = startUpstreamSpan(trace, { operation: 'test', connectionId: connection.id });
   try {
     target = await targetFor(ctx, connection);
-    const result = await testConnection({ ...target, fetch: span.countBytes(target.fetch) });
+    const result = await testConnection({ ...target, fetch: span.instrumentFetch(target.fetch) });
     span.end('success');
     const updated = await ctx.connections.update(connection.owner, connection.id, {
       status: 'connected',
@@ -254,7 +264,7 @@ export async function refreshConnection(
   try {
     target = await targetFor(ctx, connection, budget);
     const listed = await listAllTools(
-      { ...target, fetch: span.countBytes(target.fetch) },
+      { ...target, fetch: span.instrumentFetch(target.fetch) },
       {
         ...callOptions,
         catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },

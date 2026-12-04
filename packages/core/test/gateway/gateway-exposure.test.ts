@@ -116,7 +116,7 @@ describe('exposure: the built-in hybrid default', () => {
     expect(payload(await h.call('upstream__echo', { text: 'x' })).error.code).toBe('tool_not_found');
   });
 
-  it('advertises tools.listChanged false: serving is stateless', async () => {
+  it('advertises tools.listChanged false on the 2025 era, which has no stream to carry it', async () => {
     const h = await setup();
     expect(h.agent.getServerCapabilities()?.tools?.listChanged).toBe(false);
   });

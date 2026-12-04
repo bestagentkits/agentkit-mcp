@@ -30,6 +30,32 @@ export class UpstreamError extends Error {
   }
 }
 
+/**
+ * Failures that can happen after a `tools/call` request left the gateway, so the upstream may have
+ * run the tool even though no result came back: the connection broke, the deadline passed, the
+ * caller cancelled, the answer was too large or malformed. An authentication refusal, a blocked
+ * destination, a held renewal lease or a tool-level error each prove the outcome instead.
+ */
+const MAY_HAVE_RUN: ReadonlySet<UpstreamErrorCode> = new Set([
+  'transport_error',
+  'timeout',
+  'cancelled',
+  'too_large',
+  'protocol_error',
+]);
+
+const unknownOutcomes = new WeakSet<UpstreamError>();
+
+/** Records that `error` ended a tool call whose request was already sent, when its code leaves the outcome open. */
+export function noteToolCallFailure(error: UpstreamError): void {
+  if (MAY_HAVE_RUN.has(error.code)) unknownOutcomes.add(error);
+}
+
+/** True when the upstream may have run the tool call that failed with `error`: its outcome is unknown. */
+export function isOutcomeUnknown(error: unknown): boolean {
+  return error instanceof UpstreamError && unknownOutcomes.has(error);
+}
+
 /** What the fetch wrapper observed about the most recent upstream HTTP response. */
 export interface ResponseObservation {
   status?: number;

@@ -385,7 +385,9 @@ describe('rate limiter: rule validation', () => {
       api_mutation: DEFAULT_RATE_LIMITS.api_mutation,
       oauth_start: DEFAULT_RATE_LIMITS.oauth_start,
       oauth_callback: DEFAULT_RATE_LIMITS.oauth_callback,
+      listen: DEFAULT_RATE_LIMITS.listen,
     });
+    expect(DEFAULT_RATE_LIMITS.listen).toEqual([{ windowMs: 60 * MINUTE, limit: 30 }]);
     expect(DEFAULT_RATE_LIMITS.oauth_start).toEqual([{ windowMs: 60 * MINUTE, limit: 30 }]);
     expect(DEFAULT_RATE_LIMITS.oauth_callback).toEqual([{ windowMs: MINUTE, limit: 20 }]);
     // Completions arrive per keystroke: a separate, more generous minute limit than tool calls.

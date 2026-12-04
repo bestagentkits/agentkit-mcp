@@ -26,6 +26,14 @@ export const MAX_DIRECT_LIST_BYTES = 256 * 1024;
 const MAX_META_STRING = 80;
 /** Schema keywords holding free text for a reader; nothing validates against them. */
 const SCHEMA_TEXT_KEYWORDS = new Set(['title', 'description', '$comment']);
+/**
+ * SEP-2243 parameter-to-header annotation. A host mirrors an annotated argument into an
+ * `Mcp-Param-*` header, which the server processing the body must then check against it; the
+ * gateway does not check those headers for a direct tool, so it does not list the annotation and a
+ * host has no header to send. (Upstream sessions use the 2025 handshake, where the annotation means
+ * nothing, so nothing is mirrored upstream either.)
+ */
+const PARAM_HEADER_KEYWORD = 'x-mcp-header';
 
 /** A short string value of a request `_meta` key, or undefined. */
 function metaString(meta: Record<string, unknown> | undefined, key: string): string | undefined {
@@ -40,20 +48,23 @@ function listedText(text: string | null, max: number): string | null {
 
 /**
  * A copy of an upstream input schema with every free-text keyword (`title`, `description`,
- * `$comment`) stripped of hidden characters and capped. Validating keywords (`enum`, `const`,
- * `pattern`, ...) are kept exactly, so the host builds the arguments the upstream expects; the
- * gateway still validates calls against the stored schema.
+ * `$comment`) stripped of hidden characters and capped, and every `x-mcp-header` annotation left
+ * out. Validating keywords (`enum`, `const`, `pattern`, ...) are kept exactly, so the host builds
+ * the arguments the upstream expects; the gateway still validates calls against the stored schema.
  */
 function listedSchema(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(listedSchema);
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(
-    Object.entries(value).map(([key, child]) => [
-      key,
-      SCHEMA_TEXT_KEYWORDS.has(key) && typeof child === 'string'
-        ? listedText(child, MAX_SCHEMA_TEXT_CHARS)
-        : listedSchema(child),
-    ]),
+    Object.entries(value)
+      // The keyword's value is a string; a property that happens to be named so maps to a schema.
+      .filter(([key, child]) => !(key === PARAM_HEADER_KEYWORD && typeof child === 'string'))
+      .map(([key, child]) => [
+        key,
+        SCHEMA_TEXT_KEYWORDS.has(key) && typeof child === 'string'
+          ? listedText(child, MAX_SCHEMA_TEXT_CHARS)
+          : listedSchema(child),
+      ]),
   );
 }
 

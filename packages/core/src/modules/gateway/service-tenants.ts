@@ -91,7 +91,12 @@ export async function touchServiceTenant(db: SqlDatabase, principal: Principal, 
   memory.set(principal.subject, now);
 }
 
-/** Tables holding a tenant's gateway state, deleted with it; audit events stay until retention. */
+/**
+ * Tables holding a tenant's gateway state, deleted with it; audit events stay until retention.
+ * Deleting rows from the catalog, policy, profile and connection tables fires the change-counter
+ * triggers, which recreate the owner's `catalog_revisions` row, so any path that deletes an owner's
+ * state removes that row after these tables and before the row that marks the tenant itself.
+ */
 const TENANT_TABLES = [
   'upstream_credentials',
   'catalog_tools',
@@ -107,13 +112,13 @@ const TENANT_TABLES = [
 
 /**
  * Worst case of the work one run does on idle service tenants, past the selection: a credential
- * read for each grant it may revoke, then per tenant the deletion batch (each tenant table and the
- * tenant row), the check and the audit row (15 by default), and each revocation's 2 requests with
- * their two DNS lookups (12). Charged only when the run worked on a tenant (or the step failed
- * partway), but it must fit before the step starts.
+ * read for each grant it may revoke, then per tenant the deletion batch (each tenant table, the
+ * change counters and the tenant row), the check and the audit row (16 by default), and each
+ * revocation's 2 requests with their two DNS lookups (12). Charged only when the run worked on a
+ * tenant (or the step failed partway), but it must fit before the step starts.
  */
 export const SERVICE_TENANT_WORK_COST: RunCost = {
-  queries: SERVICE_TENANT_REVOKE_LIMIT + SERVICE_TENANT_PURGE_LIMIT * (TENANT_TABLES.length + 1 + 1 + 1),
+  queries: SERVICE_TENANT_REVOKE_LIMIT + SERVICE_TENANT_PURGE_LIMIT * (TENANT_TABLES.length + 2 + 1 + 1),
   fetches: SERVICE_TENANT_REVOKE_LIMIT * 2 * 3,
 };
 
@@ -167,15 +172,16 @@ async function revokeGrant(gateway: GatewayContext, owner: string, connectionId:
  * deleted, the step is audited as `gateway.service_tenant.revoke`, and a later run continues.
  *
  * Once no unrevoked grant remains, the tenant is deleted: its connections, sealed upstream
- * credentials and OAuth clients, catalogs, approvals, policies and profiles, in one atomic batch.
+ * credentials and OAuth clients, catalogs, approvals, policies, profiles and change counters, in one
+ * atomic batch.
  * Every statement re-checks the idle time, so a client that calls again meanwhile keeps everything
  * (a grant already revoked stays revoked; the client re-authorizes it). Each deletion is audited as
  * a system action on the tenant.
  *
  * D1 cost per run, each statement of a batch counted as one query: the selection, then per tenant
- * one credential read per revoked grant and either the 11-statement deletion batch, a check and an
- * audit row (13), or one credential delete and an audit row (2). With the default bounds that is
- * at most 1 + 2 + 13 = 16 queries and 12 outbound fetches.
+ * one credential read per revoked grant and either the 12-statement deletion batch, a check and an
+ * audit row (14), or one credential delete and an audit row (2). With the default bounds that is
+ * at most 1 + 2 + 14 = 17 queries and 12 outbound fetches.
  */
 export async function purgeIdleServiceTenants(
   gateway: GatewayContext,
@@ -244,6 +250,10 @@ export async function purgeIdleServiceTenants(
       ...TENANT_TABLES.map((table) =>
         db.prepare(`DELETE FROM ${table} WHERE owner = ? AND ${idle}`).bind(tenant.subject, tenant.subject, cutoff),
       ),
+      // After every table whose deletes fire the change-counter triggers, so none recreates the row.
+      db
+        .prepare(`DELETE FROM catalog_revisions WHERE owner = ? AND ${idle}`)
+        .bind(tenant.subject, tenant.subject, cutoff),
       db.prepare('DELETE FROM service_tenants WHERE subject = ? AND last_seen_at <= ?').bind(tenant.subject, cutoff),
     ]);
     // The tenant row goes last in the same transaction, so a row still there means the client called

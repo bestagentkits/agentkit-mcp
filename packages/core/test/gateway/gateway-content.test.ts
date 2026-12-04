@@ -489,6 +489,24 @@ describe('gateway content: scopes', () => {
     });
   }
 
+  it('answers every cacheable method as private with no lifetime, whatever an upstream claims', async () => {
+    const h = await setup();
+    const token = await h.token(AGENT, 'user-1', 'agent');
+    const calls: [string, Record<string, unknown>][] = [
+      ['server/discover', {}],
+      ['tools/list', {}],
+      ['prompts/list', {}],
+      ['resources/list', {}],
+      ['resources/templates/list', {}],
+      ['resources/read', { uri: README }],
+    ];
+    for (const [method, params] of calls) {
+      const res = await modern(h, token, method, params);
+      const body = (await res.json()) as { result?: Record<string, unknown> };
+      expect(body.result, method).toMatchObject({ ttlMs: 0, cacheScope: 'private' });
+    }
+  });
+
   it('challenges a token missing mcp:invoke for federated content and mcp:discover for first-party content', async () => {
     const h = await setup();
     const discoverOnly = await h.token(DISCOVER, 'user-1', 'browser');
@@ -1022,4 +1040,51 @@ describe('gateway content: profiles, probes and completion limits', () => {
     });
     expect(declared.completion.values.length).toBeGreaterThan(0);
   });
+});
+
+describe('federated reads under the request allowance', () => {
+  it('end at once when the allowance refuses the resume of a broken read stream', async () => {
+    const route: { fetch: typeof fetch } = { fetch };
+    const state = { breakReads: false };
+    const h = await createGatewayHarness(
+      {},
+      {
+        fetch: async (input: string | URL | Request, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (
+            state.breakReads &&
+            request.method === 'POST' &&
+            (await request.clone().text()).includes('"resources/read"')
+          ) {
+            // Answered with an event stream that breaks before the result, so the client resumes it.
+            return new Response('id: r1\ndata: \n\n', {
+              status: 200,
+              headers: { 'content-type': 'text/event-stream' },
+            });
+          }
+          if (state.breakReads && request.method === 'GET' && request.headers.has('last-event-id')) {
+            return new Response('id: r2\ndata: \n\n', {
+              status: 200,
+              headers: { 'content-type': 'text/event-stream' },
+            });
+          }
+          return route.fetch(request);
+        },
+      },
+      { content: { calls: [] } },
+    );
+    route.fetch = h.upstream.fetch as typeof fetch;
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    const added = await h.addConnection(manager);
+    const connectionId = added.json.connection.id as string;
+    await h.api('PATCH', `/connections/${connectionId}`, manager, { autoApproveContent: true });
+    expect((await h.api('POST', `/connections/${connectionId}/refresh`, manager)).status).toBe(200);
+    const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent'));
+    state.breakReads = true;
+    const startedAt = Date.now();
+    const refused = await refusal(agent.readResource({ uri: README }));
+    // Ends after the SDK's reconnect delay, not the 30 s upstream deadline.
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
+    expect(refused.data).toMatchObject({ error: 'budget_exceeded' });
+  }, 15_000);
 });

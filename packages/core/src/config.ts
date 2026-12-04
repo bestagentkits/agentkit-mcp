@@ -127,6 +127,11 @@ export interface OtlpConfig {
    * anonymous traffic never adds collector volume; authenticated requests are always exported.
    */
   unauthenticatedSampleRatio: number;
+  /**
+   * OTLP/HTTP JSON metrics URL (endpoint plus `/v1/metrics`) when `OTEL_METRICS_EXPORTER=otlp`;
+   * absent (the default, `none`) means no metrics are sent.
+   */
+  metricsUrl?: string;
 }
 
 export interface GatewayClientConfig {
@@ -347,9 +352,14 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
   const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   const rawHeaders = env.OTEL_EXPORTER_OTLP_HEADERS?.trim();
   const rawRatio = env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO?.trim();
+  const metricsExporter = (env.OTEL_METRICS_EXPORTER?.trim() || 'none').toLowerCase();
+  if (metricsExporter !== 'none' && metricsExporter !== 'otlp') {
+    throw new Error('OTEL_METRICS_EXPORTER must be none or otlp');
+  }
   if (!endpoint) {
     if (rawHeaders) throw new Error('OTEL_EXPORTER_OTLP_HEADERS is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
     if (rawRatio) throw new Error('OTEL_UNAUTHENTICATED_SAMPLE_RATIO is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
+    if (metricsExporter === 'otlp') throw new Error('OTEL_METRICS_EXPORTER=otlp needs OTEL_EXPORTER_OTLP_ENDPOINT');
     return undefined;
   }
   if (rawRatio && !SAMPLE_RATIO.test(rawRatio)) {
@@ -399,6 +409,7 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
   const otlp = {
     tracesUrl: `${base}/v1/traces`,
     unauthenticatedSampleRatio: rawRatio ? Number(rawRatio) : 0,
+    ...(metricsExporter === 'otlp' ? { metricsUrl: `${base}/v1/metrics` } : {}),
   } as OtlpConfig;
   Object.defineProperty(otlp, 'headers', { value: Object.freeze(headers), enumerable: false });
   return otlp;

@@ -874,6 +874,10 @@ describe('service principal tenants in scheduled maintenance', () => {
       .run();
     await touchServiceTenant(s.db, service('aksvc_kept'), NOW - SERVICE_TENANT_PURGE_IDLE_MS + HOUR);
     const kept = await s.addConnection('kept', NOW - 2 * DAY, 'aksvc_kept');
+    // The tenant's writes left change counters behind, which the purge must not leave or recreate.
+    for (const owner of ['aksvc_gone', 'aksvc_kept']) {
+      expect(await s.db.prepare('SELECT 1 FROM catalog_revisions WHERE owner = ?').bind(owner).first()).not.toBeNull();
+    }
 
     const result = await createGatewayModule(s.options).runScheduled(s.services, { now: NOW, limit: 5 });
 
@@ -884,6 +888,8 @@ describe('service principal tenants in scheduled maintenance', () => {
       expect(await count(table, 'aksvc_gone')).toBe(0);
     }
     expect(await s.db.prepare("SELECT 1 FROM service_tenants WHERE subject = 'aksvc_gone'").first()).toBeNull();
+    expect(await s.db.prepare("SELECT 1 FROM catalog_revisions WHERE owner = 'aksvc_gone'").first()).toBeNull();
+    expect(await s.db.prepare("SELECT 1 FROM catalog_revisions WHERE owner = 'aksvc_kept'").first()).not.toBeNull();
     expect(await s.ctx.connections.get('aksvc_kept', kept.id)).not.toBeNull();
     expect(await s.ctx.connections.get(OWNER, person.id)).not.toBeNull();
     expect(s.listCalls.get('gone.test')).toBeUndefined();
@@ -926,6 +932,7 @@ describe('service principal tenants in scheduled maintenance', () => {
           .first<{ n: number }>()
       )?.n,
     ).toBe(1);
+    expect(await s.db.prepare("SELECT 1 FROM catalog_revisions WHERE owner = 'aksvc_back'").first()).not.toBeNull();
   });
 
   it('never records, skips or deletes a service tenant whose client ID is not its subject', async () => {
