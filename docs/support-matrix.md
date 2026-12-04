@@ -76,7 +76,7 @@ tests:
 
 | Rule                           | Treatment  | What happens                                                                                                              |
 | ------------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `upstream-era-selection`       | Translated | Legacy handshake first; pinned 2026-07-28 when the upstream refuses legacy with `-32022` naming it, or last negotiated it |
+| `upstream-era-selection`       | Translated | Legacy first; pinned 2026-07-28 when stored or when the handshake gets a JSON-RPC refusal; one fallback, era then stored  |
 | `upstream-version-unsupported` | Refused    | `protocol_error` naming the revisions the upstream offered and the ones the gateway speaks                                |
 | `tool-definitions`             | Translated | Rebuilt: scrubbed text, no `x-mcp-header`, output schema, icons, `execution` or upstream `_meta`                          |
 | `tool-results`                 | Translated | Projected per client era; reserved `_meta` of the upstream hop dropped, vendor `_meta` kept                               |
@@ -98,14 +98,14 @@ In-process results, with clients of both eras through the gateway
 ([`gateway-mixed-era.test.ts`](../packages/core/test/gateway/gateway-mixed-era.test.ts)) and the
 upstream client alone ([`upstream-era.test.ts`](../packages/core/test/upstream/upstream-era.test.ts)):
 
-| Upstream             | Negotiated   | 2026-07-28 client   | 2025-11-25 client   | Known limitation                                                                                   |
-| -------------------- | ------------ | ------------------- | ------------------- | -------------------------------------------------------------------------------------------------- |
-| `legacy-only`        | 2025-11-25   | Verified in process | Verified in process | With a stale stored modern era, a call needs five requests and fails closed until the next refresh |
-| `dual-era`           | 2025-11-25   | Verified in process | Verified in process | Spoken to in the legacy era unless its stored revision is 2026-07-28                               |
-| `modern-only`        | 2026-07-28   | Verified in process | Verified in process | Recognized only when it refuses `initialize` with `-32022` naming 2026-07-28                       |
-| `no-shared-revision` | None         | Refused             | Refused             | None: the error names both version lists                                                           |
-| `deployed-fixture`   | Not recorded | Unverified          | Unverified          | Needs the fixture key (LIVE)                                                                       |
-| `third-party`        | Not recorded | Unverified          | Unverified          | Needs an owner-connected server                                                                    |
+| Upstream             | Negotiated   | 2026-07-28 client   | 2025-11-25 client   | Known limitation                                                                                                                                               |
+| -------------------- | ------------ | ------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `legacy-only`        | 2025-11-25   | Verified in process | Verified in process | A stale stored modern era costs one refused discovery, refunded when answered directly; the working era is stored at once                                      |
+| `dual-era`           | 2025-11-25   | Verified in process | Verified in process | Spoken to in the legacy era unless its stored revision is 2026-07-28                                                                                           |
+| `modern-only`        | 2026-07-28   | Verified in process | Verified in process | Recognized when it refuses `initialize` with a JSON-RPC error (HTTP 400, 404 or 200), named or not; a plain-text 400, 5xx or auth refusal is reported as it is |
+| `no-shared-revision` | None         | Refused             | Refused             | None: the error names both version lists                                                                                                                       |
+| `deployed-fixture`   | Not recorded | Unverified          | Unverified          | Needs the fixture key (LIVE)                                                                                                                                   |
+| `third-party`        | Not recorded | Unverified          | Unverified          | Needs an owner-connected server                                                                                                                                |
 
 ## Protocol features
 

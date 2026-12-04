@@ -286,7 +286,7 @@
       },
       "evidence": ["packages/core/test/upstream/upstream-era.test.ts"],
       "limitations": [
-        "A connection whose stored era is modern but which now answers only legacy pays a failed discovery first: five requests, one more than a tool call allows, so such calls fail closed with budget_exceeded until the next refresh stores the legacy revision"
+        "A connection whose stored era is modern but which now answers only legacy pays one refused discovery on its next operation; a direct refusal is refunded to the call allowance, the legacy session skips its standalone stream GET (so that call sees no list_changed notice), and the legacy revision is stored at once"
       ]
     },
     {
@@ -311,7 +311,7 @@
     },
     {
       "id": "modern-only",
-      "description": "Answers only 2026-07-28 and refuses initialize with -32022 naming it",
+      "description": "Answers only 2026-07-28 and refuses initialize: with -32022 naming it, or with a JSON-RPC error that names no revision (HTTP 400, 404 or 200)",
       "protocolVersions": ["2026-07-28"],
       "negotiated": "2026-07-28",
       "clients": {
@@ -326,8 +326,8 @@
       },
       "evidence": ["packages/core/test/upstream/upstream-era.test.ts"],
       "limitations": [
-        "A modern-only upstream that refuses initialize without -32022 naming 2026-07-28 is not recognized and fails as a transport error",
-        "Before the first test or refresh stores its revision, a tool needing Mcp-Param-* headers costs five requests and fails closed with budget_exceeded"
+        "A refusal of initialize that carries no JSON-RPC error (a plain-text 400), a server error (5xx), an authentication refusal or a transport failure is reported as it is; the modern era is not tried",
+        "With no stored era, or a stale legacy one, a tool needing Mcp-Param-* headers costs five requests: the refused handshake is refunded to the call allowance only when the upstream answered it without a redirect"
       ]
     },
     {

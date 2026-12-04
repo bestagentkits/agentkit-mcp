@@ -1,6 +1,6 @@
 # ADR 0016: Extension registry, protocol era bridge and compatibility matrix
 
-Status: proposed. Records a decision already implemented; the owner accepts or revises it.
+Status: accepted (2026-12-04)
 
 ## Context
 
@@ -63,19 +63,39 @@ retries a 2026 call refused with `-32020` for a missing `Mcp-Param-*` header.
 4. **Each upstream is spoken to in its own era, legacy first.**
    - With no stored era, the upstream client opens with the legacy handshake. Every upstream that
      answered before keeps its request count and the per-call request allowance.
-   - If the handshake is refused with `-32022` naming the pinned modern revision, the same operation
-     retries once with the pinned modern era.
-   - A connection whose stored `negotiatedVersion` (written by test and refresh) is modern opens in
-     the modern era: `server/discover` plus the operation. If that discovery fails as an era
-     mismatch, it falls back once to legacy.
-   - At most one fallback happens per operation, inside the same deadline and request allowance.
-     Authentication, transport and timeout failures are never treated as era mismatches.
+   - If the handshake is refused in a way that plausibly means an era mismatch, the same operation
+     retries once with the pinned modern era. That is `-32022` naming the pinned modern revision,
+     or a JSON-RPC error that names no revision, in an HTTP 400, 404 or 200 answer.
+   - A connection whose stored `negotiatedVersion` is modern opens in the modern era:
+     `server/discover` plus the operation. If that discovery is refused the same way, or the SDK
+     reports it as an era mismatch, the operation falls back once to legacy.
+   - At most one fallback happens per operation, inside the same deadline. Authentication refusals
+     (401, 403), server errors (5xx), a refusal without a JSON-RPC error body, transport failures and
+     timeouts are never treated as era mismatches. When both eras are refused, the first refusal is
+     reported.
    - The refusal body is read from a bounded copy (16 KiB), and only short revision tokens are kept.
      An upstream that shares no revision fails with `protocol_error` naming what it offered and
      what the gateway speaks.
-   - Dual-era upstreams therefore stay on the legacy era; moving them to the cheaper modern era is a
-     separate decision, because it changes request counts that the Workers budgets were sized
-     against.
+   - **A stale stored era never refuses a call that would otherwise fit the call allowance.**
+     - When the refused request was the attempt's only request and the upstream answered it
+       directly, without a redirect, a tool call, resource read, prompt or completion raises its
+       request allowance by one. That request costs 3 fetches with its DNS lookups, so the worst
+       case stays at 45 of the 50 external subrequests Workers Free allows one invocation.
+     - A session opened in the legacy era after a refusal answers its own standalone stream GET
+       locally with 405 instead of sending it. That call sees no `list_changed` notice from the
+       upstream.
+     - The operation stores the revision that worked on the connection at once, the way a refresh
+       would, so only the first operation after the upstream changed pays the refused request.
+     - A scheduled refresh gets no refund, because its fetch count is sized with no headroom.
+       Without the standalone stream its fallback fits the allowance it already has.
+   - **Dual-era upstreams stay on the legacy era.** The Workers request allowances and subrequest
+     counts (one call, one scheduled refresh) were sized against the legacy handshake. Moving these
+     upstreams to the modern era would change every request count those budgets document, and
+     probing modern first would add a request to every legacy upstream. Revisit this when either
+     happens: the 2025-11-25 era is deprecated by the specification or by the pinned SDK, or the
+     budgets are re-derived for a modern-first order and measured with a deployed fixture. A dual-era
+     upstream whose stored revision is modern, after a fallback or a refresh, is already spoken to in
+     the modern era.
 5. **The bridge rebuilds rather than relays.**
    - Upstream tool definitions are rebuilt as before. Their `execution`, `icons` and `_meta` never
      reach a client, so an upstream's Apps or Tasks hints are not relayed.
@@ -108,6 +128,9 @@ retries a 2026 call refused with `-32020` for a missing `Mcp-Param-*` header.
 - **Always speak the modern era upstream (SDK `auto` mode).** `auto` probes modern first, which adds
   a request to every operation against a legacy upstream. That breaks the per-call allowance on
   Workers Free.
+- **Raise the call allowance to five requests.** Five full requests, each following up to 2
+  redirects, need 45 fetches, and the OAuth renewal and revocation add 6 more. That is past the 50
+  external subrequests Workers Free allows. Refunding only a direct refusal keeps the bound.
 - **List only served extensions in the capability document.** This hides the deliberate "not
   served" decisions from diagnostics and from the matrix test, which needs one list.
 - **A hand-written matrix without a test.** The previous Markdown matrix could not catch drift
@@ -117,10 +140,14 @@ retries a 2026 call refused with `-32020` for a missing `Mcp-Param-*` header.
 
 - A modern-only upstream can now be connected and called from clients of both eras. With its era
   stored, a call costs two requests, or four when the tool needs `Mcp-Param-*` headers.
-- A stored modern era that has gone stale costs one failed discovery. A tool call then needs five
-  requests and fails closed with `budget_exceeded` until the next refresh stores the legacy revision.
-- A modern-only upstream that refuses `initialize` without naming its revisions is not recognized
-  and fails as before.
+- A stale stored era costs the first operation after the change one refused request. A direct
+  refusal is refunded, and the working era is stored at once. A tool needing `Mcp-Param-*` headers
+  behind a stale legacy era takes five requests within the refunded allowance.
+- A refused request that came through a redirect is not refunded. Such an operation fails closed
+  with `budget_exceeded` if it needs every request of the allowance. Once its fallback session
+  opened, it has still stored the working era, so the next call fits.
+- A modern-only upstream whose refusal of `initialize` carries no JSON-RPC error body (a plain-text
+  400, for example) is not recognized and fails as before.
 - Clients no longer see an upstream's reserved `_meta`. A host that relied on an upstream's
   `serverInfo` in a gateway result loses it, by design.
 - The 2025-era SDK path answers malformed extension metadata with `-32603` instead of `-32602`. That
