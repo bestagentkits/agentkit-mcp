@@ -85,8 +85,9 @@ recorded in the [evidence report](../phase-0-evidence.md#protocol-hardening-evid
    aggregation can leave metrics off and derive them from the spans.
 7. **Unknown write outcomes are surfaced, never retried.**
    - A `tools/call` that fails after its request left the gateway is answered with
-     `outcome: "unknown"`. This covers a transport failure, a timeout, a cancellation, and an
-     oversized or malformed answer.
+     `outcome: "unknown"`. This covers a transport failure, a timeout, a cancellation, an
+     oversized or malformed answer, and a later request the call's allowance refuses (a redirect
+     past the limit, a resumed response stream).
    - Such an answer is `retryable` only for a `read` tool. For any other tool, the caller is told
      to check the effect first.
    - The gateway still repeats no tool call itself. Single-use approvals mean a repeated write needs

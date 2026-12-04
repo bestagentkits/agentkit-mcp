@@ -87,7 +87,12 @@ export const CALL_BUDGET_EXCEEDED: OpFailure = {
 
 export function requestBudget(
   maxRequests: number,
-  options: { maxRedirects?: number; reseal?: boolean } = {},
+  options: {
+    maxRedirects?: number;
+    reseal?: boolean;
+    /** Called for each request the budget lets through, before it is sent. */
+    onSend?: (init: RequestInit | undefined) => void;
+  } = {},
 ): RequestBudget {
   let used = 0;
   let allowance = maxRequests;
@@ -107,6 +112,7 @@ export function requestBudget(
         throw refusal;
       }
       used += 1;
+      options.onSend?.(init);
       try {
         return await inner(input, init);
       } catch (error) {

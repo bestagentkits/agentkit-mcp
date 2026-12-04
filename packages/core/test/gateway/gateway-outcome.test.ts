@@ -22,6 +22,10 @@ async function setup() {
         if (hostname === 'flaky.test' && (await request.clone().text()).includes('"tools/call"')) {
           throw new TypeError('fetch failed');
         }
+        if (hostname === 'loop.test' && (await request.clone().text()).includes('"tools/call"')) {
+          // The upstream received the call, then keeps redirecting it past the allowance.
+          return new Response(null, { status: 307, headers: { location: 'https://loop.test/mcp' } });
+        }
         return route.fetch(request);
       },
     },
@@ -32,6 +36,7 @@ async function setup() {
     ['upstream', 'https://upstream.test/mcp'],
     ['down', 'https://down.test/mcp'],
     ['flaky', 'https://flaky.test/mcp'],
+    ['loop', 'https://loop.test/mcp'],
   ] as const) {
     expect((await h.addConnection(manager, name, url)).status).toBe(201);
   }
@@ -62,6 +67,17 @@ describe('upstream failures', () => {
     expect(JSON.stringify(ok.content)).toContain('still here');
     const listed = await agent.callTool({ name: 'mcp_list_servers', arguments: {} });
     expect(listed.isError).toBeFalsy();
+  });
+
+  it('reports an unknown outcome when the budget refuses a request after the call was sent', async () => {
+    const { h, call } = await setup();
+    const read = await call('loop', 'echo');
+    expect(read.error).toMatchObject({ code: 'budget_exceeded', outcome: 'unknown', retryable: true });
+    expect(read.error.message).toContain('after the tool call was sent');
+    expect((await auditRows(h, 'gateway.tool.invoke')).at(-1)?.detail).toMatchObject({
+      code: 'budget_exceeded',
+      outcomeUnknown: true,
+    });
   });
 
   it('reports an unknown outcome when the call broke after it was sent, retryable only for a read', async () => {

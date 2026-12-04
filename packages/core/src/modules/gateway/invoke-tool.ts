@@ -256,7 +256,16 @@ export async function invokeTool(
     });
   }
   const startedAt = Date.now();
-  const budget = requestBudget(CALL_MAX_REQUESTS, { maxRedirects: CALL_MAX_REDIRECTS, reseal: true });
+  // Set once the `tools/call` request itself leaves the gateway: from then on the upstream may have
+  // run the tool, whatever ends the call (a later refused request included).
+  let callSent = false;
+  const budget = requestBudget(CALL_MAX_REQUESTS, {
+    maxRedirects: CALL_MAX_REDIRECTS,
+    reseal: true,
+    onSend: (init) => {
+      if (isToolCallRequest(init?.body)) callSent = true;
+    },
+  });
   let upstream: UpstreamTarget | undefined;
   let listChanged = false;
   const span = startUpstreamSpan(trace, {
@@ -309,11 +318,14 @@ export async function invokeTool(
     return result;
   } catch (error) {
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
-    const failure = budget.caused(error) ? CALL_BUDGET_EXCEEDED : describeFailure(error);
+    const refused = budget.caused(error);
+    const failure = refused ? (callSent ? CALL_BUDGET_EXCEEDED_AFTER_SEND : CALL_BUDGET_EXCEEDED) : describeFailure(error);
     span.end(failure.code);
     if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
     if (listChanged) await noteUse(ctx, owner, connection.id, null, true);
-    const unknown = !budget.caused(error) && isOutcomeUnknown(error);
+    // Once the call went out, a refusal of a later request (the client resuming a broken response
+    // stream) leaves the outcome as open as a broken connection does.
+    const unknown = refused ? callSent : isOutcomeUnknown(error);
     await audit({
       outcome: 'error',
       target,
@@ -333,6 +345,26 @@ export async function invokeTool(
     }
     if (unknown) return unknownOutcome(failure, tool.risk === 'read');
     return toolError(failure.code, failure.message);
+  }
+}
+
+/** The failure of a call whose `tools/call` request was sent before the budget refused a later request. */
+const CALL_BUDGET_EXCEEDED_AFTER_SEND = {
+  code: CALL_BUDGET_EXCEEDED.code,
+  message: `The upstream needed more HTTP requests than one call allows (${CALL_MAX_REQUESTS} requests, each following at most ${CALL_MAX_REDIRECTS} redirects) after the tool call was sent, so its result was not received`,
+};
+
+/** Whether a request body is a JSON-RPC `tools/call` request (alone or in a batch). */
+function isToolCallRequest(body: BodyInit | null | undefined): boolean {
+  if (typeof body !== 'string' || !body.includes('tools/call')) return false;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const messages = Array.isArray(parsed) ? parsed : [parsed];
+    return messages.some(
+      (message) => typeof message === 'object' && message !== null && Reflect.get(message, 'method') === 'tools/call',
+    );
+  } catch {
+    return false;
   }
 }
 
