@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { TokenVerificationUnavailableError } from '../src/auth/verifier.js';
 import { parseConfig } from '../src/config.js';
 import { createGatewayApp } from '../src/http-app.js';
 import { BUILTIN_SKILL_FILES, createStaticSkillProvider } from '../src/index.js';
+import { createGatewayModule } from '../src/modules/gateway/index.js';
 import type { GatewayModule } from '../src/modules/module.js';
 import { finishTraceWithResponse } from '../src/telemetry/instrument.js';
 import { createOtlpExporter, encodeOtlpTraces } from '../src/telemetry/otlp-exporter.js';
 import { createTracer, MAX_ATTRIBUTE_LENGTH, type SpanRecord } from '../src/telemetry/tracer.js';
-import { createGatewayHarness, payload } from './gateway/gateway-harness.js';
+import { createGatewayHarness, KEYRING, payload } from './gateway/gateway-harness.js';
 import { createTestApp, ISSUER, RESOURCE, rpc } from './helpers.js';
 import { API_KEY } from './upstream/fake-upstream.js';
 
@@ -200,6 +202,18 @@ describe('tracer', () => {
     await tenth.startTrace('not sampled').finish();
     expect(batches.map((batch) => batch[0]?.name)).toEqual(['authenticated', 'sampled']);
     expect(() => createTracer({ exporter, unauthenticatedSampleRatio: 1.5 })).toThrow(RangeError);
+  });
+
+  it('always exports an unauthenticated trace whose root span ended as an error', async () => {
+    const { batches, exporter } = capture();
+    const tracer = createTracer({ exporter, unauthenticatedSampleRatio: 0 });
+    const failed = tracer.startTrace('failed');
+    failed.root.end('error');
+    await failed.finish();
+    const answered = tracer.startTrace('answered');
+    answered.root.end('ok');
+    await answered.finish();
+    expect(batches.map((batch) => batch[0]?.name)).toEqual(['failed']);
   });
 });
 
@@ -546,6 +560,49 @@ describe('gateway tracing', () => {
     expect(exported?.spans[0]?.name).toBe('PUT /api/v1/things/:id');
     expect(attr(exported?.spans[0], 'http.route')).toBe('/api/v1/things/:id');
     expect(exported?.body).not.toContain('thing-42');
+  });
+
+  it('exports server failures given before authentication with the default ratio', async () => {
+    const c = collector();
+    const brokenDb = {
+      prepare: () => {
+        throw new Error('database unreachable');
+      },
+      batch: async () => {
+        throw new Error('database unreachable');
+      },
+    } as never;
+    const storageDown = await createTestApp(
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT },
+      { db: brokenDb, modules: [createGatewayModule()], otlpFetch: c.fetch },
+    );
+    const guarded = await storageDown.fetchApp('https://gw.test/api/v1/policies');
+    expect(guarded.status).toBe(503);
+    await guarded.text();
+
+    const keysDown = createGatewayApp({
+      config: parseConfig({ ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT }, { version: '1' }),
+      skills: await createStaticSkillProvider(BUILTIN_SKILL_FILES),
+      verifyAccessToken: async () => {
+        throw new TokenVerificationUnavailableError('key set unreachable');
+      },
+      otlpFetch: c.fetch,
+    });
+    const verifying = await keysDown.fetch(
+      new Request(RESOURCE, {
+        ...rpc('tools/list'),
+        headers: { ...rpc('tools/list').headers, authorization: 'Bearer t' },
+      }),
+    );
+    expect(verifying.status).toBe(503);
+    await verifying.text();
+
+    const exported = await exportsOf(c, 2);
+    expect(exported.map((e) => [e.spans[0]?.name, attr(e.spans[0], 'http.response.status_code')])).toEqual([
+      ['GET /api/v1/policies', 503],
+      ['POST /mcp', 503],
+    ]);
+    expect(exported.every((e) => e.spans[0]?.status.code === 2)).toBe(true);
   });
 
   it('hands the export of a request whose handler threw to waitUntil', async () => {

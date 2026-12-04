@@ -5,8 +5,9 @@
  * and attributes are set only by gateway code from an allowlist of safe values
  * (method, route, status, hashed identifiers, tool names, outcome codes, byte counts). Arguments,
  * results, tokens, credentials and client addresses are never recorded. A trace is exported only
- * once its request resolved a principal, or when it falls in the configured sample of the other
- * requests, so anonymous traffic cannot drive collector volume.
+ * once its request resolved a principal, when its root span ended as an error (a server failure),
+ * or when it falls in the configured sample of the other requests, so anonymous traffic cannot
+ * drive collector volume.
  */
 
 export type AttributeValue = string | number | boolean;
@@ -52,8 +53,8 @@ export interface Trace {
   markAuthenticated(): void;
   /**
    * Ends every open span (marked `gateway.span.unfinished`) and exports the trace once, unless it is
-   * an unauthenticated trace outside the sample. Idempotent and never rejects, so callers can hand
-   * it to `waitUntil` or drop it.
+   * an unauthenticated trace outside the sample whose root span did not end as an error. Idempotent
+   * and never rejects, so callers can hand it to `waitUntil` or drop it.
    */
   finish(): Promise<void>;
 }
@@ -169,7 +170,9 @@ export function createTracer(options: TracerOptions): Tracer {
             open.clear();
             if (dropped > 0) rootRecord.attributes['gateway.telemetry.dropped_spans'] = dropped;
             sealed = true;
-            if (!authenticated && !sampled) return;
+            // A failed answer (the root span ended as an error: a 5xx or a thrown handler) is always
+            // exported: the instance, not an anonymous caller, decides when that happens.
+            if (!authenticated && !sampled && rootRecord.status !== 'error') return;
             try {
               await options.exporter.export(records);
             } catch {
