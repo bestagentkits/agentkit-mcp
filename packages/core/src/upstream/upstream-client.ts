@@ -18,7 +18,13 @@ import {
 import * as z from 'zod/v4';
 import { DEFAULT_UPSTREAM_MAX_RESULT_BYTES } from '../config.js';
 import { credentialSecrets, type UpstreamCredential } from './credential.js';
-import { classifyUpstreamError, type ResponseObservation, scrubUpstreamText, UpstreamError } from './upstream-error.js';
+import {
+  classifyUpstreamError,
+  noteToolCallFailure,
+  type ResponseObservation,
+  scrubUpstreamText,
+  UpstreamError,
+} from './upstream-error.js';
 
 /**
  * Client for one upstream Streamable HTTP MCP server. Each operation opens a fresh session,
@@ -293,6 +299,7 @@ async function withUpstream<T>(
     if (budget?.exceeded) {
       const capped = tooLarge(budget.maxBytes);
       responseCapFailures.add(capped);
+      if (toolCall) noteToolCallFailure(capped);
       throw capped;
     }
     const classified = classifyUpstreamError(error, {
@@ -303,6 +310,7 @@ async function withUpstream<T>(
       secrets: credentialSecrets(target.credential),
     });
     if (classified !== error) failureSources.set(classified, error);
+    if (toolCall) noteToolCallFailure(classified);
     throw classified;
   } finally {
     // Closing is best effort: the result (or classified error) is already determined.

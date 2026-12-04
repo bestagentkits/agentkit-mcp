@@ -8,6 +8,7 @@ import { startUpstreamSpan } from '../../telemetry/instrument.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
+import { isOutcomeUnknown } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
@@ -299,18 +300,44 @@ export async function invokeTool(
     span.end(failure.code);
     if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
     if (listChanged) await noteUse(ctx, owner, connection.id, null, true);
+    const unknown = !budget.caused(error) && isOutcomeUnknown(error);
     await audit({
       outcome: 'error',
       target,
-      detail: { ...detail, code: failure.code, durationMs: Date.now() - startedAt, upstreamRequests: budget.used() },
+      detail: {
+        ...detail,
+        code: failure.code,
+        durationMs: Date.now() - startedAt,
+        upstreamRequests: budget.used(),
+        ...(unknown ? { outcomeUnknown: true } : {}),
+      },
     });
-    return isRenewalBusy(failure)
-      ? toolError(failure.code, failure.message, 'Repeat the call in a few seconds; nothing was sent upstream.', {
-          retryable: true,
-          retryAfterSeconds: RENEWAL_BUSY_RETRY_AFTER_S,
-        })
-      : toolError(failure.code, failure.message);
+    if (isRenewalBusy(failure)) {
+      return toolError(failure.code, failure.message, 'Repeat the call in a few seconds; nothing was sent upstream.', {
+        retryable: true,
+        retryAfterSeconds: RENEWAL_BUSY_RETRY_AFTER_S,
+      });
+    }
+    if (unknown) return unknownOutcome(failure, tool.risk === 'read');
+    return toolError(failure.code, failure.message);
   }
+}
+
+/**
+ * The answer to a call the upstream may have run although no result came back. The gateway never
+ * repeats a tool call itself. Only a call to a `read` tool is marked retryable: repeating a write
+ * could apply it twice, so the caller is told to check its effect first (and an approved call needs
+ * a new approval, since approvals are single use).
+ */
+function unknownOutcome(failure: { code: string; message: string }, safeToRepeat: boolean): CallToolResult {
+  return toolError(
+    failure.code,
+    failure.message,
+    safeToRepeat
+      ? 'The upstream may or may not have run this read-only tool; repeating the call is safe.'
+      : 'The upstream may have run this call. Check whether its effect happened before repeating it.',
+    { outcome: 'unknown', retryable: safeToRepeat },
+  );
 }
 
 /**
