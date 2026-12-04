@@ -1,4 +1,4 @@
-# ADR 0011: SkillX packages served beside the built-in skills
+# ADR 0012: SkillX packages served beside the built-in skills
 
 Status: proposed. Records a decision already implemented; the owner accepts or revises it.
 

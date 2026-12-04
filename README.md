@@ -24,7 +24,7 @@ only what the code in this repository does today.
 - **SkillX packages** (`SKILLX_PACKAGES`, off by default): pinned public packages from the SkillX
   registry are served next to the built-in skills, with signed-manifest digests checked on every
   read. Built-in skills win any URI collision, and a SkillX outage leaves the built-ins serving while
-  the packages are retried later ([ADR 0011](docs/adr/0011-skillx-packages-beside-built-in-skills.md)).
+  the packages are retried later ([ADR 0012](docs/adr/0012-skillx-packages-beside-built-in-skills.md)).
 - **AgentKit OAuth resource server**: RFC 9728 protected resource metadata, local JWT verification
   against the issuer JWKS with exact issuer and audience (RFC 8707), `401` challenges that start the
   host's sign-in. Tokens are never forwarded upstream. A signed-in caller needs `skills:read` to

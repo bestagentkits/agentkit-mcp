@@ -38,7 +38,7 @@ Account and Contributor APIs.
 | Recorded call arguments (opt-in)                                            | `audit_payloads`, only when the embedder sets `recordAuditPayloads`; redacted and capped at 8 KiB ([`audit.ts`](../packages/core/src/audit/audit.ts))                                                                                                                                | The calling user (content), instance operator (retention) |
 | Rate limit counters                                                         | `rate_limit_counters`: owner, bucket, window and count, no request content; the bucket of a refusal-audit dedupe row holds the OAuth client ID and HTTP method ([`rate-limit.ts`](../packages/core/src/modules/gateway/rate-limit.ts))                                               | The instance operator                                     |
 | Bundled example skills                                                      | Built into the image ([`builtin-skills.ts`](../packages/core/src/skills/builtin-skills.ts))                                                                                                                                                                                          | This repository (Apache-2.0, public)                      |
-| SkillX packages                                                             | Off unless `SKILLX_PACKAGES` pins them; fetched and verified per read ([`skillx/`](../packages/core/src/skillx/), [ADR 0011](adr/0011-skillx-packages-beside-built-in-skills.md))                                                                                                    | SkillX registry and its signing key                       |
+| SkillX packages                                                             | Off unless `SKILLX_PACKAGES` pins them; fetched and verified per read ([`skillx/`](../packages/core/src/skillx/), [ADR 0011](adr/0012-skillx-packages-beside-built-in-skills.md))                                                                                                    | SkillX registry and its signing key                       |
 
 Every stored row is keyed by the token subject (`owner`). The schema migrates itself from
 [`store/sql.ts`](../packages/core/src/store/sql.ts).
@@ -240,7 +240,7 @@ exact version and release digest, after the built-in skills: a built-in wins any
 `skill://` URI, so a registry publisher cannot shadow a bundled skill, and a registry outage or a
 package that fails verification drops only SkillX entries while the built-ins keep serving
 ([`composite-skill-provider.ts`](../packages/core/src/skills/composite-skill-provider.ts),
-[ADR 0011](adr/0011-skillx-packages-beside-built-in-skills.md)).
+[ADR 0011](adr/0012-skillx-packages-beside-built-in-skills.md)).
 
 **Open:** per-caller entitlement. One shared SkillX token would expose entitled content to every
 caller of the instance, so paid content waits for signed entitlement leases
