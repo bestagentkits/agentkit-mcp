@@ -215,8 +215,8 @@ The `build_with_ak` module never sends the caller's token to the Build with AK A
 3. Posts `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with `client_id` and
    `client_secret` (`client_secret_post`), `subject_token` (the caller's AgentKit MCP token),
    `subject_token_type` and `requested_token_type` both
-   `urn:ietf:params:oauth:token-type:access_token`, `resource` = `BUILD_WITH_AK_AUDIENCE` (default
-   `BUILD_WITH_AK_API_URL`, default `<issuer>/api/build-with-ak`) and `scope` = exactly the one scope
+   `urn:ietf:params:oauth:token-type:access_token`, `resource` = `BUILD_WITH_AK_AUDIENCE` (no
+   default: the module is unavailable until it is set) and `scope` = exactly the one scope
    the call needs. Redirects are refused, the response is capped at 64 KiB and the request times
    out after 10 seconds.
 4. Accepts only a `Bearer` access token with a positive `expires_in`, no refresh token, an

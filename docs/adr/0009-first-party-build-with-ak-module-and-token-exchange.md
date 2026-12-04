@@ -45,7 +45,8 @@ Workers Free, so each call must fit 50 external subrequests and 50 D1 queries pe
 - The module works only when the authorization server lets the gateway client exchange for the
   Build with AK audience, issues `build-with-ak:*` on the gateway's audience, and the API accepts
   the gateway as the delegated actor. Until then an operator must leave it off; the module also
-  reports itself unavailable without the client configured.
+  reports itself unavailable unless the client and `BUILD_WITH_AK_AUDIENCE` are configured, so
+  listing it in `MODULES` alone never turns it on.
 - A cold call costs 3 external subrequests (metadata, exchange, API) and a cached one 1; a media
   upload 7. Each call writes one audit event. All fit Workers Free.
 - A revoked grant keeps working through a cached delegated token for at most 5 minutes.
