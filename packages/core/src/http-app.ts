@@ -47,6 +47,7 @@ import {
 } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
 import { ensureSchemaCounted, type SqlDatabase } from './store/sql.js';
+import { bindBackground } from './tasks/mcp-tasks.js';
 import {
   type AuthorizationOutcome,
   continueInboundTrace,
@@ -466,6 +467,8 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         // Tool callbacks receive this same AuthInfo object, which is how upstream spans find the trace.
         bindTrace(trace, authInfo);
       }
+      // A task started by this request keeps running past the response where the runtime allows.
+      if (authInfo) bindBackground(authInfo, background(c));
       // The body is read only once the caller is authenticated, and only up to the SDK's own cap.
       const inspected = await inspectMcpRequest(request);
       if ('refusal' in inspected) response = inspected.refusal;

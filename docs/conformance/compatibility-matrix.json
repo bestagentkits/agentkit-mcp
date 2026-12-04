@@ -30,7 +30,8 @@
           "legacy": "not-forwarded"
         },
         "fallback": "tools",
-        "compatibilityTools": ["skills_search", "skills_list_available", "skills_read"]
+        "compatibilityTools": ["skills_search", "skills_list_available", "skills_read"],
+        "condition": null
       },
       {
         "id": "io.modelcontextprotocol/tasks",
@@ -38,7 +39,7 @@
         "stage": "beta",
         "negotiation": "capabilities",
         "downstream": {
-          "modern": "unsupported",
+          "modern": "native",
           "legacy": "unsupported"
         },
         "upstream": {
@@ -46,7 +47,8 @@
           "legacy": "not-forwarded"
         },
         "fallback": "core",
-        "compatibilityTools": []
+        "compatibilityTools": [],
+        "condition": "MCP_TASKS_ENABLED is on and the gateway module runs with its database"
       },
       {
         "id": "io.modelcontextprotocol/ui",
@@ -62,7 +64,8 @@
           "legacy": "not-forwarded"
         },
         "fallback": "core",
-        "compatibilityTools": []
+        "compatibilityTools": [],
+        "condition": null
       },
       {
         "id": "io.modelcontextprotocol/events",
@@ -78,7 +81,8 @@
           "legacy": "not-forwarded"
         },
         "fallback": "core",
-        "compatibilityTools": []
+        "compatibilityTools": [],
+        "condition": null
       },
       {
         "id": "io.modelcontextprotocol/oauth-client-credentials",
@@ -94,7 +98,8 @@
           "legacy": "not-forwarded"
         },
         "fallback": "none",
-        "compatibilityTools": []
+        "compatibilityTools": [],
+        "condition": null
       },
       {
         "id": "io.modelcontextprotocol/enterprise-managed-authorization",
@@ -110,7 +115,8 @@
           "legacy": "not-forwarded"
         },
         "fallback": "none",
-        "compatibilityTools": []
+        "compatibilityTools": [],
+        "condition": null
       }
     ],
     "bridge": [

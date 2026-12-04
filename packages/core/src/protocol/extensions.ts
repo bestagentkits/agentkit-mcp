@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { Principal } from '../auth/verifier.js';
 import { createSkillsExtension, type SkillProvider } from '../skills/skill-provider.js';
+import { registerTasksExtension, TASKS_EXTENSION_ID, type TaskAccess } from '../tasks/mcp-tasks.js';
 import { SKILL_COMPAT_TOOL_NAMES } from '../tools/skill-compat-tools.js';
 import { PROTOCOL_ERA_NAMES, PROTOCOL_ERAS, type ProtocolEra } from './eras.js';
 
@@ -51,10 +52,33 @@ export interface ExtensionFallback {
   description: string;
 }
 
+/**
+ * What an enabled module contributes to the adapters of one per-request server. `tasks` is the
+ * gateway module's principal-bound job access, present only when `MCP_TASKS_ENABLED` is on.
+ */
+export interface ModuleExtensionDeps {
+  tasks?: TaskAccess;
+}
+
 /** What an adapter may use when it attaches to one per-request server. */
-export interface AdapterDeps {
+export interface AdapterDeps extends ModuleExtensionDeps {
   skills: SkillProvider;
   principalFromContext: (ctx: unknown) => Principal | undefined;
+}
+
+/** Runtime features an optional extension needs; each is on only when this instance serves it. */
+export interface ServedFeatures {
+  /** Durable jobs behind the Tasks extension: the gateway module (with its database) and `MCP_TASKS_ENABLED`. */
+  tasks: boolean;
+}
+
+/** No optional feature served: the registry's always-on extensions only. */
+export const NO_OPTIONAL_FEATURES: ServedFeatures = { tasks: false };
+const ALL_FEATURES: ServedFeatures = { tasks: true };
+
+/** The features the adapters' dependencies provide. */
+export function featuresOf(deps: ModuleExtensionDeps): ServedFeatures {
+  return { tasks: deps.tasks !== undefined };
 }
 
 export interface ExtensionAdapter {
@@ -72,6 +96,11 @@ export interface ExtensionAdapter {
   downstream: Readonly<Record<ProtocolEra, Treatment<DownstreamMode>>>;
   upstream: Readonly<Record<ProtocolEra, Treatment<UpstreamMode>>>;
   fallback: ExtensionFallback;
+  /**
+   * The runtime feature a natively served extension needs. Without it the extension is served in no
+   * era on this instance and its fallback applies; `condition` says when it is on.
+   */
+  requires?: { feature: keyof ServedFeatures; condition: string };
   /**
    * Wires the extension into one per-request server. Required for a `capabilities` extension served
    * natively in some era; it must advertise exactly its own identifier, which
@@ -117,16 +146,22 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     attach: (server, deps) => createSkillsExtension(deps.skills, deps.principalFromContext).attach(server),
   },
   {
-    id: 'io.modelcontextprotocol/tasks',
+    id: TASKS_EXTENSION_ID,
     title: 'Tasks',
     stage: 'beta',
     revision: null,
     spec: 'https://modelcontextprotocol.io/extensions/tasks/overview',
     negotiation: 'capabilities',
-    downstream: both({
-      mode: 'unsupported',
-      note: 'Not advertised, and neither is the 2025-11-25 core tasks capability; tasks/* methods are unknown',
-    }),
+    downstream: {
+      modern: {
+        mode: 'native',
+        note: 'Advertised by server/discover; mcp_refresh_catalog answers a declaring client with a task, polled with tasks/get, tasks/update and tasks/cancel (ADR 0014)',
+      },
+      legacy: {
+        mode: 'unsupported',
+        note: 'The extension is not defined before 2026-07-28: not advertised, the 2025-11-25 core tasks capability neither, and tasks/* methods are unknown',
+      },
+    },
     upstream: both({
       mode: 'not-forwarded',
       note: "No tasks capability is declared upstream and a listed tool's execution.taskSupport is dropped; an upstream that requires a task answers the synchronous call with its own error",
@@ -134,7 +169,12 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     fallback: {
       kind: 'core',
       tools: [],
-      description: 'tools/call runs synchronously within the call deadline, with progress relay and cancellation',
+      description:
+        'tools/call runs synchronously within the call deadline, with progress relay and cancellation; mcp_refresh_catalog answers with the refresh result',
+    },
+    requires: { feature: 'tasks', condition: 'MCP_TASKS_ENABLED is on and the gateway module runs with its database' },
+    attach: (server, deps) => {
+      if (deps.tasks) registerTasksExtension(server, deps.tasks);
     },
   },
   {
@@ -212,22 +252,32 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
   },
 ];
 
-/** Identifiers that land in `capabilities.extensions` for a client of `era` (any era when undefined). */
+/** Whether `entry` is served natively to a client of `era` on an instance serving `features`. */
+function servedIn(entry: ExtensionAdapter, era: ProtocolEra, features: ServedFeatures): boolean {
+  return entry.downstream[era].mode === 'native' && (!entry.requires || features[entry.requires.feature]);
+}
+
+/**
+ * Identifiers that land in `capabilities.extensions` for a client of `era` (any era when undefined)
+ * on an instance serving `features` (by default none of the optional ones).
+ */
 export function nativeExtensionIds(
   era: ProtocolEra | undefined,
   registry: readonly ExtensionAdapter[] = EXTENSION_REGISTRY,
+  features: ServedFeatures = NO_OPTIONAL_FEATURES,
 ): ReadonlySet<string> {
   const eras = era ? [era] : PROTOCOL_ERA_NAMES;
   return new Set(
     registry
       .filter((entry) => entry.negotiation === 'capabilities')
-      .filter((entry) => eras.some((name) => entry.downstream[name].mode === 'native'))
+      .filter((entry) => eras.some((name) => servedIn(entry, name, features)))
       .map((entry) => entry.id),
   );
 }
 
 /**
- * Attach every adapter served natively in `era` to `server`, then verify that the server advertises
+ * Attach every adapter served natively in `era` to `server` (an optional one only when `deps`
+ * provide its feature), then verify that the server advertises
  * no extension the registry does not declare native for that era. An adapter that advertises more
  * (or an SDK upgrade that adds an extension on its own) fails server construction instead of
  * overclaiming to a client.
@@ -238,12 +288,27 @@ export function attachExtensions(
   deps: AdapterDeps,
   registry: readonly ExtensionAdapter[] = EXTENSION_REGISTRY,
 ): void {
-  const native = nativeExtensionIds(era, registry);
+  const native = nativeExtensionIds(era, registry, featuresOf(deps));
   for (const entry of registry) {
     if (!native.has(entry.id)) continue;
     if (!entry.attach) throw new Error(`extension ${entry.id} is declared native but has no adapter`);
     entry.attach(server, deps);
   }
+  assertDeclaredExtensions(server, era, deps, registry);
+}
+
+/**
+ * Fail when `server` advertises an extension the registry does not declare native for `era` on an
+ * instance with these adapter dependencies. Run after the adapters attach and again once every
+ * module registered, so nothing but an adapter can put an identifier in `capabilities.extensions`.
+ */
+export function assertDeclaredExtensions(
+  server: McpServer,
+  era: ProtocolEra | undefined,
+  deps: ModuleExtensionDeps,
+  registry: readonly ExtensionAdapter[] = EXTENSION_REGISTRY,
+): void {
+  const native = nativeExtensionIds(era, registry, featuresOf(deps));
   const advertised = Object.keys(server.server.getCapabilities().extensions ?? {});
   const undeclared = advertised.filter((id) => !native.has(id));
   if (undeclared.length > 0) {
@@ -271,7 +336,7 @@ export function registryProblems(registry: readonly ExtensionAdapter[] = EXTENSI
     if (prefix.length < 2 || !prefix.every((label) => LABEL.test(label)) || !/^[A-Za-z0-9][\w.-]*$/.test(name)) {
       problems.push(`${entry.id}: not a prefixed extension identifier`);
     }
-    const native = nativeExtensionIds(undefined, [entry]).size > 0;
+    const native = nativeExtensionIds(undefined, [entry], ALL_FEATURES).size > 0;
     if (native && !entry.attach) problems.push(`${entry.id}: native without an adapter`);
     if (!native && entry.attach) problems.push(`${entry.id}: has an adapter but is never served natively`);
     if ((entry.fallback.kind === 'tools') !== entry.fallback.tools.length > 0) {
@@ -281,9 +346,7 @@ export function registryProblems(registry: readonly ExtensionAdapter[] = EXTENSI
   return problems;
 }
 
-/** The revisions in which an extension is served natively, newest first. */
-export function nativeVersions(entry: ExtensionAdapter): string[] {
-  return PROTOCOL_ERAS.filter((spec) => entry.downstream[spec.era].mode === 'native').flatMap((spec) => [
-    ...spec.versions,
-  ]);
+/** The revisions in which an extension is served natively on an instance serving `features`, newest first. */
+export function nativeVersions(entry: ExtensionAdapter, features: ServedFeatures = NO_OPTIONAL_FEATURES): string[] {
+  return PROTOCOL_ERAS.filter((spec) => servedIn(entry, spec.era, features)).flatMap((spec) => [...spec.versions]);
 }

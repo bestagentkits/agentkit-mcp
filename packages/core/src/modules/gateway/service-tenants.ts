@@ -3,6 +3,7 @@ import { type OwnerScope, ownerScope } from '../../store/owner-scope.js';
 import type { SqlDatabase } from '../../store/sql.js';
 import type { GatewayContext } from './context.js';
 import { DAY_MS, HOUR_MS } from './limits.js';
+import type { RunCost } from './run-budget.js';
 import { revokeConnectionGrant } from './upstream-ops.js';
 
 /**
@@ -32,6 +33,9 @@ export const SERVICE_TENANT_PURGE_LIMIT = 1;
  * of revocation. A tenant holding more grants is revoked over several runs before it is deleted.
  */
 export const SERVICE_TENANT_REVOKE_LIMIT = 2;
+/** The tenant step's own query whatever it finds: the idle tenant selection. */
+export const SERVICE_TENANT_STEP_COST: RunCost = { queries: 1, fetches: 0 };
+
 /** Entries one runtime remembers per database before it forgets them all and writes again. */
 const TOUCH_MEMORY_MAX = 10_000;
 
@@ -104,7 +108,20 @@ const TENANT_TABLES = [
   'policies',
   'exposure_profiles',
   'upstream_connections',
+  'jobs',
 ] as const;
+
+/**
+ * Worst case of the work one run does on idle service tenants, past the selection: a credential
+ * read for each grant it may revoke, then per tenant the deletion batch (each tenant table, the
+ * change counters and the tenant row), the check and the audit row (17 by default), and each
+ * revocation's 2 requests with their two DNS lookups (12). Charged only when the run worked on a
+ * tenant (or the step failed partway), but it must fit before the step starts.
+ */
+export const SERVICE_TENANT_WORK_COST: RunCost = {
+  queries: SERVICE_TENANT_REVOKE_LIMIT + SERVICE_TENANT_PURGE_LIMIT * (TENANT_TABLES.length + 2 + 1 + 1),
+  fetches: SERVICE_TENANT_REVOKE_LIMIT * 2 * 3,
+};
 
 /** What one purge did. */
 export interface ServiceTenantPurgeResult {
@@ -163,9 +180,9 @@ async function revokeGrant(gateway: GatewayContext, owner: string, connectionId:
  * a system action on the tenant.
  *
  * D1 cost per run, each statement of a batch counted as one query: the selection, then per tenant
- * one credential read per revoked grant and either the 12-statement deletion batch, a check and an
- * audit row (14), or one credential delete and an audit row (2). With the default bounds that is
- * at most 1 + 2 + 14 = 17 queries and 12 outbound fetches.
+ * one credential read per revoked grant and either the 13-statement deletion batch, a check and an
+ * audit row (15), or one credential delete and an audit row (2). With the default bounds that is
+ * at most 1 + 2 + 15 = 18 queries and 12 outbound fetches.
  */
 export async function purgeIdleServiceTenants(
   gateway: GatewayContext,

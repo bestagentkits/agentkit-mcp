@@ -48,6 +48,7 @@ function registrySection() {
       upstream: { modern: entry.upstream.modern.mode, legacy: entry.upstream.legacy.mode },
       fallback: entry.fallback.kind,
       compatibilityTools: [...entry.fallback.tools],
+      condition: entry.requires?.condition ?? null,
     })),
     bridge: PROTOCOL_BRIDGE.map(({ id, treatment, clientEras, upstreamEras, evidence }) => ({
       id,

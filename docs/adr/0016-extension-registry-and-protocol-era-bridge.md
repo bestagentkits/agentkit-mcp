@@ -46,18 +46,26 @@ retries a 2026 call refused with `-32020` for a missing `Mcp-Param-*` header.
      into the SDK server.
    - `bridge.ts` declares how each protocol element crosses from an upstream of one era to a client
      of another, each rule naming the tests that hold it.
-2. **The registry is the only source of `capabilities.extensions`.** `attachExtensions` attaches the
-   adapters native for the request's era, then reads the server's advertised extensions and fails
-   server construction if any is not declared native for that era. An adapter that overclaims, or an
-   SDK upgrade that adds an extension on its own, cannot reach a client. Extensions the gateway does
-   not implement (Tasks, Apps, Events, enterprise-managed authorization) are listed as not served;
-   client credentials is listed as accepted at the authorization layer and never appears in MCP
-   capabilities. A new adapter is a registry entry and its tests; core identity and lifecycle code
-   does not change.
+2. **The registry is the only source of `capabilities.extensions`.**
+   - `attachExtensions` attaches the adapters native for the request's era, then reads the server's
+     advertised extensions and fails server construction if any is not declared native for that era.
+     The check runs again once every module has registered. An adapter that overclaims, a module
+     that advertises on its own, or an SDK upgrade that adds an extension cannot reach a client.
+   - An entry may require a runtime feature, and it is served only where that feature is on. Tasks
+     ([ADR 0014](0014-durable-jobs-and-mcp-tasks.md)) is native on 2026-07-28 while
+     `MCP_TASKS_ENABLED` is on and the gateway module runs with its database. The gateway module
+     supplies its job access to the adapter for each request. The extension is not defined before
+     2026-07-28, so the 2025-11-25 era never advertises it.
+   - Extensions the gateway does not implement (Apps, Events, enterprise-managed authorization) are
+     listed as not served. Client credentials is listed as accepted at the authorization layer and
+     never appears in MCP capabilities.
+   - A new adapter is a registry entry and its tests; core identity and lifecycle code does not
+     change.
 3. **The capability document derives from the registry.** This is an additive change to the public
    `CapabilitiesDocument`. Every registry entry is listed. Existing fields keep their meaning:
-   `enabled` is true only for an extension served natively in some revision. The new fields are
-   `stage`, `negotiation`, `protocolVersions`, `degradesTo` and `upstream`.
+   `enabled` is true only for an extension served natively in some revision on this instance. The
+   new fields are `stage`, `negotiation`, `protocolVersions`, `degradesTo`, `upstream`, and
+   `condition` for an optional extension.
    `upstream.protocolVersions` states the revisions spoken to upstreams in the order tried. Tool
    names, capability names and existing field values are unchanged.
 4. **Each upstream is spoken to in its own era, legacy first.**
@@ -152,6 +160,8 @@ retries a 2026 call refused with `-32020` for a missing `Mcp-Param-*` header.
   `serverInfo` in a gateway result loses it, by design.
 - The 2025-era SDK path answers malformed extension metadata with `-32603` instead of `-32602`. That
   is SDK behavior, recorded in the matrix.
+- With Tasks on, the capability document lists the extension as enabled for 2026-07-28 and states
+  its condition. With Tasks off, it lists the extension as not served instead of leaving it out.
 - Not done here: real-host evidence, a client-side diagnostic command in the CLI, and
-  gateway-owned Apps, Tasks or Events adapters. Each adapter would be a new registry entry with its
-  own tests.
+  gateway-owned Apps or Events adapters. Each adapter would be a new registry entry with its own
+  tests.

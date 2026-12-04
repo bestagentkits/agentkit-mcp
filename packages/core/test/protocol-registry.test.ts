@@ -10,6 +10,7 @@ import {
 } from '../src/protocol/eras.js';
 import {
   type AdapterDeps,
+  assertDeclaredExtensions,
   attachExtensions,
   EXTENSION_REGISTRY,
   type ExtensionAdapter,
@@ -18,6 +19,7 @@ import {
   SKILLS_EXTENSION_ID,
 } from '../src/protocol/extensions.js';
 import { createStaticSkillProvider } from '../src/skills/skill-provider.js';
+import { TASKS_EXTENSION_ID } from '../src/tasks/mcp-tasks.js';
 import { createGatewayHarness } from './gateway/gateway-harness.js';
 import { createTestApp, rpc } from './helpers.js';
 
@@ -97,7 +99,8 @@ describe('extension registry', () => {
   });
 
   it('reports a malformed registry', () => {
-    const base = EXTENSION_REGISTRY[1] as ExtensionAdapter;
+    // An entry served nowhere, with no adapter and a core fallback.
+    const base = EXTENSION_REGISTRY.find((entry) => entry.id === 'io.modelcontextprotocol/ui') as ExtensionAdapter;
     const problems = registryProblems([
       base,
       base,
@@ -134,7 +137,9 @@ describe('extension registry', () => {
     const document = CapabilitiesDocument.parse(await (await fetchApp('https://gw.test/api/v1/capabilities')).json());
     for (const entry of EXTENSION_REGISTRY) {
       const listed = document.extensions.find((item) => item.id === entry.id);
-      const native = (['modern', 'legacy'] as const).some((era) => entry.downstream[era].mode === 'native');
+      // An optional entry is served only when its feature is on, and this instance turns none on.
+      const native =
+        !entry.requires && (['modern', 'legacy'] as const).some((era) => entry.downstream[era].mode === 'native');
       expect(listed?.enabled).toBe(native);
       expect(listed?.negotiation).toBe(entry.negotiation);
     }
@@ -142,6 +147,40 @@ describe('extension registry', () => {
       .filter((item) => item.enabled && item.negotiation === 'capabilities')
       .map((item) => item.id);
     expect(inCapabilities).toEqual([...nativeExtensionIds(undefined)]);
+  });
+
+  it('serves the optional Tasks extension on the 2026 era only, when the instance turns it on', async () => {
+    const gateway = await createGatewayHarness({ AUTH_MODE: 'optional', MCP_TASKS_ENABLED: 'true' });
+    const seen = await advertised(gateway.fetchApp);
+    expect(seen.modern).toEqual([...nativeExtensionIds('modern', EXTENSION_REGISTRY, { tasks: true })]);
+    expect(seen.modern).toEqual([SKILLS_EXTENSION_ID, TASKS_EXTENSION_ID]);
+    expect(seen.legacy).toEqual([SKILLS_EXTENSION_ID]);
+    const document = CapabilitiesDocument.parse(
+      await (await gateway.fetchApp('https://gw.test/api/v1/capabilities')).json(),
+    );
+    expect(document.extensions.find((item) => item.id === TASKS_EXTENSION_ID)).toMatchObject({
+      enabled: true,
+      protocolVersions: ['2026-07-28'],
+      condition: expect.stringContaining('MCP_TASKS_ENABLED'),
+    });
+    // Without the gateway module (no database) the flag alone serves nothing.
+    const skillsOnly = await createTestApp({ AUTH_MODE: 'optional', MCP_TASKS_ENABLED: 'true' });
+    expect((await advertised(skillsOnly.fetchApp)).modern).toEqual([SKILLS_EXTENSION_ID]);
+    const plain = CapabilitiesDocument.parse(
+      await (await skillsOnly.fetchApp('https://gw.test/api/v1/capabilities')).json(),
+    );
+    expect(plain.extensions.find((item) => item.id === TASKS_EXTENSION_ID)).toMatchObject({ enabled: false });
+  });
+
+  it('refuses an extension advertised outside the adapters, such as by a module', () => {
+    const server = new McpServer({ name: 't', version: '0' });
+    server.server.registerCapabilities({ extensions: { [TASKS_EXTENSION_ID]: {} } });
+    expect(() => assertDeclaredExtensions(server, 'modern', {})).toThrow(
+      `extensions advertised without a native registry entry: ${TASKS_EXTENSION_ID}`,
+    );
+    expect(() =>
+      assertDeclaredExtensions(server, 'legacy', { tasks: { get: async () => undefined, cancel: async () => false } }),
+    ).toThrow(TASKS_EXTENSION_ID);
   });
 
   it('refuses an adapter that advertises an extension the registry does not declare', async () => {

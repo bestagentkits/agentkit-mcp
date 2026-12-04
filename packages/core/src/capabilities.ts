@@ -22,7 +22,12 @@ import {
 } from './modules/gateway/profile-store.js';
 import type { GatewayModule, ModuleServices } from './modules/module.js';
 import { PROTOCOL_ERAS, SUPPORTED_PROTOCOL_VERSIONS, upstreamEraOrder } from './protocol/eras.js';
-import { EXTENSION_REGISTRY, type ExtensionAdapter, nativeVersions } from './protocol/extensions.js';
+import {
+  EXTENSION_REGISTRY,
+  type ExtensionAdapter,
+  nativeVersions,
+  type ServedFeatures,
+} from './protocol/extensions.js';
 import { DIAGNOSTICS_TOOL_NAMES } from './tools/diagnostics-tools.js';
 import { SKILL_COMPAT_TOOL_NAMES } from './tools/skill-compat-tools.js';
 
@@ -86,6 +91,10 @@ export const CapabilitiesDocument = z
           upstream: z
             .enum(['pass-through', 'translated', 'not-forwarded'])
             .describe("How an upstream's support for it is treated"),
+          condition: z
+            .string()
+            .optional()
+            .describe('When an optional extension is served on an instance; absent for one that is always served'),
         }),
       )
       .describe('Every extension the registry knows; only enabled ones appear in capabilities.extensions'),
@@ -341,8 +350,8 @@ function contributionOf(module: GatewayModule, services: ModuleServices): Module
 type ExtensionRecord = Capabilities['extensions'][number];
 
 /** One registry entry as the capability document shows it. */
-function extensionView(entry: ExtensionAdapter): ExtensionRecord {
-  const versions = nativeVersions(entry);
+function extensionView(entry: ExtensionAdapter, features: ServedFeatures): ExtensionRecord {
+  const versions = nativeVersions(entry, features);
   const upstream = new Set(PROTOCOL_ERAS.map((spec) => entry.upstream[spec.era].mode));
   return {
     id: entry.id,
@@ -358,6 +367,7 @@ function extensionView(entry: ExtensionAdapter): ExtensionRecord {
       : upstream.has('translated')
         ? 'translated'
         : 'pass-through',
+    ...(entry.requires ? { condition: entry.requires.condition } : {}),
   };
 }
 
@@ -390,7 +400,10 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       endpoint: config.resourceUrl,
       sessions: 'stateless',
     },
-    extensions: EXTENSION_REGISTRY.map(extensionView),
+    // Tasks are served with the gateway module (which needs a database) when MCP_TASKS_ENABLED is on.
+    extensions: EXTENSION_REGISTRY.map((entry) =>
+      extensionView(entry, { tasks: gateway !== undefined && config.mcpTasksEnabled }),
+    ),
     modules: [
       {
         id: 'skills',

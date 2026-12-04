@@ -55,11 +55,15 @@ No extension is forwarded from or declared to an upstream.
 | Extension                                                  | 2026-07-28 | 2025-11-25 | A host without it, or every host when not served                          | Upstream      |
 | ---------------------------------------------------------- | ---------- | ---------- | ------------------------------------------------------------------------- | ------------- |
 | `io.modelcontextprotocol/skills`                           | Native     | Native     | `skills_search`, `skills_list_available`, `skills_read`                   | Not forwarded |
-| `io.modelcontextprotocol/tasks`                            | Not served | Not served | Synchronous `tools/call` with progress and cancellation                   | Not forwarded |
+| `io.modelcontextprotocol/tasks`                            | Optional   | Not served | Synchronous `tools/call`; `mcp_refresh_catalog` answers with the result   | Not forwarded |
 | `io.modelcontextprotocol/ui`                               | Not served | Not served | Text and structured tool results; no `ui://` reference is relayed         | Not forwarded |
 | `io.modelcontextprotocol/events`                           | Not served | Not served | `list_changed` over `subscriptions/listen` (2026 era), with no payload    | Not forwarded |
 | `io.modelcontextprotocol/oauth-client-credentials`         | Accepted   | Accepted   | Interactive OAuth sign-in; negotiated in authorization metadata, not here | Not forwarded |
 | `io.modelcontextprotocol/enterprise-managed-authorization` | Not served | Not served | Interactive OAuth sign-in or client credentials                           | Not forwarded |
+
+Optional means served only when the instance turns the feature on: Tasks while `MCP_TASKS_ENABLED`
+is on and the gateway module runs with its database (the capability document states the condition).
+The extension is not defined before 2026-07-28, so the 2025-11-25 era never advertises it.
 
 A client that declares an extension the gateway does not serve is served as if it had not, and the
 methods of such an extension answer `-32601`. Malformed extension metadata is refused: `400` with
@@ -74,23 +78,23 @@ in the upstream's own era, and the answer is rebuilt for the client's era. The
 [bridge rules](../packages/core/src/protocol/bridge.ts) list what crosses and how, each with its
 tests:
 
-| Rule                           | Treatment  | What happens                                                                                                              |
-| ------------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `upstream-era-selection`       | Translated | Legacy first; pinned 2026-07-28 when stored or when the handshake gets a JSON-RPC refusal; one fallback, era then stored  |
-| `upstream-version-unsupported` | Refused    | `protocol_error` naming the revisions the upstream offered and the ones the gateway speaks                                |
-| `tool-definitions`             | Translated | Rebuilt: scrubbed text, no `x-mcp-header`, output schema, icons, `execution` or upstream `_meta`                          |
-| `tool-results`                 | Translated | Projected per client era; reserved `_meta` of the upstream hop dropped, vendor `_meta` kept                               |
-| `request-meta`                 | Dropped    | The client's `_meta` and capabilities are not forwarded; the gateway declares none upstream                               |
-| `server-to-client-requests`    | Refused    | Sampling, elicitation, roots and 2026 `input_required` answers fail the operation                                         |
-| `mcp-param-headers`            | Translated | Never listed to clients; mirrored to a 2026 upstream by the SDK client inside the call allowance                          |
-| `progress`                     | Translated | Relayed to the client's own progress token: increasing, throttled, scrubbed                                               |
-| `cancellation`                 | Translated | Aborts the upstream request; an unknown write outcome is reported, never repeated                                         |
-| `list-changed`                 | Translated | Upstream notices mark the catalog stale; clients learn of changes over `subscriptions/listen` (2026 era only)             |
-| `resource-uris`                | Translated | Wrapped in `agentkit-mcp://` URIs bound to the connection                                                                 |
-| `pagination`                   | Translated | Gateway cursors over the stored catalog; upstream cursors never reach the client                                          |
-| `cache-hints`                  | Dropped    | Upstream hints dropped; every gateway answer is private with `ttlMs: 0`                                                   |
-| `trace-context`                | Translated | `traceparent` continued; `tracestate` and `baggage` dropped                                                               |
-| `upstream-extensions`          | Dropped    | An upstream's extensions are never stored, relayed or advertised                                                          |
+| Rule                           | Treatment  | What happens                                                                                                             |
+| ------------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `upstream-era-selection`       | Translated | Legacy first; pinned 2026-07-28 when stored or when the handshake gets a JSON-RPC refusal; one fallback, era then stored |
+| `upstream-version-unsupported` | Refused    | `protocol_error` naming the revisions the upstream offered and the ones the gateway speaks                               |
+| `tool-definitions`             | Translated | Rebuilt: scrubbed text, no `x-mcp-header`, output schema, icons, `execution` or upstream `_meta`                         |
+| `tool-results`                 | Translated | Projected per client era; reserved `_meta` of the upstream hop dropped, vendor `_meta` kept                              |
+| `request-meta`                 | Dropped    | The client's `_meta` and capabilities are not forwarded; the gateway declares none upstream                              |
+| `server-to-client-requests`    | Refused    | Sampling, elicitation, roots and 2026 `input_required` answers fail the operation                                        |
+| `mcp-param-headers`            | Translated | Never listed to clients; mirrored to a 2026 upstream by the SDK client inside the call allowance                         |
+| `progress`                     | Translated | Relayed to the client's own progress token: increasing, throttled, scrubbed                                              |
+| `cancellation`                 | Translated | Aborts the upstream request; an unknown write outcome is reported, never repeated                                        |
+| `list-changed`                 | Translated | Upstream notices mark the catalog stale; clients learn of changes over `subscriptions/listen` (2026 era only)            |
+| `resource-uris`                | Translated | Wrapped in `agentkit-mcp://` URIs bound to the connection                                                                |
+| `pagination`                   | Translated | Gateway cursors over the stored catalog; upstream cursors never reach the client                                         |
+| `cache-hints`                  | Dropped    | Upstream hints dropped; every gateway answer is private with `ttlMs: 0`                                                  |
+| `trace-context`                | Translated | `traceparent` continued; `tracestate` and `baggage` dropped                                                              |
+| `upstream-extensions`          | Dropped    | An upstream's extensions are never stored, relayed or advertised                                                         |
 
 ### Upstreams of each era
 
@@ -154,7 +158,7 @@ the tool disappears without it.
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `server`        | Name, version, build commit when known, deployment environment                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `protocol`      | MCP revisions served (newest first), Streamable HTTP, the endpoint, and that the 2025 era is served statelessly                                                                                                                                                                                                                                                                                                                                                                          |
-| `extensions`    | Every extension in the registry: whether it is served natively, its stage, where it is negotiated, the revisions that serve it, what a host without it gets, the compatibility tools, and how an upstream's support is treated                                                                                                                                                                                                                                                           |
+| `extensions`    | Every extension in the registry: whether it is served natively, its stage, where it is negotiated, the revisions that serve it, when an optional one is served (`io.modelcontextprotocol/tasks` while `MCP_TASKS_ENABLED` is on and the gateway runs), what a host without it gets, the compatibility tools, and how an upstream's support is treated                                                                                                                                    |
 | `modules`       | Each module, whether it runs here, why not, and `servicePrincipals`: whether a service principal (OAuth client credentials) may use it                                                                                                                                                                                                                                                                                                                                                   |
 | `tools`         | Every tool this instance can serve, the module that registers it and the scopes an authenticated caller needs for it; module tools only while their module runs                                                                                                                                                                                                                                                                                                                          |
 | `content`       | Whether resources, prompts and completions are served (resources always, for the skills) and the running modules that serve them                                                                                                                                                                                                                                                                                                                                                         |
@@ -210,6 +214,16 @@ capabilities the MCP server advertises.
   (scopes, money gating, idempotency and confirmation per grant and operation; no business logic)
   ([`account-contributor.test.ts`](../packages/core/test/first-party-api/account-contributor.test.ts)).
   No deployment enables the modules yet, and no host has called them against the real APIs.
+- **MCP Tasks are verified in-process only.** Off by default and on in staging: with
+  `MCP_TASKS_ENABLED=true` the gateway advertises `io.modelcontextprotocol/tasks` (2026-07-28) and serves
+  `mcp_refresh_catalog` as a task with `tasks/get`, `tasks/update` and `tasks/cancel`. Task
+  creation, polling, cancellation, the `-32021` refusal of undeclaring clients, handle binding,
+  expiry and restart recovery are covered by UNIT with raw 2026-era requests
+  ([`mcp-tasks-gateway.test.ts`](../packages/core/test/tasks/mcp-tasks-gateway.test.ts)), since the
+  pinned SDK client refuses `resultType: "task"`. No host has created or polled a task through a
+  deployment; on staging, anonymous callers hold no `mcp:discover`, so the tool and tasks need a
+  signed-in caller. The 2025-11-25 experimental tasks, `notifications/tasks` and federated upstream tasks
+  are not served ([ADR 0014](adr/0014-durable-jobs-and-mcp-tasks.md#not-supported)).
 - **Change notifications are verified in-process and over local HTTP only.** The listen
   acknowledgement is checked on both adapters (CONF). Notifications after a change, per-owner
   isolation, graceful completion and the stream cap are checked in-process (UNIT,

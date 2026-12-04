@@ -91,6 +91,32 @@ describe('parseConfig SCHEDULED_REFRESH_LIMIT', () => {
   });
 });
 
+describe('parseConfig SCHEDULED_RUN_BUDGET', () => {
+  it('leaves the plan to the free default when unset or empty', () => {
+    expect(parseConfig(base, { version: '1' }).scheduledRunBudget).toBeUndefined();
+    expect(parseConfig({ ...base, SCHEDULED_RUN_BUDGET: ' ' }, { version: '1' }).scheduledRunBudget).toBeUndefined();
+  });
+
+  it('parses free and paid, ignoring case and spaces', () => {
+    expect(parseConfig({ ...base, SCHEDULED_RUN_BUDGET: 'free' }, { version: '1' }).scheduledRunBudget).toBe('free');
+    expect(parseConfig({ ...base, SCHEDULED_RUN_BUDGET: ' Paid ' }, { version: '1' }).scheduledRunBudget).toBe('paid');
+  });
+
+  it('refuses other values at startup without echoing them', () => {
+    for (const value of ['pro', 'unbounded', '900', 'free,paid']) {
+      let message = '';
+      try {
+        parseConfig({ ...base, SCHEDULED_RUN_BUDGET: value }, { version: '1' });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toBe(
+        'SCHEDULED_RUN_BUDGET must be one of free, paid: free for Workers Free (the default), paid for Workers Paid',
+      );
+    }
+  });
+});
+
 describe('parseConfig SkillX settings', () => {
   const PIN = `@publisher/review-guardrails@1.2.0@sha256:${'a'.repeat(64)}`;
 

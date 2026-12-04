@@ -69,4 +69,13 @@ describe('worker scheduled handler', () => {
     expect(JSON.stringify(error.mock.calls)).toContain('SCHEDULED_REFRESH_LIMIT');
     expect(JSON.stringify(error.mock.calls)).not.toContain('7777');
   });
+
+  it('fails the invocation without echoing an unknown SCHEDULED_RUN_BUDGET', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(
+      worker.scheduled(EVENT, { ...baseEnv, SCHEDULED_RUN_BUDGET: 'enterprise', DB: openNodeSqlite() }),
+    ).rejects.toThrow('could not parse the configuration');
+    expect(JSON.stringify(error.mock.calls)).toContain('SCHEDULED_RUN_BUDGET');
+    expect(JSON.stringify(error.mock.calls)).not.toContain('enterprise');
+  });
 });
