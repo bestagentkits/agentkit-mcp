@@ -1,4 +1,4 @@
-import type { AuthInfo } from '@modelcontextprotocol/server';
+import type { AuthInfo, McpRequestContext } from '@modelcontextprotocol/server';
 import {
   createMcpHandler,
   OAuthError,
@@ -9,6 +9,7 @@ import { type Context, Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { COMPOSED_HANDLER } from 'hono/utils/constants';
 import { type AuditSink, logAuditSink, sqlAuditSink } from './audit/audit.js';
+import { rateLimitKey } from './auth/principal.js';
 import { SCOPES } from './auth/scopes.js';
 import {
   createTokenVerifier,
@@ -19,15 +20,42 @@ import {
 } from './auth/verifier.js';
 import { describeCapabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
-import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps } from './mcp-server.js';
-import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices, moduleServes } from './modules/module.js';
-import { DEFAULT_MODULES } from './modules/registry.js';
-import { ensureSchema, type SqlDatabase } from './store/sql.js';
 import {
+  LISTEN_MAX_POLLS,
+  LISTEN_POLL_INTERVAL_MS,
+  ListenStreamLimiter,
+  listenCanOpen,
+  listenLimitResponse,
+  listenMaxPolls,
+  pollingEventBus,
+  serveListenStream,
+} from './listen.js';
+import { inspectMcpRequest, MCP_MAX_REQUEST_BYTES, type McpRequestFacts } from './mcp-request.js';
+import {
+  buildMcpServer,
+  changeFeedFor,
+  type ModuleState,
+  type ResolvedRuntime,
+  type ServerDeps,
+} from './mcp-server.js';
+import {
+  type GatewayModule,
+  type ListenAdmission,
+  MODULE_ROUTE_PREFIX,
+  type ModuleServices,
+  moduleServes,
+} from './modules/module.js';
+import { DEFAULT_MODULES } from './modules/registry.js';
+import { ensureSchemaCounted, type SqlDatabase } from './store/sql.js';
+import {
+  type AuthorizationOutcome,
+  continueInboundTrace,
   createGatewayTracer,
   finishTraceWithError,
   finishTraceWithResponse,
-  mcpRequestAttributes,
+  labelMcpRequest,
+  recordListenPoll,
+  traceAuthorization,
 } from './telemetry/instrument.js';
 import { bindTrace, type Trace, traceOf } from './telemetry/tracer.js';
 
@@ -45,6 +73,11 @@ export interface GatewayAppDeps extends ServerDeps {
   modules?: readonly GatewayModule[];
   /** Fetch used to export traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (tests); defaults to the global fetch. */
   otlpFetch?: typeof fetch;
+  /**
+   * Listen stream polling (tests); defaults to {@link LISTEN_POLL_INTERVAL_MS}, {@link LISTEN_MAX_POLLS}
+   * and {@link LISTEN_REVALIDATE_POLLS}.
+   */
+  listen?: { intervalMs?: number; maxPolls?: number; revalidateEvery?: number };
 }
 
 /** Resolve module state once per app. Unknown ids in `MODULES` are a configuration error. */
@@ -83,6 +116,12 @@ export function resolveRuntime(
     protectedResourceMetadata: protectedResourceMetadataUrl(config),
   });
   return { services, modules, capabilities };
+}
+
+/** The fixed label an `authorize` span records for a token check's result. */
+function authorizationOutcome(result: AuthInfo | Response): AuthorizationOutcome {
+  if (result instanceof Response) return result.status === 503 ? 'unavailable' : 'refused';
+  return principalOf(result) ? 'authenticated' : 'anonymous';
 }
 
 /**
@@ -250,7 +289,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     if (origin && !isAllowedOrigin(origin, config.allowedOrigins)) {
       return Response.json({ error: { code: 'forbidden_origin', message: 'Origin not allowed' } }, { status: 403 });
     }
-    const auth = await authenticate(request);
+    const auth = await traceAuthorization(traceOf(request), () => authenticate(request), authorizationOutcome);
     if (auth instanceof Response) return auth;
     const principal = principalOf(auth);
     if (!principal) return unauthenticated();
@@ -267,10 +306,90 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       m.enabled ? { ...m, enabled: false, status: 'unavailable: storage is not ready' } : m,
     ),
   };
+  const factoryFor = (resolved: ResolvedRuntime) => (ctx: McpRequestContext | undefined) =>
+    buildMcpServer(deps, resolved, { authInfo: ctx?.authInfo, era: ctx?.era });
   const handlerFor = (resolved: ResolvedRuntime) =>
-    createMcpHandler((ctx) => buildMcpServer(deps, resolved, { authInfo: ctx?.authInfo }), { legacy: 'stateless' });
+    createMcpHandler(factoryFor(resolved), { legacy: 'stateless', maxRequestBodySize: MCP_MAX_REQUEST_BYTES });
   const handler = handlerFor(runtime);
   const degradedHandler = handlerFor(degraded);
+  const listenLimiter = new ListenStreamLimiter();
+
+  /**
+   * Serves a 2026-era `subscriptions/listen` from a caller with a change feed. The shared handler's
+   * bus is process-wide and principal-unaware, so each listen stream gets a handler of its own whose
+   * bus polls only this caller's change counters; closing that handler completes only this stream.
+   * Undefined when the request is not such a listen (the shared handler answers it, and a caller
+   * without a feed is acknowledged with an empty subset because no listChanged is advertised to it).
+   */
+  async function serveListen(
+    request: Request,
+    authInfo: AuthInfo | undefined,
+    facts: McpRequestFacts,
+    trace: Trace | undefined,
+    schemaSpent: number,
+  ): Promise<Response | undefined> {
+    if (facts.route !== 'modern' || facts.method !== 'subscriptions/listen') return undefined;
+    const principal = principalOf(authInfo);
+    const feed = principal ? changeFeedFor(runtime, principal) : undefined;
+    if (!principal || !feed) return undefined;
+    const release = listenLimiter.acquire(rateLimitKey(principal));
+    const { parsedBody } = facts;
+    const id = typeof parsedBody === 'object' && parsedBody !== null ? Reflect.get(parsedBody, 'id') : undefined;
+    if (!release) return listenLimitResponse(id);
+    if (!listenCanOpen(schemaSpent, feed.admitQueries ?? 0)) {
+      // A cold start that spent the invocation's budget on migrations leaves no poll for the
+      // stream: refuse it for a second, before admission charges the owner's rate limit; the
+      // client re-listens on the now warm instance.
+      release();
+      return listenLimitResponse(id, 1);
+    }
+    let admission: ListenAdmission;
+    try {
+      admission = (await feed.admit?.()) ?? { ok: true, queries: 0 };
+    } catch (error) {
+      release();
+      throw error;
+    }
+    if (!admission.ok) {
+      release();
+      return listenLimitResponse(id, admission.retryAfter);
+    }
+    let close: () => Promise<void> = async () => undefined;
+    const token = authInfo?.token;
+    const options = {
+      feed,
+      // The stream never outlives the token it was opened with.
+      expiresAtMs: principal.expiresAt * 1000,
+      intervalMs: deps.listen?.intervalMs ?? LISTEN_POLL_INTERVAL_MS,
+      // What is left of the invocation's query budget after the schema and admission queries.
+      maxPolls: listenMaxPolls(schemaSpent + admission.queries, deps.listen?.maxPolls ?? LISTEN_MAX_POLLS),
+      onPoll: (outcome: 'unchanged' | 'changed' | 'error') => recordListenPoll(trace, outcome),
+      // Offline verification sees no revocation before expiry, but a re-check catches a retired
+      // issuer key, the owner pin and a token that no longer gets this feed. No storage query.
+      revalidate: async () => {
+        if (!token) return false;
+        const info = await verifier.verifyAccessToken(token);
+        tokenPrincipalKind(info);
+        const current = principalOf(info);
+        return current?.subject === principal.subject && changeFeedFor(runtime, current) !== undefined;
+      },
+      ...(deps.listen?.revalidateEvery === undefined ? {} : { revalidateEvery: deps.listen.revalidateEvery }),
+    };
+    const bus = pollingEventBus(options, () => {
+      close().catch(() => undefined);
+    });
+    const listen = createMcpHandler(factoryFor(runtime), {
+      legacy: 'reject',
+      maxRequestBodySize: MCP_MAX_REQUEST_BYTES,
+      bus,
+      maxSubscriptions: 1,
+    });
+    close = () => listen.close();
+    return serveListenStream(
+      () => listen.fetch(request, { authInfo, ...(parsedBody !== undefined ? { parsedBody } : {}) }),
+      release,
+    );
+  }
 
   const tracer = createGatewayTracer(config, deps.otlpFetch);
   /** Where a trace export runs past the response: Workers `waitUntil`, else the adapter's tracker. */
@@ -289,16 +408,17 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   // takes skills down: the MCP endpoint drops module tools and module routes answer 503.
   const { db } = runtime.services;
   const needsSchema = Boolean(db) && runtime.modules.some((m) => m.enabled);
-  async function schemaReady(): Promise<boolean> {
-    if (!db || !needsSchema) return true;
+  /** The storage queries this request spent making the schema ready, or undefined when it is not. */
+  async function schemaQueries(): Promise<number | undefined> {
+    if (!db || !needsSchema) return 0;
     try {
-      await ensureSchema(db);
-      return true;
+      return await ensureSchemaCounted(db);
     } catch (error) {
       console.error('gateway storage unavailable', error instanceof Error ? error.name : 'unknown');
-      return false;
+      return undefined;
     }
   }
+  const schemaReady = async (): Promise<boolean> => (await schemaQueries()) !== undefined;
 
   app.get('/healthz', (c) =>
     c.json({
@@ -336,7 +456,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     let response: Response;
     const auth =
       config.authMode === 'required' || (config.authMode === 'optional' && hasToken)
-        ? await authenticate(request)
+        ? await traceAuthorization(trace, () => authenticate(request), authorizationOutcome)
         : undefined;
     if (auth instanceof Response) response = auth;
     else {
@@ -346,8 +466,24 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         // Tool callbacks receive this same AuthInfo object, which is how upstream spans find the trace.
         bindTrace(trace, authInfo);
       }
-      const ready = await schemaReady();
-      response = await (ready ? handler : degradedHandler).fetch(request, authInfo ? { authInfo } : undefined);
+      // The body is read only once the caller is authenticated, and only up to the SDK's own cap.
+      const inspected = await inspectMcpRequest(request);
+      if ('refusal' in inspected) response = inspected.refusal;
+      else {
+        if (trace) {
+          continueInboundTrace(trace, inspected.facts.trace);
+          labelMcpRequest(trace, inspected.facts);
+        }
+        const spent = await schemaQueries();
+        const ready = spent !== undefined;
+        const { parsedBody } = inspected.facts;
+        response =
+          (ready ? await serveListen(request, authInfo, inspected.facts, trace, spent) : undefined) ??
+          (await (ready ? handler : degradedHandler).fetch(request, {
+            ...(authInfo ? { authInfo } : {}),
+            ...(parsedBody !== undefined ? { parsedBody } : {}),
+          }));
+      }
     }
     if (!origin) return response;
     const headers = new Headers(response.headers);
@@ -357,7 +493,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
 
   app.all(mcpPath, async (c) => {
     if (!tracer) return serveMcp(c, undefined);
-    const trace = tracer.startTrace(`${c.req.method} ${mcpPath}`, mcpRequestAttributes(c.req.raw, mcpPath));
+    const trace = tracer.startTrace(`${c.req.method} ${mcpPath}`, {
+      'http.request.method': c.req.method,
+      'http.route': mcpPath,
+    });
     let response: Response;
     try {
       response = await serveMcp(c, trace);

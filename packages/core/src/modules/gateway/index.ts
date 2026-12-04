@@ -3,6 +3,7 @@ import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import { gatewayChangeFeed } from './change-feed.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
 import { contextLoader, type GatewayModuleOptions } from './context.js';
 import { directToolSource } from './direct-tools.js';
@@ -17,7 +18,7 @@ import {
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
-import { purgeExpiredRateLimits } from './rate-limit.js';
+import { createRateLimiter, purgeExpiredRateLimits, resolveRateLimitRules } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
   refreshLimitAfterTenantWork,
@@ -173,6 +174,7 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
 export function createGatewayModule(options: GatewayModuleOptions = {}): GatewayModuleWithMaintenance {
   const auditRetentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
   const load = contextLoader(options);
+  const rateLimitRules = resolveRateLimitRules(options.rateLimits);
   /** The gateway context for one caller; loading it records a service principal as seen. */
   const callerContext = (services: ModuleServices, principal: Principal | undefined) => async () => {
     const context = await load(services);
@@ -211,6 +213,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       // Returned for every caller so every caller sees the same capabilities; the source answers
       // anonymous and under-scoped callers with empty lists, not-found or insufficient_scope.
       return gatewayContentSource(principal, callerContext(services, principal));
+    },
+    changeFeed(services, principal) {
+      const { db } = services;
+      if (!db) return undefined;
+      return gatewayChangeFeed(db, principal, {
+        rateLimiter: createRateLimiter(db, { now: options.now ?? Date.now, rules: rateLimitRules }),
+        rules: rateLimitRules,
+        audit: services.audit,
+      });
     },
     scopeChallenge: gatewayScopeChallenge,
     registerRoutes(app, services) {

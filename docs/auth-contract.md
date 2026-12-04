@@ -187,9 +187,10 @@ What a service principal may do:
   a changed tool stays quarantined, and new resources, templates and prompts are never served: only
   a person could approve them, and no person signs in as the tenant.
 - **One budget per owner.** Every per-owner limit counts all the clients of one service owner
-  together, so minting more clients never multiplies them: the `tool_call`, content, `api_mutation`
-  and `oauth_start` rate limits (keyed `service-owner:<type>:<id>`), and the connection, policy and
-  profile caps (counted over every tenant recorded for that owner). The owner's own personal tenant
+  together, so minting more clients never multiplies them: the `tool_call`, content, `api_mutation`,
+  `oauth_start` and `listen` rate limits (keyed `service-owner:<type>:<id>`), the per-instance listen
+  stream cap, and the connection, policy and profile caps (counted over every tenant recorded for
+  that owner). The owner's own personal tenant
   keeps its separate budget. A service token without an owner is budgeted alone. Pending upstream
   OAuth authorizations are capped the same way, over every client of the owner. Pending approvals
   do not apply (a service principal never creates one).

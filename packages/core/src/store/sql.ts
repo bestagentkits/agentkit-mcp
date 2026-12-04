@@ -395,46 +395,201 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS service_tenants_last_seen ON service_tenants (last_seen_at)',
     ],
   },
+  // Id 0010 is reserved for the durable jobs migration. Migrations apply in array order, and a
+  // database that already recorded 0011 applies a later-added 0010 after it, so 0010 must not depend
+  // on running before 0011.
+  {
+    // Per-owner change counters for `subscriptions/listen`: triggers bump `tools`, `prompts` or
+    // `resources` whenever a write can change what that owner's lists return, so a listen stream
+    // learns of a change with one indexed read instead of re-listing. The counters carry no data;
+    // they only say that a list may differ. Every statement is idempotent.
+    //
+    // A trigger dies with its table: a later migration that rebuilds `catalog_tools`,
+    // `catalog_items`, `policies`, `exposure_profiles` or `upstream_connections` (create, copy,
+    // drop, rename) must recreate that table's `*_revision_*` triggers, or listen streams go quiet.
+    // The schema tests check every trigger exists after all migrations.
+    id: '0011_catalog_revisions',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS catalog_revisions (
+        owner TEXT PRIMARY KEY,
+        tools INTEGER NOT NULL DEFAULT 0,
+        prompts INTEGER NOT NULL DEFAULT 0,
+        resources INTEGER NOT NULL DEFAULT 0
+      )`,
+      ...revisionTriggers(),
+    ],
+  },
 ];
+
+/** The statements of a trigger body that bump `columns` of the owner's revision row. */
+function bump(owner: string, columns: readonly string[]): string {
+  const set = columns.map((column) => `${column} = ${column} + 1`).join(', ');
+  // Not `INSERT OR IGNORE`: inside a trigger the outer statement's conflict policy overrides the
+  // trigger's own, so an outer upsert would turn an ignored duplicate into a constraint failure.
+  return `INSERT INTO catalog_revisions (owner)
+          SELECT ${owner} WHERE NOT EXISTS (SELECT 1 FROM catalog_revisions WHERE owner = ${owner});
+        UPDATE catalog_revisions SET ${set} WHERE owner = ${owner};`;
+}
+
+/** `OLD.c IS NOT NEW.c OR ...` for the columns whose change can change a list. */
+function changed(columns: readonly string[]): string {
+  return columns.map((column) => `OLD.${column} IS NOT NEW.${column}`).join(' OR ');
+}
+
+/**
+ * Triggers behind `catalog_revisions`. A tool row changes `tools/list` (direct and hybrid exposure)
+ * when it appears, disappears or changes a listed or gating column; `use_count` matters only when it
+ * first becomes positive (a hybrid profile fills with used tools; re-ranking by later use is not
+ * signalled). Content rows bump `prompts` or `resources` by kind, and both when a row changes kind.
+ * Policies, exposure profiles and a
+ * connection's name, enablement or approval settings can change every list, so they bump all three.
+ */
+function revisionTriggers(): string[] {
+  const all = ['tools', 'prompts', 'resources'];
+  const toolColumns = [
+    'state',
+    'enabled',
+    'pinned',
+    'fingerprint',
+    'approved_fingerprint',
+    'risk',
+    'title',
+    'description',
+    'input_schema',
+    'output_schema',
+    'annotations',
+    'name_hash',
+  ];
+  const itemColumns = ['definition', 'fingerprint', 'approved_fingerprint', 'state', 'name_hash'];
+  const connectionColumns = ['name', 'enabled', 'trust_annotations', 'auto_approve_content'];
+  const itemKind = (row: 'NEW' | 'OLD') => [
+    { suffix: 'prompt', when: `${row}.kind = 'prompt'`, columns: ['prompts'] },
+    { suffix: 'resource', when: `${row}.kind <> 'prompt'`, columns: ['resources'] },
+  ];
+  const trigger = (name: string, event: string, table: string, when: string | undefined, body: string) =>
+    `CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${event} ON ${table}${when ? ` WHEN ${when}` : ''}
+      BEGIN
+        ${body}
+      END`;
+  return [
+    trigger('catalog_tools_revision_insert', 'INSERT', 'catalog_tools', undefined, bump('NEW.owner', ['tools'])),
+    trigger('catalog_tools_revision_delete', 'DELETE', 'catalog_tools', undefined, bump('OLD.owner', ['tools'])),
+    trigger(
+      'catalog_tools_revision_update',
+      'UPDATE',
+      'catalog_tools',
+      `${changed(toolColumns)} OR (OLD.use_count = 0 AND NEW.use_count > 0)`,
+      bump('NEW.owner', ['tools']),
+    ),
+    ...itemKind('NEW').map(({ suffix, when, columns }) =>
+      trigger(`catalog_items_${suffix}_revision_insert`, 'INSERT', 'catalog_items', when, bump('NEW.owner', columns)),
+    ),
+    ...itemKind('OLD').map(({ suffix, when, columns }) =>
+      trigger(`catalog_items_${suffix}_revision_delete`, 'DELETE', 'catalog_items', when, bump('OLD.owner', columns)),
+    ),
+    ...itemKind('NEW').map(({ suffix, when, columns }) =>
+      trigger(
+        `catalog_items_${suffix}_revision_update`,
+        'UPDATE',
+        'catalog_items',
+        `${when} AND (${changed(itemColumns)})`,
+        bump('NEW.owner', columns),
+      ),
+    ),
+    // A row moving between prompts and resources leaves one list and joins the other.
+    trigger(
+      'catalog_items_kind_revision_update',
+      'UPDATE',
+      'catalog_items',
+      'OLD.kind IS NOT NEW.kind',
+      bump('NEW.owner', ['prompts', 'resources']),
+    ),
+    ...(['policies', 'exposure_profiles'] as const).flatMap((table) => [
+      trigger(`${table}_revision_insert`, 'INSERT', table, undefined, bump('NEW.owner', all)),
+      trigger(`${table}_revision_update`, 'UPDATE', table, undefined, bump('NEW.owner', all)),
+      trigger(`${table}_revision_delete`, 'DELETE', table, undefined, bump('OLD.owner', all)),
+    ]),
+    trigger(
+      'upstream_connections_revision_insert',
+      'INSERT',
+      'upstream_connections',
+      undefined,
+      bump('NEW.owner', all),
+    ),
+    trigger(
+      'upstream_connections_revision_delete',
+      'DELETE',
+      'upstream_connections',
+      undefined,
+      bump('OLD.owner', all),
+    ),
+    trigger(
+      'upstream_connections_revision_update',
+      'UPDATE',
+      'upstream_connections',
+      changed(connectionColumns),
+      bump('NEW.owner', all),
+    ),
+  ];
+}
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();
 
 /** Apply pending migrations once per database handle. Safe to call on every request. */
-export function ensureSchema(db: SqlDatabase): Promise<void> {
-  let pending = applied.get(db);
-  if (!pending) {
-    pending = migrate(db).catch((error: unknown) => {
-      applied.delete(db);
-      throw error;
-    });
-    applied.set(db, pending);
-  }
-  return pending;
+export async function ensureSchema(db: SqlDatabase): Promise<void> {
+  await ensureSchemaCounted(db);
 }
 
-async function migrate(db: SqlDatabase): Promise<void> {
+/**
+ * {@link ensureSchema}, reporting the storage queries this call made itself, each statement of a
+ * batch counted as one: 0 when the schema was already ready or another call is applying it, 2 on
+ * a migrated database, and more when this call applies migrations. A caller with a per-invocation
+ * query budget (a listen stream) subtracts it.
+ */
+export async function ensureSchemaCounted(db: SqlDatabase): Promise<number> {
+  const existing = applied.get(db);
+  if (existing) {
+    await existing;
+    return 0;
+  }
+  const counter = { queries: 0 };
+  const pending = migrate(db, counter).catch((error: unknown) => {
+    applied.delete(db);
+    throw error;
+  });
+  applied.set(db, pending);
+  await pending;
+  return counter.queries;
+}
+
+/** Applies pending migrations, counting each statement it runs (a batch's statements one by one). */
+async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<void> {
   await db
     .prepare('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
     .run();
   const { results } = await db.prepare('SELECT id FROM schema_migrations').all<{ id: string }>();
+  counter.queries += 2;
   const done = new Set(results.map((row) => row.id));
   for (const migration of MIGRATIONS) {
     if (done.has(migration.id)) continue;
-    const additions = await missingColumns(db, migration.columns ?? []);
+    const additions = await missingColumns(db, migration.columns ?? [], counter);
+    const statements = [
+      ...migration.statements.map((sql) => db.prepare(sql)),
+      ...additions.map(({ table, column, definition }) =>
+        db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
+      ),
+      ...(migration.after ?? []).map((sql) => db.prepare(sql)),
+      db
+        .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
+        .bind(migration.id, Date.now()),
+    ];
+    counter.queries += statements.length;
     try {
-      await db.batch([
-        ...migration.statements.map((sql) => db.prepare(sql)),
-        ...additions.map(({ table, column, definition }) =>
-          db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
-        ),
-        ...(migration.after ?? []).map((sql) => db.prepare(sql)),
-        db
-          .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
-          .bind(migration.id, Date.now()),
-      ]);
+      await db.batch(statements);
     } catch (error) {
       // Another runtime that cold-started at the same time applied it first; its batch committed and
       // ours (for example a duplicate ALTER TABLE ... ADD COLUMN) rolled back. Anything else is real.
+      counter.queries += 1;
       if (!(await isApplied(db, migration.id))) throw error;
     }
   }
@@ -443,7 +598,11 @@ async function migrate(db: SqlDatabase): Promise<void> {
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
 /** The columns of `wanted` whose table exists without them. Names are code constants, checked anyway. */
-async function missingColumns(db: SqlDatabase, wanted: readonly ColumnAddition[]): Promise<ColumnAddition[]> {
+async function missingColumns(
+  db: SqlDatabase,
+  wanted: readonly ColumnAddition[],
+  counter: { queries: number },
+): Promise<ColumnAddition[]> {
   const existing = new Map<string, Set<string>>();
   const missing: ColumnAddition[] = [];
   for (const addition of wanted) {
@@ -453,6 +612,7 @@ async function missingColumns(db: SqlDatabase, wanted: readonly ColumnAddition[]
     let columns = existing.get(addition.table);
     if (!columns) {
       const { results } = await db.prepare(`PRAGMA table_info(${addition.table})`).all<{ name: string }>();
+      counter.queries += 1;
       columns = new Set(results.map((row) => row.name));
       existing.set(addition.table, columns);
     }

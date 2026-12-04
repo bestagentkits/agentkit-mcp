@@ -57,6 +57,39 @@ describe('schema migrations', () => {
     db.close();
   });
 
+  it('leaves every change-counter trigger in place after all migrations', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const { results } = await db
+      .prepare(
+        "SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '%revision%' ORDER BY name",
+      )
+      .all<{ name: string; tbl_name: string }>();
+    const expected: [string, string][] = [
+      ['catalog_items_kind_revision_update', 'catalog_items'],
+      ['catalog_items_prompt_revision_delete', 'catalog_items'],
+      ['catalog_items_prompt_revision_insert', 'catalog_items'],
+      ['catalog_items_prompt_revision_update', 'catalog_items'],
+      ['catalog_items_resource_revision_delete', 'catalog_items'],
+      ['catalog_items_resource_revision_insert', 'catalog_items'],
+      ['catalog_items_resource_revision_update', 'catalog_items'],
+      ['catalog_tools_revision_delete', 'catalog_tools'],
+      ['catalog_tools_revision_insert', 'catalog_tools'],
+      ['catalog_tools_revision_update', 'catalog_tools'],
+      ['exposure_profiles_revision_delete', 'exposure_profiles'],
+      ['exposure_profiles_revision_insert', 'exposure_profiles'],
+      ['exposure_profiles_revision_update', 'exposure_profiles'],
+      ['policies_revision_delete', 'policies'],
+      ['policies_revision_insert', 'policies'],
+      ['policies_revision_update', 'policies'],
+      ['upstream_connections_revision_delete', 'upstream_connections'],
+      ['upstream_connections_revision_insert', 'upstream_connections'],
+      ['upstream_connections_revision_update', 'upstream_connections'],
+    ];
+    expect(results.map((row) => [row.name, row.tbl_name])).toEqual(expected);
+    db.close();
+  });
+
   it('tolerates a migration another runtime applied after this one read the migration table', async () => {
     const db = openNodeSqlite();
     await ensureSchema(db);

@@ -140,10 +140,13 @@ export async function createGatewayHarness(
   // Fake-upstream options plus the app dependencies a test may inject (the OTLP export fetch).
   // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one).
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
-    Pick<GatewayAppDeps, 'otlpFetch'> & { wrapDb?: (db: SqlDatabase) => SqlDatabase } = {},
+    Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> & { wrapDb?: (db: SqlDatabase) => SqlDatabase } = {},
 ) {
-  const { otlpFetch, wrapDb, ...upstreamOptions } = extra;
-  const appDeps: Pick<GatewayAppDeps, 'otlpFetch'> = otlpFetch ? { otlpFetch } : {};
+  const { otlpFetch, wrapDb, listen, ...upstreamOptions } = extra;
+  const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> = {
+    ...(otlpFetch ? { otlpFetch } : {}),
+    ...(listen ? { listen } : {}),
+  };
   const tools = { current: defaultTools() };
   const db = openNodeSqlite();
   const upstream = createFakeUpstream({ ...upstreamOptions, requiredKey: API_KEY, tools: () => tools.current });

@@ -83,3 +83,87 @@ Staging runs `AUTH_MODE=optional` with `MODULES=gateway`
   limits on `mcp_call_tool` and management changes, audit retention with a purge, and opt-in payload
   recording have landed; a 15-minute Worker cron now runs the purge and a scheduled catalog
   refresh; discovery is still unthrottled. See the [threat model](threat-model.md).)
+
+## Protocol hardening evidence (2026-12-04)
+
+> **Stateful record.** Scope: the protocol hardening branch on top of `dev` `e72acf7`, observed
+> 2026-12-04 (UTC). It records the spec and SDK facts behind
+> [ADR 0013](adr/0013-protocol-hardening-listen-cache-telemetry.md) and the checks run. Re-check both
+> before relying on it.
+
+### Spec facts (MCP 2026-07-28, modelcontextprotocol.io/specification/2026-07-28)
+
+- **Routing headers.** Streamable HTTP "Server Validation" (SEP-2243) makes `Mcp-Method` required on
+  every request. `Mcp-Name` carries `params.name` on `tools/call` and `prompts/get`, and
+  `params.uri` on `resources/read`. A value that is not plain ASCII uses the `=?base64?…?=`
+  sentinel. A server that processes the body must reject a header that disagrees with it: HTTP
+  `400` with JSON-RPC `-32020` (`HeaderMismatch`). `x-mcp-header` tool annotations ask clients to
+  mirror arguments into `Mcp-Param-{Name}` headers, which such a server must validate too.
+- **Other error codes.** The revision also defines `-32021` (`MissingRequiredClientCapability`) and
+  `-32022` (`UnsupportedProtocolVersion`).
+- **Subscriptions.** `subscriptions/listen` replaces the standalone `GET` stream and
+  `resources/subscribe`. Its filter has `toolsListChanged`, `promptsListChanged`,
+  `resourcesListChanged` and `resourceSubscriptions`.
+  - The first message is `notifications/subscriptions/acknowledged`, whose `notifications` lists
+    only the subset honoured.
+  - Every message carries `_meta["io.modelcontextprotocol/subscriptionId"]`.
+  - A graceful end is a `{resultType: "complete"}` response.
+- **Caching.** `CacheableResult` (SEP-2549) requires `ttlMs` and `cacheScope` (`public` or
+  `private`) on `server/discover`, `tools/list`, `prompts/list`, `resources/list`,
+  `resources/templates/list` and `resources/read`. A private result must not be shared across
+  authorization contexts.
+- **Trace context.** SEP-414 reserves the `_meta` keys `traceparent`, `tracestate` and `baggage`, in
+  W3C formats.
+
+### SDK facts (`@modelcontextprotocol/server` and `client` 2.4.0)
+
+- **Handler.** `createMcpHandler` takes `maxRequestBodySize` (default 4 MiB, a larger body gets
+  `413`), `bus`, `maxSubscriptions` and `legacy`. Its `close()` completes every open listen stream
+  gracefully.
+- **Header validation.** On the 2026 era, the SDK checks `MCP-Protocol-Version`, `Mcp-Method` and
+  `Mcp-Name` (with the sentinel). It does not check them on the stateless 2025 path. It checks
+  `Mcp-Param-*` only for tools registered on `McpServer`, never for tools served dynamically.
+- **Listen router.** It subscribes one process-wide bus that knows nothing about principals. It
+  honours a list only when the server advertises that `listChanged` bit, and
+  `resourceSubscriptions` only with `resources.subscribe`. With nothing honoured, it acknowledges
+  `{}` and completes at once.
+- **Cache hints.** The defaults are `ttlMs` 0 and `private`. A handler's own fields win, then the
+  `cacheHints` server option.
+- **Client era.** The client negotiates the 2025 handshake by default, so the gateway's upstream
+  sessions are 2025-era and never mirror `Mcp-Param-*` headers.
+
+### Checks
+
+`pnpm typecheck`, `pnpm lint`, `pnpm openapi` and `pnpm test` at the branch head:
+
+| Package                 | Result                     |
+| ----------------------- | -------------------------- |
+| `packages/core`         | 1325 passed, 1 skipped     |
+| `apps/worker`           | 19 passed                  |
+| `apps/node`             | 72 passed                  |
+| `test/conformance`      | 103 passed (both adapters) |
+| `apps/fixture-upstream` | 2 passed                   |
+
+These are new tests or tests extended for this work:
+
+- [`mcp-request.test.ts`](../packages/core/test/mcp-request.test.ts)
+- [`listen.test.ts`](../packages/core/test/listen.test.ts)
+- [`gateway-listen.test.ts`](../packages/core/test/gateway/gateway-listen.test.ts)
+- [`gateway-outcome.test.ts`](../packages/core/test/gateway/gateway-outcome.test.ts)
+- [`telemetry-propagation.test.ts`](../packages/core/test/telemetry-propagation.test.ts)
+- the routing header and listen cases in the [conformance suite](../test/conformance/conformance-suite.ts)
+- the cache hint case in [`gateway-content.test.ts`](../packages/core/test/gateway/gateway-content.test.ts)
+
+### Measured overhead (in-process, Node SQLite, one loaded 4-core container)
+
+These are rough local figures, not a production baseline:
+
+- **Body inspection.** Inspecting a `tools/call` with a 2 KB argument costs about 80 µs per request.
+  That covers reading a clone, parsing and the legacy header check.
+- **Change-counter triggers.** Inserting 2,000 content rows in one batch took 89 ms with the
+  triggers and 37 ms without them. An update that changes no listed column cost the same either
+  way (about 2 ms for 2,000 rows).
+- **Listen stream cost.** An open stream costs one primary-key read every 30 seconds.
+
+No deployed load test has been run. Workers CPU time and D1 rows written under listen traffic are
+unmeasured.

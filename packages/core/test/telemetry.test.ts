@@ -87,6 +87,26 @@ describe('telemetry configuration', () => {
     expect(config.otlp?.unauthenticatedSampleRatio).toBe(0);
   });
 
+  it('turns metrics on only with OTEL_METRICS_EXPORTER=otlp, next to the traces endpoint', () => {
+    const on = parseConfig(
+      { ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.test/otlp', OTEL_METRICS_EXPORTER: 'otlp' },
+      { version: '1' },
+    );
+    expect(on.otlp?.metricsUrl).toBe('https://otel.test/otlp/v1/metrics');
+    expect(parseConfig({ ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT }, { version: '1' }).otlp?.metricsUrl).toBe(
+      undefined,
+    );
+    expect(() => parseConfig({ ...BASE_ENV, OTEL_METRICS_EXPORTER: 'otlp' }, { version: '1' })).toThrow(
+      'needs OTEL_EXPORTER_OTLP_ENDPOINT',
+    );
+    expect(() =>
+      parseConfig(
+        { ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_METRICS_EXPORTER: 'prometheus' },
+        { version: '1' },
+      ),
+    ).toThrow('must be none or otlp');
+  });
+
   it('reads the unauthenticated sample ratio', () => {
     const config = parseConfig(
       { ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '0.25' },
@@ -185,6 +205,31 @@ describe('tracer', () => {
       unauthenticatedSampleRatio: 1,
     }).startTrace('root');
     await expect(trace.finish()).resolves.toBeUndefined();
+  });
+
+  it('continues a valid inbound traceparent and names outbound parents with the sampled flag', async () => {
+    const batches: SpanRecord[][] = [];
+    const tracer = createTracer({
+      exporter: { export: async (s) => void batches.push([...s]) },
+      unauthenticatedSampleRatio: 0,
+    });
+    const trace = tracer.startTrace('root');
+    const early = trace.startSpan('authorize', 'internal');
+    early.end();
+    expect(trace.continueFrom('00-00000000000000000000000000000000-00f067aa0ba902b7-01')).toBe(false);
+    expect(trace.continueFrom('01-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01')).toBe(false);
+    expect(trace.continueFrom('00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-00')).toBe(true);
+    expect(trace.continueFrom('00-11111111111111111111111111111111-2222222222222222-01')).toBe(false);
+    const child = trace.startSpan('upstream', 'client');
+    expect(child.traceparent()).toMatch(/^00-0af7651916cd43dd8448eb211c80319c-[0-9a-f]{16}-00$/);
+    trace.markAuthenticated();
+    expect(child.traceparent()?.endsWith('-01')).toBe(true);
+    child.end();
+    trace.root.end();
+    await trace.finish();
+    const [batch] = batches;
+    expect(new Set(batch?.map((span) => span.traceId))).toEqual(new Set(['0af7651916cd43dd8448eb211c80319c']));
+    expect(batch?.[0]?.parentSpanId).toBe('00f067aa0ba902b7');
   });
 
   it('exports an unauthenticated trace only inside the sample', async () => {
@@ -493,8 +538,16 @@ describe('gateway tracing', () => {
     expect(res.status).toBe(200);
     await res.text();
     const call = (await exportsOf(c, before + 1))[before] as Export;
-    expect(call.spans.map((span) => span.name)).toEqual(['POST /mcp', 'upstream call_tool echo']);
+    expect(call.spans.map((span) => span.name)).toEqual([
+      'POST /mcp',
+      'authorize',
+      'policy invoke',
+      'upstream call_tool echo',
+    ]);
     expect(attr(call.spans[0], 'mcp.protocol.version')).toBe('2025-11-25');
+    expect(attr(call.spans[1], 'gateway.auth.outcome')).toBe('authenticated');
+    expect(attr(call.spans[2], 'gateway.policy.effect')).toBe('allow');
+    expect(typeof attr(call.spans[2], 'gateway.policy.reason')).toBe('string');
   });
 
   it('traces management requests by route template, with test and refresh spans', async () => {
@@ -508,11 +561,12 @@ describe('gateway tracing', () => {
     const [create, read, missing] = await exportsOf(c, 3);
     expect(create?.spans.map((span) => span.name)).toEqual([
       'POST /api/v1/connections',
+      'authorize',
       'upstream test',
       'upstream refresh',
     ]);
     expect(attr(create?.spans[0], 'http.response.status_code')).toBe(201);
-    expect(attr(create?.spans[2], 'gateway.outcome')).toBe('success');
+    expect(attr(create?.spans[3], 'gateway.outcome')).toBe('success');
     expect(read?.spans[0]?.name).toBe('GET /api/v1/connections/:id');
     expect(attr(read?.spans[0], 'http.route')).toBe('/api/v1/connections/:id');
     expect(attr(missing?.spans[0], 'http.response.status_code')).toBe(404);
@@ -549,8 +603,8 @@ describe('gateway tracing', () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('text of file:///notes/readme.md');
     const read = (await exportsOf(c, 4))[3] as Export;
-    expect(read.spans.map((span) => span.name)).toEqual(['POST /mcp', 'upstream read_resource']);
-    const upstream = read.spans[1];
+    expect(read.spans.map((span) => span.name)).toEqual(['POST /mcp', 'authorize', 'upstream read_resource']);
+    const upstream = read.spans[2];
     expect(attr(upstream, 'mcp.method.name')).toBe('resources/read');
     expect(attr(upstream, 'gateway.outcome')).toBe('success');
     expect(Number(attr(upstream, 'gateway.upstream.response_bytes'))).toBeGreaterThan(0);

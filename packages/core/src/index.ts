@@ -123,8 +123,11 @@ export {
   toolAlias,
 } from './modules/gateway/index.js';
 export {
+  type CatalogRevision,
+  type ChangeFeed,
   type DynamicToolSource,
   type GatewayModule,
+  type ListenAdmission,
   MODULE_ROUTE_PREFIX,
   type ModuleServices,
 } from './modules/module.js';

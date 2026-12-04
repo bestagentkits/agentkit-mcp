@@ -1,16 +1,25 @@
 import type { GatewayConfig } from '../config.js';
+import type { InboundTraceContext, McpRequestFacts } from '../mcp-request.js';
 import { createOtlpExporter } from './otlp-exporter.js';
 import { type AttributeValue, createTracer, type Span, type Trace, type Tracer } from './tracer.js';
+
+/**
+ * `service.instance.id`: random once per process or isolate, so a collector tells the delta metric
+ * points of concurrent runtime instances apart. It names nothing about a caller or the host.
+ */
+const SERVICE_INSTANCE_ID = crypto.randomUUID();
 
 /** The tracer for this instance, or undefined when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset (the default). */
 export function createGatewayTracer(config: GatewayConfig, exportFetch?: typeof fetch): Tracer | undefined {
   if (!config.otlp) return undefined;
   const exporter = createOtlpExporter({
     url: config.otlp.tracesUrl,
+    ...(config.otlp.metricsUrl ? { metricsUrl: config.otlp.metricsUrl } : {}),
     headers: config.otlp.headers,
     resource: {
       'service.name': 'agentkit-mcp',
       'service.version': config.version,
+      'service.instance.id': SERVICE_INSTANCE_ID,
       'deployment.environment.name': config.environment,
     },
     ...(exportFetch ? { fetch: exportFetch } : {}),
@@ -20,22 +29,94 @@ export function createGatewayTracer(config: GatewayConfig, exportFetch?: typeof 
 
 const MCP_METHOD = /^[a-z][a-zA-Z_]*(?:\/[a-zA-Z_]+){0,3}$/;
 const PROTOCOL_VERSION = /^\d{4}-\d{2}-\d{2}$/;
+const TOOL_NAME = /^[A-Za-z0-9_.\-/]{1,128}$/;
 
 /**
- * Attributes of an MCP request read from its headers only, never its body: the HTTP method, and
- * the `Mcp-Method` and `MCP-Protocol-Version` values when they have the shape of a method name and
- * a revision date. These headers are client-chosen and serve as labels only.
+ * Label an MCP request's root span from what its body says, never from a client-chosen header: the
+ * JSON-RPC method, the tool a `tools/call` names, and the protocol revision the request was served
+ * under. Each value is kept only when it has the plain shape of a method, tool name or revision
+ * date, so a span never carries free text from a request.
  */
-export function mcpRequestAttributes(request: Request, route: string): Record<string, AttributeValue> {
-  const attributes: Record<string, AttributeValue> = { 'http.request.method': request.method, 'http.route': route };
-  const method = request.headers.get('mcp-method');
-  if (method && method.length <= 64 && MCP_METHOD.test(method)) attributes['mcp.method.name'] = method;
-  const version = request.headers.get('mcp-protocol-version');
-  if (version && PROTOCOL_VERSION.test(version)) attributes['mcp.protocol.version'] = version;
-  return attributes;
+export function labelMcpRequest(trace: Trace, facts: McpRequestFacts): void {
+  const { method, toolName, protocolVersion } = facts;
+  if (method !== undefined && method.length <= 64 && MCP_METHOD.test(method)) {
+    trace.root.setAttribute('mcp.method.name', method);
+  }
+  if (toolName !== undefined && TOOL_NAME.test(toolName)) trace.root.setAttribute('gen_ai.tool.name', toolName);
+  if (protocolVersion !== undefined && PROTOCOL_VERSION.test(protocolVersion)) {
+    trace.root.setAttribute('mcp.protocol.version', protocolVersion);
+  }
 }
 
 /** Wrap a body so `onDone` runs once when it is fully read, fails or is cancelled. */
+/**
+ * Joins the trace a request carried (its `_meta` or HTTP `traceparent`), so the gateway's spans sit
+ * under the caller's. A malformed value is ignored. `tracestate` and `baggage` are not used: the
+ * gateway records nothing from them and forwards neither, so caller-supplied key-value data never
+ * reaches the collector or an upstream.
+ */
+export function continueInboundTrace(trace: Trace, context: InboundTraceContext): void {
+  if (context.traceparent !== undefined) trace.continueFrom(context.traceparent);
+}
+
+/** How a request's bearer token check ended. */
+export type AuthorizationOutcome = 'authenticated' | 'refused' | 'unavailable' | 'anonymous';
+
+/** An `authorize` span around the bearer token check; the outcome is a fixed label, never the token. */
+export async function traceAuthorization<T>(
+  trace: Trace | undefined,
+  run: () => Promise<T>,
+  outcomeOf: (result: T) => AuthorizationOutcome,
+): Promise<T> {
+  if (!trace) return run();
+  const span = trace.startSpan('authorize', 'internal');
+  try {
+    const result = await run();
+    const outcome = outcomeOf(result);
+    span.setAttribute('gateway.auth.outcome', outcome);
+    span.end(outcome === 'unavailable' ? 'error' : 'ok');
+    return result;
+  } catch (error) {
+    span.setAttribute('error.type', error instanceof Error ? error.name : 'unknown');
+    span.end('error');
+    throw error;
+  }
+}
+
+/** A policy decision as the evaluator returns it: fixed effect and reason labels. */
+export interface TracedDecision {
+  effect: string;
+  reason: string;
+}
+
+/** A `policy <action>` span around one policy evaluation, labelled with its effect and reason codes. */
+export async function tracePolicyDecision<T extends TracedDecision>(
+  trace: Trace | undefined,
+  action: 'discover' | 'invoke',
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!trace) return run();
+  const span = trace.startSpan(`policy ${action}`, 'internal', { 'gateway.policy.action': action });
+  try {
+    const decision = await run();
+    span.setAttribute('gateway.policy.effect', decision.effect);
+    span.setAttribute('gateway.policy.reason', decision.reason);
+    span.end('ok');
+    return decision;
+  } catch (error) {
+    span.setAttribute('error.type', error instanceof Error ? error.name : 'unknown');
+    span.end('error');
+    throw error;
+  }
+}
+
+/** One change-counter read of an open listen stream, as a zero-length span. */
+export function recordListenPoll(trace: Trace | undefined, outcome: 'unchanged' | 'changed' | 'error'): void {
+  if (!trace) return;
+  const span = trace.startSpan('listen poll', 'internal', { 'gateway.listen.outcome': outcome });
+  span.end(outcome === 'error' ? 'error' : 'ok');
+}
+
 function observeBody(body: ReadableStream<Uint8Array>, onDone: () => void): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   let settled = false;
@@ -144,14 +225,19 @@ export interface UpstreamSpanInfo {
 }
 
 export interface UpstreamSpan {
-  /** Count the bytes of every upstream response body read through the returned fetch. */
-  countBytes<A extends unknown[]>(inner: (...args: A) => Promise<Response>): (...args: A) => Promise<Response>;
+  /**
+   * Wrap the upstream fetch: each request carries a W3C `traceparent` naming this span (never the
+   * caller's `tracestate` or `baggage`), and the bytes of every response body are counted.
+   */
+  instrumentFetch(inner: UpstreamFetch): UpstreamFetch;
   /** End with `success`, `tool_error` or a gateway failure code (which marks the span an error). */
   end(outcome: string): void;
 }
 
-const NOOP_UPSTREAM_SPAN: UpstreamSpan = { countBytes: (inner) => inner, end: () => undefined };
-const TOOL_NAME = /^[A-Za-z0-9_.\-/]{1,128}$/;
+/** The upstream MCP client's fetch shape. */
+export type UpstreamFetch = (url: string | URL, init?: RequestInit) => Promise<Response>;
+
+const NOOP_UPSTREAM_SPAN: UpstreamSpan = { instrumentFetch: (inner) => inner, end: () => undefined };
 const MCP_METHOD_OF: Record<UpstreamSpanInfo['operation'], string> = {
   call_tool: 'tools/call',
   test: 'initialize',
@@ -192,9 +278,18 @@ export function startUpstreamSpan(trace: Trace | undefined, info: UpstreamSpanIn
   trace.defer(hashId(info.connectionId).then((hash) => span.setAttribute('gateway.connection.hash', hash)));
   let bytes = 0;
   return {
-    countBytes(inner) {
-      return async (...args) => {
-        const response = await inner(...args);
+    instrumentFetch(inner) {
+      return async (url, init) => {
+        const traceparent = span.traceparent();
+        let outgoing = init;
+        if (traceparent) {
+          const headers = new Headers(init?.headers);
+          headers.set('traceparent', traceparent);
+          headers.delete('tracestate');
+          headers.delete('baggage');
+          outgoing = { ...init, headers };
+        }
+        const response = await inner(url, outgoing);
         if (!response.body) return response;
         const counted = response.body.pipeThrough(
           new TransformStream<Uint8Array, Uint8Array>({

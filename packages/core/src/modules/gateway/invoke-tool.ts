@@ -4,10 +4,11 @@ import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
-import { startUpstreamSpan } from '../../telemetry/instrument.js';
+import { startUpstreamSpan, tracePolicyDecision } from '../../telemetry/instrument.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
+import { isOutcomeUnknown } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
@@ -140,7 +141,10 @@ export async function invokeTool(
         : 'List tools again, or inspect it with mcp_get_tool.',
     );
   }
-  const decision = await evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) });
+  const trace = traceOf(request.http?.authInfo);
+  const decision = await tracePolicyDecision(trace, 'invoke', () =>
+    evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) }),
+  );
   if (decision.effect === 'deny') {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
     return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
@@ -252,10 +256,20 @@ export async function invokeTool(
     });
   }
   const startedAt = Date.now();
-  const budget = requestBudget(CALL_MAX_REQUESTS, { maxRedirects: CALL_MAX_REDIRECTS, reseal: true });
+  // Set once the upstream answered the `tools/call` request itself (a redirect is not an answer):
+  // from then on it may have run the tool, whatever ends the call (a refused resume included). A
+  // call that broke in transit is covered by `isOutcomeUnknown` instead.
+  let callAnswered = false;
+  const budget = requestBudget(CALL_MAX_REQUESTS, {
+    maxRedirects: CALL_MAX_REDIRECTS,
+    reseal: true,
+    onAnswer: (init) => {
+      if (isToolCallRequest(init?.body)) callAnswered = true;
+    },
+  });
   let upstream: UpstreamTarget | undefined;
   let listChanged = false;
-  const span = startUpstreamSpan(traceOf(request.http?.authInfo), {
+  const span = startUpstreamSpan(trace, {
     operation: 'call_tool',
     connectionId: connection.id,
     toolName: tool.name,
@@ -264,11 +278,13 @@ export async function invokeTool(
     const progressToken = request.mcpReq._meta?.progressToken;
     upstream = await targetFor(ctx, connection, budget);
     const result = await callTool(
-      { ...upstream, fetch: span.countBytes(upstream.fetch) },
+      { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
       { name: tool.name, arguments: input.arguments },
       {
         signal: request.mcpReq.signal,
         maxResultBytes: ctx.config.upstreamMaxResultBytes,
+        // The allowance never refills, so a refused resume would leave the call waiting out its deadline.
+        resumeFailureIsFinal: (error) => budget.caused(error),
         onToolListChanged: () => {
           listChanged = true;
         },
@@ -305,22 +321,73 @@ export async function invokeTool(
     return result;
   } catch (error) {
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
-    const failure = budget.caused(error) ? CALL_BUDGET_EXCEEDED : describeFailure(error);
+    const refused = budget.caused(error);
+    const budgetFailure = callAnswered ? CALL_BUDGET_EXCEEDED_AFTER_ANSWER : CALL_BUDGET_EXCEEDED;
+    const failure = refused ? budgetFailure : describeFailure(error);
     span.end(failure.code);
     if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
     if (listChanged) await noteUse(ctx, owner, connection.id, null, true);
+    // Once the upstream answered the call, a refusal of a later request (the client resuming a
+    // broken response stream) leaves the outcome as open as a broken connection does. A call
+    // refused while it was still being redirected never reached a handler, so nothing ran.
+    const unknown = refused ? callAnswered : isOutcomeUnknown(error);
     await audit({
       outcome: 'error',
       target,
-      detail: { ...detail, code: failure.code, durationMs: Date.now() - startedAt, upstreamRequests: budget.used() },
+      detail: {
+        ...detail,
+        code: failure.code,
+        durationMs: Date.now() - startedAt,
+        upstreamRequests: budget.used(),
+        ...(unknown ? { outcomeUnknown: true } : {}),
+      },
     });
-    return isRenewalBusy(failure)
-      ? toolError(failure.code, failure.message, 'Repeat the call in a few seconds; nothing was sent upstream.', {
-          retryable: true,
-          retryAfterSeconds: RENEWAL_BUSY_RETRY_AFTER_S,
-        })
-      : toolError(failure.code, failure.message);
+    if (isRenewalBusy(failure)) {
+      return toolError(failure.code, failure.message, 'Repeat the call in a few seconds; nothing was sent upstream.', {
+        retryable: true,
+        retryAfterSeconds: RENEWAL_BUSY_RETRY_AFTER_S,
+      });
+    }
+    if (unknown) return unknownOutcome(failure, tool.risk === 'read');
+    return toolError(failure.code, failure.message);
   }
+}
+
+/** The failure of a call the upstream answered before the budget refused a later request. */
+const CALL_BUDGET_EXCEEDED_AFTER_ANSWER = {
+  code: CALL_BUDGET_EXCEEDED.code,
+  message: `The upstream needed more HTTP requests than one call allows (${CALL_MAX_REQUESTS} requests, each following at most ${CALL_MAX_REDIRECTS} redirects) after it answered the tool call, so its result was not received`,
+};
+
+/** Whether a request body is a JSON-RPC `tools/call` request (alone or in a batch). */
+function isToolCallRequest(body: BodyInit | null | undefined): boolean {
+  if (typeof body !== 'string' || !body.includes('tools/call')) return false;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const messages = Array.isArray(parsed) ? parsed : [parsed];
+    return messages.some(
+      (message) => typeof message === 'object' && message !== null && Reflect.get(message, 'method') === 'tools/call',
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The answer to a call the upstream may have run although no result came back. The gateway never
+ * repeats a tool call itself. Only a call to a `read` tool is marked retryable: repeating a write
+ * could apply it twice, so the caller is told to check its effect first (and an approved call needs
+ * a new approval, since approvals are single use).
+ */
+function unknownOutcome(failure: { code: string; message: string }, safeToRepeat: boolean): CallToolResult {
+  return toolError(
+    failure.code,
+    failure.message,
+    safeToRepeat
+      ? 'The upstream may or may not have run this read-only tool; repeating the call is safe.'
+      : 'The upstream may have run this call. Check whether its effect happened before repeating it.',
+    { outcome: 'unknown', retryable: safeToRepeat },
+  );
 }
 
 /**
