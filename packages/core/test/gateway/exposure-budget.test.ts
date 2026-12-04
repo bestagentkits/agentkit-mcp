@@ -251,7 +251,7 @@ describe('exposure budget over 50 connections x 1,000 tools', () => {
     await expectIndexedCatalogReads(h.raw, listed.queries);
   });
 
-  it('lists a hybrid exposure over trusted and untrusted connections with one indexed query each', async () => {
+  it('lists a hybrid exposure over trusted and untrusted connections with one bounded query each', async () => {
     const h = await largeSetup();
     // Half the connections declare every tool read-only and are trusted; one untrusted one does too.
     await h.raw
@@ -278,7 +278,10 @@ describe('exposure budget over 50 connections x 1,000 tools', () => {
     ]);
     // The profile, the connections, the policies and one used-rows query per trust level.
     expect(listed).toMatchObject({ d1: 5, fetches: 0 });
-    expect(listed.rows).toBe(1 + CONNECTIONS + 20 + 20);
+    // Neither trust level covers every connection, so each reads at most 20 rows per connection in
+    // it, in index order: 24 trusted connections, and 24 untrusted ones with verified reads (the
+    // hinted reads of conn-25 stay outside the verified index), out of 50,003 rows.
+    expect(listed.rows).toBe(1 + CONNECTIONS + 24 * 20 + 24 * 20);
     await expectIndexedCatalogReads(h.raw, listed.queries);
     const used = listed.queries.filter((query) => query.sql.includes('use_count > 0'));
     const indexes = await Promise.all(
@@ -294,7 +297,52 @@ describe('exposure budget over 50 connections x 1,000 tools', () => {
       }),
     );
     // The untrusted query skips hinted rows inside its partial index instead of filtering them.
-    expect(indexes.sort()).toEqual(['catalog_tools_used_read', 'catalog_tools_used_verified']);
+    expect(indexes.sort()).toEqual([
+      'catalog_tools_used_read_by_connection',
+      'catalog_tools_used_verified_by_connection',
+    ]);
+  });
+
+  it('reads only the rows of a narrow profile, whatever the rest of the catalog holds', async () => {
+    const h = await largeSetup();
+    // Two connections of fifty: the used reads of the other 48 are never read.
+    expect(
+      (
+        await h.api('POST', '/profiles', {
+          name: 'p',
+          hybridLimit: 20,
+          connections: ['conn-48', 'conn-49'],
+          isDefault: true,
+        })
+      ).status,
+    ).toBe(201);
+    const narrow = await h.measure(() => h.mcp('tools/list', {}));
+    expect(directNames(narrow.result)).toHaveLength(20);
+    expect(narrow).toMatchObject({ d1: 4, fetches: 0 });
+    expect(narrow.rows).toBe(1 + CONNECTIONS + 2 * 20);
+    await expectIndexedCatalogReads(h.raw, narrow.queries);
+
+    // An explicit tool list reads only those tools, by primary key.
+    const tools = ['conn-07/t0990', 'conn-07/t0980', 'conn-08/t0001'];
+    const listed = await h.api('GET', '/profiles');
+    const id = listed.json.items[0].id as string;
+    expect((await h.api('PATCH', `/profiles/${id}`, { connections: null, tools })).status).toBe(200);
+    const byTool = await h.measure(() => h.mcp('tools/list', {}));
+    // t0001 was never used, so it does not fill the hybrid listing.
+    expect(directNames(byTool.result)).toEqual(['server-7__t0990', 'server-7__t0980']);
+    expect(byTool).toMatchObject({ d1: 4, fetches: 0 });
+    expect(byTool.rows).toBe(1 + CONNECTIONS + 2);
+    await expectIndexedCatalogReads(h.raw, byTool.queries);
+
+    // A direct profile over one connection reads at most its listing bound.
+    expect(
+      (await h.api('PATCH', `/profiles/${id}`, { mode: 'direct', tools: null, connections: ['conn-49'] })).status,
+    ).toBe(200);
+    const direct = await h.measure(() => h.mcp('tools/list', {}));
+    expect(directNames(direct.result)).toHaveLength(MAX_DIRECT_TOOLS);
+    expect(direct).toMatchObject({ d1: 4, fetches: 0 });
+    expect(direct.rows).toBe(1 + CONNECTIONS + MAX_DIRECT_TOOLS);
+    await expectIndexedCatalogReads(h.raw, direct.queries);
   });
 
   it('lists the meta-tools alone with one exposure query in on_demand mode', async () => {

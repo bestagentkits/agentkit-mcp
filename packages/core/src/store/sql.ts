@@ -257,7 +257,8 @@ export const MIGRATIONS: readonly Migration[] = [
     // listing and a direct call bounded whatever the catalog size: `catalog_tools_exposable` serves
     // a direct listing in (connection, name) order, `catalog_tools_used_read` the hybrid listing by
     // use over connections whose annotations the owner trusts, `catalog_tools_used_verified` the
-    // same over the others (only reads without the upstream's read-only hint),
+    // same over the others (only reads without the upstream's read-only hint), each with a
+    // per-connection twin for a profile that covers only some connections,
     // and `catalog_tools_name_hash` resolves a hashed alias. Every statement is idempotent and the
     // columns are added only when missing, so concurrent migrations cannot fail each other.
     id: '0005_exposure_profiles',
@@ -296,7 +297,22 @@ export const MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX IF NOT EXISTS catalog_tools_used_verified
        ON catalog_tools (owner, use_count DESC, last_used_at DESC, name, connection_id)
        WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read' AND ${NOT_READ_ONLY_HINTED}`,
+      // The same, per connection, for a hybrid profile that covers only some connections.
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_read_by_connection
+       ON catalog_tools (connection_id, use_count DESC, last_used_at DESC, name)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read'`,
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_verified_by_connection
+       ON catalog_tools (connection_id, use_count DESC, last_used_at DESC, name)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read' AND ${NOT_READ_ONLY_HINTED}`,
       'CREATE INDEX IF NOT EXISTS catalog_tools_name_hash ON catalog_tools (connection_id, name_hash)',
+      // Rows written before this migration have no name hash: mark their catalogs stale so the next
+      // scheduled refresh writes it (direct calls fall back to the tool name until then).
+      `INSERT INTO catalog_refresh_state (connection_id, owner, stale_since)
+       SELECT DISTINCT connection_id, owner, CAST(strftime('%s', 'now') AS INTEGER) * 1000
+       FROM catalog_tools WHERE name_hash IS NULL
+       ON CONFLICT (connection_id) DO UPDATE
+         SET stale_since = COALESCE(catalog_refresh_state.stale_since, excluded.stale_since)
+       WHERE catalog_refresh_state.owner = excluded.owner`,
     ],
   },
 ];

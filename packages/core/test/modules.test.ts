@@ -261,6 +261,12 @@ describe('schema migrations', () => {
     expect(await db.prepare('SELECT trust_annotations FROM upstream_connections').first()).toEqual({
       trust_annotations: 0,
     });
+    // An existing catalog has no name hashes yet, so it is marked stale for the next scheduled refresh.
+    const stale = await db
+      .prepare('SELECT connection_id, owner, stale_since FROM catalog_refresh_state')
+      .all<{ connection_id: string; owner: string; stale_since: number }>();
+    expect(stale.results).toEqual([{ connection_id: 'c', owner: 'u', stale_since: expect.any(Number) }]);
+    expect(stale.results[0]?.stale_since).toBeGreaterThan(Date.now() - 60_000);
     // An existing catalog row starts unused.
     expect(await db.prepare('SELECT use_count, last_used_at FROM catalog_tools').first()).toEqual({
       use_count: 0,

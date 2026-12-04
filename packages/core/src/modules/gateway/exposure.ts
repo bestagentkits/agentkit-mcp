@@ -15,6 +15,8 @@ export const ALIAS_SEPARATOR = '__';
 const ALIAS_UNSAFE_CHAR = /[^A-Za-z0-9_-]/;
 const ALIAS_UNSAFE_CHARS = /[^A-Za-z0-9_-]/g;
 const HASH_CHARS = 8;
+/** Longest part of a hashed alias before its `_<hash>` tail. */
+const HASHED_PREFIX_LENGTH = MAX_ALIAS_LENGTH - HASH_CHARS - 1;
 /** The tail every hashed alias ends with, and that no plain alias may end with. */
 const HASHED_TAIL = /_[0-9a-f]{8}$/;
 
@@ -48,9 +50,9 @@ export interface Exposure {
  * and usage never change it. `<connection>__<tool>` when that is a safe, unambiguous name of at most
  * {@link MAX_ALIAS_LENGTH} characters. Otherwise unsafe characters become `_`, the name is cut to
  * fit and `_` plus {@link toolNameHash} is appended. Unambiguous means the first `__` ends the
- * connection name (no `__` in it and no trailing `_`, no leading `_` on the tool name), and the tool
- * name does not itself end like a hashed alias (`_` and 8 hex digits). So plain aliases never end
- * that way and hashed ones always do: a plain alias can never equal a hashed one, and two plain
+ * connection name (no `__` in it and no trailing `_`, no leading `_` on the tool name), and the
+ * alias does not itself end like a hashed one (`_` and 8 hex digits, as `srv__deadbeef` would). So
+ * plain aliases never end that way and hashed ones always do: a plain alias can never equal a hashed one, and two plain
  * aliases are equal only for the same connection and tool. Connection names are at most 32
  * characters, so the cut never reaches the `<connection>__` prefix. Two hashed aliases can still
  * collide (32 bits of hash); such an alias is neither listed nor callable.
@@ -63,9 +65,9 @@ export async function toolAlias(connectionName: string, toolName: string): Promi
     !connectionName.includes(ALIAS_SEPARATOR) &&
     !connectionName.endsWith('_') &&
     !toolName.startsWith('_') &&
-    !HASHED_TAIL.test(toolName);
+    !HASHED_TAIL.test(raw);
   if (plain) return raw;
-  const prefix = raw.replace(ALIAS_UNSAFE_CHARS, '_').slice(0, MAX_ALIAS_LENGTH - HASH_CHARS - 1);
+  const prefix = raw.replace(ALIAS_UNSAFE_CHARS, '_').slice(0, HASHED_PREFIX_LENGTH);
   return `${prefix}_${await toolNameHash(toolName)}`;
 }
 
@@ -243,34 +245,77 @@ interface UsedRow extends ExposureRow {
   last_used_at: number | null;
 }
 
+/** The usage filter of a hybrid candidate, over catalog rows named `alias`. */
+function usedFilter(alias: string, verifiedOnly: boolean): string {
+  const verified = verifiedOnly ? ` AND ${NOT_READ_ONLY_HINTED.replaceAll('annotations', `${alias}.annotations`)}` : '';
+  return `${alias}.enabled = 1 AND ${alias}.state = 'active' AND ${alias}.use_count > 0 AND ${alias}.risk = 'read'${verified}`;
+}
+
+/** Which connections a hybrid candidate query covers, and how. */
+interface UsedScope {
+  connectionIds: readonly string[];
+  /** The connections are every connection of the owner, so no catalog row is outside them. */
+  ownerWide: boolean;
+  /** The profile's explicit tool list within those connections, or null for every tool. */
+  tools: readonly [string, string][] | null;
+}
+
 /**
- * The `limit` most used read-risk rows of the given connections (optionally only the listed tools),
- * most used first; with `verifiedOnly`, only rows without the upstream's read-only hint. Served in
- * index order by the partial index `catalog_tools_used_read` or `catalog_tools_used_verified`, so
- * it reads about `limit` rows whatever the catalog size.
+ * The `limit` most used read-risk rows of a scope, most used first; with `verifiedOnly`, only rows
+ * without the upstream's read-only hint. Every path reads a bounded number of rows whatever the
+ * catalog size:
+ * - an explicit tool list: those tools by primary key (at most `MAX_PROFILE_TOOLS` rows);
+ * - every connection of the owner: the owner-wide partial index `catalog_tools_used_read` or
+ *   `catalog_tools_used_verified` in index order, about `limit` rows;
+ * - some connections: the per-connection partial index (`..._by_connection`) in index order, at
+ *   most `limit` rows per connection.
  */
 async function usedRows(
   db: SqlDatabase,
   owner: string,
-  connectionIds: readonly string[],
-  tools: readonly string[] | null,
+  scope: UsedScope,
   limit: number,
   verifiedOnly: boolean,
 ): Promise<UsedRow[]> {
-  if (connectionIds.length === 0) return [];
-  const onlyTools = tools === null ? '' : " AND (t.connection_id || '/' || t.name) IN (SELECT value FROM json_each(?))";
-  const verified = verifiedOnly ? ` AND ${NOT_READ_ONLY_HINTED}` : '';
+  if (scope.connectionIds.length === 0 || scope.tools?.length === 0) return [];
+  const select = `SELECT ${COLUMNS}, t.use_count, t.last_used_at`;
+  const objectSchema = "json_extract(t.input_schema, '$.type') = 'object'";
+  if (scope.tools !== null) {
+    const { results } = await db
+      .prepare(
+        `${select} FROM json_each(?) j
+         JOIN catalog_tools t ON t.connection_id = json_extract(j.value, '$[0]') AND t.name = json_extract(j.value, '$[1]')
+         WHERE t.owner = ? AND ${usedFilter('t', verifiedOnly)} AND ${objectSchema}`,
+      )
+      .bind(JSON.stringify(scope.tools), owner)
+      .all<UsedRow>();
+    return results.sort(byUse).slice(0, limit);
+  }
+  if (scope.ownerWide) {
+    const { results } = await db
+      .prepare(
+        `${select} FROM catalog_tools t
+         WHERE t.owner = ? AND ${usedFilter('t', verifiedOnly)} AND ${objectSchema}
+         ORDER BY t.use_count DESC, t.last_used_at DESC, t.name, t.connection_id LIMIT ?`,
+      )
+      .bind(owner, limit)
+      .all<UsedRow>();
+    return results;
+  }
   const { results } = await db
     .prepare(
-      `SELECT ${COLUMNS}, t.use_count, t.last_used_at FROM catalog_tools t
-       WHERE t.owner = ? AND t.enabled = 1 AND t.state = 'active' AND t.use_count > 0 AND t.risk = 'read'${verified}
-         AND t.connection_id IN (SELECT value FROM json_each(?))${onlyTools}
-         AND json_extract(t.input_schema, '$.type') = 'object'
-       ORDER BY t.use_count DESC, t.last_used_at DESC, t.name, t.connection_id LIMIT ?`,
+      // CROSS JOIN keeps the connection list outermost, so each connection runs one bounded subquery.
+      `${select} FROM json_each(?) j
+       CROSS JOIN catalog_tools t ON t.rowid IN (
+         SELECT u.rowid FROM catalog_tools u
+         WHERE u.connection_id = j.value AND ${usedFilter('u', verifiedOnly)}
+           AND json_extract(u.input_schema, '$.type') = 'object'
+         ORDER BY u.use_count DESC, u.last_used_at DESC, u.name LIMIT ?)
+       WHERE t.owner = ?`,
     )
-    .bind(owner, JSON.stringify(connectionIds), ...(tools === null ? [] : [JSON.stringify(tools)]), limit)
+    .bind(JSON.stringify(scope.connectionIds), limit, owner)
     .all<UsedRow>();
-  return results;
+  return results.sort(byUse).slice(0, limit);
 }
 
 /** The order the `catalog_tools_used_*` indexes keep: most used, most recently used, name, connection. */
@@ -285,20 +330,18 @@ function byUse(a: UsedRow, b: UsedRow): number {
 
 /**
  * The hybrid candidates: the most used reads of connections whose annotations the owner trusts
- * (hinted or not) and the most used verified reads of the others, as two bounded index-ordered
- * queries merged by use.
+ * (hinted or not) and the most used verified reads of the others, as up to two bounded
+ * index-ordered queries merged by use.
  */
 async function hybridRows(
   db: SqlDatabase,
   owner: string,
-  trusted: readonly string[],
-  untrusted: readonly string[],
-  tools: readonly string[] | null,
+  scopes: { trusted: UsedScope; untrusted: UsedScope },
   limit: number,
 ): Promise<UsedRow[]> {
   const [vouched, verified] = await Promise.all([
-    usedRows(db, owner, trusted, tools, limit, false),
-    usedRows(db, owner, untrusted, tools, limit, true),
+    usedRows(db, owner, scopes.trusted, limit, false),
+    usedRows(db, owner, scopes.untrusted, limit, true),
   ]);
   return [...vouched, ...verified].sort(byUse).slice(0, limit);
 }
@@ -310,11 +353,19 @@ const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const byConnectionAndName = (a: ExposedTool, b: ExposedTool) =>
   compare(a.connectionId, b.connectionId) || compare(a.name, b.name);
 
-/** Alias each selected tool; an alias two tools share, or a reserved name, is dropped for both. */
+/**
+ * Alias each selected tool. An alias is dropped when a reserved name holds it, or when another
+ * exposable tool of the profile shares it, listed or not, so the listing and a direct call agree on
+ * what is ambiguous. Only a hashed alias can be shared; its twins are found by stored name hash
+ * (one indexed query, run only when a hashed alias is selected).
+ */
 async function withAliases(
+  db: SqlDatabase,
+  owner: string,
   selected: readonly ExposedTool[],
   names: ReadonlyMap<string, string>,
   reserved: ReadonlySet<string>,
+  isExposable: (tool: ExposedTool) => boolean,
 ): Promise<DirectTool[]> {
   const direct: DirectTool[] = [];
   for (const tool of selected) {
@@ -322,21 +373,35 @@ async function withAliases(
     if (connectionName === undefined) continue;
     direct.push({ alias: await toolAlias(connectionName, tool.name), connectionName, tool });
   }
-  const counts = new Map<string, number>();
-  for (const entry of direct) counts.set(entry.alias, (counts.get(entry.alias) ?? 0) + 1);
-  return direct.filter((entry) => counts.get(entry.alias) === 1 && !reserved.has(entry.alias));
+  const holders = new Map<string, Set<string>>();
+  const hold = (alias: string, tool: ExposedTool) => {
+    const set = holders.get(alias) ?? new Set<string>();
+    set.add(reference(tool));
+    holders.set(alias, set);
+  };
+  for (const entry of direct) hold(entry.alias, entry.tool);
+  const hashed = direct.map((entry) => entry.alias).filter((alias) => HASHED_TAIL.test(alias));
+  for (const row of await hashedAliasRows(db, owner, hashed)) {
+    const tool = toExposedTool(row);
+    if (row.connection_enabled !== 1 || !names.has(tool.connectionId) || !isExposable(tool)) continue;
+    const alias = await toolAlias(row.connection_name, row.name);
+    if (holders.has(alias)) hold(alias, tool);
+  }
+  return direct.filter((entry) => holders.get(entry.alias)?.size === 1 && !reserved.has(entry.alias));
 }
 
 /**
  * The owner's effective profile and the upstream tools it lists directly, computed per request
  * because serving is stateless. Cost: one D1 query for the profile; for `direct` and `hybrid` four
- * more (the owner's enabled connections, its policies, the pinned tools by primary key and one
- * bounded catalog query), so at most 5 queries; `hybrid` runs a second catalog query when some
- * connections' annotations are trusted and others are not, so at most 6. Each catalog query reads only the columns a listing
- * needs and about as many rows as it may list: at most {@link MAX_DIRECT_TOOLS} in `direct` mode and
- * `hybridLimit` in `hybrid` mode, plus the pins and one row per tool-level policy (which may drop a
- * row), whatever the catalog size. Nothing contacts an upstream. `reserved` names the statically
- * registered tools an alias must never shadow.
+ * more (the owner's connections, its policies, the pinned tools by primary key and one bounded
+ * catalog query), so at most 5 queries; `hybrid` runs a second catalog query when some connections'
+ * annotations are trusted and others are not, and a listing with a hashed alias one more to find
+ * the tools sharing it, so at most 7. Each catalog query reads only the columns a listing needs and
+ * a number of rows bounded by the listing, never by the catalog: at most {@link MAX_DIRECT_TOOLS}
+ * in `direct` mode, and in `hybrid` mode `hybridLimit` (per connection when the profile covers only
+ * some connections; see `usedRows`), plus the pins and one row per tool-level policy (which may drop
+ * a row). Nothing contacts an upstream. `reserved` names the statically registered tools an alias
+ * must never shadow.
  */
 export async function resolveExposure(
   ctx: GatewayContext,
@@ -347,16 +412,16 @@ export async function resolveExposure(
   if (profile.mode === 'on_demand') return { profile, direct: [] };
   const [connections, rules] = await Promise.all([
     ctx.db
-      .prepare('SELECT id, name, trust_annotations FROM upstream_connections WHERE owner = ? AND enabled = 1')
+      .prepare('SELECT id, name, enabled, trust_annotations FROM upstream_connections WHERE owner = ?')
       .bind(owner)
-      .all<{ id: string; name: string; trust_annotations: number }>(),
+      .all<{ id: string; name: string; enabled: number; trust_annotations: number }>(),
     loadOwnerPolicies(ctx.db, owner),
   ]);
   const names = new Map<string, string>();
   const trusted: string[] = [];
   const untrusted: string[] = [];
-  for (const { id, name, trust_annotations } of connections.results) {
-    if (!profileAllowsConnection(profile, id)) continue;
+  for (const { id, name, enabled, trust_annotations } of connections.results) {
+    if (enabled !== 1 || !profileAllowsConnection(profile, id)) continue;
     const verdict = connectionVerdict(owner, id, rules);
     if (verdict.exposable) names.set(id, name);
     if (verdict.fillable) (trust_annotations === 1 ? trusted : untrusted).push(id);
@@ -372,7 +437,12 @@ export async function resolveExposure(
     profile.mode === 'hybrid'
       ? limit <= pins.length
         ? Promise.resolve([])
-        : hybridRows(ctx.db, owner, trusted, untrusted, profile.tools, wanted)
+        : hybridRows(
+            ctx.db,
+            owner,
+            hybridScopes(profile, names, trusted, untrusted, connections.results.length),
+            wanted,
+          )
       : profile.tools === null
         ? directRows(ctx.db, owner, [...names.keys()], wanted)
         : rowsByReference(ctx.db, owner, referencePairs(profile.tools, names)),
@@ -386,7 +456,28 @@ export async function resolveExposure(
     const vouched = new Set(trusted);
     rest = rest.filter((tool) => autoFillable(owner, rules, vouched, tool));
   } else if (profile.tools !== null) rest.sort(byConnectionAndName);
-  return { profile, direct: await withAliases([...pinned, ...rest].slice(0, limit), names, reserved) };
+  const selected = [...pinned, ...rest].slice(0, limit);
+  return { profile, direct: await withAliases(ctx.db, owner, selected, names, reserved, keep) };
+}
+
+/** The hybrid candidate scopes of the trusted and untrusted fillable connections. */
+function hybridScopes(
+  profile: ExposureProfile,
+  names: ReadonlyMap<string, string>,
+  trusted: readonly string[],
+  untrusted: readonly string[],
+  ownerConnections: number,
+): { trusted: UsedScope; untrusted: UsedScope } {
+  const tools = profile.tools === null ? null : referencePairs(profile.tools, names);
+  const scope = (connectionIds: readonly string[]): UsedScope => {
+    const within = new Set(connectionIds);
+    return {
+      connectionIds,
+      ownerWide: connectionIds.length === ownerConnections,
+      tools: tools === null ? null : tools.filter(([connectionId]) => within.has(connectionId)),
+    };
+  };
+  return { trusted: scope(trusted), untrusted: scope(untrusted) };
 }
 
 /** Why a direct call names no tool: no exposable tool has that alias, or more than one does. */
@@ -402,13 +493,90 @@ function connectionNamesIn(alias: string): string[] {
   return names;
 }
 
+/** A catalog row with the connection it belongs to, as alias resolution reads it. */
+type AliasRow = ExposureRow & { connection_name: string; connection_enabled: number };
+const ALIAS_SELECT = `SELECT ${COLUMNS}, c.name AS connection_name, c.enabled AS connection_enabled`;
+/** Most rows one hashed alias may match on its candidate connections (a hash collision is rare). */
+const MAX_ALIAS_ROWS = 32;
+
+/**
+ * The catalog rows that could carry any of these hashed aliases: on each alias's candidate
+ * connections, the rows with the alias's stored name hash (the `catalog_tools_name_hash` index).
+ */
+async function hashedAliasRows(db: SqlDatabase, owner: string, aliases: readonly string[]): Promise<AliasRow[]> {
+  const pairs = [
+    ...new Set(
+      aliases.flatMap((alias) =>
+        connectionNamesIn(alias).map((name) => JSON.stringify([name, alias.slice(-HASH_CHARS)])),
+      ),
+    ),
+  ].map((pair) => JSON.parse(pair) as [string, string]);
+  if (pairs.length === 0) return [];
+  const { results } = await db
+    .prepare(
+      `${ALIAS_SELECT} FROM json_each(?) j
+       JOIN upstream_connections c ON c.owner = ? AND c.name = json_extract(j.value, '$[0]')
+       JOIN catalog_tools t ON t.connection_id = c.id AND t.owner = c.owner AND t.name_hash = json_extract(j.value, '$[1]')
+       LIMIT ?`,
+    )
+    .bind(JSON.stringify(pairs), owner, MAX_ALIAS_ROWS * aliases.length)
+    .all<AliasRow>();
+  return results;
+}
+
+/**
+ * Rows written before name hashes were stored (`name_hash` still NULL until the catalog's next
+ * refresh) that could carry a hashed alias. The alias keeps the tool name's first characters, each
+ * unsafe one as `_`, so each candidate connection is searched by a `GLOB` on that prefix (`?` for
+ * each `_`, `*` when the name was cut), a range of its primary key. The rows found get their hash
+ * written, so the next call takes the indexed path.
+ */
+async function unhashedAliasRows(db: SqlDatabase, owner: string, alias: string): Promise<AliasRow[]> {
+  const prefix = alias.slice(0, -(HASH_CHARS + 1));
+  const searches = connectionNamesIn(alias).flatMap((name) => {
+    const start = `${name}${ALIAS_SEPARATOR}`;
+    if (!prefix.startsWith(start) || prefix.length === start.length) return [];
+    // A prefix holds only [A-Za-z0-9_-], so `_` is the only character GLOB needs rewritten.
+    const glob = prefix.slice(start.length).replaceAll('_', '?') + (prefix.length === HASHED_PREFIX_LENGTH ? '*' : '');
+    return [[name, glob] as const];
+  });
+  if (searches.length === 0) return [];
+  const { results } = await db
+    .prepare(
+      searches
+        .map(
+          () => `${ALIAS_SELECT} FROM upstream_connections c
+           JOIN catalog_tools t ON t.connection_id = c.id AND t.owner = c.owner
+           WHERE c.owner = ? AND c.name = ? AND t.name_hash IS NULL AND t.name GLOB ?`,
+        )
+        .join(' UNION ALL ')
+        .concat(' LIMIT ?'),
+    )
+    .bind(...searches.flatMap(([name, glob]) => [owner, name, glob]), MAX_ALIAS_ROWS)
+    .all<AliasRow>();
+  if (results.length > 0) {
+    const writes = await Promise.all(
+      results.map(async (row) =>
+        db
+          .prepare('UPDATE catalog_tools SET name_hash = ? WHERE connection_id = ? AND name = ? AND name_hash IS NULL')
+          .bind(await toolNameHash(row.name), row.connection_id, row.name),
+      ),
+    );
+    await db.batch(writes);
+  }
+  return results;
+}
+
 /**
  * The exposable tool a direct call names, resolved without reading the catalog: a plain alias splits
  * at its first `__` into connection and tool name (one primary key lookup); a hashed alias is looked
- * up by its connection prefix and stored `name_hash` (one indexed lookup). Each candidate is checked
- * by recomputing its alias, and must be exposable under the effective profile and the tool's
- * policies (one more query). Any exposable tool resolves, not only the ones the mode lists, so a tool
- * a host saw listed stays callable after usage reorders a hybrid listing.
+ * up by its candidate connections and stored `name_hash` (one indexed query), falling back to the
+ * tool-name prefix for rows not yet hashed (one more, only when the first finds nothing). Each
+ * candidate is checked by recomputing its alias and must be exposable under the effective profile
+ * and the tool's policies (one query per candidate, normally one). The alias is ambiguous when more
+ * than one exposable tool carries it, the same rule the listing applies. Any exposable tool
+ * resolves, not only the ones the mode lists, so a tool a host saw listed stays callable after usage
+ * reorders a hybrid listing.
  */
 export async function resolveDirectCall(
   ctx: GatewayContext,
@@ -417,42 +585,29 @@ export async function resolveDirectCall(
   alias: string,
 ): Promise<DirectTool | DirectCallMiss> {
   if (profile.mode === 'on_demand' || alias.length > MAX_ALIAS_LENGTH) return 'not_found';
-  type Row = ExposureRow & { connection_name: string; connection_enabled: number };
-  const select = `SELECT ${COLUMNS}, c.name AS connection_name, c.enabled AS connection_enabled`;
-  let rows: Row[];
+  let rows: AliasRow[];
   if (HASHED_TAIL.test(alias)) {
-    const candidates = connectionNamesIn(alias);
-    if (candidates.length === 0) return 'not_found';
-    ({ results: rows } = await ctx.db
-      .prepare(
-        `${select} FROM json_each(?) j
-         JOIN upstream_connections c ON c.owner = ? AND c.name = j.value
-         JOIN catalog_tools t ON t.connection_id = c.id AND t.owner = c.owner
-         WHERE t.name_hash = ? LIMIT 32`,
-      )
-      .bind(JSON.stringify(candidates), owner, alias.slice(-HASH_CHARS))
-      .all<Row>());
+    rows = await hashedAliasRows(ctx.db, owner, [alias]);
+    if (rows.length === 0) rows = await unhashedAliasRows(ctx.db, owner, alias);
   } else {
     const at = alias.indexOf(ALIAS_SEPARATOR);
     if (at <= 0) return 'not_found';
     ({ results: rows } = await ctx.db
       .prepare(
-        `${select} FROM upstream_connections c
+        `${ALIAS_SELECT} FROM upstream_connections c
          JOIN catalog_tools t ON t.connection_id = c.id AND t.owner = c.owner
          WHERE c.owner = ? AND c.name = ? AND t.name = ?`,
       )
       .bind(owner, alias.slice(0, at), alias.slice(at + ALIAS_SEPARATOR.length))
-      .all<Row>());
+      .all<AliasRow>());
   }
-  const matches: Row[] = [];
+  const matches: DirectTool[] = [];
   for (const row of rows) {
-    if ((await toolAlias(row.connection_name, row.name)) === alias) matches.push(row);
+    if (row.connection_enabled !== 1 || (await toolAlias(row.connection_name, row.name)) !== alias) continue;
+    const tool = toExposedTool(row);
+    const rules = await loadToolPolicies(ctx.db, owner, tool.connectionId, tool.name);
+    if (exposable(owner, profile, rules, tool)) matches.push({ alias, connectionName: row.connection_name, tool });
   }
   if (matches.length > 1) return 'ambiguous';
-  const [row] = matches;
-  if (row?.connection_enabled !== 1) return 'not_found';
-  const tool = toExposedTool(row);
-  const rules = await loadToolPolicies(ctx.db, owner, tool.connectionId, tool.name);
-  if (!exposable(owner, profile, rules, tool)) return 'not_found';
-  return { alias, connectionName: row.connection_name, tool };
+  return matches[0] ?? 'not_found';
 }

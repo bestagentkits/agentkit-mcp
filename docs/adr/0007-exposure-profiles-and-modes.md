@@ -64,11 +64,18 @@ to push `notifications/tools/list_changed`.
    listing order, pins or usage. A direct tool is named `<connection>__<tool>` when that name is
    unambiguous and safe (`[A-Za-z0-9_-]`, at most 64 characters). An unambiguous name has no `__`
    in the connection name, no trailing `_` on the connection name, no leading `_` on the tool name,
-   and does not end in `_` plus 8 hex digits. Any other name has its unsafe characters replaced, is
+   and the whole alias does not end in `_` plus 8 hex digits (so a tool named `deadbeef` is
+   hashed: `srv__deadbeef` would look like a hashed alias). Any other name has its unsafe characters replaced, is
    cut to 55 characters and gets `_` plus 8 hex digits of the SHA-256 of the tool name, so the
-   plain and hashed forms never meet. When two tools still share an alias (a hash collision), or an
-   alias equals a static tool name, neither tool keeps it: both are left out of the listing, and a
-   call on that alias answers `tool_not_found` naming `mcp_call_tool`. A dynamic tool therefore
+   plain and hashed forms never meet. When two exposable tools of the profile still share an alias
+   (a hash collision), listed or not, or an alias equals a static tool name, neither tool keeps it:
+   both are left out of the listing, and a call on that alias answers `tool_not_found` naming
+   `mcp_call_tool`. The listing and the call count the same tools, so a disabled, quarantined or
+   excluded twin blocks neither. The listing finds twins by stored name hash, in one more indexed
+   query run only when it lists a hashed alias. Migration `0005` adds the hash column empty and
+   marks every catalog with unhashed rows stale, so the next scheduled refresh writes the hashes;
+   until then a call on a hashed alias falls back to a `GLOB` on the tool-name prefix the alias
+   keeps (a range of the connection's primary key) and stores the hash of the rows it finds. A dynamic tool therefore
    never shadows a gateway tool or another upstream tool.
 6. **One governed path.** A direct call runs the same pipeline as `mcp_call_tool`
    ([`invoke-tool.ts`](../../packages/core/src/modules/gateway/invoke-tool.ts)): the rate limit,
@@ -99,26 +106,33 @@ to push `notifications/tools/list_changed`.
    profile), 4 in `direct` (the profile, the enabled connections, the owner's policies and one
    catalog read) and 5 with pins or in `hybrid` (plus the pins by primary key). A `hybrid` profile
    over both trusted and untrusted connections runs one used-rows query for each, merged by use,
-   so it costs at most 6. It reads only the listed columns, and each catalog read is served in
-   index order by a partial index (`catalog_tools_exposable` for `direct`;
-   `catalog_tools_used_read` for trusted and `catalog_tools_used_verified`, which holds no hinted
-   read, for untrusted connections in `hybrid`) with a `LIMIT` of
-   the mode's bound plus the pins and one row per tool-level rule, so the rows read track the rows
-   listed, not the catalog size. It makes no external fetch. A direct call resolves only its own
-   tool: a plain alias by primary key, a hashed one through the `catalog_tools_name_hash` index,
-   then that tool's policies. Then, like `mcp_call_tool`, it gets an upstream allowance of 4 HTTP
-   requests, each following at most 2 redirects. Counting the DNS-over-HTTPS lookups, that is at
-   most 36 outbound fetches; renewing an expiring OAuth grant adds 3 and revoking a refused grant
-   another 3, so the worst case is 42. An upstream that needs more, including a client that probes
-   protocol versions and so needs a fifth request, is refused with `budget_exceeded` before the
-   extra request is sent, and nothing is recorded on its connection; audit records the requests a
-   call used as `upstreamRequests`. Measured over 50 connections of 1,000 tools each: a direct
-   listing reads 251 rows in 4 queries, a direct call makes 12 D1 queries reading 7 rows, and 14
-   when it consumes an approval
-   ([`exposure-budget.test.ts`](../../packages/core/test/gateway/exposure-budget.test.ts)).
-   A direct result is projected for the caller's protocol era with the SDK's public
-   `projectCallToolResult`, as registered tools are: on the 2025 wire a non-object structured
-   result is wrapped as `{ "result": ... }`, and both eras get a text rendering.
+   and a listing with a hashed alias runs the twin query above, so a listing costs at most 7. It
+   reads only the listed columns, and no catalog read grows with the catalog. Let `n` be the mode's
+   bound plus the pins and one row per tool-level rule:
+   - `direct` reads the profile's connections through `catalog_tools_exposable` in
+     (connection, name) order, at most `n` rows; an explicit tool list reads those tools by
+     primary key.
+   - `hybrid` reads used reads in use order, from `catalog_tools_used_read` for trusted
+     connections and from `catalog_tools_used_verified`, which holds no hinted read, for untrusted
+     ones. When those connections are all of the owner's, it reads about `n` rows through the
+     owner-wide index. Otherwise it reads at most `n` rows per connection through the
+     `..._by_connection` twin of that index, so a narrow profile never reads another connection's
+     rows. An explicit tool list reads only those tools by primary key, at most 500.
+     It makes no external fetch. A direct call resolves only its own tool: a plain alias by primary
+     key, a hashed one through the `catalog_tools_name_hash` index (or the fallback above), then each
+     candidate's policies. Then, like `mcp_call_tool`, it gets an upstream allowance of 4 HTTP
+     requests, each following at most 2 redirects. Counting the DNS-over-HTTPS lookups, that is at
+     most 36 outbound fetches; renewing an expiring OAuth grant adds 3 and revoking a refused grant
+     another 3, so the worst case is 42. An upstream that needs more, including a client that probes
+     protocol versions and so needs a fifth request, is refused with `budget_exceeded` before the
+     extra request is sent, and nothing is recorded on its connection; audit records the requests a
+     call used as `upstreamRequests`. Measured over 50 connections of 1,000 tools each: a direct
+     listing reads 251 rows in 4 queries, a direct call makes 12 D1 queries reading 7 rows, and 14
+     when it consumes an approval
+     ([`exposure-budget.test.ts`](../../packages/core/test/gateway/exposure-budget.test.ts)).
+     A direct result is projected for the caller's protocol era with the SDK's public
+     `projectCallToolResult`, as registered tools are: on the 2025 wire a non-object structured
+     result is wrapped as `{ "result": ... }`, and both eras get a text rendering.
 10. **`listChanged: false`.** The server advertises `tools.listChanged: false`, and hosts see a
     changed set on their next `tools/list`. When an upstream sends `notifications/tools/list_changed`
     during a call, the gateway marks that connection's catalog stale. The next scheduled refresh

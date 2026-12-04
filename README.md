@@ -147,11 +147,12 @@ only what the code in this repository does today.
       `mcp_get_tool` and `mcp_call_tool`; a left-out tool answers like a missing one.
     - Listed tools need both `mcp:discover` and `mcp:invoke`. Each is named
       `<connection>__<tool>`, for example `github__search_issues`. A name with characters outside
-      `[A-Za-z0-9_-]`, longer than 64 characters, ambiguous at the `__` split or already ending in
-      `_` plus 8 hex digits is cut and gets an 8-hex-digit hash of the tool name. An alias depends
-      only on the connection and tool names, never on order, pins or usage. Two tools that still
-      share an alias, or an alias equal to a gateway tool name, are both left out of the listing
-      and reachable through `mcp_call_tool`, so a listed tool never shadows another.
+      `[A-Za-z0-9_-]`, longer than 64 characters, ambiguous at the `__` split or whose alias would
+      end in `_` plus 8 hex digits (a tool named `deadbeef`, say) is cut and gets an 8-hex-digit
+      hash of the tool name. An alias depends only on the connection and tool names, never on
+      order, pins or usage. Two exposable tools of the profile that still share an alias, listed or
+      not, or an alias equal to a gateway tool name, are both left out of the listing and reachable
+      through `mcp_call_tool`, so a listed tool never shadows another.
     - A listed definition always says `readOnlyHint: false` and passes through only the upstream's
       cautionary `destructiveHint: true` and `openWorldHint: true`. Its description starts with a
       sentence naming the tool and its connection. Its title, description and the `title`,
@@ -168,9 +169,11 @@ only what the code in this repository does today.
       with `_meta["best.agentkit/approvalId"]`.
     - The list is computed per request: 1 D1 query in `on_demand`, 4 in `direct` and 5 with pins or
       in `hybrid` (profile, connections, policies, pins, catalog), or 6 when a hybrid profile spans
-      both trusted and untrusted connections (one catalog query for each). Each catalog read is a bounded,
-      index-ordered query, so the rows read track the rows listed, with no outbound fetch at any
-      catalog size. A call reads only its own tool by index.
+      both trusted and untrusted connections (one catalog query for each), plus one when a hashed
+      alias is listed (to find tools sharing it). Each catalog read is a bounded, index-ordered
+      query: at most the listing bound, or that bound per connection for a hybrid profile that
+      covers only some connections, never the catalog size, with no outbound fetch. A call reads
+      only its own tool by index.
     - The server advertises `tools.listChanged: false`. Serving is stateless, so hosts see a
       changed list the next time they list tools.
     - A call that reached the upstream counts as one use of the tool for hybrid ranking.

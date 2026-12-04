@@ -79,6 +79,17 @@ describe('toolAlias', () => {
     // The alias depends only on the connection and tool names.
     expect(await toolAlias('srv', 'x.y')).toBe(hashed);
   });
+
+  it('hashes a tool named exactly 8 hex digits, whose plain alias would end like a hashed one', async () => {
+    for (const name of ['deadbeef', '20251231']) {
+      const alias = await toolAlias('srv', name);
+      expect(alias).not.toBe(`srv__${name}`);
+      expect(alias).toMatch(new RegExp(`^srv__${name}_[0-9a-f]{8}$`));
+    }
+    // Seven or nine hex digits cannot be mistaken for a hash tail.
+    expect(await toolAlias('srv', 'deadbee')).toBe('srv__deadbee');
+    expect(await toolAlias('srv', 'deadbeef0')).toBe('srv__deadbeef0');
+  });
 });
 
 /** A gateway context over SQLite with one connection whose catalog the test writes directly. */
@@ -369,6 +380,66 @@ describe('resolveDirectCall', () => {
     expect(await resolved('srv__repo_list_00000000')).toBe('not_found');
     await s.ctx.catalog.update(OWNER, s.connection.id, 'b', { enabled: false });
     expect(await resolved('srv__b')).toBe('not_found');
+  });
+
+  it('lists and calls a tool named exactly 8 hex digits', async () => {
+    const s = await setup();
+    await s.catalog([{ name: 'deadbeef' }, { name: '20251231' }]);
+    await s.useProfile({ mode: 'direct' });
+    const aliases = await s.aliases();
+    expect(aliases).toHaveLength(2);
+    const profile = await s.ctx.profiles.effective(OWNER);
+    for (const alias of aliases) {
+      const entry = await resolveDirectCall(s.ctx, OWNER, profile, alias);
+      expect(typeof entry === 'string' ? entry : entry.tool.name).toBe(alias.slice('srv__'.length, -9));
+    }
+    expect(await resolveDirectCall(s.ctx, OWNER, profile, 'srv__deadbeef')).toBe('not_found');
+  });
+
+  it('resolves a hashed alias of a row stored before name hashes, and stores its hash', async () => {
+    const s = await setup();
+    const long = `repo.${'x'.repeat(70)}`;
+    await s.catalog([{ name: 'a.b' }, { name: long }, { name: 'a_b' }, { name: 'aXb' }]);
+    await s.useProfile({ mode: 'direct' });
+    // Rows written before migration 0005 start without a name hash.
+    await s.db.prepare('UPDATE catalog_tools SET name_hash = NULL').run();
+    const profile = await s.ctx.profiles.effective(OWNER);
+    for (const name of ['a.b', long]) {
+      const alias = await toolAlias('srv', name);
+      expect(await s.aliases()).toContain(alias);
+      const entry = await resolveDirectCall(s.ctx, OWNER, profile, alias);
+      expect(typeof entry === 'string' ? entry : entry.tool.name).toBe(name);
+      const stored = await s.db
+        .prepare('SELECT name_hash FROM catalog_tools WHERE name = ?')
+        .bind(name)
+        .first<{ name_hash: string | null }>();
+      expect(stored?.name_hash).toBe(alias.slice(-8));
+    }
+    expect(await resolveDirectCall(s.ctx, OWNER, profile, 'srv__a_b_00000000')).toBe('not_found');
+  });
+
+  it('counts only exposable tools of the profile as sharing an alias, in the listing and on a call', async () => {
+    const s = await setup();
+    const stem = `long_tool_name_${'x'.repeat(50)}_`;
+    const [one, two] = [`${stem}68882`, `${stem}96202`];
+    const alias = await toolAlias('srv', one);
+    await s.catalog([{ name: one }, { name: two }]);
+    await s.useProfile({ mode: 'direct' });
+    // A disabled twin is not exposable, so the alias is listed and calls the other tool.
+    await s.ctx.catalog.update(OWNER, s.connection.id, two, { enabled: false });
+    expect(await s.aliases()).toEqual([alias]);
+    let profile = await s.ctx.profiles.effective(OWNER);
+    const entry = await resolveDirectCall(s.ctx, OWNER, profile, alias);
+    expect(typeof entry === 'string' ? entry : entry.tool.name).toBe(one);
+
+    // An exposable twin blocks the alias even when the mode does not list it.
+    await s.ctx.catalog.update(OWNER, s.connection.id, two, { enabled: true });
+    await s.verifiedRead(one, two);
+    await s.use(one, 1);
+    await s.useProfile({ hybridLimit: 5 }, 'hybrid');
+    expect(await s.aliases()).toEqual([]);
+    profile = await s.ctx.profiles.effective(OWNER);
+    expect(await resolveDirectCall(s.ctx, OWNER, profile, alias)).toBe('ambiguous');
   });
 
   it('resolves nothing in on_demand mode or outside the profile', async () => {
