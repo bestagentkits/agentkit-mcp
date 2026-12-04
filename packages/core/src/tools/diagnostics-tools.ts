@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { Principal } from '../auth/verifier.js';
-import { type Capabilities, CapabilitiesDocument } from '../capabilities.js';
+import type { Capabilities } from '../capabilities.js';
 import { jsonResult } from './tool-results.js';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25'] as const;
@@ -20,10 +20,11 @@ const ServerInfoOutput = z.object({
   authMode: z.enum(['required', 'optional', 'disabled']),
   protocolVersions: z.array(z.string()),
   modules: z.array(z.object({ id: z.string(), enabled: z.boolean(), status: z.string() })),
-  // Lazy: capabilities.ts imports this module's tool names, so the schema is read on first use.
+  // An open object rather than the full registry schema, which would add about 4 KB to every
+  // tools/list. The document's schema is CapabilitiesDocument in docs/openapi.yaml.
   capabilities: z
-    .lazy(() => CapabilitiesDocument)
-    .describe('The capability registry, the same document as GET /api/v1/capabilities'),
+    .looseObject({})
+    .describe('The capability registry: the GET /api/v1/capabilities document (CapabilitiesDocument)'),
   principal: z
     .object({ subject: z.string(), clientId: z.string(), scopes: z.array(z.string()) })
     .nullable()

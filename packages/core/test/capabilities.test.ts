@@ -171,8 +171,12 @@ describe('capability registry', () => {
       string,
       unknown
     >;
+    const listed = (await client.listTools()).tools.find((tool) => tool.name === 'server_info');
     await client.close();
     expect(info.capabilities).toEqual(body);
+    // The registry is an open object in the output schema, so tools/list does not carry its schema.
+    expect(listed?.outputSchema).toMatchObject({ properties: { capabilities: { type: 'object' } } });
+    expect(JSON.stringify(listed?.outputSchema).length).toBeLessThan(1500);
     expect(info).toMatchObject({
       name: body.server.name,
       version: body.server.version,
