@@ -83,6 +83,8 @@ export function changeFeedFor(runtime: ResolvedRuntime, principal: Principal | u
   if (feeds.length === 0) return undefined;
   if (feeds.length === 1) return feeds[0];
   return {
+    // Every feed may admit, so the stream's admission can cost all of their queries.
+    admitQueries: feeds.reduce((sum, feed) => sum + (feed.admitQueries ?? 0), 0),
     async admit() {
       // Every feed admits in turn; the first refusal refuses the stream.
       let queries = 0;

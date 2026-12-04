@@ -95,9 +95,12 @@ describe('upstream failures', () => {
 
   it('reports an unknown outcome when the budget refuses a resume after the upstream answered the call', async () => {
     const { h, call } = await setup();
-    const write = await call('resume', 'echo');
-    expect(write.error).toMatchObject({ code: 'budget_exceeded', outcome: 'unknown', retryable: true });
-    expect(write.error.message).toContain('after it answered the tool call');
+    const startedAt = Date.now();
+    const read = await call('resume', 'echo');
+    // Ends after the SDK's reconnect delay, not the 30 s upstream deadline.
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
+    expect(read.error).toMatchObject({ code: 'budget_exceeded', outcome: 'unknown', retryable: true });
+    expect(read.error.message).toContain('after it answered the tool call');
     expect((await auditRows(h, 'gateway.tool.invoke')).at(-1)?.detail).toMatchObject({
       code: 'budget_exceeded',
       outcomeUnknown: true,

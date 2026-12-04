@@ -8,7 +8,8 @@ import {
   listenMaxPolls,
   pollingEventBus,
 } from '../src/listen.js';
-import type { CatalogRevision } from '../src/modules/module.js';
+import { changeFeedFor, type ResolvedRuntime } from '../src/mcp-server.js';
+import type { CatalogRevision, ChangeFeed } from '../src/modules/module.js';
 
 const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -175,5 +176,23 @@ describe('listenMaxPolls', () => {
     expect(listenCanOpen(47, 2)).toBe(false);
     expect(listenCanOpen(49, 0)).toBe(false);
     expect(listenCanOpen(48, 0)).toBe(true);
+  });
+});
+
+describe('combined change feed', () => {
+  it('reports the admission cost of every feed before admitting', async () => {
+    const feed = (admitQueries: number): ChangeFeed => ({
+      admitQueries,
+      admit: async () => ({ ok: true, queries: admitQueries }),
+      revision: async () => ({ tools: 1, prompts: 0, resources: 0 }),
+    });
+    const runtime = {
+      services: {},
+      modules: [1, 2].map((queries) => ({ enabled: true, module: { changeFeed: () => feed(queries) } })),
+    } as unknown as ResolvedRuntime;
+    const combined = changeFeedFor(runtime, undefined);
+    expect(combined?.admitQueries).toBe(3);
+    expect(await combined?.admit?.()).toEqual({ ok: true, queries: 3 });
+    expect(await combined?.revision()).toEqual({ tools: 2, prompts: 0, resources: 0 });
   });
 });
