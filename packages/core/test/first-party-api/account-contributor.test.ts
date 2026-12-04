@@ -534,6 +534,41 @@ describe('account and contributor modules: unclear failures after a change', () 
   });
 });
 
+describe('account and contributor modules: two connected apps of one user', () => {
+  it('binds a confirmation token to the grant that previewed it', async () => {
+    const h = await createAccountHarness();
+    const appA = await h.mcp(await h.token('account:security:manage', 'user-1', 'grant-a'));
+    const appB = await h.mcp(await h.token('account:security:manage', 'user-1', 'grant-b'));
+    const preview = payload(await appA.callTool({ name: 'account_revoke_device', arguments: { deviceId: U1.device } }));
+    const fromB = await appB.callTool({ name: 'account_revoke_device', arguments: preview.confirm.arguments });
+    expect(payload(fromB).error.code).toBe('confirmation_stale');
+    expect(h.fake.state.executed).toEqual([]);
+    const fromA = payload(await appA.callTool({ name: 'account_revoke_device', arguments: preview.confirm.arguments }));
+    expect(fromA.status).toBe('revoked');
+    expect(h.fake.state.executed).toEqual(['revoke.device']);
+  });
+
+  it('keys idempotency by grant and operation: one key in two grants or two operations runs each', async () => {
+    const h = await createAccountHarness();
+    const appA = await h.mcp(await h.token('account:teams:manage', 'user-1', 'grant-a'));
+    const appB = await h.mcp(await h.token('account:teams:manage', 'user-1', 'grant-b'));
+    const idempotencyKey = 'shared-key-0001';
+    const a = payload(await appA.callTool({ name: 'account_create_team', arguments: { name: 'T', idempotencyKey } }));
+    const b = payload(await appB.callTool({ name: 'account_create_team', arguments: { name: 'T', idempotencyKey } }));
+    expect([a.idempotency.replayed, b.idempotency.replayed]).toEqual([false, false]);
+    const renamed = payload(
+      await appA.callTool({ name: 'account_rename_team', arguments: { teamId: U1.team, name: 'R', idempotencyKey } }),
+    );
+    expect(renamed.idempotency.replayed).toBe(false);
+    expect(h.fake.state.executed).toEqual(['teams.create', 'teams.create', 'teams.rename']);
+    const replay = payload(
+      await appB.callTool({ name: 'account_create_team', arguments: { name: 'T', idempotencyKey } }),
+    );
+    expect(replay.idempotency.replayed).toBe(true);
+    expect(new Set(h.fake.state.apiRequests.map((r) => r.authorization)).size).toBe(2);
+  });
+});
+
 describe('account and contributor modules: handoffs and secrecy', () => {
   it('returns website handoff links for website-only actions instead of performing them', async () => {
     const h = await createAccountHarness();

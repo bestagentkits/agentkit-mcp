@@ -7,7 +7,10 @@ import { ISSUER } from '../helpers.js';
  * appear only with `account:financial:read`, mutations need an `Idempotency-Key` (replayed with
  * `Idempotent-Replayed: true`, refused for another body), destructive operations take a preview and
  * a confirmation token bound to the caller, target and target state, and each subject sees only its
- * own resources (another's read as 404). Synthetic data only; no business logic of the real API.
+ * own resources (another's read as 404). Like the real API, the caller of a delegated token is its
+ * OAuth grant, not the user: idempotency records are keyed by grant, operation and key, and a
+ * confirmation token is bound to the grant and the operation, so two connected apps of one user
+ * share neither. Synthetic data only; no business logic of the real API.
  */
 
 export const CLIENT_ID = 'agentkit-mcp-gateway';
@@ -22,6 +25,8 @@ const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{8,128}$/;
 
 interface Grant {
   subject: string;
+  /** The OAuth grant the subject token was issued under: the API's caller for a delegated token. */
+  grantId: string;
   scopes: string[];
   audience: string;
   token: string;
@@ -81,7 +86,7 @@ interface Tenant {
   publicationStatus: string;
 }
 
-function jwtClaims(token: string): { sub?: string } {
+function jwtClaims(token: string): { sub?: string; grant_id?: string } {
   const part = (token.split('.')[1] ?? '').replace(/-/g, '+').replace(/_/g, '/');
   try {
     return JSON.parse(atob(part.padEnd(Math.ceil(part.length / 4) * 4, '=')));
@@ -138,7 +143,7 @@ export function createFakeAccountApi() {
   };
   const grants = new Map<string, Grant>();
   const tenants = new Map<string, Tenant>();
-  /** Idempotency ledger per grant: key -> request fingerprint and stored reply. */
+  /** Idempotency ledger: grant, operation and key -> request fingerprint and stored reply. */
   const ledger = new Map<string, { fingerprint: string; reply: Reply }>();
   const quotes = new Map<string, unknown>();
   let tokenSequence = 0;
@@ -164,8 +169,10 @@ export function createFakeAccountApi() {
     tokenSequence += 1;
     const accessToken = `dlg-${tokenSequence}-${'y'.repeat(24)}`;
     const scopes = (form.scope ?? '').split(' ').filter(Boolean);
-    const subject = jwtClaims(form.subject_token ?? '').sub ?? '';
-    grants.set(accessToken, { subject, scopes, audience: form.resource ?? '', token: accessToken });
+    const claims = jwtClaims(form.subject_token ?? '');
+    const subject = claims.sub ?? '';
+    const grantId = claims.grant_id ?? '';
+    grants.set(accessToken, { subject, grantId, scopes, audience: form.resource ?? '', token: accessToken });
     return json({
       access_token: accessToken,
       issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
@@ -768,9 +775,9 @@ export function createFakeAccountApi() {
     };
   }
 
-  /** A confirmation token bound to the grant, the target and its state, as the real API binds it. */
-  const confirmation = (grant: Grant, key: string, targetState: string) =>
-    `cfm.${grant.subject}.${grant.audience.length}.${key}.${targetState}`;
+  /** A confirmation token bound to the grant, the operation, the target and its state, as the real API binds it. */
+  const confirmation = (grant: Grant, operation: string, key: string, targetState: string) =>
+    `cfm.${grant.grantId}.${operation}.${key}.${targetState}`;
 
   function send(reply: Reply): Response {
     return json(reply.body, reply.status, reply.headers ?? {});
@@ -831,6 +838,8 @@ export function createFakeAccountApi() {
       return match !== null;
     });
     if (!route) return send(notFound());
+    /** The operation, as the real API names one: the same for every target of a route. */
+    const operation = `${route.method} ${route.api} ${route.pattern.source}`;
     for (const scope of [route.scope, ...(route.alsoRequires ?? [])]) {
       if (!grant.scopes.includes(scope)) {
         return send(
@@ -858,7 +867,7 @@ export function createFakeAccountApi() {
         ok({
           status: 'confirmation_required',
           impact: found.impact,
-          confirmationToken: confirmation(grant, found.key, found.state),
+          confirmationToken: confirmation(grant, operation, found.key, found.state),
           expiresAt: '2026-12-04T00:05:00.000Z',
           next: 'Show this impact to the person. If they approve, repeat the request with this confirmationToken and an Idempotency-Key.',
         }),
@@ -868,8 +877,8 @@ export function createFakeAccountApi() {
       if (!idempotencyKey || !IDEMPOTENCY_KEY.test(idempotencyKey)) {
         return send(err(400, 'idempotency_key_required', 'Send an Idempotency-Key header'));
       }
-      const ledgerKey = `${grant.subject}:${idempotencyKey}`;
-      const fingerprint = `${request.method} ${path} ${JSON.stringify(body)}`;
+      const ledgerKey = `${grant.grantId}\n${operation}\n${idempotencyKey}`;
+      const fingerprint = `${path} ${JSON.stringify(body)}`;
       const stored = ledger.get(ledgerKey);
       if (stored) {
         if (stored.fingerprint !== fingerprint) {
@@ -883,7 +892,7 @@ export function createFakeAccountApi() {
         // Confirmed: look the target up again and check the token against its current state.
         const found = route.target?.(ctx);
         if (!found) return send(notFound());
-        if (body.confirmationToken !== confirmation(grant, found.key, found.state)) {
+        if (body.confirmationToken !== confirmation(grant, operation, found.key, found.state)) {
           return send(err(409, 'confirmation_stale', 'The confirmation is stale; request a new preview'));
         }
       }
