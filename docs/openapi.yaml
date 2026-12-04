@@ -2280,7 +2280,7 @@ paths:
       tags:
         - events
       summary: "Register a webhook; answers its signing secret once. It delivers nothing until verified"
-      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404. Needs a token of a person (not a client credentials token). The URL must be https, carry no credentials or fragment, and resolve only to public addresses that are not this gateway. At most 10 subscriptions per owner."
+      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404. Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed. The URL must be https, carry no credentials or fragment, and resolve only to public addresses that are not this gateway. At most 10 subscriptions per owner."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2312,7 +2312,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `human_principal_required`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -2327,8 +2327,8 @@ paths:
           x-error-codes:
             - forbidden_host
             - forbidden_origin
-            - human_principal_required
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "409":
           description: "Conflict: `limit_reached`"
@@ -2806,7 +2806,6 @@ components:
         - forbidden_host
         - forbidden_origin
         - gateway_unavailable
-        - human_principal_required
         - import_failed
         - insecure_scheme
         - insufficient_scope

@@ -13,7 +13,14 @@ import {
   subscriptionView,
   WebhookUrlRefusedError,
 } from '../../events/index.js';
-import { type ApiContext, type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
+import {
+  type ApiContext,
+  type ApiEnv,
+  apiError,
+  pageParams,
+  readBody,
+  refuseServicePrincipal,
+} from './rest-helpers.js';
 
 export const NewSubscriptionBody = z
   .object({
@@ -28,7 +35,7 @@ export const NewSubscriptionBody = z
 
 /** Failures of `POST /events/subscriptions/{id}/verify` and subscription creation, by status. */
 export const EVENT_ROUTE_FAILURES = {
-  human_principal_required: 403,
+  principal_not_allowed: 403,
   limit_reached: 409,
   challenge_failed: 422,
 } as const;
@@ -68,16 +75,11 @@ export function registerEventRoutes(api: Hono<ApiEnv>): void {
     if (events instanceof Response) return events;
     const { gateway, principal } = c.var;
     if (!isHumanUserPrincipal(principal)) {
-      await gateway.audit.record(principal, {
-        action: 'gateway.events.subscription.create',
-        outcome: 'denied',
-        detail: { reason: 'human_principal_required', kind: principal.kind },
-      });
-      return apiError(
+      return refuseServicePrincipal(
         c,
-        403,
-        'human_principal_required',
+        'gateway.events.subscription.create',
         'Webhook subscriptions are created by a person: use a management client signed in as a user, not a service principal or a delegated token',
+        { detail: { kind: principal.kind } },
       );
     }
     const body = await readBody(c, NewSubscriptionBody);

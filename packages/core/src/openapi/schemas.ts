@@ -96,7 +96,6 @@ export const API_ERROR_CODES = [
     'limit_reached',
     'rate_limited',
     // MCP Events webhooks.
-    'human_principal_required',
     'challenge_failed',
     // Exposure profiles.
     'invalid_name',

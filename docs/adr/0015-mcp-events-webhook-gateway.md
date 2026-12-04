@@ -90,7 +90,7 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 11. **Who may subscribe.** `POST /api/v1/events/subscriptions` needs `mcp:manage` (the management
     gate) without `mcp:invoke` (separation of duties, [ADR 0005](0005-separation-of-duties.md)) and a
     person acting directly: the verified principal kind must be `user`, so a service principal
-    (client credentials) or a delegated actor gets `403 human_principal_required`, audited with the
+    (client credentials) or a delegated actor gets `403 principal_not_allowed`, audited with the
     refused kind. Every subscription and delivery read,
     verification and deletion filters on the token's subject; another owner's subscription is a
     `404`.

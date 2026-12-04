@@ -547,13 +547,13 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'createEventSubscription',
     tag: 'events',
     summary: 'Register a webhook; answers its signing secret once. It delivers nothing until verified',
-    description: `${EVENTS_ONLY} Needs a token of a person (not a client credentials token). The URL must be https, carry no credentials or fragment, and resolve only to public addresses that are not this gateway. At most ${MAX_SUBSCRIPTIONS_PER_OWNER} subscriptions per owner.`,
+    description: `${EVENTS_ONLY} Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed. The URL must be https, carry no credentials or fragment, and resolve only to public addresses that are not this gateway. At most ${MAX_SUBSCRIPTIONS_PER_OWNER} subscriptions per owner.`,
     access: 'manage',
     body: 'NewEventSubscriptionRequest',
     ok: { 201: 'EventSubscriptionCreated' },
     errors: merge(
       { 400: ['invalid_url', ...S.DESTINATION_CODES] },
-      byStatus(EVENT_ROUTE_FAILURES, ['human_principal_required', 'limit_reached']),
+      byStatus(EVENT_ROUTE_FAILURES, ['principal_not_allowed', 'limit_reached']),
     ),
   },
   {

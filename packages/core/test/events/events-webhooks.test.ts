@@ -231,7 +231,7 @@ describe('MCP Events: subscriptions', () => {
       types: ['approval.required'],
     });
     expect(refused.status).toBe(403);
-    expect(refused.json.error).toBe('human_principal_required');
+    expect(refused.json.error).toBe('principal_not_allowed');
     // A verified service principal and a delegated actor are refused by their principal kind.
     const servicePrincipal = await s.issuer.sign(
       {
@@ -247,7 +247,7 @@ describe('MCP Events: subscriptions', () => {
     const delegated = await s.issuer.sign({ sub: 'user-1', client_id: 'console', scope: MANAGE, act: { sub: 'bot' } });
     for (const bearer of [servicePrincipal, delegated]) {
       const res = await s.api('POST', '/events/subscriptions', bearer, { url: HOOK_URL, types: ['approval.required'] });
-      expect([res.status, res.json.error]).toEqual([403, 'human_principal_required']);
+      expect([res.status, res.json.error]).toEqual([403, 'principal_not_allowed']);
     }
     const kinds = await s.db
       .prepare("SELECT detail FROM audit_events WHERE action = 'gateway.events.subscription.create' ORDER BY at, rowid")
