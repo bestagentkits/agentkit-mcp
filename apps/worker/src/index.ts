@@ -46,7 +46,7 @@ export interface Env {
   OTEL_EXPORTER_OTLP_HEADERS?: string;
   /** Fraction, 0 to 1, of unauthenticated requests whose traces are exported; defaults to 0 (none). */
   OTEL_UNAUTHENTICATED_SAMPLE_RATIO?: string;
-  /** The gateway's OAuth client for RFC 8693 token exchange (needed by the build_with_ak module). */
+  /** The gateway's OAuth client for RFC 8693 token exchange (needed by the build_with_ak, account and contributor modules). */
   AGENTKIT_MCP_GATEWAY_CLIENT_ID?: string;
   /** Secret: the token-exchange client secret. Never logged. */
   AGENTKIT_MCP_GATEWAY_CLIENT_SECRET?: string;
@@ -54,6 +54,14 @@ export interface Env {
   BUILD_WITH_AK_API_URL?: string;
   /** Resource indicator the delegated Build with AK token is requested for; the module stays off without it. */
   BUILD_WITH_AK_AUDIENCE?: string;
+  /** Account API base URL; defaults to `${OAUTH_ISSUER}/api/v1/account`. */
+  ACCOUNT_API_URL?: string;
+  /** Resource indicator the delegated Account API token is requested for; the account module stays off without it. */
+  ACCOUNT_API_AUDIENCE?: string;
+  /** Contributor API base URL; defaults to `${OAUTH_ISSUER}/api/v1/contributor`. */
+  CONTRIBUTOR_API_URL?: string;
+  /** Resource indicator the delegated Contributor API token is requested for; the contributor module stays off without it. */
+  CONTRIBUTOR_API_AUDIENCE?: string;
   /** Pins a self-hosted instance to one owner: tokens of any other subject are refused. Unset on the hosted service. */
   GATEWAY_OWNER_SUBJECT?: string;
   DEPLOY_ENV?: string;
@@ -114,6 +122,10 @@ function appFor(env: Env): Promise<App> {
     env.AGENTKIT_MCP_GATEWAY_CLIENT_SECRET,
     env.BUILD_WITH_AK_API_URL,
     env.BUILD_WITH_AK_AUDIENCE,
+    env.ACCOUNT_API_URL,
+    env.ACCOUNT_API_AUDIENCE,
+    env.CONTRIBUTOR_API_URL,
+    env.CONTRIBUTOR_API_AUDIENCE,
     env.GATEWAY_OWNER_SUBJECT,
     env.APP_VERSION,
   ]);

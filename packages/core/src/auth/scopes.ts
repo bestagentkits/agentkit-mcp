@@ -23,6 +23,33 @@ export const SCOPES = {
   buildWithAkRead: 'build-with-ak:read',
   /** Create and change Build with AK listings, blocks and media, and submit a listing for review. */
   buildWithAkWrite: 'build-with-ak:write',
+  /**
+   * Read the caller's own account overview, entitlements, orders, update windows and referral
+   * summary through the `account` module. Like every account and contributor scope, it is
+   * exchanged for an Account or Contributor API token, never forwarded.
+   */
+  accountRead: 'account:read',
+  /** Read the caller's licenses (masked key preview only) and downloadable kit versions. */
+  accountLicensesRead: 'account:licenses:read',
+  /**
+   * Read money: commissions, payouts, loyalty offers and upgrades, and the amount and revenue fields
+   * the Account and Contributor APIs leave out without it.
+   */
+  accountFinancialRead: 'account:financial:read',
+  /** Create a binding product upgrade quote (also needs `account:financial:read`). Never pays it. */
+  accountUpgradesWrite: 'account:upgrades:write',
+  /** Read the teams the caller owns or belongs to, their capacity and seats. */
+  accountTeamsRead: 'account:teams:read',
+  /** Create and rename the caller's teams, invite members and remove seats (owner only, confirmed). */
+  accountTeamsManage: 'account:teams:manage',
+  /** Read the caller's devices, CLI sessions, API key metadata and connected apps. */
+  accountSecurityRead: 'account:security:read',
+  /** Revoke a device, CLI session or connected app of the caller (confirmed). */
+  accountSecurityManage: 'account:security:manage',
+  /** Read the caller's Contributor Program status, policy, contributions, missions and publications. */
+  contributorRead: 'contributor:read',
+  /** Propose a mission, submit a publication for review and withdraw one (confirmed). */
+  contributorWrite: 'contributor:write',
 } as const;
 
 export type Scope = (typeof SCOPES)[keyof typeof SCOPES];

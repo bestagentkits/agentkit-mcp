@@ -218,6 +218,40 @@ describe('parseConfig SkillX settings', () => {
   });
 });
 
+describe('parseConfig account and contributor APIs', () => {
+  it('defaults both API URLs to the issuer, leaves the audiences unset and accepts overrides', () => {
+    const defaults = parseConfig(base, { version: '1' });
+    expect(defaults.accountApiUrl).toBe('https://staging.agentkit.best/api/v1/account');
+    expect(defaults.contributorApiUrl).toBe('https://staging.agentkit.best/api/v1/contributor');
+    expect(defaults.accountApiAudience).toBeUndefined();
+    expect(defaults.contributorApiAudience).toBeUndefined();
+    const overridden = parseConfig(
+      {
+        ...base,
+        ACCOUNT_API_URL: 'https://api.example.com/v1/account',
+        ACCOUNT_API_AUDIENCE: 'https://agentkit.best/api/account',
+        CONTRIBUTOR_API_URL: 'https://api.example.com/v1/contributor',
+        CONTRIBUTOR_API_AUDIENCE: 'https://agentkit.best/api/contributor',
+      },
+      { version: '1' },
+    );
+    expect(overridden.accountApiUrl).toBe('https://api.example.com/v1/account');
+    expect(overridden.accountApiAudience).toBe('https://agentkit.best/api/account');
+    expect(overridden.contributorApiUrl).toBe('https://api.example.com/v1/contributor');
+    expect(overridden.contributorApiAudience).toBe('https://agentkit.best/api/contributor');
+  });
+
+  it.each(['ACCOUNT_API_URL', 'ACCOUNT_API_AUDIENCE', 'CONTRIBUTOR_API_URL', 'CONTRIBUTOR_API_AUDIENCE'])(
+    'refuses a plain-http or credential-bearing %s',
+    (key) => {
+      expect(() => parseConfig({ ...base, [key]: 'http://api.example.com/x' }, { version: '1' })).toThrow(/https/);
+      expect(() => parseConfig({ ...base, [key]: 'https://u:p@api.example.com/x' }, { version: '1' })).toThrow(
+        /credentials/,
+      );
+    },
+  );
+});
+
 describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
   it('leaves the instance unpinned when unset, empty or blank', () => {
     expect(parseConfig(base, { version: '1' }).ownerSubject).toBeUndefined();

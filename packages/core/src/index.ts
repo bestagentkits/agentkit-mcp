@@ -50,12 +50,26 @@ export {
 export type { ModuleState, ResolvedRuntime } from './mcp-server.js';
 export { buildMcpServer, SERVER_NAME } from './mcp-server.js';
 export {
+  ACCOUNT_TOOL_NAMES,
+  ACCOUNT_TOOL_SCOPES,
+  type AccountModuleOptions,
+  accountModule,
+  createAccountModule,
+} from './modules/account/index.js';
+export {
   BUILD_WITH_AK_TOOL_NAMES,
   BUILD_WITH_AK_TOOL_SCOPES,
   type BuildWithAkModuleOptions,
   buildWithAkModule,
   createBuildWithAkModule,
 } from './modules/build-with-ak/index.js';
+export {
+  CONTRIBUTOR_TOOL_NAMES,
+  CONTRIBUTOR_TOOL_SCOPES,
+  type ContributorModuleOptions,
+  contributorModule,
+  createContributorModule,
+} from './modules/contributor/index.js';
 export {
   BUILTIN_DEFAULT_PROFILE,
   createGatewayModule,

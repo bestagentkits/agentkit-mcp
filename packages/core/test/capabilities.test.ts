@@ -3,11 +3,17 @@ import { hasScope, SCOPES } from '../src/auth/scopes.js';
 import { CapabilitiesDocument, describeCapabilities, SKILLS_EXTENSION_ID } from '../src/capabilities.js';
 import { parseConfig } from '../src/config.js';
 import { resolveRuntime } from '../src/http-app.js';
+import { ACCOUNT_TOOL_NAMES, ACCOUNT_TOOL_SCOPES, createAccountModule } from '../src/modules/account/index.js';
 import {
   BUILD_WITH_AK_TOOL_NAMES,
   BUILD_WITH_AK_TOOL_SCOPES,
   createBuildWithAkModule,
 } from '../src/modules/build-with-ak/index.js';
+import {
+  CONTRIBUTOR_TOOL_NAMES,
+  CONTRIBUTOR_TOOL_SCOPES,
+  createContributorModule,
+} from '../src/modules/contributor/index.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
 import type { GatewayModule } from '../src/modules/module.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
@@ -69,6 +75,8 @@ describe('capability registry', () => {
       { id: 'skills', enabled: true, status: 'native Skills over MCP plus compatibility tools' },
       { id: 'gateway', enabled: false, status: 'not enabled on this instance' },
       { id: 'build_with_ak', enabled: false, status: 'not enabled on this instance' },
+      { id: 'account', enabled: false, status: 'not enabled on this instance' },
+      { id: 'contributor', enabled: false, status: 'not enabled on this instance' },
     ]);
     expect(parsed.tools.map((tool) => tool.name)).not.toContain('mcp_call_tool');
     expect(parsed.upstream).toBeNull();
@@ -100,6 +108,47 @@ describe('capability registry', () => {
     expect(parsed.content).toEqual({ resources: true, prompts: true, completions: true, modules: ['build_with_ak'] });
     expect(parsed.auth.scopesSupported).toEqual(expect.arrayContaining(['build-with-ak:read', 'build-with-ak:write']));
     expect(parsed.upstream).toBeNull();
+  });
+
+  it('records the scopes each account and contributor tool needs', async () => {
+    const built = await createTestApp(
+      {
+        MODULES: 'account,contributor',
+        AGENTKIT_MCP_GATEWAY_CLIENT_ID: 'gateway-client',
+        AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: 'x'.repeat(32),
+        ACCOUNT_API_AUDIENCE: 'https://agentkit.best/api/account',
+        CONTRIBUTOR_API_AUDIENCE: 'https://agentkit.best/api/contributor',
+      },
+      { modules: [createAccountModule(), createContributorModule()] },
+    );
+    const { parsed } = await capabilitiesOf(built);
+    for (const [id, names, scopes] of [
+      ['account', ACCOUNT_TOOL_NAMES, ACCOUNT_TOOL_SCOPES],
+      ['contributor', CONTRIBUTOR_TOOL_NAMES, CONTRIBUTOR_TOOL_SCOPES],
+    ] as const) {
+      expect(parsed.modules.find((entry) => entry.id === id)?.enabled).toBe(true);
+      const recorded = parsed.tools.filter((tool) => tool.module === id);
+      expect(recorded.map((tool) => tool.name).sort()).toEqual([...names].sort());
+      for (const tool of recorded) {
+        expect(tool).toEqual({ name: tool.name, module: id, scopes: [...(scopes[tool.name] ?? [])].sort() });
+      }
+    }
+    expect(parsed.content.modules).toEqual([]);
+    expect([...parsed.auth.scopesSupported].sort()).toEqual(
+      [
+        'skills:read',
+        'account:read',
+        'account:licenses:read',
+        'account:financial:read',
+        'account:upgrades:write',
+        'account:teams:read',
+        'account:teams:manage',
+        'account:security:read',
+        'account:security:manage',
+        'contributor:read',
+        'contributor:write',
+      ].sort(),
+    );
   });
 
   it('lists exactly the tools a caller holding every advertised scope sees over MCP', async () => {
