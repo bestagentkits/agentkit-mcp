@@ -128,6 +128,16 @@ async function refreshState(db: SqlDatabase, id: string) {
     .first<{ failures: number; lease_until: number | null }>();
 }
 
+/** A service principal as the built-in verifier reports it: its subject is its client ID. */
+const service = (subject: string, owner = 'user-9'): Principal => ({
+  subject,
+  clientId: subject,
+  scopes: [],
+  expiresAt: 0,
+  kind: 'service',
+  serviceOwner: { type: owner.startsWith('team') ? 'team' : 'user', id: owner },
+});
+
 describe('refreshStaleCatalogs', () => {
   it('refreshes only the oldest due connections, up to the limit', async () => {
     const s = await setup();
@@ -732,12 +742,22 @@ describe('gateway module scheduled run', () => {
 
     const broken = await setup();
     await seedAudit(broken.db, NOW - 400 * DAY);
+    await touchServiceTenant(broken.db, service('aksvc_idle'), NOW - SERVICE_TENANT_PURGE_IDLE_MS - HOUR);
+    await broken.addConnection('idle', null, 'aksvc_idle');
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const services = { ...broken.services, config: { ...broken.services.config, dataEncryptionKeys: '{"k1":"x"}' } };
     const result = await createGatewayModule(broken.options).runScheduled(services, { now: NOW });
     // The idle tenant step needs the keyring too (it revokes upstream grants before deleting).
     expect(result).toMatchObject({ refresh: null, failed: ['service_tenants', 'refresh'], purge: { deleted: 1 } });
     expect(await countOld(broken.db)).toBe(0);
+    // An unusable keyring stops the purge before anything is read: the idle tenant keeps everything.
+    for (const table of ['service_tenants', 'upstream_connections', 'upstream_credentials']) {
+      const column = table === 'service_tenants' ? 'subject' : 'owner';
+      const row = await broken.db
+        .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = 'aksvc_idle'`)
+        .first<{ n: number }>();
+      expect(row?.n).toBe(1);
+    }
   });
 
   it('refreshes up to the configured SCHEDULED_REFRESH_LIMIT', async () => {
@@ -779,15 +799,6 @@ describe('gateway module scheduled run', () => {
 });
 
 describe('service principal tenants in scheduled maintenance', () => {
-  const service = (subject: string, owner = 'user-9'): Principal => ({
-    subject,
-    clientId: subject,
-    scopes: [],
-    expiresAt: 0,
-    kind: 'service',
-    serviceOwner: { type: owner.startsWith('team') ? 'team' : 'user', id: owner },
-  });
-
   it('skips a service tenant unseen for a day, and never a user tenant', async () => {
     const s = await setup();
     const person = await s.addConnection('person', null);

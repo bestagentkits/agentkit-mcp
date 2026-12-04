@@ -105,25 +105,36 @@ const TENANT_TABLES = [
 export interface ServiceTenantPurgeResult {
   /** Tenants deleted. */
   purged: number;
-  /** Upstream OAuth grants a revocation was attempted for. */
-  revoked: number;
+  /** Grant credentials handled: revocations sent upstream plus unreadable credentials dropped. */
+  grants: number;
   /** Whether the run worked on any tenant (read its grants or ran its deletion). */
   worked: boolean;
 }
 
 /**
- * Revoke one upstream OAuth grant, best effort: reuses the connection delete's revocation. A
- * failure is logged by error name only and never stops the purge. Returns whether the
- * authorization server confirmed it.
+ * What became of one grant credential: `confirmed` or `unconfirmed` once its revocation was sent to
+ * the authorization server, `unreadable` when the credential could not be opened (for example a
+ * retired key) or holds no grant, so it is deleted without contacting the upstream.
  */
-async function revokeGrant(gateway: GatewayContext, owner: string, connectionId: string): Promise<boolean> {
+type GrantOutcome = 'confirmed' | 'unconfirmed' | 'unreadable';
+
+/**
+ * Revoke one upstream OAuth grant, best effort: reuses the connection delete's revocation. A
+ * failure is logged without detail and never stops the purge. The revocation itself never throws,
+ * so an error can only come from sending it and counts as unconfirmed.
+ */
+async function revokeGrant(gateway: GatewayContext, owner: string, connectionId: string): Promise<GrantOutcome> {
   try {
     const confirmed = await revokeConnectionGrant(gateway, owner, connectionId);
-    if (confirmed === false) console.warn('service tenant grant revocation not confirmed');
-    return confirmed === true;
+    if (confirmed === null) {
+      console.warn('service tenant grant unreadable; deleted without revocation');
+      return 'unreadable';
+    }
+    if (!confirmed) console.warn('service tenant grant revocation not confirmed');
+    return confirmed ? 'confirmed' : 'unconfirmed';
   } catch (error) {
     console.error('service tenant grant revocation failed', error instanceof Error ? error.name : 'unknown');
-    return false;
+    return 'unconfirmed';
   }
 }
 
@@ -133,7 +144,10 @@ async function revokeGrant(gateway: GatewayContext, owner: string, connectionId:
  * First the tenant's upstream OAuth grants are revoked at their authorization servers (RFC 7009),
  * best effort, at most `revokeLimit` per run: a revocation that fails or is not confirmed is logged
  * and the purge goes on, because the client is gone and its sealed credential is deleted anyway.
- * When the tenant holds more grants than the run may revoke, the revoked ones' credentials are
+ * A single credential that cannot be opened (a retired key) is deleted without contacting the
+ * upstream and counted as unreadable; a keyring that cannot be used at all stops the purge before
+ * anything is read, so nothing is deleted. The audit event counts the revocations attempted
+ * (sent upstream), confirmed and the unreadable credentials. When the tenant holds more grants than the run may revoke, the revoked ones' credentials are
  * deleted, the step is audited as `gateway.service_tenant.revoke`, and a later run continues.
  *
  * Once no unrevoked grant remains, the tenant is deleted: its connections, sealed upstream
@@ -174,18 +188,23 @@ export async function purgeIdleServiceTenants(
       connections: number;
       grants: string;
     }>();
-  const outcome: ServiceTenantPurgeResult = { purged: 0, revoked: 0, worked: results.length > 0 };
+  const outcome: ServiceTenantPurgeResult = { purged: 0, grants: 0, worked: results.length > 0 };
   const idle = 'EXISTS (SELECT 1 FROM service_tenants WHERE subject = ? AND last_seen_at <= ?)';
   for (const tenant of results) {
     const grants = JSON.parse(tenant.grants) as string[];
-    const room = Math.max(0, revokeLimit - outcome.revoked);
+    const room = Math.max(0, revokeLimit - outcome.grants);
     const batch = grants.slice(0, room);
-    let confirmed = 0;
+    const revocations = { grantsAttempted: 0, grantsConfirmed: 0, grantsUnreadable: 0 };
     for (const connectionId of batch) {
-      if (await revokeGrant(gateway, tenant.subject, connectionId)) confirmed += 1;
+      const result = await revokeGrant(gateway, tenant.subject, connectionId);
+      if (result === 'unreadable') {
+        revocations.grantsUnreadable += 1;
+        continue;
+      }
+      revocations.grantsAttempted += 1;
+      if (result === 'confirmed') revocations.grantsConfirmed += 1;
     }
-    outcome.revoked += batch.length;
-    const revocations = { grantsRevoked: batch.length, grantsConfirmed: confirmed };
+    outcome.grants += batch.length;
     const serviceOwner: Record<string, string> = tenant.service_owner ? { serviceOwner: tenant.service_owner } : {};
     if (grants.length > batch.length) {
       // More grants than this run may revoke: drop the revoked ones and continue on a later run.

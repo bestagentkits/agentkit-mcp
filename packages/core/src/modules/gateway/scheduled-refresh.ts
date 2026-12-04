@@ -64,11 +64,15 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * moves to `auth_required`, and its next use renews it.
  *
  * On Workers Free an invocation may make 50 external subrequests (the fetches) and, separately, 50
- * D1 queries. Cloudflare's D1 limits page documents that a `db.batch()` call counts as one query
- * toward that cap (checked 2026-12-04), but this budget counts every statement of the run's own
- * batches as a query anyway, so it holds even if that rule changed. The one exception is the catalog
- * batch: its statement count follows the upstream's tool and item lists, so it cannot be bounded per
- * statement and rests on the documented rule. Counted that way, a run adds 11 D1 queries of its own,
+ * D1 queries. Cloudflare's D1 limits page (https://developers.cloudflare.com/d1/platform/limits/,
+ * section "Batch limits", checked 2026-12-04) states: "The Queries per Worker invocation limit is
+ * an exception: a `db.batch()` call counts as a single query against it, not one query per
+ * statement." This budget nevertheless counts every statement of the run's own batches as a query,
+ * so it holds even if that rule changed. The one exception is the catalog batch, counted as one
+ * query on the assumption that the documented rule holds: its statement count follows the
+ * upstream's lists, at most one per listed tool (the client refuses more than 1,000), one per stored
+ * tool it marks stale, and up to 153 for prompts and resources (per list, one stale mark and at most
+ * 50 items). Counted that way, a run adds 11 D1 queries of its own,
  * each a single statement (2 schema checks, 4 audit and 1 counter purge statements, the idle service
  * tenant selection, orphan cleanup, selection, summary). Work on an idle service tenant adds at most
  * 15 queries (a credential read for each of at most `SERVICE_TENANT_REVOKE_LIMIT` (2) revoked

@@ -169,7 +169,14 @@ What a service principal may do:
   can never decide an approval (`403 principal_not_allowed`), its own or anyone's, and cannot add an
   `allow` policy (`403 principal_not_allowed`): it can mint a manage-only and an invoke-only token
   for itself, so separation of duties alone could not stop it lifting its own controls. It may add
-  `deny` and `approve` rules. In practice it invokes read-risk tools only.
+  `deny` and `approve` rules. In practice it invokes read-risk tools only, and that class rests on
+  the upstream's own `readOnlyHint` annotation, which the gateway cannot verify. A hinted read is
+  allowed by default whether or not the connection's `trustAnnotations` is on: that flag, which a
+  service principal cannot turn on (below), only decides whether hinted reads may fill a hybrid
+  listing ([`evaluate.ts`](../packages/core/src/policy/evaluate.ts),
+  [`exposure.ts`](../packages/core/src/modules/gateway/exposure.ts)). An upstream that marks a write
+  tool read-only is therefore invoked without approval; a `deny` or `approve` rule on the
+  connection is the control.
 - **No vouching for upstreams.** For the same reason every human-review gate is refused with
   `403 principal_not_allowed`: approving a tool's reviewed fingerprint (`PATCH
   /connections/{id}/tools/{name}` with `approve`), approving a quarantined resource, resource
@@ -196,8 +203,11 @@ What a service principal may do:
   grants at their authorization servers (RFC 7009), as deleting a connection does, at most 2 per
   run: a tenant with more grants is revoked over several runs (each audited as
   `gateway.service_tenant.revoke`) and then deleted. Revocation is best effort: a failed or
-  unconfirmed one is logged without detail and never stops the deletion, and the audit event counts
-  the grants revoked and confirmed. Only a service principal whose client ID equals its subject is
+  unconfirmed one is logged without detail and never stops the deletion. A single credential that
+  cannot be opened (for example sealed under a retired key) is deleted without contacting the
+  upstream; a keyring that cannot be used at all stops the purge, and nothing is deleted. The audit
+  event counts `grantsAttempted` (revocations sent upstream), `grantsConfirmed` and
+  `grantsUnreadable` (credentials deleted without revocation). Only a service principal whose client ID equals its subject is
   recorded, which the built-in verifier guarantees; a custom verifier that reports a person's
   subject as `service` therefore never gets that tenant recorded, skipped or deleted. User tenants
   are never recorded, skipped or deleted

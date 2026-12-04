@@ -512,11 +512,13 @@ redirects are refused and an old-key credential is not re-sealed, so one connect
 7 D1 queries and 12 fetches (each request plus its DNS-over-HTTPS A and AAAA lookups) whatever its
 upstream serves. An upstream that advertises prompts or resources gets one more request for each
 list it advertises (first page only), so at most 7 requests and 21 fetches with the same 7 D1
-queries. Cloudflare documents that a `db.batch()` call counts as one query toward the per-invocation
-cap ([D1 limits](https://developers.cloudflare.com/d1/platform/limits/), "Batch limits", checked
-2026-12-04); the budget nevertheless counts each statement of the run's own batches as a query, so
-it holds even if that rule changed. Only the catalog batch, whose statement count follows the
-upstream's catalog, rests on the documented rule. A run on a migrated database adds at most 11 D1
+queries. Cloudflare's [D1 limits](https://developers.cloudflare.com/d1/platform/limits/) page, under
+"Batch limits" (checked 2026-12-04), states that "a `db.batch()` call counts as a single query
+against" the queries-per-invocation limit, "not one query per statement". The budget nevertheless
+counts each statement of the run's own batches as a query, so it holds even if that rule changed.
+Only the catalog batch is counted as one query, an assumption resting on that rule: its statement
+count follows the upstream's lists, at most one per listed tool (more than 1,000 tools are refused),
+one per stored tool it marks stale, and up to 153 for prompts and resources. A run on a migrated database adds at most 11 D1
 queries, each a single statement (2 schema checks, 4 audit and 1 counter purge statements, the idle
 service tenant selection, orphan cleanup, selection, summary). Work on an idle service tenant adds
 at most 15 (a credential read for each of at most 2 revoked grants, the 11-statement delete batch, a

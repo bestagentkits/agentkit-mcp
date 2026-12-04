@@ -75,6 +75,8 @@ async function worstCaseRun(
     idleTenantGrants?: number;
     /** The idle tenant's grants name a revocation endpoint that refuses every connection. */
     revocationDown?: boolean;
+    /** Idle tenant credentials sealed under a key the keyring no longer holds. */
+    unreadableGrants?: number;
   } = {},
 ) {
   const limit = contention.limit === undefined ? 2 : contention.limit;
@@ -203,6 +205,15 @@ async function worstCaseRun(
         },
       });
     }
+  }
+  if (contention.unreadableGrants) {
+    await raw
+      .prepare(
+        `UPDATE upstream_credentials SET key_id = 'retired' WHERE connection_id IN (
+           SELECT connection_id FROM upstream_credentials WHERE owner = ? ORDER BY connection_id LIMIT ?)`,
+      )
+      .bind(IDLE_CLIENT, contention.unreadableGrants)
+      .run();
   }
   if (owner0 === 'oauth_revoked') oauth.revokeAllRefreshTokens();
   if (contention.leaseHeld) {
@@ -494,7 +505,13 @@ describe('scheduled maintenance budget', () => {
     expect(oauth.revoked).toHaveLength(2 * SERVICE_TENANT_REVOKE_LIMIT);
     for (const table of ['upstream_connections', 'upstream_credentials']) expect(await idleRows(raw, table)).toBe(0);
     expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
-      expect.objectContaining({ connections: 2, grantsRevoked: 2, grantsConfirmed: 2, serviceOwner: 'user:owner-9' }),
+      expect.objectContaining({
+        connections: 2,
+        grantsAttempted: 2,
+        grantsConfirmed: 2,
+        grantsUnreadable: 0,
+        serviceOwner: 'user:owner-9',
+      }),
     ]);
     // The tenant work costs exactly its documented share, each batched statement counted.
     expect(queries(counter) - queries(baseline.counter)).toBe(TENANT_QUERIES);
@@ -537,7 +554,7 @@ describe('scheduled maintenance budget', () => {
     expect(await idleRows(raw, 'upstream_credentials')).toBe(1);
     expect(await idleRows(raw, 'upstream_connections')).toBe(SERVICE_TENANT_REVOKE_LIMIT + 1);
     expect(await auditDetails(raw, 'gateway.service_tenant.revoke')).toEqual([
-      expect.objectContaining({ reason: 'inactive', grantsRevoked: 2, grantsConfirmed: 2 }),
+      expect.objectContaining({ reason: 'inactive', grantsAttempted: 2, grantsConfirmed: 2, grantsUnreadable: 0 }),
     ]);
 
     // The next run revokes the last grant and deletes the tenant.
@@ -546,7 +563,7 @@ describe('scheduled maintenance budget', () => {
     expect(oauth.revoked).toHaveLength(2 * (SERVICE_TENANT_REVOKE_LIMIT + 1));
     expect(await idleRows(raw, 'upstream_connections')).toBe(0);
     expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
-      expect.objectContaining({ connections: 3, grantsRevoked: 1, grantsConfirmed: 1 }),
+      expect.objectContaining({ connections: 3, grantsAttempted: 1, grantsConfirmed: 1, grantsUnreadable: 0 }),
     ]);
   });
 
@@ -562,12 +579,29 @@ describe('scheduled maintenance budget', () => {
     expectWithinFreeLimits(counter, fetches);
     expect(await idleRows(raw, 'upstream_credentials')).toBe(0);
     expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
-      expect.objectContaining({ grantsRevoked: 2, grantsConfirmed: 0 }),
+      expect.objectContaining({ grantsAttempted: 2, grantsConfirmed: 0, grantsUnreadable: 0 }),
     ]);
     expect(warn).toHaveBeenCalledWith('service tenant grant revocation not confirmed');
     const logged = JSON.stringify([...warn.mock.calls, ...error.mock.calls]);
     expect(logged).not.toContain(IDLE_CLIENT);
     expect(logged).not.toMatch(/token|revoke-down/i);
+  });
+
+  it('deletes an unreadable credential without contacting the upstream and counts it apart', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { raw, result, oauth } = await worstCaseRun('healthy', {
+      idleTenantGrants: SERVICE_TENANT_REVOKE_LIMIT,
+      unreadableGrants: 1,
+    });
+
+    expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
+    // Only the readable grant reached the authorization server (its two tokens).
+    expect(oauth.revoked).toHaveLength(2);
+    expect(await idleRows(raw, 'upstream_credentials')).toBe(0);
+    expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
+      expect.objectContaining({ grantsAttempted: 1, grantsConfirmed: 1, grantsUnreadable: 1 }),
+    ]);
+    expect(warn).toHaveBeenCalledWith('service tenant grant unreadable; deleted without revocation');
   });
 
   for (const kind of ['paginating', 'redirecting'] as const) {
