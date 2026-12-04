@@ -15,6 +15,7 @@ import {
   principalOf,
   TokenVerificationUnavailableError,
 } from './auth/verifier.js';
+import { describeCapabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
 import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps } from './mcp-server.js';
 import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
@@ -329,6 +330,19 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       c.res = finishTraceWithResponse(trace, c.res, waitUntilOf(c));
     });
   }
+
+  // Public and read-only, so it is answered before the storage guard and the module routes' auth.
+  const capabilities = describeCapabilities({
+    config,
+    modules: runtime.modules,
+    scopes: advertisedScopes,
+    protectedResourceMetadata: resourceMetadataUrl,
+  });
+  app.get(`${MODULE_ROUTE_PREFIX}capabilities`, (c) => {
+    c.header('Access-Control-Allow-Origin', '*');
+    c.header('Cache-Control', 'public, max-age=300');
+    return c.json(capabilities);
+  });
 
   const enabledWithRoutes = runtime.modules.filter((state) => state.enabled && state.module.registerRoutes);
   if (enabledWithRoutes.length > 0) {

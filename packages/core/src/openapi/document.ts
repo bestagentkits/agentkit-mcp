@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
 import { SCOPES } from '../auth/scopes.js';
+import { CapabilitiesDocument } from '../capabilities.js';
 import {
   MAX_CONNECTIONS_PER_OWNER,
   MAX_PENDING_APPROVALS_PER_OWNER,
@@ -95,6 +96,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   PolicyList: S.PolicyList,
   PolicyEnvelope: S.PolicyEnvelope,
   ClientMetadataDocument: S.ClientMetadataDocument,
+  CapabilitiesDocument,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -125,6 +127,17 @@ function merge(...tables: Record<number, readonly string[]>[]): Record<number, s
 const UPSTREAM_502 = S.UPSTREAM_CODES.filter((code) => code !== 'renewal_busy');
 
 const OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/capabilities',
+    operationId: 'getCapabilities',
+    tag: 'capabilities',
+    summary: 'What this instance serves: protocol versions, extensions, tools, OAuth and telemetry',
+    description:
+      'Public and read-only; answered on every instance, whatever modules are enabled. Holds no secret and no per-caller data.',
+    access: 'public',
+    ok: { 200: 'CapabilitiesDocument' },
+  },
   {
     method: 'get',
     path: '/connections',
@@ -585,7 +598,7 @@ export function buildOpenApiDocument() {
       version: '1.0.0',
       description: [
         'The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.',
-        `Every operation tagged other than \`oauth-public\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Every operation tagged other than \`capabilities\` and \`oauth-public\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, message}\`; \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -602,6 +615,7 @@ export function buildOpenApiDocument() {
       },
     ],
     tags: [
+      { name: 'capabilities', description: 'Public description of this instance' },
       { name: 'connections', description: 'Upstream MCP server connections' },
       { name: 'import', description: 'Import connections from an MCP client config' },
       { name: 'oauth', description: 'Authorize a connection at its upstream authorization server' },

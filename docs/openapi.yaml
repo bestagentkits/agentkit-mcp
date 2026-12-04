@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nEvery operation tagged other than `oauth-public` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nEvery operation tagged other than `capabilities` and `oauth-public` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -13,6 +13,8 @@ servers:
         default: "https://staging.mcp.agentkit.best"
         description: "Origin of the gateway instance; a self-hosted instance uses its own"
 tags:
+  - name: capabilities
+    description: "Public description of this instance"
   - name: connections
     description: "Upstream MCP server connections"
   - name: import
@@ -28,6 +30,21 @@ tags:
   - name: oauth-public
     description: "Unauthenticated OAuth routes for browsers and authorization servers"
 paths:
+  /capabilities:
+    get:
+      operationId: getCapabilities
+      tags:
+        - capabilities
+      summary: "What this instance serves: protocol versions, extensions, tools, OAuth and telemetry"
+      description: "Public and read-only; answered on every instance, whatever modules are enabled. Holds no secret and no per-caller data."
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CapabilitiesDocument"
   /connections:
     get:
       operationId: listConnections
@@ -2427,6 +2444,171 @@ components:
         type: string
       additionalProperties: {}
       description: "OAuth client ID metadata document of this gateway (its client_id is this URL)"
+    CapabilitiesDocument:
+      type: object
+      properties:
+        server:
+          type: object
+          properties:
+            name:
+              type: string
+            version:
+              type: string
+            commit:
+              type: string
+            environment:
+              type: string
+          required:
+            - name
+            - version
+            - environment
+          additionalProperties: false
+        protocol:
+          type: object
+          properties:
+            versions:
+              type: array
+              items:
+                type: string
+              description: "MCP revisions served, newest first"
+            transport:
+              type: string
+              const: streamable-http
+            endpoint:
+              type: string
+              description: "The MCP endpoint (the OAuth resource)"
+            sessions:
+              type: string
+              const: stateless
+              description: "No Mcp-Session-Id; the 2025 initialize era is served statelessly"
+          required:
+            - versions
+            - transport
+            - endpoint
+            - sessions
+          additionalProperties: false
+        extensions:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              enabled:
+                type: boolean
+              compatibilityTools:
+                type: array
+                items:
+                  type: string
+                description: "Tools offering the same capability to hosts without it"
+            required:
+              - id
+              - enabled
+              - compatibilityTools
+            additionalProperties: false
+        modules:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              enabled:
+                type: boolean
+              status:
+                type: string
+            required:
+              - id
+              - enabled
+              - status
+            additionalProperties: false
+        tools:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              scope:
+                description: "Scope an authenticated caller needs to use the tool"
+                type: string
+            required:
+              - name
+            additionalProperties: false
+          description: "Tools this instance serves to a caller holding every listed scope"
+        auth:
+          type: object
+          properties:
+            mode:
+              type: string
+              enum:
+                - required
+                - optional
+                - disabled
+            resource:
+              type: string
+            authorizationServers:
+              type: array
+              items:
+                type: string
+            protectedResourceMetadata:
+              type: string
+            scopesSupported:
+              type: array
+              items:
+                type: string
+          required:
+            - mode
+            - resource
+            - authorizationServers
+            - protectedResourceMetadata
+            - scopesSupported
+          additionalProperties: false
+        upstream:
+          anyOf:
+            - type: object
+              properties:
+                oauth:
+                  type: boolean
+                  description: "Connections can authorize at their upstream authorization server"
+                toolApprovalRequired:
+                  type: boolean
+                  description: "Newly discovered upstream tools stay quarantined until approved"
+                maxResultBytes:
+                  type: integer
+              required:
+                - oauth
+                - toolApprovalRequired
+                - maxResultBytes
+              additionalProperties: false
+            - type: "null"
+          description: "Upstream gateway features, or null when the gateway module is not running"
+        telemetry:
+          type: object
+          properties:
+            traces:
+              type: boolean
+              description: "Whether this instance exports OpenTelemetry traces"
+            protocol:
+              anyOf:
+                - type: string
+                  const: otlp/http-json
+                - type: "null"
+          required:
+            - traces
+            - protocol
+          additionalProperties: false
+      required:
+        - server
+        - protocol
+        - extensions
+        - modules
+        - tools
+        - auth
+        - upstream
+        - telemetry
+      additionalProperties: false
+      description: "What this gateway instance serves; public, no secrets"
     CredentialInput:
       oneOf:
         - type: object

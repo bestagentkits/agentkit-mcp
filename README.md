@@ -240,6 +240,9 @@ only what the code in this repository does today.
   OpenAPI 3.1 contract is [`docs/openapi.yaml`](docs/openapi.yaml), generated from the route
   validators with `pnpm openapi` (a test fails when it is stale); it declares each operation's scope,
   error codes and rate limit buckets for API clients such as the `ak` CLI.
+  - `GET /api/v1/capabilities` is public on every instance: the protocol versions, extensions, tools,
+    OAuth and telemetry state this instance serves, with no secret or caller data
+    ([support matrix](docs/support-matrix.md#capability-registry)).
   - Approving a tool requires the `fingerprint` you reviewed (`400 fingerprint_required` without it,
     `409 fingerprint_mismatch` if the tool changed since).
   - Separation of duties: a token that also holds `mcp:invoke` can read but not change anything

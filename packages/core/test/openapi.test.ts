@@ -63,7 +63,7 @@ describe('OpenAPI contract', () => {
     for (const [path, item] of Object.entries(doc.paths)) {
       for (const [method, op] of Object.entries(item) as [string, Record<string, unknown>][]) {
         const tags = op.tags as string[];
-        if (tags.includes('oauth-public')) {
+        if (tags.includes('oauth-public') || tags.includes('capabilities')) {
           expect(op.security, `${method} ${path}`).toEqual([]);
           continue;
         }

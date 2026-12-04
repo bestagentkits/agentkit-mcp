@@ -36,6 +36,29 @@ Columns:
 | VS Code                   | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
 | ChatGPT                   | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
 
+## Capability registry
+
+What one deployment serves is published at `GET /api/v1/capabilities`: public (no token, CORS `*`,
+cached for 5 minutes) and read-only, on every instance whatever `MODULES` says. It is built once per
+instance by [`capabilities.ts`](../packages/core/src/capabilities.ts) from configuration and module
+state, and its shape is the `CapabilitiesDocument` schema in [`openapi.yaml`](openapi.yaml).
+
+| Field        | What it states                                                                                                                        |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `server`     | Name, version, build commit when known, deployment environment                                                                        |
+| `protocol`   | MCP revisions served (newest first), Streamable HTTP, the endpoint, and that the 2025 era is served statelessly                       |
+| `extensions` | `io.modelcontextprotocol/skills` and the compatibility tools that cover hosts without it                                              |
+| `modules`    | Each module, whether it runs here, and why not                                                                                        |
+| `tools`      | Every tool this instance can serve and the scope an authenticated caller needs for it; gateway meta-tools only while the gateway runs |
+| `auth`       | `AUTH_MODE`, the resource, the authorization server, the protected resource metadata URL and the advertised scopes                    |
+| `upstream`   | Upstream OAuth, tool approval and the result size cap while the gateway runs, else `null`                                             |
+| `telemetry`  | Whether OpenTelemetry traces are exported (`OTEL_EXPORTER_OTLP_ENDPOINT` set), never the collector or its headers                     |
+
+It describes the deployment, not a host: a capability listed there is served by the gateway, and
+whether a host uses it is what the matrix above records. Tests in
+[`capabilities.test.ts`](../packages/core/test/capabilities.test.ts) hold the `tools` list equal to
+what `tools/list` returns for a caller with every advertised scope.
+
 ## Known limits on the evidence
 
 - **No real sign-in yet.** Staging runs `AUTH_MODE=optional` because the staging authorization

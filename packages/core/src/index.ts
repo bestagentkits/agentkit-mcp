@@ -10,6 +10,14 @@ export {
 } from './audit/audit.js';
 export { hasScope, SCOPES, type Scope } from './auth/scopes.js';
 export { createTokenVerifier, type Principal, principalOf } from './auth/verifier.js';
+export {
+  type Capabilities,
+  CapabilitiesDocument,
+  type CapabilityInputs,
+  describeCapabilities,
+  GATEWAY_META_TOOLS,
+  SKILLS_EXTENSION_ID,
+} from './capabilities.js';
 export * from './catalog/index.js';
 export {
   type AuthMode,
