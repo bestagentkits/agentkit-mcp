@@ -15,7 +15,8 @@ Workers Free, so each call must fit 50 external subrequests and 50 D1 queries pe
 ## Decision
 
 1. **A `build_with_ak` module, enabled through `MODULES`.** It serves the standalone server's 17
-   remote tools under the same names and input schemas, its four prompts and its five
+   remote tools under the same names and input schemas (media listing additionally takes optional
+   `limit` and `cursor`, an additive extension), its four prompts and its five
    `build-with-ak://` resources. The local-file upload tool of the stdio package is not served.
    Listing contracts and templates are ported from the MIT-licensed toolkit with the notice kept
    next to them.

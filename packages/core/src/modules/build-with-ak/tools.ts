@@ -92,6 +92,20 @@ const blockIdSchema = z
   .refine((id) => id !== '.' && id !== '..', { message: 'blockId cannot be "." or ".."' });
 const patchBlockInputSchema = z.object({ blockId: blockIdSchema, patch: patchBlockSchema, listingId: listingIdSchema });
 const reorderBlocksInputSchema = z.object({ blockIds: z.array(blockIdSchema).min(1), listingId: listingIdSchema });
+/**
+ * Media listing input: the standalone `kind` filter plus the API's paging, an additive extension
+ * beyond the standalone schema. Omitting `limit` and `cursor` asks for the API's first page.
+ */
+const listMediaInputSchema = z.object({
+  kind: mediaKindSchema.optional(),
+  limit: z.number().int().min(1).max(100).optional().describe('Page size, 1-100 (server default 50).'),
+  cursor: z
+    .string()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe('Opaque nextCursor from the previous page; omit for the first page.'),
+});
 const uploadIntentInputSchema = z.object({ kind: mediaKindSchema, mimeType: mediaMimeSchema });
 const finalizeMediaInputSchema = z.object({ stagingKey: z.string().min(1), kind: mediaKindSchema });
 const uploadPayloadInputSchema = z.object({
@@ -331,10 +345,12 @@ const TOOLS = [
   tool({
     name: 'build_with_ak_list_media_assets',
     title: 'List Media Assets',
-    description: "Query the customer's finalized asset library (requires target contract capability).",
-    inputSchema: z.object({ kind: mediaKindSchema.optional() }),
+    description:
+      "Query the customer's finalized asset library (requires target contract capability). Optional limit and cursor page through it; pass a returned nextCursor as cursor for the next page.",
+    inputSchema: listMediaInputSchema,
     annotations: READ,
-    remote: (session, { kind }) => session.call({ method: 'GET', path: '/media', query: { kind } }),
+    remote: (session, { kind, limit, cursor }) =>
+      session.call({ method: 'GET', path: '/media', query: { kind, limit, cursor } }),
   }),
   tool({
     name: 'build_with_ak_get_blocks',

@@ -284,3 +284,55 @@ describe('build_with_ak compatibility: replayed and failed writes', () => {
     expect(attempts).toBe(2);
   });
 });
+
+describe('build_with_ak compatibility: media listing pages (additive extension)', () => {
+  const asset = (n: number, owner = 'user-1', kind = 'screenshot') => ({
+    id: `00000000-0000-4000-8000-${String(7000 + n).padStart(12, '0')}`,
+    owner,
+    kind,
+    finalizedAt: `2026-11-${String(30 - n).padStart(2, '0')}T00:00:00.000Z`,
+  });
+
+  it('sends no paging parameters when none are given, as the standalone tool did', async () => {
+    const h = await createHarness();
+    h.fake.state.mediaAssets.push(asset(1), asset(2));
+    const client = await h.mcp(await h.token(READ));
+    const page = payload(await client.callTool({ name: 'build_with_ak_list_media_assets', arguments: {} }));
+    expect(h.fake.state.apiRequests[0]?.search).toBe('');
+    expect(page.assets).toHaveLength(2);
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it('passes limit and cursor through and returns the API nextCursor until the last page', async () => {
+    const h = await createHarness();
+    h.fake.state.mediaAssets.push(asset(1), asset(2), asset(3), asset(4, 'user-2'));
+    const client = await h.mcp(await h.token(READ));
+    const first = payload(
+      await client.callTool({ name: 'build_with_ak_list_media_assets', arguments: { kind: 'screenshot', limit: 2 } }),
+    );
+    expect(h.fake.state.apiRequests[0]?.search).toBe('?kind=screenshot&limit=2');
+    expect(first.assets.map((a: { id: string }) => a.id)).toEqual([asset(1).id, asset(2).id]);
+    expect(first.nextCursor).toBe(asset(2).finalizedAt);
+    const second = payload(
+      await client.callTool({
+        name: 'build_with_ak_list_media_assets',
+        arguments: { kind: 'screenshot', limit: 2, cursor: first.nextCursor },
+      }),
+    );
+    expect(new URLSearchParams(h.fake.state.apiRequests[1]?.search).get('cursor')).toBe(first.nextCursor);
+    // Only the caller's own assets, and the last page has no cursor.
+    expect(second.assets.map((a: { id: string }) => a.id)).toEqual([asset(3).id]);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it.each([{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { cursor: '' }, { cursor: 'x'.repeat(129) }])(
+    'refuses %j before any request',
+    async (args) => {
+      const h = await createHarness();
+      const client = await h.mcp(await h.token(READ));
+      const result = await client.callTool({ name: 'build_with_ak_list_media_assets', arguments: args });
+      expect(result.isError).toBe(true);
+      expect(h.fake.state.counts.token).toBe(0);
+    },
+  );
+});

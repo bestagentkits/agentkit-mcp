@@ -70,6 +70,8 @@ export function createFakeBuildWithAk(options: FakeOptions = {}) {
     exchanges: [] as ExchangeRecord[],
     apiRequests: [] as { method: string; path: string; search: string; authorization: string | null; body: unknown }[],
     storagePuts: [] as { headers: Record<string, string>; bytes: number }[],
+    /** Finalized assets the media listing serves, newest first. */
+    mediaAssets: [] as { id: string; owner: string; kind: string; finalizedAt: string }[],
     /** Next API response override, consumed once. */
     nextApiResponse: undefined as (() => Response) | undefined,
   };
@@ -184,7 +186,18 @@ export function createFakeBuildWithAk(options: FakeOptions = {}) {
       const slug = url.searchParams.get('slug') ?? '';
       return json({ available: !listings.some((listing) => listing.slug === slug), slug });
     }
-    if (route === 'GET /media') return json({ assets: [], kind: url.searchParams.get('kind') });
+    if (route === 'GET /media') {
+      // Like the API: newest first, `limit` (default 50) per page, `cursor` = the last item's finalizedAt.
+      const kind = url.searchParams.get('kind');
+      const limit = Number(url.searchParams.get('limit') ?? 50);
+      const cursor = url.searchParams.get('cursor');
+      const mine = state.mediaAssets
+        .filter((asset) => asset.owner === subject && (!kind || asset.kind === kind))
+        .filter((asset) => !cursor || asset.finalizedAt < cursor);
+      const page = mine.slice(0, limit);
+      const nextCursor = mine.length > limit ? (page.at(-1)?.finalizedAt ?? null) : null;
+      return json({ assets: page.map(({ owner: _owner, ...asset }) => asset), nextCursor, kind });
+    }
     if (route === 'POST /media/upload-intent') {
       return json({
         intentId: 'intent-1',
