@@ -4,6 +4,7 @@ import { parseConfig } from '../src/config.js';
 import { createGatewayApp } from '../src/http-app.js';
 import { BUILTIN_SKILL_FILES, createStaticSkillProvider } from '../src/index.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
+import { wrapResourceUri } from '../src/modules/gateway/resource-uris.js';
 import type { GatewayModule } from '../src/modules/module.js';
 import { finishTraceWithResponse } from '../src/telemetry/instrument.js';
 import { createOtlpExporter, encodeOtlpTraces } from '../src/telemetry/otlp-exporter.js';
@@ -516,6 +517,43 @@ describe('gateway tracing', () => {
     expect(attr(read?.spans[0], 'http.route')).toBe('/api/v1/connections/:id');
     expect(attr(missing?.spans[0], 'http.response.status_code')).toBe(404);
     for (const exported of [create, read]) expect(exported?.body).not.toContain(id);
+  });
+
+  it('labels the catalog routes by template and traces a federated resource read with an upstream span', async () => {
+    const c = collector();
+    const h = await createGatewayHarness(
+      { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT },
+      {},
+      { otlpFetch: c.fetch, content: {} },
+    );
+    const manager = await h.token('mcp:manage');
+    const added = await h.addConnection(manager);
+    expect(added.status).toBe(201);
+    const id = added.json.connection.id as string;
+    expect((await h.api('GET', `/resources?connectionId=${id}`, manager)).status).toBe(200);
+    expect((await h.api('GET', '/prompts', manager)).status).toBe(200);
+    const listed = await exportsOf(c, 3);
+    expect(listed.slice(1, 3).map((e) => e.spans[0]?.name)).toEqual(['GET /api/v1/resources', 'GET /api/v1/prompts']);
+    for (const exported of listed) expect(exported.body).not.toContain(id);
+
+    const res = await h.fetchApp(RESOURCE, {
+      ...rpc('resources/read', { uri: wrapResourceUri('upstream', 'file:///notes/readme.md') }),
+      headers: {
+        ...rpc('resources/read').headers,
+        authorization: `Bearer ${await h.token('mcp:discover mcp:invoke')}`,
+        'mcp-protocol-version': '2025-11-25',
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('text of file:///notes/readme.md');
+    const read = (await exportsOf(c, 4))[3] as Export;
+    expect(read.spans.map((span) => span.name)).toEqual(['POST /mcp', 'upstream read_resource']);
+    const upstream = read.spans[1];
+    expect(attr(upstream, 'mcp.method.name')).toBe('resources/read');
+    expect(attr(upstream, 'gateway.outcome')).toBe('success');
+    expect(Number(attr(upstream, 'gateway.upstream.response_bytes'))).toBeGreaterThan(0);
+    expect(read.body).not.toContain('readme.md');
+    expect(read.body).not.toContain(API_KEY);
   });
 
   it('records an upstream failure code on the span', async () => {

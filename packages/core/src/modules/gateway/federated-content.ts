@@ -22,6 +22,8 @@ import {
 } from '../../catalog/catalog-items.js';
 import { capText, MAX_DESCRIPTION_CHARS } from '../../catalog/index.js';
 import { decideConnectionOperation, type PolicyRule } from '../../policy/evaluate.js';
+import { startUpstreamSpan, type UpstreamSpanInfo } from '../../telemetry/instrument.js';
+import { traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { credentialSecrets } from '../../upstream/credential.js';
 import {
@@ -196,6 +198,13 @@ export function promptEntry({ alias, item }: AliasedPrompt): Prompt {
 /** The audit action of each federated operation. */
 type FederatedAction = 'gateway.resource.read' | 'gateway.prompt.get' | 'gateway.completion.complete';
 
+/** The upstream span operation of each federated action. */
+const SPAN_OPERATION = {
+  'gateway.resource.read': 'read_resource',
+  'gateway.prompt.get': 'get_prompt',
+  'gateway.completion.complete': 'complete',
+} as const satisfies Record<FederatedAction, UpstreamSpanInfo['operation']>;
+
 interface FederatedOperation<T, R> {
   action: FederatedAction;
   connection: UpstreamConnection;
@@ -269,13 +278,22 @@ async function governed<T, R>(
   }
   const startedAt = Date.now();
   const budget = requestBudget(CALL_MAX_REQUESTS, { maxRedirects: CALL_MAX_REDIRECTS, reseal: true });
+  const span = startUpstreamSpan(traceOf(request.http?.authInfo), {
+    operation: SPAN_OPERATION[op.action],
+    connectionId: connection.id,
+  });
   let upstream: UpstreamTarget | undefined;
+  // The span describes the upstream exchange only: once the upstream answered, a later local failure
+  // (restoring the connection, shaping the answer) is the audit's to record, not the span's.
+  let answered = false;
   try {
     upstream = await targetFor(ctx, connection, budget);
-    const result = await op.run(upstream, {
-      signal: request.mcpReq.signal,
-      maxResultBytes: ctx.config.upstreamMaxResultBytes,
-    });
+    const result = await op.run(
+      { ...upstream, fetch: span.countBytes(upstream.fetch) },
+      { signal: request.mcpReq.signal, maxResultBytes: ctx.config.upstreamMaxResultBytes },
+    );
+    answered = true;
+    span.end('success');
     if (connection.status === 'auth_required') {
       await ctx.connections.restoreConnected(owner, connection.id, upstream.credential);
     }
@@ -287,6 +305,7 @@ async function governed<T, R>(
     return presented;
   } catch (error) {
     const failure = budget.caused(error) ? CALL_BUDGET_EXCEEDED : describeFailure(error);
+    if (!answered) span.end(failure.code);
     if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
     await audit({
       outcome: 'error',
