@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createSkillxSkillProvider,
   DigestCache,
@@ -52,7 +52,20 @@ function provider(
   return createSkillxSkillProvider({ client, packages: [ID], ...options });
 }
 
+/**
+ * The refresh deadline is a timer, so a test that crosses it fakes setTimeout and fires the deadline
+ * explicitly. A real 20 ms deadline would also expire under a loaded host while a newer refresh is
+ * still verifying, and the listing would then serve nothing instead of that refresh's result.
+ */
+function fakeDeadlineTimers(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+}
+
 describe('SkillX skill provider', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('lists the verified release with signed digests and serves matching bytes', async () => {
     const stub = registry();
     const p = provider(stub);
@@ -161,11 +174,15 @@ describe('SkillX skill provider', () => {
     const stub = registry((url) =>
       hang && url.pathname.includes('/releases') ? new Promise<never>(() => {}) : undefined,
     );
+    fakeDeadlineTimers();
     const p = provider(stub, { now: () => now, refreshDeadlineMs: 20, onError: () => {} });
     // A cancelled runtime fetch leaves the shared refresh pending forever; callers stop waiting at the deadline.
-    expect(await p.list(undefined)).toEqual([]);
+    const waiting = p.list(undefined);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await waiting).toEqual([]);
     hang = false;
     now += 20;
+    // The newer refresh is awaited until it settles: its deadline timer is never advanced.
     expect(await p.list(undefined)).toHaveLength(1);
   });
 
@@ -181,12 +198,23 @@ describe('SkillX skill provider', () => {
         release = resolve;
       });
     });
-    const p = provider(stub, { now: () => now, refreshDeadlineMs: 20, onError: () => {} });
-    expect(await p.list(undefined)).toEqual([]);
+    const refreshes: Promise<void>[] = [];
+    fakeDeadlineTimers();
+    const p = provider(stub, {
+      now: () => now,
+      refreshDeadlineMs: 20,
+      onError: () => {},
+      onRefresh: (refresh) => refreshes.push(refresh),
+    });
+    const waiting = p.list(undefined);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await waiting).toEqual([]);
     now += 20;
     expect(await p.list(undefined)).toHaveLength(1);
+    expect(refreshes).toHaveLength(2);
     release?.(json({ error: { code: 'not_found', message: 'gone' } }, 404));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Wait for the abandoned refresh itself to settle, so its late failure has had its chance to land.
+    await refreshes[0];
     expect(await p.list(undefined)).toHaveLength(1);
   });
 

@@ -7,6 +7,8 @@ import { toolError } from '../../tools/tool-results.js';
 import {
   API_MUTATIONS_PER_DAY,
   API_MUTATIONS_PER_MINUTE,
+  CATALOG_REFRESHES_PER_DAY,
+  CATALOG_REFRESHES_PER_MINUTE,
   COMPLETIONS_PER_DAY,
   COMPLETIONS_PER_MINUTE,
   DAY_MS,
@@ -22,15 +24,24 @@ import {
 
 /**
  * What a limit counts: `mcp_call_tool` calls (and federated resource reads and prompt gets),
- * federated completions, management API changes, upstream OAuth starts or `subscriptions/listen`
- * stream opens per owner, or requests to the unauthenticated OAuth callback routes per client address.
+ * federated completions, management API changes, `mcp_refresh_catalog` calls, upstream OAuth starts
+ * or `subscriptions/listen` stream opens per owner, or requests to the unauthenticated OAuth callback
+ * routes per client address.
  */
-export type RateLimitBucket = 'tool_call' | 'completion' | 'api_mutation' | 'oauth_start' | 'oauth_callback' | 'listen';
+export type RateLimitBucket =
+  | 'tool_call'
+  | 'completion'
+  | 'api_mutation'
+  | 'catalog_refresh'
+  | 'oauth_start'
+  | 'oauth_callback'
+  | 'listen';
 
 export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'tool_call',
   'completion',
   'api_mutation',
+  'catalog_refresh',
   'oauth_start',
   'oauth_callback',
   'listen',
@@ -58,6 +69,11 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
   api_mutation: [
     { windowMs: MINUTE_MS, limit: API_MUTATIONS_PER_MINUTE },
     { windowMs: DAY_MS, limit: API_MUTATIONS_PER_DAY },
+  ],
+  // Agents refresh from MCP; never charged to `api_mutation`, which a person's controls depend on.
+  catalog_refresh: [
+    { windowMs: MINUTE_MS, limit: CATALOG_REFRESHES_PER_MINUTE },
+    { windowMs: DAY_MS, limit: CATALOG_REFRESHES_PER_DAY },
   ],
   // Each start may discover and register at a third-party authorization server.
   oauth_start: [{ windowMs: HOUR_MS, limit: OAUTH_STARTS_PER_HOUR }],
@@ -297,6 +313,7 @@ export function rateLimitMessage(refusal: RateLimitRefusal): string {
     tool_call: 'tool calls',
     completion: 'completions',
     api_mutation: 'management changes',
+    catalog_refresh: 'catalog refreshes',
     oauth_start: 'OAuth authorization starts',
     oauth_callback: 'OAuth callback requests from one address',
     listen: 'listen streams opened',

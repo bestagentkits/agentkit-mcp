@@ -383,6 +383,7 @@ describe('rate limiter: rule validation', () => {
       tool_call: [{ windowMs: MINUTE, limit: 5 }],
       completion: DEFAULT_RATE_LIMITS.completion,
       api_mutation: DEFAULT_RATE_LIMITS.api_mutation,
+      catalog_refresh: DEFAULT_RATE_LIMITS.catalog_refresh,
       oauth_start: DEFAULT_RATE_LIMITS.oauth_start,
       oauth_callback: DEFAULT_RATE_LIMITS.oauth_callback,
       listen: DEFAULT_RATE_LIMITS.listen,
@@ -390,6 +391,11 @@ describe('rate limiter: rule validation', () => {
     expect(DEFAULT_RATE_LIMITS.listen).toEqual([{ windowMs: 60 * MINUTE, limit: 30 }]);
     expect(DEFAULT_RATE_LIMITS.oauth_start).toEqual([{ windowMs: 60 * MINUTE, limit: 30 }]);
     expect(DEFAULT_RATE_LIMITS.oauth_callback).toEqual([{ windowMs: MINUTE, limit: 20 }]);
+    // Refreshes have their own budget, no larger than the management budget at either window.
+    expect(DEFAULT_RATE_LIMITS.catalog_refresh).toEqual([
+      { windowMs: MINUTE, limit: 10 },
+      { windowMs: 24 * 60 * MINUTE, limit: 300 },
+    ]);
     // Completions arrive per keystroke: a separate, more generous minute limit than tool calls.
     expect(DEFAULT_RATE_LIMITS.completion[0]).toEqual({ windowMs: MINUTE, limit: 300 });
     expect(DEFAULT_RATE_LIMITS.completion[0]?.limit).toBeGreaterThan(DEFAULT_RATE_LIMITS.tool_call[0]?.limit ?? 0);

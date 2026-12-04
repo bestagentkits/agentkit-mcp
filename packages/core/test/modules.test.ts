@@ -150,6 +150,42 @@ describe('schema migrations', () => {
     }
   });
 
+  it('applies the durable jobs migration to a database that recorded catalog revisions first', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const jobsAt = MIGRATIONS.findIndex((m) => m.id === '0010_durable_jobs');
+    expect(MIGRATIONS[jobsAt + 1]?.id).toBe('0011_catalog_revisions');
+    // A database whose 0011 landed before 0010 existed: revisions in place, no jobs table yet.
+    for (const index of ['jobs_idempotency', 'jobs_owner_status', 'jobs_active', 'jobs_expires_at']) {
+      await db.prepare(`DROP INDEX ${index}`).run();
+    }
+    await db.prepare('DROP TABLE jobs').run();
+    await db.prepare("DELETE FROM schema_migrations WHERE id = '0010_durable_jobs'").run();
+
+    // Another runtime starting on it (a distinct handle, so nothing is cached as migrated).
+    const restarted: SqlDatabase = { prepare: (sql) => db.prepare(sql), batch: (statements) => db.batch(statements) };
+    await ensureSchema(restarted);
+    const { results } = await db.prepare('SELECT id FROM schema_migrations').all<{ id: string }>();
+    expect(results.map((r) => r.id).sort()).toEqual(MIGRATIONS.map((m) => m.id).sort());
+    expect(await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'jobs'").first()).toEqual({
+      name: 'jobs',
+    });
+    const indexes = await db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'jobs' AND name LIKE 'jobs_%'")
+      .all<{ name: string }>();
+    expect(indexes.results).toHaveLength(4);
+    // The revision triggers still bump the owner's counter.
+    await db
+      .prepare(
+        "INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES ('p1', 'owner-1', 'user', '*', 'invoke', 'deny', 1)",
+      )
+      .run();
+    expect(await db.prepare("SELECT 1 AS bumped FROM catalog_revisions WHERE owner = 'owner-1'").first()).toEqual({
+      bumped: 1,
+    });
+    db.close();
+  });
+
   /** Apply the given migrations by hand and record them under the given ids. */
   async function applyByHand(db: SqlDatabase, migrations: { id: string; statements: string[] }[]) {
     await db

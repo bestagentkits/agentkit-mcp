@@ -6,6 +6,7 @@ import { claimCatalogRefresh } from '../../src/catalog/refresh-state.js';
 import { parseConfig } from '../../src/config.js';
 import { contextLoader, type GatewayContext } from '../../src/modules/gateway/context.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import { WORKERS_FREE_RUN_BUDGET, WORKERS_PAID_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import {
   refreshStaleCatalogs,
   SCHEDULED_MAX_RESPONSE_BYTES,
@@ -27,7 +28,7 @@ import {
 } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
+import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import { parseCredential } from '../../src/upstream/credential.js';
 import { API_KEY, createFakeUpstream } from '../upstream/fake-upstream.js';
 import { CREDENTIAL, defaultTools, KEYRING, stubResolver, type ToolDef } from './gateway-harness.js';
@@ -43,6 +44,29 @@ afterEach(() => vi.restoreAllMocks());
  * A gateway context over SQLite with one in-process upstream per host: `<name>.test` routes to its
  * own fake upstream, `down.test` refuses every connection. Counts `tools/list` calls per host.
  */
+/**
+ * A database whose due-connection selection, once it has read its rows, signals `selected` and
+ * then waits for `resumed`, so a test can order an overlapping run's selection before another
+ * run's claims without depending on scheduling.
+ */
+function pauseAfterSelection(db: SqlDatabase, selected: () => void, resumed: Promise<void>): SqlDatabase {
+  const hold = (statement: SqlStatement): SqlStatement => ({
+    bind: (...values) => hold(statement.bind(...values)),
+    first: () => statement.first(),
+    run: () => statement.run(),
+    all: async <T>() => {
+      const rows = await statement.all<T>();
+      selected();
+      await resumed;
+      return rows;
+    },
+  });
+  return {
+    prepare: (sql) => (sql.includes('owner_rank') ? hold(db.prepare(sql)) : db.prepare(sql)),
+    batch: (statements) => db.batch(statements),
+  };
+}
+
 async function setup(env: Record<string, string> = {}) {
   const db = openNodeSqlite();
   await ensureSchema(db);
@@ -317,6 +341,26 @@ describe('refreshStaleCatalogs', () => {
       selected: 1,
       refreshed: 1,
     });
+  });
+
+  it('never refreshes a connection again when an overlapping run selected it before another run refreshed it', async () => {
+    const s = await setup();
+    for (const name of ['alpha', 'beta', 'gamma']) await s.addConnection(name, null);
+    // The late run reads all three as due, then waits until the other run has refreshed and released them.
+    let selected!: () => void;
+    const lateSelected = new Promise<void>((resolve) => {
+      selected = resolve;
+    });
+    let resume!: () => void;
+    const resumed = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const late = refreshStaleCatalogs({ ...s.ctx, db: pauseAfterSelection(s.db, selected, resumed) }, { limit: 10 });
+    await lateSelected;
+    expect(await refreshStaleCatalogs(s.ctx, { limit: 10 })).toMatchObject({ selected: 3, refreshed: 3 });
+    resume();
+    expect(await late).toMatchObject({ selected: 3, refreshed: 0, failed: 0, skipped: 3 });
+    for (const host of ['alpha.test', 'beta.test', 'gamma.test']) expect(s.listCalls.get(host)).toBe(1);
   });
 
   it('bounds each connection by the per-connection time budget', async () => {
@@ -839,7 +883,12 @@ describe('gateway module scheduled run', () => {
     const services = { ...broken.services, config: { ...broken.services.config, dataEncryptionKeys: '{"k1":"x"}' } };
     const result = await createGatewayModule(broken.options).runScheduled(services, { now: NOW });
     // The idle tenant step needs the keyring too (it revokes upstream grants before deleting).
-    expect(result).toMatchObject({ refresh: null, failed: ['service_tenants', 'refresh'], purge: { deleted: 1 } });
+    expect(result).toMatchObject({
+      refresh: null,
+      jobs: null,
+      failed: ['service_tenants', 'refresh', 'jobs'],
+      purge: { deleted: 1 },
+    });
     expect(await countOld(broken.db)).toBe(0);
     // An unusable keyring stops the purge before anything is read: the idle tenant keeps everything.
     for (const table of ['service_tenants', 'upstream_connections', 'upstream_credentials']) {
@@ -851,14 +900,30 @@ describe('gateway module scheduled run', () => {
     }
   });
 
-  it('refreshes up to the configured SCHEDULED_REFRESH_LIMIT', async () => {
+  it('refreshes up to the configured SCHEDULED_REFRESH_LIMIT within the run budget', async () => {
     const s = await setup({ SCHEDULED_REFRESH_LIMIT: '3' });
-    for (const name of ['a', 'b', 'c', 'd', 'e']) await s.addConnection(name, null);
+    for (const name of ['a', 'b', 'c', 'd', 'e', 'f']) await s.addConnection(name, null);
     const module = createGatewayModule(s.options);
-    expect((await module.runScheduled(s.services, { now: NOW })).refresh).toMatchObject({ selected: 3 });
-    // An explicit option still wins over the configuration.
+    // Workers Free affords two connections at their worst case; the third stays due.
+    const free = await module.runScheduled(s.services, { now: NOW });
+    expect(free.refresh).toMatchObject({ selected: 2 });
+    expect(free.deferred).toEqual(['job_maintenance', 'job_recovery']);
+    expect(free.budgetRemaining.queries).toBeLessThan(3);
+    // The paid budget lets the configured limit decide.
     s.clock.now = NOW + 1;
-    expect((await module.runScheduled(s.services, { now: NOW + 1, limit: 1 })).refresh).toMatchObject({
+    const paid = await module.runScheduled(s.services, { now: NOW + 1, runBudget: WORKERS_PAID_RUN_BUDGET });
+    expect(paid.refresh).toMatchObject({ selected: 3 });
+    expect(paid.deferred).toEqual([]);
+    expect(paid.jobs).toMatchObject({ recovered: 0, deferred: 0 });
+    // So does SCHEDULED_RUN_BUDGET=paid in the configuration.
+    const configured = await setup({ SCHEDULED_REFRESH_LIMIT: '3', SCHEDULED_RUN_BUDGET: 'paid' });
+    for (const name of ['a', 'b', 'c', 'd']) await configured.addConnection(name, null);
+    const run = await createGatewayModule(configured.options).runScheduled(configured.services, { now: NOW });
+    expect(run.refresh).toMatchObject({ selected: 3 });
+    expect(run.budgetRemaining.queries).toBeGreaterThan(WORKERS_FREE_RUN_BUDGET.queries);
+    // An explicit option still wins over the configuration.
+    s.clock.now = NOW + 2;
+    expect((await module.runScheduled(s.services, { now: NOW + 2, limit: 1 })).refresh).toMatchObject({
       selected: 1,
     });
   });
@@ -885,7 +950,15 @@ describe('gateway module scheduled run', () => {
   it('does nothing without a database', async () => {
     const s = await setup();
     const result = await createGatewayModule(s.options).runScheduled({ ...s.services, db: undefined });
-    expect(result).toEqual({ refresh: null, purge: null, serviceTenantsPurged: null, failed: [] });
+    expect(result).toEqual({
+      refresh: null,
+      purge: null,
+      serviceTenantsPurged: null,
+      jobs: null,
+      failed: [],
+      deferred: [],
+      budgetRemaining: WORKERS_FREE_RUN_BUDGET,
+    });
   });
 });
 
@@ -933,6 +1006,16 @@ describe('service principal tenants in scheduled maintenance', () => {
         "INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES ('p1', 'aksvc_gone', 'user', '*', 'invoke', 'deny', 1)",
       )
       .run();
+    // A settled job the tenant started, kept by its own expiry well past the tenant's last call.
+    await s.db
+      .prepare(
+        `INSERT INTO jobs (id, owner, client_id, required_scope, kind, params, request_digest, origin, status,
+           poll_interval_ms, created_at, updated_at, expires_at)
+         VALUES ('j1', 'aksvc_gone', 'aksvc_gone', 'gateway:write', 'catalog_refresh', '{}', 'd', 'mcp', 'completed',
+           1000, 1, 1, ?)`,
+      )
+      .bind(NOW + DAY)
+      .run();
     await touchServiceTenant(s.db, service('aksvc_kept'), NOW - SERVICE_TENANT_PURGE_IDLE_MS + HOUR);
     const kept = await s.addConnection('kept', NOW - 2 * DAY, 'aksvc_kept');
     // The tenant's writes left change counters behind, which the purge must not leave or recreate.
@@ -945,7 +1028,7 @@ describe('service principal tenants in scheduled maintenance', () => {
     expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
     const count = async (table: string, owner: string) =>
       (await s.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE owner = ?`).bind(owner).first<{ n: number }>())?.n;
-    for (const table of ['upstream_connections', 'upstream_credentials', 'policies']) {
+    for (const table of ['upstream_connections', 'upstream_credentials', 'policies', 'jobs']) {
       expect(await count(table, 'aksvc_gone')).toBe(0);
     }
     expect(await s.db.prepare("SELECT 1 FROM service_tenants WHERE subject = 'aksvc_gone'").first()).toBeNull();
