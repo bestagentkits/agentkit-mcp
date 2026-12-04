@@ -424,6 +424,37 @@ only what the code in this repository does today.
 
   New connections start `pending`; check each with `.../test`.
 
+- **Build with AK** (`MODULES=build_with_ak`, off by default): the tools, prompts and resources of
+  the standalone Build with AK MCP, served by the gateway under the same names and input schemas.
+  - Tools (17): `build_with_ak_get_analytics`, `build_with_ak_list_listings`,
+    `build_with_ak_get_listing`, `build_with_ak_create_listing`, `build_with_ak_update_listing`,
+    `build_with_ak_submit_listing`, `build_with_ak_validate_listing`, `build_with_ak_list_templates`,
+    `build_with_ak_apply_template`, `build_with_ak_check_slug_availability`,
+    `build_with_ak_list_media_assets`, `build_with_ak_get_blocks`, `build_with_ak_patch_block`,
+    `build_with_ak_reorder_blocks`, `build_with_ak_create_upload_intent`, `build_with_ak_finalize_media`
+    and `build_with_ak_upload_media_payload`. Reads need `build-with-ak:read`, writes
+    `build-with-ak:write`; a call without its scope gets the HTTP `403` scope challenge naming exactly
+    that scope. Validation and templates run locally and make no request.
+  - Prompts: `draft_product_showcase`, `curate_layout_blocks`, `prepare_submission`,
+    `review_product_analytics`. Resources:
+    `build-with-ak://schemas/listing`, `build-with-ak://schemas/blocks`,
+    `build-with-ak://templates/catalog` (static) and `build-with-ak://remote/listing`,
+    `build-with-ak://remote/analytics` (read through the API).
+  - Every remote call exchanges the caller's AgentKit MCP token (RFC 8693, `client_secret_post` with
+    the gateway's own client) for a short-lived Build with AK API token holding only the scope that
+    call needs, then calls the Build with AK REST API, which keeps ownership, quota, moderation,
+    media and analytics. The caller's token is never forwarded. Delegated tokens are cached in
+    memory per subject, client, grant, audience and scopes for at most 5 minutes and never past the
+    caller's token. See the [auth contract](docs/auth-contract.md#build-with-ak-token-exchange) and
+    [ADR 0009](docs/adr/0009-first-party-build-with-ak-module-and-token-exchange.md).
+  - Results are capped at 1 MiB from the API and token-scrubbed; failures use the typed error
+    envelope `{"error": {"code", "message", "remediation", ...}}`. Writes are never retried; the API
+    has no idempotency keys, so concurrent edits rely on `expectedDraftRevisionId`.
+  - Per call on Workers Free: a cold read makes 3 external subrequests (metadata, exchange, API), a
+    cached one 1; `build_with_ak_upload_media_payload` makes 7 (with 2 DNS-over-HTTPS lookups for
+    the presigned URL); each call writes 1 audit event (1 D1 query) when a `DB` is bound.
+  - Needs `AGENTKIT_MCP_GATEWAY_CLIENT_ID` and `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET`, and an
+    authorization server that lets that client exchange tokens for the Build with AK audience.
 - Diagnostics tools: `server_info`, `server_health`.
 - Cloudflare Workers adapter and a Node 22.13+ adapter (SQLite storage, Docker image); one portable core
   (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
@@ -464,26 +495,30 @@ pnpm --filter @agentkit-mcp/worker dev   # local Worker on http://127.0.0.1:8787
 
 Configuration (Worker vars or environment):
 
-| Variable                          | Meaning                                                                                                                                                                                             |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MCP_RESOURCE_URL`                | Public MCP endpoint; also the OAuth audience this instance accepts                                                                                                                                  |
-| `OAUTH_ISSUER`                    | AgentKit authorization server, e.g. `https://agentkit.best`                                                                                                                                         |
-| `OAUTH_JWKS_URL`                  | Optional JWKS override; defaults to `<issuer>/.well-known/jwks.json`                                                                                                                                |
-| `AUTH_MODE`                       | `required` (default), `optional` (anonymous public capabilities) or `disabled` (loopback only)                                                                                                      |
-| `ALLOWED_HOSTS`                   | Extra Host header values to accept (comma separated); browser origins for them go in `ALLOWED_ORIGINS`                                                                                              |
-| `ALLOWED_ORIGINS`                 | Extra browser origins allowed to call `/mcp`, e.g. `https://app.example` (comma separated, `*` for any)                                                                                             |
-| `DEPLOY_ENV`                      | Label shown by diagnostics                                                                                                                                                                          |
-| `MODULES`                         | Optional modules to enable, e.g. `gateway`; skills are always on                                                                                                                                    |
-| `DB`                              | D1 binding (Worker) holding connections, catalog, approvals, policies and audit; the schema migrates itself                                                                                         |
-| `DATA_ENCRYPTION_KEYS`            | Secret. JSON keyring `{"<id>": "<base64 32-byte key>"}` sealing upstream credentials                                                                                                                |
-| `DATA_ENCRYPTION_KEY_ID`          | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)                                                                                             |
-| `UPSTREAM_ALLOW_PRIVATE_NETWORKS` | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                                                                                                               |
-| `UPSTREAM_REQUIRE_TOOL_APPROVAL`  | `true` keeps newly discovered upstream tools quarantined until the owner approves them                                                                                                              |
-| `SCHEDULED_REFRESH_LIMIT`         | Most upstream catalogs one cron run refreshes, 1 to 100; default 2 fits Workers Free, raise it on Workers Paid (see the run budget above)                                                           |
-| `UPSTREAM_MAX_RESULT_BYTES`       | Bytes one `mcp_call_tool` result may use: whole bytes, 1 to 33554432 (32 MiB), default 2097152 (2 MiB)                                                                                              |
-| `SKILLX_PACKAGES`                 | SkillX packages served next to the built-in skills, comma separated, each an exact pin `@publisher/slug@<version>@sha256:<releaseDigest>`; unset serves only the built-ins                          |
-| `SKILLX_BASE_URL`                 | SkillX registry origin (bare `https://` public DNS name; IP literals, single-label and private-use names such as `.internal` are refused); defaults to `https://skillx.sh`; needs `SKILLX_PACKAGES` |
-| `SKILLX_TOKEN`                    | Refused: one token would be shared by every caller, so only public SkillX packages are served until per-caller leases exist                                                                         |
+| Variable                             | Meaning                                                                                                                                                                                             |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_RESOURCE_URL`                   | Public MCP endpoint; also the OAuth audience this instance accepts                                                                                                                                  |
+| `OAUTH_ISSUER`                       | AgentKit authorization server, e.g. `https://agentkit.best`                                                                                                                                         |
+| `OAUTH_JWKS_URL`                     | Optional JWKS override; defaults to `<issuer>/.well-known/jwks.json`                                                                                                                                |
+| `AUTH_MODE`                          | `required` (default), `optional` (anonymous public capabilities) or `disabled` (loopback only)                                                                                                      |
+| `ALLOWED_HOSTS`                      | Extra Host header values to accept (comma separated); browser origins for them go in `ALLOWED_ORIGINS`                                                                                              |
+| `ALLOWED_ORIGINS`                    | Extra browser origins allowed to call `/mcp`, e.g. `https://app.example` (comma separated, `*` for any)                                                                                             |
+| `DEPLOY_ENV`                         | Label shown by diagnostics                                                                                                                                                                          |
+| `MODULES`                            | Optional modules to enable, e.g. `gateway,build_with_ak`; skills are always on                                                                                                                      |
+| `DB`                                 | D1 binding (Worker) holding connections, catalog, approvals, policies and audit; the schema migrates itself                                                                                         |
+| `DATA_ENCRYPTION_KEYS`               | Secret. JSON keyring `{"<id>": "<base64 32-byte key>"}` sealing upstream credentials                                                                                                                |
+| `DATA_ENCRYPTION_KEY_ID`             | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)                                                                                             |
+| `UPSTREAM_ALLOW_PRIVATE_NETWORKS`    | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                                                                                                               |
+| `UPSTREAM_REQUIRE_TOOL_APPROVAL`     | `true` keeps newly discovered upstream tools quarantined until the owner approves them                                                                                                              |
+| `SCHEDULED_REFRESH_LIMIT`            | Most upstream catalogs one cron run refreshes, 1 to 100; default 2 fits Workers Free, raise it on Workers Paid (see the run budget above)                                                           |
+| `UPSTREAM_MAX_RESULT_BYTES`          | Bytes one `mcp_call_tool` result may use: whole bytes, 1 to 33554432 (32 MiB), default 2097152 (2 MiB)                                                                                              |
+| `SKILLX_PACKAGES`                    | SkillX packages served next to the built-in skills, comma separated, each an exact pin `@publisher/slug@<version>@sha256:<releaseDigest>`; unset serves only the built-ins                          |
+| `SKILLX_BASE_URL`                    | SkillX registry origin (bare `https://` public DNS name; IP literals, single-label and private-use names such as `.internal` are refused); defaults to `https://skillx.sh`; needs `SKILLX_PACKAGES` |
+| `SKILLX_TOKEN`                       | Refused: one token would be shared by every caller, so only public SkillX packages are served until per-caller leases exist                                                                         |
+| `AGENTKIT_MCP_GATEWAY_CLIENT_ID`     | The gateway's OAuth client for RFC 8693 token exchange; set with the secret or not at all. Needed by `build_with_ak`                                                                                |
+| `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET` | Secret. That client's secret, 32 to 512 characters without whitespace, sent only to the issuer's token endpoint                                                                                     |
+| `BUILD_WITH_AK_API_URL`              | Build with AK REST API base URL; defaults to `<issuer>/api/build-with-ak`                                                                                                                           |
+| `BUILD_WITH_AK_AUDIENCE`             | Resource indicator the delegated Build with AK token is requested for; defaults to `BUILD_WITH_AK_API_URL`                                                                                          |
 
 ## Self-host with Node or Docker
 
@@ -565,4 +600,7 @@ OAuth audience) and keep the proxy's `Host` header. Back up the volume together 
 The gateway is Apache-2.0 and free to self-host. AgentKit commercial skills and kits are licensed
 separately and are never included in this repository, its fixtures, images or release artifacts.
 The bundled example skills under `packages/core/src/skills/` are written for this project and are
-Apache-2.0. A self-hosted operator controls their own code and storage; see [SECURITY.md](SECURITY.md).
+Apache-2.0. The Build with AK listing contracts and templates under
+`packages/core/src/modules/build-with-ak/` are ported from the MIT-licensed Build with AK toolkits;
+their notice is kept in [`LICENSE-MIT`](packages/core/src/modules/build-with-ak/LICENSE-MIT) next to
+them. A self-hosted operator controls their own code and storage; see [SECURITY.md](SECURITY.md).
