@@ -344,6 +344,8 @@ describe('account and contributor modules: confirmation and idempotency', () => 
     });
     expect(payload(conflict).error).toMatchObject({ code: 'conflict', apiCode: 'idempotency_conflict' });
     expect(payload(conflict).error.remediation).toContain('new key');
+    // The refused key is not handed back: retrying with it can only conflict again.
+    expect(payload(conflict).error.idempotency).toBeUndefined();
   });
 
   it('passes a caller-supplied idempotency key through unchanged and refuses a malformed one', async () => {

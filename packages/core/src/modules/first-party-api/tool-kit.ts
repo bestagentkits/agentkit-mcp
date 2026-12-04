@@ -248,6 +248,17 @@ function failureResult(failure: DelegationFailure, attached: Record<string, unkn
   return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true };
 }
 
+/**
+ * The attached fields an error carries. A key the API refused as already used for another request
+ * (`idempotency_conflict`) is left out: retrying with it can only fail again, and the remediation
+ * says to use a new key.
+ */
+function withoutConflictingKey(failure: DelegationFailure, attached: Record<string, unknown>): Record<string, unknown> {
+  if (failure.extra.apiCode !== 'idempotency_conflict') return attached;
+  const { idempotency: _refused, ...rest } = attached;
+  return rest;
+}
+
 const missingScopes = (spec: ToolSpec, held: readonly string[]) => spec.scopes.filter((scope) => !held.includes(scope));
 
 /**
@@ -311,7 +322,8 @@ export function registerFirstPartyTools(
           );
           return okResult(value);
         } catch (error) {
-          return failureResult(describeDelegationFailure(error, ctx.target.label), attached);
+          const failure = describeDelegationFailure(error, ctx.target.label);
+          return failureResult(failure, withoutConflictingKey(failure, attached));
         }
       },
     );
