@@ -75,15 +75,15 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * 50 items). Counted that way, a run adds 11 D1 queries of its own,
  * each a single statement (2 schema checks, 4 audit and 1 counter purge statements, the idle service
  * tenant selection, orphan cleanup, selection, summary). Work on an idle service tenant adds at most
- * 15 queries (a credential read for each of at most `SERVICE_TENANT_REVOKE_LIMIT` (2) revoked
- * grants, the 11-statement deletion batch, a check and the audit row) and 12 fetches (each
+ * 16 queries (a credential read for each of at most `SERVICE_TENANT_REVOKE_LIMIT` (2) revoked
+ * grants, the 12-statement deletion batch, a check and the audit row) and 12 fetches (each
  * revocation sends at most 2 requests with their DNS lookups), and a run that does any refreshes one
  * connection fewer, but at least one ({@link refreshLimitAfterTenantWork}). So at the default
  * `limit` of 1 a run makes at most 28 D1 queries and 24 fetches without tenant work, even when its
  * connection waits for a lease, renews under a race and advertises every optional list, and at most
- * 43 queries and 36 fetches with it. Throughput comes from the cron instead: every run takes the
+ * 44 queries and 36 fetches with it. Throughput comes from the cron instead: every run takes the
  * next due connection in the fair rotation above, so the queue moves one connection per tick. A
- * `limit` of 2, the most that fits Workers Free, makes at most 45 queries and 48 fetches (43 and 36
+ * `limit` of 2, the most that fits Workers Free, makes at most 45 queries and 48 fetches (44 and 36
  * with tenant work, which leaves it one connection) and leaves no headroom; a larger `limit` needs
  * Workers Paid.
  *

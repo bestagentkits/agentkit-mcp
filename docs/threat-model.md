@@ -527,7 +527,7 @@ count follows the upstream's lists, at most one per listed tool (more than 1,000
 one per stored tool it marks stale, and up to 153 for prompts and resources. A run on a migrated database adds at most 11 D1
 queries, each a single statement (2 schema checks, 4 audit and 1 counter purge statements, the idle
 service tenant selection, orphan cleanup, selection, summary). Work on an idle service tenant adds
-at most 15 (a credential read for each of at most 2 revoked grants, the 11-statement delete batch, a
+at most 16 (a credential read for each of at most 2 revoked grants, the 12-statement delete batch, a
 check and the audit event) and 12 fetches (each revocation sends at most 2 requests with their DNS
 lookups), and a run that does any refreshes one connection fewer, but at least one. So the default
 run makes at most 18 D1 queries and 21 fetches without OAuth or tenant work. An `oauth` connection whose access token is expired or about
@@ -538,7 +538,7 @@ takes it and one stores the grant and releases it. A run that finds the lease he
 twice for 1 s, each after a refused lease write and a re-read (4 D1 queries), and a
 re-authorization racing the race-safe store costs at most 4 more. An OAuth connection therefore
 costs at most 17 D1 queries and 24 fetches, and the default run at most 28 D1 queries and 24
-fetches, about half of each limit, or 43 D1 queries and 36 fetches in a run that also works on an
+fetches, about half of each limit, or 44 D1 queries and 36 fetches in a run that also works on an
 idle tenant. A limit of 2, the most that fits Workers Free, still fits (45 D1 queries and 48
 fetches; 43 and 36 with tenant work, which leaves it one connection) but leaves no headroom. A
 renewal refused for good (`invalid_grant`, `invalid_client`, `unauthorized_client`) drops the
