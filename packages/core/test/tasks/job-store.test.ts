@@ -69,6 +69,17 @@ describe('job store: creation', () => {
     });
   });
 
+  it('refuses a repeated idempotency key for the same request bound to another scope', async () => {
+    const db = await store();
+    const first = await created(db, job({ idempotencyKey: 'k1' }));
+    expect(await createJob(db, job({ idempotencyKey: 'k1', requiredScope: 'mcp:manage' }), T0 + 10)).toEqual({
+      ok: false,
+      reason: 'idempotency_conflict',
+    });
+    // The original binding still replays.
+    expect((await created(db, job({ idempotencyKey: 'k1' }), T0 + 20)).job.id).toBe(first.job.id);
+  });
+
   it('scopes idempotency keys to owner, client and grant', async () => {
     const db = await store();
     const first = await created(db, job({ idempotencyKey: 'k1' }));

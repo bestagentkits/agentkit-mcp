@@ -145,9 +145,14 @@ export function newJobId(): string {
     .replace(/=+$/, '');
 }
 
-/** `sha256:<hex>` of what a creation asks for, so a reused idempotency key can be told apart. */
-async function requestDigest(kind: string, target: string | null, params: Record<string, unknown>): Promise<string> {
-  const bytes = new TextEncoder().encode(canonicalJson({ kind, target, params }));
+/**
+ * `sha256:<hex>` of what a creation asks for, so a reused idempotency key can be told apart. The
+ * scope the job is bound to is part of it: a replay through a surface that needs another scope would
+ * otherwise return a job that surface cannot read.
+ */
+async function requestDigest(input: NewJob): Promise<string> {
+  const { kind, target, params, requiredScope } = input;
+  const bytes = new TextEncoder().encode(canonicalJson({ kind, target, params, requiredScope }));
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
@@ -183,7 +188,7 @@ const SELECT_BY_KEY = 'SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND 
  */
 export async function createJob(db: SqlDatabase, input: NewJob, now: number): Promise<CreateJobResult> {
   const { principal } = input;
-  const digest = await requestDigest(input.kind, input.target, input.params);
+  const digest = await requestDigest(input);
   const key = input.idempotencyKey ?? null;
   const existing = async (): Promise<CreateJobResult | undefined> => {
     if (key === null) return undefined;
