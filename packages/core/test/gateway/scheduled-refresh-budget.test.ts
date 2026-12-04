@@ -11,6 +11,8 @@ import type { ModuleServices } from '../../src/modules/module.js';
 import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
+import { JOB_LEASE_MS } from '../../src/tasks/job-runner.js';
+import { claimJob, createJob } from '../../src/tasks/job-store.js';
 import { OAUTH_LEASE_WAITS } from '../../src/upstream/connection-store.js';
 import { parseCredential } from '../../src/upstream/credential.js';
 import { AS_ISSUER, createFakeOAuth, OAUTH_UPSTREAM_URL } from '../upstream/fake-oauth.js';
@@ -52,6 +54,8 @@ async function worstCaseRun(
     content?: boolean;
     /** Connections the run refreshes: 2 (one per owner) unless given; null runs the default. */
     limit?: number | null;
+    /** A catalog refresh job on another owner-0 connection, abandoned by a stopped runtime. */
+    abandonedJob?: boolean;
   } = {},
 ) {
   const limit = contention.limit === undefined ? 2 : contention.limit;
@@ -171,6 +175,28 @@ async function worstCaseRun(
   );
   await raw.batch(Array.from({ length: 600 }, (_, i) => expiredCounter.bind(i, NOW - DAY)));
 
+  if (contention.abandonedJob) {
+    // u2 is owner-0's second connection, so the job needs its own renewal on an OAuth upstream.
+    const target = [...ids.entries()].filter(([, owner]) => owner === 'owner-0')[1]?.[0];
+    if (!target) throw new Error('no second owner-0 connection');
+    const created = await createJob(
+      raw,
+      {
+        principal: { owner: 'owner-0', clientId: 'agent', grantId: null },
+        requiredScope: 'mcp:discover',
+        kind: 'catalog_refresh',
+        target,
+        params: {},
+        origin: 'mcp',
+        ttlMs: 60 * 60_000,
+        pollIntervalMs: 2_000,
+        maxActivePerOwner: 5,
+      },
+      NOW - JOB_LEASE_MS,
+    );
+    if (!created.ok) throw new Error(created.reason);
+    await claimJob(raw, created.job.id, { id: 'stopped-runtime', until: NOW - 1 }, NOW - JOB_LEASE_MS);
+  }
   // A fresh services object, as each cron invocation builds, so schema checks are counted too.
   const { db, counter } = countingDatabase(raw);
   const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate };
@@ -198,8 +224,11 @@ async function refreshEvents(raw: SqlDatabase, ids: Map<string, string>) {
   }));
 }
 
-/** Queries of the run itself before any connection: purge, schema and selection, plus the job upkeep batch. */
-const RUN_QUERIES = 11;
+/**
+ * Queries of the run itself before any connection: purge, schema and selection, plus the job upkeep
+ * batch and the query for an abandoned job to resume.
+ */
+const RUN_QUERIES = 12;
 
 describe('scheduled maintenance budget', () => {
   it('renews an expired OAuth grant within the budget and refreshes with the new token', async () => {
@@ -383,7 +412,7 @@ describe('scheduled maintenance budget', () => {
     // 7 upstream requests and one token request, each with two DNS lookups: 24 of 50 subrequests.
     expect(fetches.upstream + fetches.doh).toBe(3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1));
     expect(FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION - (fetches.upstream + fetches.doh)).toBeGreaterThanOrEqual(25);
-    // The run's own queries plus at most 17 for the connection: 28 of 50.
+    // The run's own queries plus at most 17 for the connection: 29 of 50.
     expect(counter.calls).toBeLessThanOrEqual(RUN_QUERIES + 17);
     expect(FREE_D1_QUERIES_PER_INVOCATION - counter.calls).toBeGreaterThanOrEqual(23);
   });
@@ -423,4 +452,28 @@ describe('scheduled maintenance budget', () => {
       expect(results).toEqual([{ owner: 'owner-0', failures: 1 }]);
     });
   }
+});
+
+describe('scheduled maintenance budget with an abandoned job', () => {
+  it('resumes one abandoned job next to the default refresh, within the Workers Free limits', async () => {
+    const { raw, result, counter, fetches } = await worstCaseRun('oauth', { limit: null, abandonedJob: true });
+
+    expect(result.failed).toEqual([]);
+    expect(result.refresh).toMatchObject({ selected: SCHEDULED_REFRESH_DEFAULTS.limit });
+    expect(result.jobs).toMatchObject({ recovered: 1 });
+    const job = await raw.prepare('SELECT status, attempts FROM jobs').first<{ status: string; attempts: number }>();
+    expect(job).toEqual({ status: 'completed', attempts: 2 });
+    expectWithinFreeLimits(counter, fetches);
+    // The default refresh renews and refreshes one OAuth connection (7 + 2 queries); the resumed job
+    // renews and refreshes another for the same count, its claim and settlement taking the place of
+    // the refresh state claim and write.
+    expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
+      d1: RUN_QUERIES + 2 * (7 + 2),
+      upstream: 4 * 2 + 1,
+      doh: 2 * (4 * 2 + 1),
+    });
+    // Worst case, with lease waits and the store's lost compare-and-swap rounds on both renewals
+    // (17 queries per connection, as in the lease contention test above): 12 + 2 * 17 = 46 of 50.
+    expect(RUN_QUERIES + 2 * 17).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+  });
 });

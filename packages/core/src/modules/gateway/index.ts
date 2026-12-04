@@ -23,7 +23,6 @@ import { purgeExpiredRateLimits } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
   refreshStaleCatalogs,
-  SCHEDULED_REFRESH_DEFAULTS,
   type ScheduledRefreshOptions,
   type ScheduledRefreshResult,
 } from './scheduled-refresh.js';
@@ -163,7 +162,7 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * interval): purge expired audit events and rate limit counters whenever a database is bound,
    * then refresh due catalogs when the module is enabled and available on this instance, up to the
    * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it, then expire, settle
-   * and purge durable jobs and resume an abandoned one within what is left of that limit. The purge is bounded
+   * and purge durable jobs and resume at most one abandoned job, whatever that limit. The purge is bounded
    * to the Workers Free rounds unless `options` sets more. A failing step never skips the other;
    * out-of-range purge-round options throw before either runs, while an out-of-range refresh option
    * fails only the refresh step.
@@ -243,30 +242,25 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.failed.push('purge');
       }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
-        const refreshLimit =
-          runOptions.limit ?? services.config.scheduledRefreshLimit ?? SCHEDULED_REFRESH_DEFAULTS.limit;
         try {
           await ensureSchema(db);
           result.refresh = await refreshStaleCatalogs(await load(services), {
             ...runOptions,
-            limit: refreshLimit,
+            limit: runOptions.limit ?? services.config.scheduledRefreshLimit,
             now,
           });
         } catch (error) {
           console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
           result.failed.push('refresh');
         }
-        // Job upkeep after the refresh: expire, settle and purge in one batch, then resume a job a
-        // stopped runtime abandoned. A resumed job is a catalog refresh too, so it only uses what
-        // the refresh step left of the per-run limit, which keeps the run within its budget.
+        // Job upkeep after the refresh: expire, settle and purge in one batch, then resume at most
+        // one job a stopped runtime abandoned. The allowance is the run's own, apart from
+        // SCHEDULED_REFRESH_LIMIT, so due catalogs never starve recovery; one job fits the Workers
+        // Free budget next to the default refresh.
         try {
           const runner = gatewayJobRunner(await load(services));
           const upkeep = await runner.maintain();
-          const spare = Math.min(
-            SCHEDULED_JOB_RECOVERY_LIMIT,
-            refreshLimit - (result.refresh?.selected ?? refreshLimit),
-          );
-          const { recovered } = spare > 0 ? await runner.recover(spare) : { recovered: 0 };
+          const { recovered } = await runner.recover(SCHEDULED_JOB_RECOVERY_LIMIT);
           result.jobs = { ...upkeep, recovered };
         } catch (error) {
           console.error('scheduled job upkeep failed', error instanceof Error ? error.name : 'unknown');

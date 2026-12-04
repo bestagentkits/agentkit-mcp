@@ -373,9 +373,9 @@ describe('MCP Tasks: crash recovery', () => {
     expect(result.refresh).toMatchObject({ selected: 0 });
     expect(result.jobs).toMatchObject({ recovered: 1, expired: 0, cancelled: 0, purged: 0 });
     expect(await h.status(job.id)).toBe('completed');
-    // A resumed job takes the place of a catalog refresh, so it costs no more than one would: the
-    // run's own 11 queries plus at most the 17 of a worst-case connection refresh.
-    expect(counted.counter.calls).toBeLessThanOrEqual(11 + 17);
-    expect(11 + 17).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+    // The run's own 12 queries plus at most the 17 of a worst-case connection refresh for the resumed
+    // job; scheduled-refresh-budget.test.ts covers it next to the default refresh.
+    expect(counted.counter.calls).toBeLessThanOrEqual(12 + 17);
+    expect(12 + 17).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
   });
 });
