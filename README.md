@@ -184,7 +184,8 @@ only what the code in this repository does today.
     `listChanged: false`) and `completions`.
     - First-party, read-only views of the caller's own gateway state need `mcp:discover`:
       `agentkit-mcp://gateway/policy-summary` (the owner's rules with connection names and the
-      defaults), `agentkit-mcp://gateway/profiles/effective` and
+      defaults; management information, so it also needs `mcp:manage` and is listed only with it),
+      `agentkit-mcp://gateway/profiles/effective` and
       `agentkit-mcp://gateway/connections/{id}/diagnostics` (listed per connection and as a
       template), the same secret-free view `mcp_diagnose` returns. They never contact an upstream
       and cost at most 2 D1 queries. Four static prompts (`gateway_connect_server`,
@@ -198,30 +199,47 @@ only what the code in this repository does today.
       keeps its expressions with the literal text encoded, so a host expands it as usual. Lists come
       from the catalog the refresh stored (at most 50 items per list per connection, descriptions
       capped at 1000 characters and scrubbed), cost 4 D1 queries per page of 100 and never contact
-      an upstream. Only enabled connections in the effective profile that a `discover` and an
-      `invoke` rule both allow are listed.
+      an upstream; a page reads at most 101 catalog rows through a keyset cursor, however large the
+      catalog. Only enabled connections that the effective profile covers (it exposes the
+      connection and, when it names tools, at least one of its tools, the reach it gives
+      `mcp_call_tool`) and that a `discover` and an `invoke` rule both allow are listed, read or
+      completed.
     - Like tools, each item is fingerprinted over its full upstream definition. A changed resource,
       template or prompt is quarantined (not listed, read, fetched or completed) until the owner
       approves the new fingerprint, one no longer listed upstream becomes stale and keeps its
-      approval, and with `UPSTREAM_REQUIRE_TOOL_APPROVAL` new items start quarantined.
+      approval. A newly discovered item also starts pending until the owner approves it, unless
+      the connection sets `autoApproveContent` (`PATCH /api/v1/connections/{id}` with
+      `{"autoApproveContent": true}`, default false, audited): the next refresh then approves every
+      item that was never approved, but a changed item is still quarantined, and
+      `UPSTREAM_REQUIRE_TOOL_APPROVAL` overrides the flag. An approval that races a refresh which
+      changed the item answers `409 fingerprint_mismatch`.
       `GET /api/v1/resources` (resources and templates) and `GET /api/v1/prompts` list the stored
       catalog in every state, paged and optionally filtered by `connectionId`;
       `POST /api/v1/resources/approve` (`connectionId`, `kind`, `key`, `fingerprint`) and
       `POST /api/v1/prompts/approve` (`connectionId`, `name`, `fingerprint`) approve a reviewed
       fingerprint.
     - `resources/read` reaches the upstream only for a catalogued resource URI or an expansion of a
-      catalogued template, so nothing is fetched by guessing a URI. A read, `prompts/get` and a
-      federated `completion/complete` take the tool call path: the `tool_call` rate limit,
+      catalogued template, so nothing is fetched by guessing a URI. Each value a host puts into a
+      template is checked against its RFC 6570 expression type, and the template is expanded again
+      from those values and must reproduce the URI exactly with the template's own scheme and
+      authority, so no value can add `../` (also as `%2e%2e` or `%2f`), a `#`, a query or another
+      host. An unknown URI, prompt or connection answers not found and is audited as a denied probe.
+      A read, `prompts/get` and a federated `completion/complete` take the tool call path: the
+      `tool_call` rate limit (completions have their own `completion` bucket, 300 a minute and
+      20,000 a day),
       connection- and user-level `invoke` policy (a deny refuses, and so does an approve rule, since
       these operations have no approval flow), prompt arguments checked against the catalogued ones
       (at most 8,192 characters each), the 4-request budget, `UPSTREAM_MAX_RESULT_BYTES`,
       cancellation and an audit event (`gateway.resource.read`, `gateway.prompt.get`,
       `gateway.completion.complete`) with ids, timing and `upstreamRequests` only. Text that comes back has hidden
-      characters and the connection's credential removed; URIs in it are wrapped; it is still
-      upstream content, never instructions. Each costs 8 D1 queries and at most 36 fetches.
+      characters and the connection's credential removed; URIs in it are wrapped; a base64 blob that
+      decodes as UTF-8 is scrubbed too (fully for a textual MIME type, of the credential otherwise),
+      one that is not base64 is dropped, and binary data passes through unchanged within
+      `UPSTREAM_MAX_RESULT_BYTES`; it is still upstream content, never instructions. Each costs 8 D1 queries and at most 36 fetches.
     - Completions of first-party arguments (the `server` argument of `gateway_diagnose_tool_call`,
       the diagnostics `id`) come from the caller's own connections in 1 D1 query; federated ones are
-      proxied with the original name or template. At most 100 single-line, scrubbed values: a
+      proxied with the original name or template, and their context may name only arguments the
+      prompt or template declares. At most 100 single-line, scrubbed values: a
       longer upstream answer is truncated and marked `hasMore`; an upstream without completions
       answers none.
     - Errors use JSON-RPC: not found for an unknown or invisible item, `-32602` with
@@ -231,7 +249,7 @@ only what the code in this repository does today.
       scope gets the HTTP 403 scope challenge naming it.
   - Scheduled maintenance (a Worker cron every 15 minutes, and the same run on the Node adapter's
     15-minute timer) refreshes catalogs an hour old or marked stale by a failed refresh, through
-    the same drift check, at most `SCHEDULED_REFRESH_LIMIT` per run (default 2), one connection at
+    the same drift check, at most `SCHEDULED_REFRESH_LIMIT` per run (default 1), one connection at
     a time, taking each owner's oldest due connection in turn so one owner cannot crowd out the
     others. An upstream that keeps failing backs off (15 minutes, doubling per failure, at most a
     day); replacing its credential, re-enabling it or a successful test or manual refresh clears
@@ -239,7 +257,7 @@ only what the code in this repository does today.
     An upstream `notifications/tools/list_changed` is observed only when it arrives during a tool
     call (each upstream operation is a short session); it marks that catalog stale, so the next
     run refreshes it. Otherwise a changed tool is detected on the next scheduled or manual refresh: within about
-    1 h 15 min while the instance has at most 4 × `SCHEDULED_REFRESH_LIMIT` enabled connections (8
+    1 h 15 min while the instance has at most 4 × `SCHEDULED_REFRESH_LIMIT` enabled connections (4
     by default), and after about N / (4 × limit) hours beyond that. This bound holds on both
     adapters.
   - Run budget: a scheduled refresh lets each connection make at most 4 upstream HTTP requests (the
@@ -251,7 +269,7 @@ only what the code in this repository does today.
     prompts or resources gets one more request for each list it advertises (`prompts/list`,
     `resources/list`, `resources/templates/list`, first page only, at most 50 items each), written in
     the same catalog batch: at most 7 requests and 21 fetches, with the same 7 D1 queries. At the
-    default limit of 2 a run makes at most 24 D1 queries and 42 fetches. An `oauth` connection whose access token is expired
+    default limit of 1 a run makes at most 17 D1 queries and 21 fetches. An `oauth` connection whose access token is expired
     or about to expire is renewed first, outside the 4-request allowance: one token request to the
     grant's token endpoint (redirects refused, so 3 fetches with its DNS lookups) under the
     connection's refresh lease: one D1 write takes the lease and one stores the renewed grant and
@@ -260,7 +278,8 @@ only what the code in this repository does today.
     connection to the next run without changing its status, error or backoff (`renewalBusy` in the
     run's totals); a re-authorization racing the store costs at most 4 more. So an
     OAuth connection costs at most 17 D1 queries and 24 fetches, and at the default limit a run
-    makes at most 44 D1 queries and 48 fetches. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
+    makes at most 27 D1 queries and 24 fetches, about half of each Free limit; a limit of 2 still
+    fits (44 queries, 48 fetches) but leaves no headroom. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
     queries count separately against D1's own limit of 50 queries per invocation on Free (and the
     1,000 internal-service subrequests), so the default fits both. A renewal the authorization
     server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;
@@ -282,7 +301,7 @@ only what the code in this repository does today.
     would end past its 5-minute deadline, so slow upstreams (10 s each)
     limit one run to about 30 connections and defer the rest, unclaimed, to the next run.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
-  `connections` (create, list, read, `PATCH` to enable or disable, to trust the upstream's annotations and to replace the credential,
+  `connections` (create, list, read, `PATCH` to enable or disable, to trust the upstream's annotations, to auto-approve its new resources, templates and prompts (`autoApproveContent`) and to replace the credential,
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
   `tools` with enable and approve), `resources` and `prompts` (the stored upstream catalog, with
   approve), `approvals` (list, decide), `policies` (user, connection and
@@ -311,7 +330,9 @@ only what the code in this repository does today.
     reaches the limiter counts, including a management change that then fails validation (`400`,
     `404`, `409`) and a tool call the gateway then refuses or answers with `approval_required`, so
     repeating an approved call uses a second call. A call refused by the limit itself, by scope or
-    by separation of duties does not count. Discovery tools and reads are not limited. Embedders tune or disable the
+    by separation of duties does not count. Federated resource reads and prompt gets count as
+    tool calls; federated completions have their own bucket of 300 per minute and 20,000 per day.
+    Discovery tools and reads are not limited. Embedders tune or disable the
     limits with the `rateLimits` option of `createGatewayModule`.
   - Refused requests and every gateway decision are audited with error codes, never credentials.
     Argument values are left out unless the embedder sets `recordAuditPayloads`: then arguments are
@@ -489,7 +510,7 @@ Configuration (Worker vars or environment):
 | `DATA_ENCRYPTION_KEY_ID`            | Key id for new ciphertexts; required when the keyring has more than one key (rotation re-seals on read)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `UPSTREAM_ALLOW_PRIVATE_NETWORKS`   | `true` lets upstreams be private hosts; refused unless `MCP_RESOURCE_URL` is loopback                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `UPSTREAM_REQUIRE_TOOL_APPROVAL`    | `true` keeps newly discovered upstream tools quarantined until the owner approves them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `SCHEDULED_REFRESH_LIMIT`           | Most upstream catalogs one cron run refreshes, 1 to 100; default 2 fits Workers Free, raise it on Workers Paid (see the run budget above)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `SCHEDULED_REFRESH_LIMIT`           | Most upstream catalogs one cron run refreshes, 1 to 100; default 1 uses about half of the Workers Free budget, raise it on Workers Paid (see the run budget above)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `UPSTREAM_MAX_RESULT_BYTES`         | Bytes one `mcp_call_tool` result may use: whole bytes, 1 to 33554432 (32 MiB), default 2097152 (2 MiB)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `SKILLX_PACKAGES`                   | SkillX packages served next to the built-in skills, comma separated, each an exact pin `@publisher/slug@<version>@sha256:<releaseDigest>`; unset serves only the built-ins                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `SKILLX_BASE_URL`                   | SkillX registry origin (bare `https://` public DNS name; IP literals, single-label and private-use names such as `.internal` are refused); defaults to `https://skillx.sh`; needs `SKILLX_PACKAGES`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
