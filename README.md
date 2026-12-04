@@ -351,8 +351,10 @@ only what the code in this repository does today.
     a time, a run the platform kills (for example on the 10 ms Free CPU limit) charges only the
     connection in flight. On Workers Paid set `"SCHEDULED_RUN_BUDGET": "paid"` and raise
     `SCHEDULED_REFRESH_LIMIT` (up to 100) as Worker vars, for example
-    `"SCHEDULED_REFRESH_LIMIT": "50"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
-    50 refreshes up to about 200 catalogs an hour when upstreams answer quickly. A run starts no
+    `"SCHEDULED_REFRESH_LIMIT": "36"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
+    36 refreshes up to about 144 catalogs an hour when upstreams answer quickly and is the largest
+    limit that still leaves the `paid` budget room to resume a job in every run (a larger one
+    refreshes at most 37 connections, the most 900 fetches afford). A run starts no
     connection whose 10 s budget (27 s for an OAuth connection, which allows 17 s for the lease waits and the renewal)
     would end past its 5-minute deadline, so slow upstreams (10 s each)
     limit one run to about 30 connections and defer the rest, unclaimed, to the next run.
@@ -382,7 +384,8 @@ only what the code in this repository does today.
     the next poll to finish without those limits. On `free`, an instance with a catalog due on
     every run therefore resumes jobs only through status polls, and a job nobody polls expires
     after its hour; set `SCHEDULED_RUN_BUDGET=paid` on Workers Paid to let the cron resume jobs in
-    every run (with `SCHEDULED_REFRESH_LIMIT` at 50 or below). A job kind that is
+    every run (with `SCHEDULED_REFRESH_LIMIT` at 36 or below, where its 900 fetches still fit
+    tenant work, 36 connections and a resumed job). A job kind that is
     not safe to repeat is never retried after an interrupted attempt: it fails with
     `outcome_unknown`. Each owner may hold 5 running jobs.
   - Cancellation is cooperative and only stops the attempt in flight; it never undoes work already

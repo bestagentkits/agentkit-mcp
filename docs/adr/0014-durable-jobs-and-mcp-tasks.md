@@ -72,8 +72,11 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
    too. So on `free`, an instance busy enough that some catalog is due on every run never resumes
    a job from the cron: only a status poll resumes it, and a job nobody polls expires at its TTL.
    That is an accepted Workers Free limitation; the remedy is `SCHEDULED_RUN_BUDGET=paid` (Workers
-   Paid), whose 900 queries leave room for both job steps in every run while
-   `SCHEDULED_REFRESH_LIMIT` stays at 50 or below (11 + 50 × 17 + 3 + 21 = 885). A job resumed by the cron runs bounded by the scheduled refresh's request,
+   Paid), whose 900 queries and 900 fetches leave room for both job steps in every run while
+   `SCHEDULED_REFRESH_LIMIT` stays at 36 or below. Fetches bind first: idle tenant work (12),
+   36 connections (36 × 24) and a resumed job (24) make 900 fetches, against 11 + 17 + 36 × 17 +
+   3 + 21 = 664 queries; a 37th connection would leave the resumed job no fetches. A job resumed
+   by the cron runs bounded by the scheduled refresh's request,
    redirect and byte limits; when they stop it, the job is paused, not failed: its lease ends at
    once and the attempt counts, so the next poll finishes it without those limits, and a job the
    cron keeps pausing still ends at its attempt limit.

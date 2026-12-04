@@ -10,7 +10,13 @@ import {
   type GatewayMaintenanceResult,
   type GatewayModuleOptions,
 } from '../../src/modules/gateway/index.js';
-import { WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
+import {
+  affordableUnits,
+  createRunBudget,
+  type RunCost,
+  WORKERS_FREE_RUN_BUDGET,
+  WORKERS_PAID_RUN_BUDGET,
+} from '../../src/modules/gateway/run-budget.js';
 import {
   SCHEDULED_CONNECTION_QUERIES,
   SCHEDULED_REFRESH_DEFAULTS,
@@ -835,5 +841,37 @@ describe('scheduled run budget worst cases', () => {
     // With tenant work and no catalog due, the batch fits but a resumed job waits for the next run.
     within(RUN_QUERIES + TENANT_QUERIES + JOB_MAINTENANCE_COST.queries, TENANT_FETCHES);
     expect(RUN_QUERIES + TENANT_QUERIES + JOB_MAINTENANCE_COST.queries + JOB_RECOVERY_COST.queries).toBeGreaterThan(45);
+  });
+
+  it('leaves the paid budget room for both job steps up to a refresh limit of 36, after tenant work', () => {
+    expect(WORKERS_PAID_RUN_BUDGET).toEqual({ queries: 900, fetches: 900 });
+    // Charges the steps in the run's order at their worst case and reports what each one got.
+    const run = (limit: number) => {
+      const budget = createRunBudget(WORKERS_PAID_RUN_BUDGET);
+      const charge = (cost: RunCost) => budget.charge(cost);
+      charge({ queries: purge, fetches: 0 });
+      charge({ queries: tenantStep, fetches: 0 });
+      charge(SERVICE_TENANT_WORK_COST);
+      const refreshed = affordableUnits(budget, { queries: refreshStep, fetches: 0 }, connection, limit);
+      charge({ queries: refreshStep + refreshed * connection.queries, fetches: refreshed * connection.fetches });
+      const maintained = budget.canAfford(JOB_MAINTENANCE_COST);
+      if (maintained) charge(JOB_MAINTENANCE_COST);
+      const recovered = budget.canAfford(JOB_RECOVERY_COST);
+      if (recovered) charge(JOB_RECOVERY_COST);
+      return { refreshed, maintained, recovered, remaining: budget.remaining() };
+    };
+
+    // Fetches bind first: 12 + 36 × 24 + 24 = 900, against 11 + 17 + 36 × 17 + 3 + 21 = 664 queries.
+    expect(TENANT_FETCHES + 36 * connection.fetches + JOB_RECOVERY_COST.fetches).toBe(900);
+    expect(RUN_QUERIES + TENANT_QUERIES + 36 * connection.queries + JOB_MAINTENANCE_COST.queries).toBe(643);
+    expect(run(36)).toEqual({
+      refreshed: 36,
+      maintained: true,
+      recovered: true,
+      remaining: { queries: 236, fetches: 0 },
+    });
+    // A 37th connection takes the resumed job's fetches; a larger limit is capped there too.
+    expect(run(37)).toMatchObject({ refreshed: 37, maintained: true, recovered: false });
+    expect(run(100)).toMatchObject({ refreshed: 37, maintained: true, recovered: false });
   });
 });
