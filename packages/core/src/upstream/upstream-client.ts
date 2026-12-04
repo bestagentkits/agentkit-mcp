@@ -15,6 +15,7 @@ import {
   StreamableHTTPClientTransport,
   type Tool,
 } from '@modelcontextprotocol/client';
+import * as z from 'zod/v4';
 import { DEFAULT_UPSTREAM_MAX_RESULT_BYTES } from '../config.js';
 import { credentialSecrets, type UpstreamCredential } from './credential.js';
 import { classifyUpstreamError, type ResponseObservation, scrubUpstreamText, UpstreamError } from './upstream-error.js';
@@ -578,8 +579,23 @@ export function getPrompt(
 }
 
 /**
+ * A `completion/complete` answer as an upstream may send it: the protocol caps `values` at 100, but
+ * an over-long answer is read anyway (the result byte cap still bounds it) so the gateway can truncate
+ * it instead of failing the whole completion.
+ */
+const LenientCompleteResult = z.looseObject({
+  completion: z.looseObject({
+    values: z.array(z.string()),
+    total: z.number().optional(),
+    hasMore: z.boolean().optional(),
+  }),
+});
+
+/**
  * Ask the upstream for argument completions (`completion/complete`). An upstream that does not offer
- * completions answers no values, as the protocol allows.
+ * completions answers no values, as the protocol allows. The answer is validated with
+ * {@link LenientCompleteResult} rather than the SDK's own schema, so more than 100 values arrive for
+ * the caller to truncate.
  */
 export function completeArgument(
   target: UpstreamTarget,
@@ -588,9 +604,17 @@ export function completeArgument(
 ): Promise<CompleteResult> {
   return contentCall(target, options, async (op) => {
     if (!op.client.getServerCapabilities()?.completions) return { completion: { values: [] } };
-    return op.client.request(
-      { method: 'completion/complete', params },
-      { signal: op.signal, timeout: op.remainingMs() },
-    );
+    const result = await op.client.request({ method: 'completion/complete', params }, LenientCompleteResult, {
+      signal: op.signal,
+      timeout: op.remainingMs(),
+    });
+    const { values, total, hasMore } = result.completion;
+    return {
+      completion: {
+        values,
+        ...(total === undefined ? {} : { total }),
+        ...(hasMore === undefined ? {} : { hasMore }),
+      },
+    };
   });
 }

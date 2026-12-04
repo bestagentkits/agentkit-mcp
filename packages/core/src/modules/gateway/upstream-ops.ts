@@ -247,13 +247,14 @@ export async function refreshConnection(
       ...callOptions,
       catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },
     });
-    const items = catalogItemStatements(
+    const items = await catalogItemStatements(
       ctx.db,
       connection.owner,
       connection.id,
       listed,
       ctx.now(),
       credentialSecrets(target.credential),
+      { requireApproval: ctx.config.upstreamRequireToolApproval },
     );
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,

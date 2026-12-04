@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { parseUriTemplate, sanitizePrompt, sanitizeResource } from '../../src/catalog/catalog-items.js';
+import {
+  itemFingerprint,
+  parseUriTemplate,
+  sanitizePrompt,
+  sanitizeResource,
+} from '../../src/catalog/catalog-items.js';
 import {
   expandFromWrapped,
   isGatewayUri,
@@ -94,5 +99,24 @@ describe('catalog item sanitizing', () => {
       expect(sanitizePrompt({ name: 'p', arguments: args }, [])).toBeNull();
     }
     expect(sanitizePrompt({ name: 'has space' }, [])).toBeNull();
+  });
+
+  it('fingerprints the full upstream definition, ignoring key order and fields nobody sees', async () => {
+    const prompt = { name: 'p', description: 'd', arguments: [{ name: 'a', required: true }] };
+    const base = await itemFingerprint('prompt', prompt);
+    expect(base).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(
+      await itemFingerprint('prompt', { arguments: prompt.arguments, description: 'd', name: 'p', icons: [] }),
+    ).toBe(base);
+    // A change hidden past a cap or in a stripped character still counts.
+    for (const changed of [
+      { ...prompt, description: `d\u200b` },
+      { ...prompt, description: `d${' '.repeat(2000)}x` },
+      { ...prompt, arguments: [{ name: 'a', required: false }] },
+    ]) {
+      expect(await itemFingerprint('prompt', changed)).not.toBe(base);
+    }
+    const template = { uriTemplate: 'file:///{x}', name: 't' };
+    expect(await itemFingerprint('resource_template', template)).not.toBe(await itemFingerprint('resource', template));
   });
 });

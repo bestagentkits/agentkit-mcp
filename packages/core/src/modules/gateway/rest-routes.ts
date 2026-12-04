@@ -5,6 +5,7 @@ import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
+import { registerCatalogItemRoutes } from './rest-catalog-items.js';
 import { registerConnectionRoutes } from './rest-connections.js';
 import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
@@ -72,6 +73,7 @@ export function registerGatewayRoutes(
   registerConnectionRoutes(api);
   registerOAuthRoutes(api);
   registerToolRoutes(api);
+  registerCatalogItemRoutes(api);
   registerApprovalRoutes(api);
   registerProfileRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));

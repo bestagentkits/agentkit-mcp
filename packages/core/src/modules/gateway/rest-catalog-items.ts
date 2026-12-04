@@ -1,0 +1,99 @@
+import type { Hono } from 'hono';
+import * as z from 'zod/v4';
+import {
+  approveCatalogItem,
+  type CatalogItemKind,
+  listManagedCatalogItems,
+  MAX_RESOURCE_URI_CHARS,
+  type ManagedCatalogItem,
+} from '../../catalog/catalog-items.js';
+import { type ApiContext, type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
+
+const CONNECTION_ID = z.string().min(1).max(64);
+const FINGERPRINT = z.string().max(80);
+
+const ResourceApproval = z
+  .object({
+    connectionId: CONNECTION_ID,
+    kind: z.enum(['resource', 'resource_template']),
+    /** The resource URI or the URI template, exactly as listed. */
+    key: z.string().min(1).max(MAX_RESOURCE_URI_CHARS),
+    fingerprint: FINGERPRINT,
+  })
+  .strict();
+
+const PromptApproval = z
+  .object({ connectionId: CONNECTION_ID, name: z.string().min(1).max(128), fingerprint: FINGERPRINT })
+  .strict();
+
+const FAILURES = {
+  not_found: [404, 'No such item on this connection'],
+  fingerprint_mismatch: [409, 'The item changed since you reviewed it; review the current definition'],
+} as const;
+
+/** One stored item as the management API returns it. */
+function itemView(item: ManagedCatalogItem) {
+  return {
+    connectionId: item.connectionId,
+    connection: item.connectionName,
+    kind: item.kind,
+    key: item.key,
+    state: item.state,
+    fingerprint: item.fingerprint,
+    approved: item.approved,
+    definition: item.definition,
+    discoveredAt: item.discoveredAt,
+  };
+}
+
+/** One page of the owner's items of `kinds`, optionally of one owned connection (`?connectionId=`). */
+async function listItems(c: ApiContext, kinds: readonly CatalogItemKind[]) {
+  const page = pageParams(c);
+  if (page instanceof Response) return page;
+  const { gateway, principal } = c.var;
+  const connectionId = c.req.query('connectionId') ?? null;
+  if (connectionId !== null && !(await gateway.connections.get(principal.subject, connectionId))) {
+    return apiError(c, 404, 'not_found', 'No such connection');
+  }
+  const { items, nextOffset } = await listManagedCatalogItems(gateway.db, principal.subject, kinds, connectionId, page);
+  return c.json({ items: items.map(itemView), nextOffset });
+}
+
+/** Approve the reviewed fingerprint of one item, audited with its ids and fingerprint. */
+async function approve(c: ApiContext, connectionId: string, kind: CatalogItemKind, key: string, fingerprint: string) {
+  const { gateway, principal } = c.var;
+  const result = await approveCatalogItem(gateway.db, principal.subject, connectionId, kind, key, fingerprint);
+  if (!result.ok) {
+    const [status, message] = FAILURES[result.reason];
+    return apiError(c, status, result.reason, message);
+  }
+  await gateway.audit.record(principal, {
+    action: 'gateway.catalog_item.approve',
+    outcome: 'success',
+    target: connectionId,
+    detail: { kind, item: key.slice(0, 256), fingerprint: result.item.fingerprint, state: result.item.state },
+  });
+  return c.json({ item: itemView(result.item) });
+}
+
+/**
+ * The stored resource, resource template and prompt catalog of the owner's connections, in every
+ * state, and the approval that clears a changed item's quarantine; mounted behind the `mcp:manage`
+ * gate (approvals, like every change, also need a token without `mcp:invoke`).
+ */
+export function registerCatalogItemRoutes(api: Hono<ApiEnv>): void {
+  api.get('/resources', (c) => listItems(c, ['resource', 'resource_template']));
+  api.get('/prompts', (c) => listItems(c, ['prompt']));
+
+  api.post('/resources/approve', async (c) => {
+    const body = await readBody(c, ResourceApproval);
+    if (body instanceof Response) return body;
+    return approve(c, body.connectionId, body.kind, body.key, body.fingerprint);
+  });
+
+  api.post('/prompts/approve', async (c) => {
+    const body = await readBody(c, PromptApproval);
+    if (body instanceof Response) return body;
+    return approve(c, body.connectionId, 'prompt', body.name, body.fingerprint);
+  });
+}

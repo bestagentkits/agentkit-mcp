@@ -318,7 +318,9 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     // Upstream resources, resource templates and prompts, cached by the catalog refresh next to the
     // tools so listing them costs reads only. `item_key` is the resource URI, the URI template or the
-    // prompt name; `definition` is the capped, scrubbed JSON the gateway lists.
+    // prompt name; `definition` is the capped, scrubbed JSON the gateway lists. Like tools, each row
+    // keeps its fingerprint, the approved one and its state (active, quarantined or stale). Every
+    // statement is idempotent, so concurrent migrations cannot fail each other.
     id: '0006_catalog_items',
     statements: [
       `CREATE TABLE IF NOT EXISTS catalog_items (
@@ -327,6 +329,9 @@ export const MIGRATIONS: readonly Migration[] = [
         kind TEXT NOT NULL,
         item_key TEXT NOT NULL,
         definition TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        approved_fingerprint TEXT,
+        state TEXT NOT NULL DEFAULT 'active',
         discovered_at INTEGER NOT NULL,
         PRIMARY KEY (connection_id, kind, item_key)
       )`,

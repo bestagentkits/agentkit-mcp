@@ -66,7 +66,8 @@ import {
  * connection inside the effective profile, user- and connection-level policy, argument checks, the
  * per-call request budget (4 requests, 2 redirects each), the result byte cap, cancellation through
  * the caller's request signal, hidden-character and credential scrubbing of what comes back, and an
- * audit event. Disabled connections, connections the profile leaves out and other owners'
+ * audit event. Only active items are served (a changed definition stays quarantined until approved,
+ * see `catalog-items.ts`). Disabled connections, connections the profile leaves out and other owners'
  * connections are never federated.
  */
 
@@ -486,18 +487,25 @@ export async function getFederatedPrompt(
   });
 }
 
-/** The completion answer as the caller sees it: at most 100 scrubbed, single-line values. */
+/**
+ * The completion answer as the caller sees it: at most 100 scrubbed, single-line values. A longer
+ * upstream answer is truncated and marked `hasMore`, with `total` at least the number it sent.
+ */
 export function presentCompletion(result: CompleteResult, secrets: readonly string[]): CompleteResult {
+  const sent = result.completion.values.length;
   const values = result.completion.values
     .slice(0, MAX_COMPLETION_VALUES)
     .map((value) => scrubUpstreamText(String(value), secrets))
     .filter((value) => value.length > 0);
   const { total, hasMore } = result.completion;
+  const truncated = sent > MAX_COMPLETION_VALUES;
+  const validTotal = typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? total : undefined;
+  const shownTotal = truncated ? Math.max(validTotal ?? 0, sent) : validTotal;
   return {
     completion: {
       values,
-      ...(typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? { total } : {}),
-      ...(typeof hasMore === 'boolean' ? { hasMore } : {}),
+      ...(shownTotal === undefined ? {} : { total: shownTotal }),
+      ...(truncated ? { hasMore: true } : typeof hasMore === 'boolean' ? { hasMore } : {}),
     },
   };
 }
