@@ -99,16 +99,21 @@ recorded in the [evidence report](../phase-0-evidence.md#protocol-hardening-evid
    which are unbounded per owner. A runtime without a long-lived process (Workers) cannot aggregate
    in memory, so each data point counts one operation, and the resource carries a random
    per-instance `service.instance.id` so concurrent instances' delta points are not taken for one
-   writer's overlapping intervals. Metrics cover only operations whose trace is exported (every
+   writer's overlapping intervals. Within one instance, concurrent operations still send points
+   whose intervals overlap, which a collector that requires strictly sequential deltas per series
+   may reject. Metrics cover only operations whose trace is exported (every
    authenticated request and error, a sample of anonymous traffic), so they lean towards
    authenticated traffic. Deployments that need unbiased or collector-side aggregation can leave
-   metrics off and derive them from the spans (for example the collector's `spanmetrics`
-   connector).
+   metrics off and derive them from the spans; the recommended setup for production collectors is
+   the OpenTelemetry Collector's `spanmetrics` connector, which aggregates in the collector and
+   has neither limitation.
 7. **Unknown write outcomes are surfaced, never retried.**
    - A `tools/call` that fails after its request left the gateway is answered with
      `outcome: "unknown"`. This covers a transport failure, a timeout, a cancellation, an
-     oversized or malformed answer, and a later request the call's allowance refuses (a redirect
-     past the limit, a resumed response stream).
+     oversized or malformed answer, and a later request the call's allowance refuses after the
+     upstream answered the call (a resumed response stream). A call the allowance refuses while
+     the upstream is still redirecting it never reached a handler, so its outcome is known: nothing
+     ran, and the error says the refused request was not sent.
    - Such an answer is `retryable` only for a `read` tool. For any other tool, the caller is told
      to check the effect first.
    - The gateway still repeats no tool call itself. Single-use approvals mean a repeated write needs
