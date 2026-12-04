@@ -7,6 +7,7 @@ import {
 } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
+import { COMPOSED_HANDLER } from 'hono/utils/constants';
 import { type AuditSink, logAuditSink, sqlAuditSink } from './audit/audit.js';
 import { SCOPES } from './auth/scopes.js';
 import {
@@ -134,12 +135,22 @@ function waitUntilOf(c: Context): ((work: Promise<unknown>) => void) | undefined
   }
 }
 
-/** The registered path of the route that answered (for example `/api/v1/connections/:id`), never the raw path. */
+/**
+ * The registered path of the route that answered (for example `/api/v1/connections/:id`), never the
+ * raw path. Middleware is skipped the way Hono's own route inspection tells it apart (a handler that
+ * takes `next`, looking through the wrapper a mounted sub-app adds), so a route registered with
+ * `app.all` or `app.on` keeps its label.
+ */
 function routeTemplate(c: Context): string {
   const route = matchedRoutes(c)
-    .filter((match) => match.method !== 'ALL')
+    .filter((match) => !isMiddleware(match.handler))
     .at(-1);
   return route?.path ?? 'unmatched';
+}
+
+function isMiddleware(handler: (...args: never[]) => unknown): boolean {
+  const inner: unknown = Reflect.get(handler, COMPOSED_HANDLER);
+  return (typeof inner === 'function' ? inner : handler).length > 1;
 }
 
 /** RFC 9728 path-aware location of this resource's metadata. */
