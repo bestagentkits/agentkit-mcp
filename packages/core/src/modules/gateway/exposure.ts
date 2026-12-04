@@ -391,6 +391,27 @@ async function withAliases(
 }
 
 /**
+ * Give each entry its alias (see {@link toolAlias}, a pure function of the names), dropping an
+ * entry whose alias is reserved or shared with another entry, as direct tools do. Used for
+ * federated prompts, where every candidate is loaded at once so sharing is always seen.
+ */
+export async function assignAliases<T>(
+  entries: readonly T[],
+  nameOf: (entry: T) => { connectionName: string; name: string },
+  reserved: ReadonlySet<string>,
+): Promise<Array<{ alias: string; entry: T }>> {
+  const named: Array<{ alias: string; entry: T }> = [];
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const { connectionName, name } = nameOf(entry);
+    const alias = await toolAlias(connectionName, name);
+    counts.set(alias, (counts.get(alias) ?? 0) + 1);
+    named.push({ alias, entry });
+  }
+  return named.filter(({ alias }) => counts.get(alias) === 1 && !reserved.has(alias));
+}
+
+/**
  * The owner's effective profile and the upstream tools it lists directly, computed per request
  * because serving is stateless. Cost: one D1 query for the profile; for `direct` and `hybrid` four
  * more (the owner's connections, its policies, the pinned tools by primary key and one bounded
@@ -482,6 +503,15 @@ function hybridScopes(
 
 /** Why a direct call names no tool: no exposable tool has that alias, or more than one does. */
 export type DirectCallMiss = 'not_found' | 'ambiguous';
+
+/**
+ * For a hashed alias, the `<connection>__` names it could start with and the name hash it ends with
+ * (see {@link toolAlias}); null for a plain alias, which names its connection and item exactly.
+ */
+export function hashedAliasParts(alias: string): { connectionNames: string[]; nameHash: string } | null {
+  if (!HASHED_TAIL.test(alias)) return null;
+  return { connectionNames: connectionNamesIn(alias), nameHash: alias.slice(-HASH_CHARS) };
+}
 
 /** The `<connection>__` prefixes of an alias that could be connection names. */
 function connectionNamesIn(alias: string): string[] {

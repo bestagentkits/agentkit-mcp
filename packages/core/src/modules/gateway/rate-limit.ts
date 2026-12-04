@@ -6,6 +6,8 @@ import { toolError } from '../../tools/tool-results.js';
 import {
   API_MUTATIONS_PER_DAY,
   API_MUTATIONS_PER_MINUTE,
+  COMPLETIONS_PER_DAY,
+  COMPLETIONS_PER_MINUTE,
   DAY_MS,
   HOUR_MS,
   MINUTE_MS,
@@ -17,13 +19,15 @@ import {
 } from './limits.js';
 
 /**
- * What a limit counts: `mcp_call_tool` calls, management API changes or upstream OAuth starts per
- * owner, or requests to the unauthenticated OAuth callback routes per client address.
+ * What a limit counts: `mcp_call_tool` calls (and federated resource reads and prompt gets),
+ * federated completions, management API changes or upstream OAuth starts per owner, or requests to
+ * the unauthenticated OAuth callback routes per client address.
  */
-export type RateLimitBucket = 'tool_call' | 'api_mutation' | 'oauth_start' | 'oauth_callback';
+export type RateLimitBucket = 'tool_call' | 'completion' | 'api_mutation' | 'oauth_start' | 'oauth_callback';
 
 export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'tool_call',
+  'completion',
   'api_mutation',
   'oauth_start',
   'oauth_callback',
@@ -42,6 +46,11 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
   tool_call: [
     { windowMs: MINUTE_MS, limit: TOOL_CALLS_PER_MINUTE },
     { windowMs: DAY_MS, limit: TOOL_CALLS_PER_DAY },
+  ],
+  // Hosts complete as the user types, so completions never spend the tool call limit.
+  completion: [
+    { windowMs: MINUTE_MS, limit: COMPLETIONS_PER_MINUTE },
+    { windowMs: DAY_MS, limit: COMPLETIONS_PER_DAY },
   ],
   api_mutation: [
     { windowMs: MINUTE_MS, limit: API_MUTATIONS_PER_MINUTE },
@@ -281,6 +290,7 @@ export async function purgeExpiredRateLimits(
 export function rateLimitMessage(refusal: RateLimitRefusal): string {
   const what = {
     tool_call: 'tool calls',
+    completion: 'completions',
     api_mutation: 'management changes',
     oauth_start: 'OAuth authorization starts',
     oauth_callback: 'OAuth callback requests from one address',

@@ -23,6 +23,10 @@ tags:
     description: "Authorize a connection at its upstream authorization server"
   - name: tools
     description: "A connection's tool catalog"
+  - name: resources
+    description: "Upstream resources and resource templates in a connection's catalog"
+  - name: prompts
+    description: "Upstream prompts in a connection's catalog"
   - name: approvals
     description: "Human approval of single tool calls"
   - name: policies
@@ -37,7 +41,7 @@ paths:
       operationId: getCapabilities
       tags:
         - capabilities
-      summary: "What this instance serves: protocol versions, extensions, tools, OAuth and telemetry"
+      summary: "What this instance serves: protocol versions, extensions, tools, resources, prompts and completions, OAuth and telemetry"
       description: "Public and read-only; answered on every instance, whatever modules are enabled. Holds no secret and no per-caller data."
       security: []
       responses:
@@ -506,7 +510,7 @@ paths:
       operationId: refreshConnection
       tags:
         - connections
-      summary: "Re-read the upstream's tool catalog; changed tools are quarantined"
+      summary: "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined"
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1076,6 +1080,330 @@ paths:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
             - fingerprint_required
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `fingerprint_mismatch`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - fingerprint_mismatch
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /resources:
+    get:
+      operationId: listCatalogResources
+      tags:
+        - resources
+      summary: "List the stored resources and resource templates of the caller's connections, in every state"
+      description: "`connectionId` limits the list to one of the caller's connections (404 when it is not one). A refresh stores at most 50 items per connection and kind."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: connectionId
+          in: query
+          required: false
+          description: "Only this connection's items"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CatalogItemList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /resources/approve:
+    post:
+      operationId: approveCatalogResource
+      tags:
+        - resources
+      summary: "Approve the fingerprint you reviewed for one resource or resource template, clearing its quarantine"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ResourceApprovalRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CatalogItemEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `fingerprint_mismatch`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - fingerprint_mismatch
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /prompts:
+    get:
+      operationId: listCatalogPrompts
+      tags:
+        - prompts
+      summary: "List the stored prompts of the caller's connections, in every state"
+      description: "`connectionId` limits the list to one of the caller's connections (404 when it is not one). A refresh stores at most 50 prompts per connection."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: connectionId
+          in: query
+          required: false
+          description: "Only this connection's items"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CatalogItemList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /prompts/approve:
+    post:
+      operationId: approveCatalogPrompt
+      tags:
+        - prompts
+      summary: "Approve the fingerprint you reviewed for one prompt, clearing its quarantine"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/PromptApprovalRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CatalogItemEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
             - invalid_request
         "401":
           "$ref": "#/components/responses/Unauthorized"
@@ -2161,6 +2489,9 @@ components:
         trustAnnotations:
           type: boolean
           description: "The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"
+        autoApproveContent:
+          type: boolean
+          description: "Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)"
         negotiatedVersion:
           type:
             - string
@@ -2195,6 +2526,7 @@ components:
         - status
         - enabled
         - trustAnnotations
+        - autoApproveContent
         - negotiatedVersion
         - serverInfo
         - lastError
@@ -2737,6 +3069,167 @@ components:
       required:
         - tool
       additionalProperties: false
+    CatalogItemView:
+      type: object
+      properties:
+        connectionId:
+          type: string
+        connection:
+          type: string
+          description: "Name of the connection"
+        kind:
+          type: string
+          enum:
+            - resource
+            - resource_template
+            - prompt
+        key:
+          type: string
+          description: "The resource URI, the URI template or the prompt name, as the upstream lists it"
+        state:
+          type: string
+          enum:
+            - active
+            - quarantined
+            - stale
+          description: "`quarantined` until its current fingerprint is approved; `stale` once the upstream stops listing it"
+        fingerprint:
+          type: string
+        approved:
+          type: boolean
+          description: "Whether the current fingerprint is the approved one"
+        definition:
+          anyOf:
+            - type: object
+              properties:
+                uri:
+                  type: string
+                name:
+                  type: string
+                title:
+                  type:
+                    - string
+                    - "null"
+                description:
+                  type:
+                    - string
+                    - "null"
+                mimeType:
+                  type:
+                    - string
+                    - "null"
+                size:
+                  anyOf:
+                    - type: integer
+                    - type: "null"
+              required:
+                - uri
+                - name
+                - title
+                - description
+                - mimeType
+                - size
+              additionalProperties: false
+            - type: object
+              properties:
+                uriTemplate:
+                  type: string
+                name:
+                  type: string
+                title:
+                  type:
+                    - string
+                    - "null"
+                description:
+                  type:
+                    - string
+                    - "null"
+                mimeType:
+                  type:
+                    - string
+                    - "null"
+              required:
+                - uriTemplate
+                - name
+                - title
+                - description
+                - mimeType
+              additionalProperties: false
+            - type: object
+              properties:
+                name:
+                  type: string
+                title:
+                  type:
+                    - string
+                    - "null"
+                description:
+                  type:
+                    - string
+                    - "null"
+                arguments:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                      description:
+                        type:
+                          - string
+                          - "null"
+                      required:
+                        type: boolean
+                    required:
+                      - name
+                      - description
+                      - required
+                    additionalProperties: false
+              required:
+                - name
+                - title
+                - description
+                - arguments
+              additionalProperties: false
+          description: "The sanitized definition the gateway stores (credential values removed)"
+        discoveredAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - connectionId
+        - connection
+        - kind
+        - key
+        - state
+        - fingerprint
+        - approved
+        - definition
+        - discoveredAt
+      additionalProperties: false
+    CatalogItemList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/CatalogItemView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    CatalogItemEnvelope:
+      type: object
+      properties:
+        item:
+          "$ref": "#/components/schemas/CatalogItemView"
+      required:
+        - item
+      additionalProperties: false
     ApprovalList:
       type: object
       properties:
@@ -2990,6 +3483,30 @@ components:
               - scopes
             additionalProperties: false
           description: "Tools this instance serves to a caller holding every listed scope"
+        content:
+          type: object
+          properties:
+            resources:
+              type: boolean
+              description: "resources/list, resources/templates/list and resources/read are served"
+            prompts:
+              type: boolean
+              description: "prompts/list and prompts/get are served"
+            completions:
+              type: boolean
+              description: "completion/complete is served"
+            modules:
+              type: array
+              items:
+                type: string
+              description: "Running modules that serve resources, resource templates, prompts and completions"
+          required:
+            - resources
+            - prompts
+            - completions
+            - modules
+          additionalProperties: false
+          description: "MCP content methods served next to tools; the skills resources are always served"
         auth:
           type: object
           properties:
@@ -3027,7 +3544,7 @@ components:
                   description: "Connections can authorize at their upstream authorization server"
                 toolApprovalRequired:
                   type: boolean
-                  description: "Newly discovered upstream tools stay quarantined until approved"
+                  description: "Newly discovered upstream tools, resources and prompts stay quarantined until approved"
                 maxResultBytes:
                   type: integer
                 exposure:
@@ -3074,11 +3591,48 @@ components:
                     - directToolScopes
                   additionalProperties: false
                   description: "How a caller's upstream tools are exposed; chosen per owner with an exposure profile"
+                content:
+                  type: object
+                  properties:
+                    firstPartyPrompts:
+                      type: array
+                      items:
+                        type: string
+                      description: "Prompts the gateway itself serves"
+                    firstPartyScopes:
+                      type: array
+                      items:
+                        type: string
+                      description: "Scopes a gateway resource or prompt needs"
+                    federatedScopes:
+                      type: array
+                      items:
+                        type: string
+                      description: "Scopes an upstream resource read, prompt or completion needs (it contacts the upstream)"
+                    pageSize:
+                      type: integer
+                      description: "Entries in one page of a resource, template or prompt list"
+                    maxItemsPerList:
+                      type: integer
+                      description: "Upstream resources, templates or prompts stored per connection and kind at refresh"
+                    maxCompletionValues:
+                      type: integer
+                      description: "Completion values returned for one request"
+                  required:
+                    - firstPartyPrompts
+                    - firstPartyScopes
+                    - federatedScopes
+                    - pageSize
+                    - maxItemsPerList
+                    - maxCompletionValues
+                  additionalProperties: false
+                  description: "Gateway and upstream resources, templates, prompts and completions; a changed upstream item stays quarantined until approved"
               required:
                 - oauth
                 - toolApprovalRequired
                 - maxResultBytes
                 - exposure
+                - content
               additionalProperties: false
             - type: "null"
           description: "Upstream gateway features, or null when the gateway module is not running"
@@ -3103,6 +3657,7 @@ components:
         - extensions
         - modules
         - tools
+        - content
         - auth
         - upstream
         - telemetry
@@ -3177,6 +3732,8 @@ components:
           type: boolean
         trustAnnotations:
           type: boolean
+        autoApproveContent:
+          type: boolean
         credential:
           "$ref": "#/components/schemas/CredentialInput"
       additionalProperties: false
@@ -3239,6 +3796,50 @@ components:
         fingerprint:
           type: string
           maxLength: 80
+      additionalProperties: false
+    ResourceApprovalRequest:
+      type: object
+      properties:
+        connectionId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        kind:
+          type: string
+          enum:
+            - resource
+            - resource_template
+        key:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        fingerprint:
+          type: string
+          maxLength: 80
+      required:
+        - connectionId
+        - kind
+        - key
+        - fingerprint
+      additionalProperties: false
+    PromptApprovalRequest:
+      type: object
+      properties:
+        connectionId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        fingerprint:
+          type: string
+          maxLength: 80
+      required:
+        - connectionId
+        - name
+        - fingerprint
       additionalProperties: false
     ApprovalDecisionRequest:
       type: object

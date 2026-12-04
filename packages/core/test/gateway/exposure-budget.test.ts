@@ -6,7 +6,7 @@ import { MAX_DIRECT_TOOLS } from '../../src/modules/gateway/profile-store.js';
 import { CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS, requestBudget } from '../../src/modules/gateway/upstream-ops.js';
 import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, type SqlDatabase, type SqlStatement, type SqlValue } from '../../src/store/sql.js';
+import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
 import { callTool } from '../../src/upstream/upstream-client.js';
 import { createTestApp, rpc } from '../helpers.js';
 import { API_KEY, API_KEY_HEADER, createFakeUpstream, UPSTREAM_URL } from '../upstream/fake-upstream.js';
@@ -17,55 +17,14 @@ import {
   FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION,
   KEYRING,
   payload,
+  type Query,
+  recordingDatabase,
 } from './gateway-harness.js';
 
 const AGENT = 'mcp:discover mcp:invoke';
 const OWNER = 'user-1';
 const CONNECTIONS = 50;
 const TOOLS_PER_CONNECTION = 1000;
-
-/** One D1 call: its SQL, bound values and how many rows it returned. */
-interface Query {
-  sql: string;
-  values: SqlValue[];
-  rows: number;
-}
-
-/**
- * A database that records every D1 call (`run`, `all`, `first`, `batch`, as Workers Free counts
- * them) with its bound values and returned rows, so a test can replay each query's plan.
- */
-function recordingDatabase(inner: SqlDatabase) {
-  const log: Query[] = [];
-  type Recorded = SqlStatement & { inner: SqlStatement };
-  const wrap = (sql: string, statement: SqlStatement, values: SqlValue[]): Recorded => ({
-    inner: statement,
-    bind: (...bound) => wrap(sql, statement.bind(...bound), bound),
-    first: async <T>() => {
-      const row = await statement.first<T>();
-      log.push({ sql, values, rows: row ? 1 : 0 });
-      return row;
-    },
-    all: async <T>() => {
-      const result = await statement.all<T>();
-      log.push({ sql, values, rows: result.results.length });
-      return result;
-    },
-    run: async () => {
-      const result = await statement.run();
-      log.push({ sql, values, rows: 0 });
-      return result;
-    },
-  });
-  const db: SqlDatabase = {
-    prepare: (sql) => wrap(sql, inner.prepare(sql), []),
-    batch: (statements) => {
-      log.push({ sql: 'batch', values: [], rows: 0 });
-      return inner.batch(statements.map((statement) => (statement as Recorded).inner));
-    },
-  };
-  return { db, log };
-}
 
 /**
  * An app over a recorded database, with every upstream fetch and DNS-over-HTTPS lookup counted as

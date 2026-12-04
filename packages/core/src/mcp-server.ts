@@ -1,9 +1,17 @@
-import type { AuthInfo, CallToolResult, ListToolsResult, ServerContext } from '@modelcontextprotocol/server';
-import { McpServer } from '@modelcontextprotocol/server';
+import type {
+  AuthInfo,
+  CallToolResult,
+  ListPromptsResult,
+  ListResourcesResult,
+  ListResourceTemplatesResult,
+  ListToolsResult,
+  ServerContext,
+} from '@modelcontextprotocol/server';
+import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { principalOf } from './auth/verifier.js';
 import type { Capabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
-import type { DynamicToolSource, GatewayModule, ModuleServices } from './modules/module.js';
+import type { DynamicContentSource, DynamicToolSource, GatewayModule, ModuleServices } from './modules/module.js';
 import {
   createSkillsExtension,
   requireSkillsRead,
@@ -60,8 +68,11 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   const server = new McpServer(
     { name: SERVER_NAME, title: 'AgentKit MCP', version: deps.config.version },
     // Serving is stateless: no session outlives its request, so there is never a stream to push
-    // `notifications/tools/list_changed` on. Hosts see a changed tool set on their next tools/list.
-    { instructions: SERVER_INSTRUCTIONS, capabilities: { tools: { listChanged: false } } },
+    // `notifications/*/list_changed` on. Hosts see a changed set on their next list request.
+    {
+      instructions: SERVER_INSTRUCTIONS,
+      capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+    },
   );
   const staticTools = recordToolNames(server);
   if (deps.trackWork) trackToolCalls(server, deps.trackWork);
@@ -75,17 +86,29 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // resolver (an SDK-internal field, covered by the HTTP tests). Every other request, including the
   // compatibility tools with their own scopeChallenge, keeps the SDK's routing.
   const sdkChallenge = server.resolveScopeChallenge;
-  server.resolveScopeChallenge = (context) => skillsScopeChallenge(context) ?? sdkChallenge(context);
+  const enabled = runtime.modules.filter((state) => state.enabled).map((state) => state.module);
+  server.resolveScopeChallenge = (context) => {
+    const skillsChallenge = skillsScopeChallenge(context);
+    if (skillsChallenge) return skillsChallenge;
+    for (const module of enabled) {
+      const challenge = module.scopeChallenge?.(context);
+      if (challenge) return challenge;
+    }
+    return sdkChallenge(context);
+  };
   registerDiagnosticsTools(server, { capabilities: runtime.capabilities, principal });
   registerSkillCompatTools(server, { skills, principal });
   const dynamic: DynamicToolSource[] = [];
-  for (const state of runtime.modules) {
-    if (!state.enabled) continue;
-    state.module.registerTools?.(server, runtime.services, principal);
-    const source = state.module.dynamicTools?.(runtime.services, principal);
+  const content: DynamicContentSource[] = [];
+  for (const module of enabled) {
+    module.registerTools?.(server, runtime.services, principal);
+    const source = module.dynamicTools?.(runtime.services, principal);
     if (source) dynamic.push(source);
+    const contentSource = module.dynamicContent?.(runtime.services, principal);
+    if (contentSource) content.push(contentSource);
   }
   if (dynamic.length > 0) serveDynamicTools(server, staticTools, dynamic, deps.trackWork);
+  if (content.length > 0) serveDynamicContent(server, content, deps.trackWork);
   return server;
 }
 
@@ -153,6 +176,153 @@ function serveDynamicTools(
     }
     return (await callStatic(request, context)) as CallToolResult;
   });
+}
+
+type Handler = (request: never, context: ServerContext) => Promise<unknown>;
+
+/** One page of a list method, with the cursor of the next page. */
+interface Page<T> {
+  items: T[];
+  nextCursor?: string | undefined;
+}
+
+/**
+ * One page of a list concatenated from several sources, each paged by its own cursor. The combined
+ * cursor is `<source index>:<that source's cursor>`, so a page never mixes positions of two sources.
+ */
+async function chainedPage<T>(
+  cursor: string | undefined,
+  sources: ReadonlyArray<(cursor: string | undefined) => Promise<Page<T>>>,
+): Promise<Page<T>> {
+  let index = 0;
+  let inner: string | undefined;
+  if (cursor !== undefined) {
+    const match = /^(\d{1,3}):([\s\S]*)$/.exec(cursor);
+    index = match ? Number(match[1]) : Number.NaN;
+    if (!match || index >= sources.length) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid cursor; restart listing without one');
+    }
+    inner = match[2] === '' ? undefined : match[2];
+  }
+  const source = sources[index];
+  if (!source) return { items: [] };
+  const page = await source(inner);
+  if (page.nextCursor !== undefined) return { items: page.items, nextCursor: `${index}:${page.nextCursor}` };
+  return index + 1 < sources.length ? { items: page.items, nextCursor: `${index + 1}:` } : { items: page.items };
+}
+
+/**
+ * Serves module resources, resource templates, prompts and completions next to the statically
+ * registered ones (the skills resources), the way {@link serveDynamicTools} serves tools: the SDK's
+ * own handlers are taken through `_getRequestHandler` and wrapped, a source answers first only for
+ * an item it recognizes, and everything else reaches the SDK handler. Lists put the static entries
+ * (unpaged) first, then each source's pages. Advertises `prompts` and `completions` (resources are
+ * always advertised, for the skills), all with `listChanged: false` since serving is stateless.
+ */
+function serveDynamicContent(
+  server: McpServer,
+  sources: readonly DynamicContentSource[],
+  track: ((work: Promise<unknown>) => void) | undefined,
+): void {
+  // Justified cast: the accessor is `protected` on the SDK's Protocol class and has no public twin.
+  const protocol = server.server as unknown as { _getRequestHandler(method: string): Handler | undefined };
+  const sdk = (method: string) => protocol._getRequestHandler(method);
+  const readStatic = sdk('resources/read');
+  const listStatic = sdk('resources/list');
+  const templatesStatic = sdk('resources/templates/list');
+  if (!readStatic || !listStatic || !templatesStatic)
+    throw new Error('the MCP SDK did not install its resource handlers');
+  const promptsStatic = sdk('prompts/list');
+  const getStatic = sdk('prompts/get');
+  const completeStatic = sdk('completion/complete');
+  server.server.registerCapabilities({ prompts: { listChanged: false }, completions: {} });
+  const tracked = <T>(work: Promise<T>): Promise<T> => {
+    track?.(work.catch(() => undefined));
+    return work;
+  };
+  const call = (handler: Handler, request: unknown, context: ServerContext) => handler(request as never, context);
+
+  server.server.setRequestHandler('resources/list', async (request, context) => {
+    const cursor = request.params?.cursor;
+    const page = await chainedPage<ListResourcesResult['resources'][number]>(cursor, [
+      async () => ({ items: ((await call(listStatic, request, context)) as ListResourcesResult).resources }),
+      ...sources.map((source) => async (inner: string | undefined) => {
+        const { resources, nextCursor } = await source.listResources(inner);
+        return { items: resources, nextCursor };
+      }),
+    ]);
+    return { resources: page.items, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }) };
+  });
+  server.server.setRequestHandler('resources/templates/list', async (request, context) => {
+    const cursor = request.params?.cursor;
+    const page = await chainedPage<ListResourceTemplatesResult['resourceTemplates'][number]>(cursor, [
+      async () => ({
+        items: ((await call(templatesStatic, request, context)) as ListResourceTemplatesResult).resourceTemplates,
+      }),
+      ...sources.map((source) => async (inner: string | undefined) => {
+        const { resourceTemplates, nextCursor } = await source.listResourceTemplates(inner);
+        return { items: resourceTemplates, nextCursor };
+      }),
+    ]);
+    return {
+      resourceTemplates: page.items,
+      ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+    };
+  });
+  server.server.setRequestHandler(
+    'resources/read',
+    (request, context) =>
+      tracked(
+        (async () => {
+          for (const source of sources) {
+            const result = await source.readResource(request.params.uri, context);
+            if (result) return result;
+          }
+          return call(readStatic, request, context);
+        })(),
+      ) as never,
+  );
+  server.server.setRequestHandler('prompts/list', async (request, context) => {
+    const cursor = request.params?.cursor;
+    const page = await chainedPage<ListPromptsResult['prompts'][number]>(cursor, [
+      async () => ({
+        items: promptsStatic ? ((await call(promptsStatic, request, context)) as ListPromptsResult).prompts : [],
+      }),
+      ...sources.map((source) => async (inner: string | undefined) => {
+        const { prompts, nextCursor } = await source.listPrompts(inner);
+        return { items: prompts, nextCursor };
+      }),
+    ]);
+    return { prompts: page.items, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }) };
+  });
+  server.server.setRequestHandler(
+    'prompts/get',
+    (request, context) =>
+      tracked(
+        (async () => {
+          for (const source of sources) {
+            const result = await source.getPrompt(request.params.name, request.params.arguments, context);
+            if (result) return result;
+          }
+          if (getStatic) return call(getStatic, request, context);
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Prompt ${request.params.name} not found`);
+        })(),
+      ) as never,
+  );
+  server.server.setRequestHandler(
+    'completion/complete',
+    (request, context) =>
+      tracked(
+        (async () => {
+          for (const source of sources) {
+            const result = await source.complete(request.params, context);
+            if (result) return result;
+          }
+          if (completeStatic) return call(completeStatic, request, context);
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unknown completion reference');
+        })(),
+      ) as never,
+  );
 }
 
 /** Hands each tool callback's settled-or-not promise to `track` before the SDK sees it. */

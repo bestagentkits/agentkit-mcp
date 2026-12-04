@@ -138,7 +138,7 @@ function exportInBackground(work: Promise<void>, background: ((work: Promise<unk
 
 /** What an upstream span describes. */
 export interface UpstreamSpanInfo {
-  operation: 'call_tool' | 'test' | 'refresh';
+  operation: 'call_tool' | 'test' | 'refresh' | 'read_resource' | 'get_prompt' | 'complete';
   connectionId: string;
   toolName?: string;
 }
@@ -156,6 +156,9 @@ const MCP_METHOD_OF: Record<UpstreamSpanInfo['operation'], string> = {
   call_tool: 'tools/call',
   test: 'initialize',
   refresh: 'tools/list',
+  read_resource: 'resources/read',
+  get_prompt: 'prompts/get',
+  complete: 'completion/complete',
 };
 
 /** Hex SHA-256 prefix: a stable pseudonym for a connection id that does not reveal it. */
@@ -165,7 +168,8 @@ async function hashId(id: string): Promise<string> {
 }
 
 /**
- * A client span for one upstream operation (a tool call, a health check or a catalog refresh). It
+ * A client span for one upstream operation (a tool call, a health check, a catalog refresh, or a
+ * federated resource read, prompt get or completion). It
  * records the hashed connection id, the tool name when it has a plain shape, the outcome and the
  * response bytes; duration is the span's own. Without a trace it costs nothing.
  */

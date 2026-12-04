@@ -181,6 +181,11 @@ export const ConnectionView = z.object({
   trustAnnotations: z
     .boolean()
     .describe("The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"),
+  autoApproveContent: z
+    .boolean()
+    .describe(
+      'Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)',
+    ),
   negotiatedVersion: z.string().nullable(),
   serverInfo: objectRecord().nullable(),
   lastError: z.string().nullable(),
@@ -226,6 +231,46 @@ export const ToolDetail = z.object({
   risk: z.string(),
   state: z.string(),
   enabled: z.boolean(),
+  discoveredAt: timestamp(),
+});
+
+const ResourceDefinition = z.object({
+  uri: z.string(),
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  mimeType: z.string().nullable(),
+  size: z.number().int().nullable(),
+});
+
+const ResourceTemplateDefinition = z.object({
+  uriTemplate: z.string(),
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  mimeType: z.string().nullable(),
+});
+
+const PromptDefinition = z.object({
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  arguments: z.array(z.object({ name: z.string(), description: z.string().nullable(), required: z.boolean() })),
+});
+
+export const CatalogItemView = z.object({
+  connectionId: z.string(),
+  connection: z.string().describe('Name of the connection'),
+  kind: z.enum(['resource', 'resource_template', 'prompt']),
+  key: z.string().describe('The resource URI, the URI template or the prompt name, as the upstream lists it'),
+  state: z
+    .enum(['active', 'quarantined', 'stale'])
+    .describe('`quarantined` until its current fingerprint is approved; `stale` once the upstream stops listing it'),
+  fingerprint: z.string(),
+  approved: z.boolean().describe('Whether the current fingerprint is the approved one'),
+  definition: z
+    .union([ResourceDefinition, ResourceTemplateDefinition, PromptDefinition])
+    .describe('The sanitized definition the gateway stores (credential values removed)'),
   discoveredAt: timestamp(),
 });
 
@@ -333,6 +378,8 @@ export const OAuthCompleteResult = z.object({
 
 export const ToolList = z.object({ items: z.array(ToolDetail), nextOffset: nextOffset() });
 export const ToolEnvelope = z.object({ tool: ToolDetail });
+export const CatalogItemList = z.object({ items: z.array(CatalogItemView), nextOffset: nextOffset() });
+export const CatalogItemEnvelope = z.object({ item: CatalogItemView });
 export const ApprovalList = z.object({ items: z.array(ApprovalView), nextOffset: nextOffset() });
 export const ApprovalEnvelope = z.object({ approval: ApprovalView });
 export const PolicyList = z.object({ items: z.array(PolicyView), nextOffset: nextOffset() });

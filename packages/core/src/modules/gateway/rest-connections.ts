@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { approvePendingCatalogItems } from '../../catalog/catalog-items.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
@@ -38,12 +39,18 @@ export const ConnectionPatch = z
     enabled: z.boolean().optional(),
     // The owner vouches for the upstream's tool annotations (hybrid auto-fill only).
     trustAnnotations: z.boolean().optional(),
+    // New resources, resource templates and prompts of this upstream are served without approval.
+    autoApproveContent: z.boolean().optional(),
     // Replaces the stored credential; validated by parseCredential like POST, never echoed.
     credential: z.unknown().optional(),
   })
   .strict()
   .refine(
-    (body) => body.enabled !== undefined || body.trustAnnotations !== undefined || body.credential !== undefined,
+    (body) =>
+      body.enabled !== undefined ||
+      body.trustAnnotations !== undefined ||
+      body.autoApproveContent !== undefined ||
+      body.credential !== undefined,
     'nothing to update',
   );
 
@@ -197,14 +204,21 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const missing = { status: 404, error: 'not_found', message: 'No such connection' } as const;
     let connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(c, action, missing, id);
-    const { enabled, trustAnnotations } = body.data;
-    if (enabled !== undefined || trustAnnotations !== undefined) {
+    const { enabled, trustAnnotations, autoApproveContent } = body.data;
+    if (enabled !== undefined || trustAnnotations !== undefined || autoApproveContent !== undefined) {
       connection = await gateway.connections.update(principal.subject, id, {
         ...(enabled !== undefined ? { enabled } : {}),
         ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
+        ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
       });
       if (!connection) return refuse(c, action, missing, id);
     }
+    // Turning auto-approval on approves the backlog of items still waiting for their first approval
+    // now; the audit records how many, never which. A deployment that requires approval keeps them.
+    const approvedPendingItems =
+      autoApproveContent === true && !gateway.config.upstreamRequireToolApproval
+        ? await approvePendingCatalogItems(gateway.db, principal.subject, id)
+        : null;
     let revoked: boolean | null = null;
     if (credential) {
       const replacingGrant = connection.authType === 'oauth';
@@ -225,6 +239,8 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       detail: {
         ...(enabled !== undefined ? { enabled } : {}),
         ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
+        ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
+        ...(approvedPendingItems !== null ? { approvedPendingItems } : {}),
         // Which kind of credential was stored, never its value.
         ...(credential ? { authReplaced: true, authType: credential.type } : {}),
         ...(revoked !== null ? { grantRevoked: revoked } : {}),

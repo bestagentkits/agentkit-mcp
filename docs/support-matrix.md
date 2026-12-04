@@ -47,21 +47,23 @@ configuration and module state, and its shape is the `CapabilitiesDocument` sche
 register its tools for a caller holding every scope it enforces, and a scope is listed for a tool when
 the tool disappears without it.
 
-| Field        | What it states                                                                                                                                                                                                     |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `server`     | Name, version, build commit when known, deployment environment                                                                                                                                                     |
-| `protocol`   | MCP revisions served (newest first), Streamable HTTP, the endpoint, and that the 2025 era is served statelessly                                                                                                    |
-| `extensions` | `io.modelcontextprotocol/skills` and the compatibility tools that cover hosts without it                                                                                                                           |
-| `modules`    | Each module, whether it runs here, and why not                                                                                                                                                                     |
-| `tools`      | Every tool this instance can serve, the module that registers it and the scopes an authenticated caller needs for it; module tools only while their module runs                                                    |
-| `auth`       | `AUTH_MODE`, the resource, the authorization server, the protected resource metadata URL and the advertised scopes                                                                                                 |
-| `upstream`   | While the gateway runs: upstream OAuth, tool approval, the result size cap and `exposure` (the exposure modes, the default mode, the hybrid and direct tool limits, and the scopes direct tools need); else `null` |
-| `telemetry`  | Whether OpenTelemetry traces are exported (`OTEL_EXPORTER_OTLP_ENDPOINT` set), never the collector or its headers                                                                                                  |
+| Field        | What it states                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server`     | Name, version, build commit when known, deployment environment                                                                                                                                                                                                                                                                                                                                                                     |
+| `protocol`   | MCP revisions served (newest first), Streamable HTTP, the endpoint, and that the 2025 era is served statelessly                                                                                                                                                                                                                                                                                                                    |
+| `extensions` | `io.modelcontextprotocol/skills` and the compatibility tools that cover hosts without it                                                                                                                                                                                                                                                                                                                                           |
+| `modules`    | Each module, whether it runs here, and why not                                                                                                                                                                                                                                                                                                                                                                                     |
+| `tools`      | Every tool this instance can serve, the module that registers it and the scopes an authenticated caller needs for it; module tools only while their module runs                                                                                                                                                                                                                                                                    |
+| `content`    | Whether resources, prompts and completions are served (resources always, for the skills) and the running modules that serve them                                                                                                                                                                                                                                                                                                   |
+| `auth`       | `AUTH_MODE`, the resource, the authorization server, the protected resource metadata URL and the advertised scopes                                                                                                                                                                                                                                                                                                                 |
+| `upstream`   | While the gateway runs: upstream OAuth, approval of new tools, resources and prompts, the result size cap, `exposure` (the exposure modes, the default mode, the hybrid and direct tool limits, and the scopes direct tools need) and `content` (the gateway's own prompts, the scopes gateway and upstream content need, the list page size, the items stored per connection and kind, and the completion value cap); else `null` |
+| `telemetry`  | Whether OpenTelemetry traces are exported (`OTEL_EXPORTER_OTLP_ENDPOINT` set), never the collector or its headers                                                                                                                                                                                                                                                                                                                  |
 
 It describes the deployment, not a host: a capability listed there is served by the gateway, and
 whether a host uses it is what the matrix above records. Tests in
 [`capabilities.test.ts`](../packages/core/test/capabilities.test.ts) hold the `tools` list equal to
-what `tools/list` returns for a caller with every advertised scope.
+what `tools/list` returns for a caller with every advertised scope, and `content` equal to the
+capabilities the MCP server advertises.
 
 ## Known limits on the evidence
 
@@ -80,6 +82,14 @@ what `tools/list` returns for a caller with every advertised scope.
   shown progress notifications or cancelled a call through a deployment, and cancellation of a
   plain JSON response on Workers depends on the `enable_request_signal` compatibility flag, which
   no deployed check exercises yet.
+- **Gateway resources, prompts and completions are verified in-process only.** First-party and
+  federated `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`,
+  `prompts/get` and `completion/complete`, their scope challenges and their Workers Free budgets are
+  covered by UNIT with the TypeScript SDK client and a synthetic upstream
+  ([`gateway-content.test.ts`](../packages/core/test/gateway/gateway-content.test.ts),
+  [`content-budget.test.ts`](../packages/core/test/gateway/content-budget.test.ts)). No host has
+  listed, read or attached a gateway resource or prompt through a deployment, and how a host shows
+  `agentkit-mcp://` URIs or expands a wrapped template is unverified.
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the
   gateway. Delivering a skill file is not proof that the host activates it.
 - **Node adapter without a host result.** The Node adapter (`apps/node`, Docker image) exists and

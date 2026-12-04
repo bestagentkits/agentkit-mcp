@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { type ConnectionHealth, connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded, ServerRef } from './meta-shared.js';
@@ -34,6 +35,17 @@ function modelAuth({ oauth, ...auth }: ConnectionHealth['auth']) {
   if (!oauth) return auth;
   const { scope, ...rest } = oauth;
   return { ...auth, oauth: { ...rest, scopeCount: scope ? scope.split(' ').filter(Boolean).length : 0 } };
+}
+
+/**
+ * One connection's diagnosis as the model sees it, shared by `mcp_diagnose` and the diagnostics
+ * resource: the health view without the free-text last error (which can carry upstream-authored
+ * text), so the model gets only the gateway's code and fixed hint, and with the OAuth scope text
+ * replaced by its count. The owner reads the full message through the REST route.
+ */
+export async function diagnosisView(ctx: GatewayContext, connection: UpstreamConnection) {
+  const { lastError: _upstreamText, auth, ...health } = await connectionHealth(ctx, connection);
+  return { server: connection.name, id: connection.id, health: { ...health, auth: modelAuth(auth) } };
 }
 
 /**
@@ -70,10 +82,7 @@ export function registerDiagnoseTool(
         if (!connection) {
           return toolError('server_not_found', `No server named "${name}"`, 'List servers with mcp_list_servers.');
         }
-        // The free-text last error can carry upstream-authored text, so the model gets only the
-        // gateway's code and fixed hint; the owner reads the full message through the REST route.
-        const { lastError: _upstreamText, auth, ...health } = await connectionHealth(ctx, connection);
-        return jsonResult({ server: connection.name, id: connection.id, health: { ...health, auth: modelAuth(auth) } });
+        return jsonResult(await diagnosisView(ctx, connection));
       }),
   );
 }

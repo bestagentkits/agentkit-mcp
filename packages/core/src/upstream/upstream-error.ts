@@ -174,6 +174,54 @@ export function scrubUpstreamText(text: string, secrets: readonly string[]): str
   return truncateCodePoints(stripSecrets(visible, secrets).trim(), MAX_UPSTREAM_TEXT);
 }
 
+/**
+ * Make longer upstream content (a resource's text, a prompt message) safe to pass on without
+ * reformatting it: remove hidden characters first, so one inside a credential cannot hide it, then
+ * credential values (also encoded). Line breaks and length are kept; the caller caps the size.
+ */
+export function scrubUpstreamContent(text: string, secrets: readonly string[]): string {
+  return stripSecrets(text.replace(HIDDEN_CHARACTERS, ''), secrets);
+}
+
+/** MIME types whose content is text, so a blob of one is scrubbed like a text block. */
+const TEXT_MIME =
+  /^(text\/|application\/(json|xml|yaml|x-yaml|toml|javascript|ecmascript|graphql|sql|x-www-form-urlencoded|x-sh|x-ndjson)\b|[^;]*\+(json|xml|yaml)\b)/i;
+
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function base64Bytes(bytes: Uint8Array): string {
+  let binary = '';
+  // Chunked, so a large blob never exceeds the argument limit of String.fromCharCode.
+  for (let at = 0; at < bytes.length; at += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Make an upstream base64 blob safe to pass on. Base64 hides a credential from text scrubbing, so a
+ * blob that decodes as UTF-8 text is decoded and scrubbed: fully, like {@link scrubUpstreamContent},
+ * when its MIME type is textual or absent, and of credential values only otherwise (hidden
+ * characters are left alone so a text-like binary is not rewritten), then encoded again. A blob that
+ * is not UTF-8 is binary data (an image, an archive) and passes unchanged: nothing in it can be
+ * recognized as a credential, and the result byte cap bounds it. Returns null for a blob that is not
+ * base64, which the caller drops.
+ */
+export function scrubUpstreamBlob(blob: string, mimeType: string | null, secrets: readonly string[]): string | null {
+  const compact = blob.replace(/\s+/g, '');
+  if (!BASE64.test(compact)) return null;
+  const bytes = Uint8Array.from(atob(compact), (char) => char.charCodeAt(0));
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return compact;
+  }
+  const textual = mimeType === null || TEXT_MIME.test(mimeType);
+  const scrubbed = textual ? scrubUpstreamContent(text, secrets) : stripSecrets(text, secrets);
+  return scrubbed === text ? compact : base64Bytes(new TextEncoder().encode(scrubbed));
+}
+
 function httpError(status: number, observed: ResponseObservation): UpstreamError {
   if (status === 401 || (status === 403 && observed.challenged)) {
     return new UpstreamError(

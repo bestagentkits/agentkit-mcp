@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type * as z from 'zod/v4';
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
+import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
 import type { approvalView, connectionView, toolDetail } from '../src/modules/gateway/views.js';
 import { buildOpenApiDocument, documentedOperations } from '../src/openapi/document.js';
 import type * as S from '../src/openapi/schemas.js';
@@ -29,7 +30,9 @@ const viewChecks: [
   Assignable<ReturnType<typeof toolDetail>, z.infer<typeof S.ToolDetail>>,
   SameKeys<ReturnType<typeof approvalView>, z.infer<typeof S.ApprovalView>>,
   Assignable<ReturnType<typeof approvalView>, z.infer<typeof S.ApprovalView>>,
-] = [true, true, true, true, true, true, true, true];
+  SameKeys<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
+  Assignable<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
+] = [true, true, true, true, true, true, true, true, true, true];
 
 describe('OpenAPI contract', () => {
   const yaml = toYaml(buildOpenApiDocument());
@@ -106,7 +109,14 @@ describe('OpenAPI contract', () => {
 
   it('keeps request bodies strict, so the CLI learns about refused unknown fields', () => {
     const schemas = buildOpenApiDocument().components.schemas as Record<string, { additionalProperties?: boolean }>;
-    for (const name of ['NewConnectionRequest', 'ConnectionPatchRequest', 'ImportRequest', 'PolicyRequest']) {
+    for (const name of [
+      'NewConnectionRequest',
+      'ConnectionPatchRequest',
+      'ImportRequest',
+      'PolicyRequest',
+      'ResourceApprovalRequest',
+      'PromptApprovalRequest',
+    ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);
     }
   });

@@ -18,6 +18,13 @@ export interface UpstreamConnection {
    * fill a hybrid listing. Never changes policy, approvals or drift quarantine.
    */
   trustAnnotations: boolean;
+  /**
+   * The owner lets resources, resource templates and prompts this upstream lists for the first time
+   * be served without approving each one. Off by default: a new item waits for approval. Turning it
+   * on approves the items already waiting for their first approval. A changed item is quarantined
+   * either way.
+   */
+  autoApproveContent: boolean;
   negotiatedVersion: string | null;
   serverInfo: Record<string, unknown> | null;
   lastError: string | null;
@@ -47,6 +54,7 @@ export interface ConnectionUpdate {
   status?: ConnectionStatus;
   enabled?: boolean;
   trustAnnotations?: boolean;
+  autoApproveContent?: boolean;
   lastError?: string | null;
   lastErrorCode?: string;
   negotiatedVersion?: string | null;
@@ -107,6 +115,7 @@ export function toConnection(row: ConnectionRow): UpstreamConnection {
     status: row.status as ConnectionStatus,
     enabled: row.enabled === 1,
     trustAnnotations: row.trust_annotations === 1,
+    autoApproveContent: row.auto_approve_content === 1,
     negotiatedVersion: (row.negotiated_version as string | null) ?? null,
     serverInfo,
     lastError: (row.last_error as string | null) ?? null,
@@ -140,6 +149,9 @@ export function updateColumns(patch: ConnectionUpdate, at: number): [string, Sql
   }
   if (patch.enabled !== undefined) columns.push(['enabled', patch.enabled ? 1 : 0]);
   if (patch.trustAnnotations !== undefined) columns.push(['trust_annotations', patch.trustAnnotations ? 1 : 0]);
+  if (patch.autoApproveContent !== undefined) {
+    columns.push(['auto_approve_content', patch.autoApproveContent ? 1 : 0]);
+  }
   if (patch.lastError !== undefined) columns.push(['last_error', patch.lastError?.slice(0, MAX_LAST_ERROR) ?? null]);
   if (patch.negotiatedVersion !== undefined) columns.push(['negotiated_version', patch.negotiatedVersion]);
   if (patch.lastRefreshedAt !== undefined) columns.push(['last_refreshed_at', patch.lastRefreshedAt]);

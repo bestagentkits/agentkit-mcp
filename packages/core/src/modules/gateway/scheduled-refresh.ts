@@ -35,9 +35,12 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * Budget: each connection may make at most `maxRequests` upstream HTTP requests (default 4:
  * initialize, initialized, the SDK's standalone stream GET and one `tools/list` page), may receive
  * at most {@link SCHEDULED_MAX_RESPONSE_BYTES} across them, redirects are refused and an old-key
- * credential is not re-sealed, so a connection costs at most 7 D1 queries (claim, credential read,
- * catalog read, catalog batch, connection update, bookkeeping, audit) and 3 × `maxRequests`
- * outbound fetches (each request plus its DNS-over-HTTPS A and AAAA lookups), whatever its upstream
+ * credential is not re-sealed. The allowance grows by one request for each optional list the
+ * upstream advertises in its capabilities (`prompts/list`, `resources/list` and
+ * `resources/templates/list`, first page only, at most 3), whose items are written in the same
+ * catalog batch. So a connection costs at most 7 D1 queries (claim, credential read, catalog read,
+ * catalog batch, connection update, bookkeeping, audit) and 3 × (`maxRequests` + 3) outbound fetches
+ * (each request plus its DNS-over-HTTPS A and AAAA lookups; 21 by default), whatever its upstream
  * does. An upstream that needs more requests (more pages, a redirect) fails with `budget_exceeded`,
  * and one that sends more bytes fails with `too_large`; either backs off.
  *
@@ -51,15 +54,19 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * runtime stored, takes the lease once it is free, or gives up with `renewal_busy`. That is no
  * failure of the connection: the claim is undone (no status, error or backoff change) and the
  * connection counts as deferred (`renewalBusy`), due again on the next run. A re-authorization racing the store costs at most 4 more (a second compare-and-swap round, then a
- * read of the winner). So an OAuth connection costs at most 17 D1 queries and 15 outbound fetches.
+ * read of the winner). So an OAuth connection costs at most 17 D1 queries and 24 outbound fetches.
  * A renewal the authorization server refuses for good (`invalid_grant` and the like) moves the
  * connection to `auth_required`, as a manual refresh does. A token the upstream rejects with 401 is
  * not renewed and retried within the run (that would double the request allowance): the connection
  * moves to `auth_required`, and its next use renews it.
  *
  * On Workers Free an invocation may make 50 external subrequests (the fetches) and, separately, 50
- * D1 queries. A run adds 10 D1 queries of its own, so at the default `limit` of 2 it makes at most
- * 44 D1 queries and 30 fetches even when both connections wait for a lease and renew under a race.
+ * D1 queries. A run adds 10 D1 queries of its own, so at the default `limit` of 1 it makes at most
+ * 27 D1 queries and 24 fetches even when its connection waits for a lease, renews under a race and
+ * advertises every optional list: about half of each budget stays free for anything a later change
+ * adds to this path. Throughput comes from the cron instead: every run takes the next due
+ * connection in the fair rotation above, so the queue moves one connection per tick. A `limit` of 2
+ * still fits (44 queries, 48 fetches) but leaves no headroom; raise it on Workers Paid.
  *
  * Connections are refreshed one at a time, so a run holds at most one claim: if the platform kills
  * the invocation (a CPU or memory limit), only the connection in flight is charged with the failure
@@ -71,15 +78,21 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  */
 
 export const SCHEDULED_REFRESH_DEFAULTS = {
-  /** Most connections refreshed per run; fits the Workers Free per-invocation budget. */
-  limit: 2,
+  /**
+   * Most connections refreshed per run: one, which uses about half of the Workers Free
+   * per-invocation budget in the worst case and leaves the rest as headroom.
+   */
+  limit: 1,
   /** Budget for one connection: connect plus every `tools/list` page. */
   timeoutMs: 10_000,
   /** A catalog older than this is due even without a stale mark. */
   maxAgeMs: 60 * 60_000,
   /** The run starts no connection whose time budget would end after this long. */
   deadlineMs: 5 * 60_000,
-  /** Upstream HTTP requests one connection may make: the MCP handshake plus one `tools/list` page. */
+  /**
+   * Upstream HTTP requests one connection may make: the MCP handshake plus one `tools/list` page,
+   * raised by one per optional list the upstream advertises (at most 3).
+   */
   maxRequests: 4,
 } as const;
 

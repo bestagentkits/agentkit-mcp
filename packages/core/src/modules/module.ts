@@ -1,4 +1,16 @@
-import type { CallToolResult, McpServer, ServerContext, Tool } from '@modelcontextprotocol/server';
+import type {
+  CallToolResult,
+  CompleteRequest,
+  CompleteResult,
+  GetPromptResult,
+  ListPromptsResult,
+  ListResourcesResult,
+  ListResourceTemplatesResult,
+  McpServer,
+  ReadResourceResult,
+  ServerContext,
+  Tool,
+} from '@modelcontextprotocol/server';
 import type { Hono } from 'hono';
 import type { AuditSink } from '../audit/audit.js';
 import type { Scope } from '../auth/scopes.js';
@@ -40,6 +52,38 @@ export interface DynamicToolSource {
 }
 
 /**
+ * Resources, resource templates, prompts and argument completions a module serves per request, next
+ * to the skills resources. Each list takes the source's own opaque cursor. `readResource`,
+ * `getPrompt` and `complete` resolve undefined for an item that is not this source's (without I/O
+ * where the URI or name already tells), so the next source or the SDK answers it; refusals throw a
+ * JSON-RPC `ProtocolError`.
+ */
+export interface DynamicContentSource {
+  listResources(cursor: string | undefined): Promise<ListResourcesResult>;
+  listResourceTemplates(cursor: string | undefined): Promise<ListResourceTemplatesResult>;
+  readResource(uri: string, request: ServerContext): Promise<ReadResourceResult | undefined>;
+  listPrompts(cursor: string | undefined): Promise<ListPromptsResult>;
+  getPrompt(
+    name: string,
+    args: Record<string, string> | undefined,
+    request: ServerContext,
+  ): Promise<GetPromptResult | undefined>;
+  complete(params: CompleteRequest['params'], request: ServerContext): Promise<CompleteResult | undefined>;
+}
+
+/** What a scope challenge resolver sees of one request. */
+export interface ScopeChallengeContext {
+  request: { method: string; params?: Record<string, unknown> | undefined };
+  authInfo?: { scopes: readonly string[] } | undefined;
+}
+
+/** The MCP authorization scope challenge (HTTP 403 `insufficient_scope`) for one request. */
+export interface ScopeChallenge {
+  scopes: [string, ...string[]];
+  errorDescription: string;
+}
+
+/**
  * An optional, independently enabled capability (for example the MCP-over-MCP gateway). The
  * skills subsystem is not a module: it works with every module disabled or failing.
  */
@@ -60,6 +104,18 @@ export interface GatewayModule {
   registerTools?(server: McpServer, services: ModuleServices, principal: Principal | undefined): void;
   /** Per-request dynamic tools for this principal, or undefined for none. Must not do I/O itself. */
   dynamicTools?(services: ModuleServices, principal: Principal | undefined): DynamicToolSource | undefined;
+  /**
+   * Per-request resources, prompts and completions. Returned for every principal while the module is
+   * enabled, so the server advertises the same capabilities to every caller; the source applies the
+   * scope rules itself. Must not do I/O itself.
+   */
+  dynamicContent?(services: ModuleServices, principal: Principal | undefined): DynamicContentSource | undefined;
+  /**
+   * The HTTP scope challenge for a request this module serves and the caller's token lacks a scope
+   * for, answered before dispatch so a host can ask the user to approve it. Undefined otherwise,
+   * including for anonymous callers.
+   */
+  scopeChallenge?(context: ScopeChallengeContext): ScopeChallenge | undefined;
   /**
    * Mount HTTP routes (REST management API) under the gateway app, at paths that start with
    * MODULE_ROUTE_PREFIX. The database schema is ready before those routes run; if it cannot be

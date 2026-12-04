@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import { SCOPES } from '../auth/scopes.js';
 import { CapabilitiesDocument } from '../capabilities.js';
+import { MAX_CATALOG_ITEMS_PER_LIST } from '../catalog/catalog-items.js';
 import {
   MAX_CONNECTIONS_PER_OWNER,
   MAX_PENDING_APPROVALS_PER_OWNER,
@@ -8,6 +9,11 @@ import {
 } from '../modules/gateway/limits.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
 import { APPROVAL_STATUSES, DECISION_FAILURES, DecisionBody, PolicyBody } from '../modules/gateway/rest-approvals.js';
+import {
+  CATALOG_ITEM_FAILURES,
+  PromptApprovalBody,
+  ResourceApprovalBody,
+} from '../modules/gateway/rest-catalog-items.js';
 import { ConnectionPatch, NewConnectionBody } from '../modules/gateway/rest-connections.js';
 import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
@@ -61,6 +67,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OAuthStartRequest: StartBody,
   OAuthCompleteRequest: CompleteBody,
   ToolPatchRequest: ToolPatch,
+  ResourceApprovalRequest: ResourceApprovalBody,
+  PromptApprovalRequest: PromptApprovalBody,
   ApprovalDecisionRequest: DecisionBody,
   PolicyRequest: PolicyBody,
   NewProfileRequest: NewProfileBody,
@@ -95,6 +103,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   OAuthCompleteResult: S.OAuthCompleteResult,
   ToolList: S.ToolList,
   ToolEnvelope: S.ToolEnvelope,
+  CatalogItemView: S.CatalogItemView,
+  CatalogItemList: S.CatalogItemList,
+  CatalogItemEnvelope: S.CatalogItemEnvelope,
   ApprovalList: S.ApprovalList,
   ApprovalEnvelope: S.ApprovalEnvelope,
   PolicyList: S.PolicyList,
@@ -143,7 +154,8 @@ const OPERATIONS: readonly Operation[] = [
     path: '/capabilities',
     operationId: 'getCapabilities',
     tag: 'capabilities',
-    summary: 'What this instance serves: protocol versions, extensions, tools, OAuth and telemetry',
+    summary:
+      'What this instance serves: protocol versions, extensions, tools, resources, prompts and completions, OAuth and telemetry',
     description:
       'Public and read-only; answered on every instance, whatever modules are enabled. Holds no secret and no per-caller data.',
     access: 'public',
@@ -235,7 +247,8 @@ const OPERATIONS: readonly Operation[] = [
     path: '/connections/{id}/refresh',
     operationId: 'refreshConnection',
     tag: 'connections',
-    summary: "Re-read the upstream's tool catalog; changed tools are quarantined",
+    summary:
+      "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined",
     access: 'manage',
     ok: { 200: 'RefreshResult' },
     errors: { 404: ['not_found'], 502: [...UPSTREAM_502, 'internal_error'], 503: ['renewal_busy'] },
@@ -331,6 +344,52 @@ const OPERATIONS: readonly Operation[] = [
     body: 'ToolPatchRequest',
     ok: { 200: 'ToolEnvelope' },
     errors: fromFailures(UPDATE_FAILURES),
+  },
+  {
+    method: 'get',
+    path: '/resources',
+    operationId: 'listCatalogResources',
+    tag: 'resources',
+    summary: "List the stored resources and resource templates of the caller's connections, in every state",
+    description: `\`connectionId\` limits the list to one of the caller's connections (404 when it is not one). A refresh stores at most ${MAX_CATALOG_ITEMS_PER_LIST} items per connection and kind.`,
+    access: 'manage',
+    query: ['connectionId', 'limit', 'offset'],
+    ok: { 200: 'CatalogItemList' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/resources/approve',
+    operationId: 'approveCatalogResource',
+    tag: 'resources',
+    summary: 'Approve the fingerprint you reviewed for one resource or resource template, clearing its quarantine',
+    access: 'manage',
+    body: 'ResourceApprovalRequest',
+    ok: { 200: 'CatalogItemEnvelope' },
+    errors: fromFailures(CATALOG_ITEM_FAILURES),
+  },
+  {
+    method: 'get',
+    path: '/prompts',
+    operationId: 'listCatalogPrompts',
+    tag: 'prompts',
+    summary: "List the stored prompts of the caller's connections, in every state",
+    description: `\`connectionId\` limits the list to one of the caller's connections (404 when it is not one). A refresh stores at most ${MAX_CATALOG_ITEMS_PER_LIST} prompts per connection.`,
+    access: 'manage',
+    query: ['connectionId', 'limit', 'offset'],
+    ok: { 200: 'CatalogItemList' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/prompts/approve',
+    operationId: 'approveCatalogPrompt',
+    tag: 'prompts',
+    summary: 'Approve the fingerprint you reviewed for one prompt, clearing its quarantine',
+    access: 'manage',
+    body: 'PromptApprovalRequest',
+    ok: { 200: 'CatalogItemEnvelope' },
+    errors: fromFailures(CATALOG_ITEM_FAILURES),
   },
   {
     method: 'get',
@@ -488,6 +547,13 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
+  },
+  connectionId: {
+    name: 'connectionId',
+    in: 'query',
+    required: false,
+    description: "Only this connection's items",
+    schema: { type: 'string', minLength: 1, maxLength: 64 },
   },
   offset: { name: 'offset', in: 'query', required: false, schema: { type: 'integer', minimum: 0, default: 0 } },
   status: {
@@ -689,6 +755,8 @@ export function buildOpenApiDocument() {
       { name: 'import', description: 'Import connections from an MCP client config' },
       { name: 'oauth', description: 'Authorize a connection at its upstream authorization server' },
       { name: 'tools', description: "A connection's tool catalog" },
+      { name: 'resources', description: "Upstream resources and resource templates in a connection's catalog" },
+      { name: 'prompts', description: "Upstream prompts in a connection's catalog" },
       { name: 'approvals', description: 'Human approval of single tool calls' },
       { name: 'policies', description: "The owner's allow, deny and approve rules" },
       { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },

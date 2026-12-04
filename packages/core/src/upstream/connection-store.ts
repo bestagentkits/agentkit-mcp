@@ -663,7 +663,7 @@ export function createConnectionStore(
     setCredential,
 
     /**
-     * Delete the connection with its credential, catalog, approvals and connection- or tool-level
+     * Delete the connection with its credential, catalog (tools, resources and prompts), approvals and connection- or tool-level
      * policies, atomically. Returns false when the owner has no such id.
      */
     async remove(owner: string, id: string): Promise<boolean> {
@@ -672,6 +672,7 @@ export function createConnectionStore(
       await db.batch([
         db.prepare('DELETE FROM upstream_credentials WHERE owner = ? AND connection_id = ?').bind(owner, id),
         db.prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ?').bind(owner, id),
+        db.prepare('DELETE FROM catalog_items WHERE owner = ? AND connection_id = ?').bind(owner, id),
         db.prepare('DELETE FROM approvals WHERE owner = ? AND connection_id = ?').bind(owner, id),
         db.prepare('DELETE FROM oauth_flows WHERE owner = ? AND connection_id = ?').bind(owner, id),
         db

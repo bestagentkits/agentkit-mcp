@@ -86,15 +86,18 @@ describe('schema migrations', () => {
     const first = openNodeSqlite(file);
     const second = openNodeSqlite(file);
     try {
-      // The second runtime has found the last migration's columns missing; the first one then
-      // applies it before the second runs that batch, so its duplicate ALTER TABLE statements fail.
+      // The second runtime has found the columns of the last migration that adds any missing; the
+      // first one then applies everything before the second runs that batch, so its duplicate
+      // ALTER TABLE statements fail.
+      const raced = MIGRATIONS.findLastIndex((migration) => (migration.columns?.length ?? 0) > 0) + 1;
+      expect(raced).toBeGreaterThan(0);
       let batches = 0;
       let failedBatches = 0;
       const racing: SqlDatabase = {
         prepare: (sql) => second.prepare(sql),
         batch: async (statements) => {
           batches += 1;
-          if (batches === MIGRATIONS.length) await ensureSchema(first);
+          if (batches === raced) await ensureSchema(first);
           try {
             return await second.batch(statements);
           } catch (error) {
@@ -290,6 +293,57 @@ describe('schema migrations', () => {
     for (const sql of profiles.after ?? []) await db.prepare(sql).run();
     await expect(ensureSchema(db)).resolves.toBeUndefined();
     await expectProfileSchema(db, fresh);
+    fresh.close();
+    db.close();
+  });
+
+  it('upgrades a database with the catalog items migration to bounded listing and content approval', async () => {
+    const fresh = openNodeSqlite();
+    await ensureSchema(fresh);
+    const db = openNodeSqlite();
+    const before = MIGRATIONS.findIndex((m) => m.id === '0007_content_listing_and_approval');
+    expect(MIGRATIONS[before - 1]?.id).toBe('0006_catalog_items');
+    // Every earlier migration in full, as a database deployed before this one has it.
+    await db
+      .prepare('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
+      .run();
+    for (const m of MIGRATIONS.slice(0, before)) {
+      for (const sql of m.statements) await db.prepare(sql).run();
+      for (const c of m.columns ?? []) {
+        if (!(await columnsOf(db, c.table)).includes(c.column)) {
+          await db.prepare(`ALTER TABLE ${c.table} ADD COLUMN ${c.column} ${c.definition}`).run();
+        }
+      }
+      for (const sql of m.after ?? []) await db.prepare(sql).run();
+      await db.prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, 1)').bind(m.id).run();
+    }
+    await db
+      .prepare(
+        "INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at) VALUES ('c', 'u', 'srv', 'https://up.test/mcp', 'none', 'connected', 1, 1, 1)",
+      )
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO catalog_items (connection_id, owner, kind, item_key, definition, fingerprint, approved_fingerprint, state, discovered_at) VALUES ('c', 'u', 'prompt', 'p', '{}', 'f', 'f', 'active', 1)",
+      )
+      .run();
+    await ensureSchema(db);
+    for (const table of ['catalog_items', 'upstream_connections']) {
+      expect(await columnsOf(db, table)).toEqual(await columnsOf(fresh, table));
+    }
+    // An existing connection keeps new content waiting for approval.
+    expect(await db.prepare('SELECT auto_approve_content FROM upstream_connections').first()).toEqual({
+      auto_approve_content: 0,
+    });
+    const index = await db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'catalog_items_listing'")
+      .first<{ sql: string }>();
+    expect(index?.sql).toContain("WHERE state = 'active'");
+    // A stored prompt has no name hash yet, so its catalog is marked stale for the next refresh.
+    const stale = await db
+      .prepare('SELECT connection_id, owner FROM catalog_refresh_state WHERE stale_since IS NOT NULL')
+      .all<{ connection_id: string; owner: string }>();
+    expect(stale.results).toEqual([{ connection_id: 'c', owner: 'u' }]);
     fresh.close();
     db.close();
   });

@@ -20,6 +20,7 @@ export {
   type Decision,
   type DecisionReason,
   decide,
+  decideConnectionOperation,
   type EvaluateInput,
   evaluatePolicy,
   type InstancePolicy,

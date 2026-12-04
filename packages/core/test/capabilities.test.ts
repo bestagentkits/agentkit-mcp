@@ -65,6 +65,7 @@ describe('capability registry', () => {
     ]);
     expect(parsed.tools.map((tool) => tool.name)).not.toContain('mcp_call_tool');
     expect(parsed.upstream).toBeNull();
+    expect(parsed.content).toEqual({ resources: true, prompts: false, completions: false, modules: [] });
     expect(parsed.telemetry).toEqual({ traces: false, protocol: null });
   });
 
@@ -103,7 +104,33 @@ describe('capability registry', () => {
         maxDirectTools: 200,
         directToolScopes: ['mcp:discover', 'mcp:invoke'],
       },
+      content: {
+        firstPartyPrompts: expect.any(Array),
+        firstPartyScopes: ['mcp:discover'],
+        federatedScopes: ['mcp:discover', 'mcp:invoke'],
+        pageSize: 100,
+        maxItemsPerList: 50,
+        maxCompletionValues: 100,
+      },
     });
+  });
+
+  it('describes the content methods the MCP server advertises and the gateway prompts it lists', async () => {
+    const built = await createTestApp(
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { db: openNodeSqlite(), modules: [createGatewayModule()] },
+    );
+    const { parsed } = await capabilitiesOf(built);
+    expect(parsed.content).toEqual({ resources: true, prompts: true, completions: true, modules: ['gateway'] });
+    const client = await connectClient(built.fetchApp, await built.issuer.sign({ scope: 'mcp:discover' }));
+    const advertised = client.getServerCapabilities();
+    expect(Boolean(advertised?.resources)).toBe(parsed.content.resources);
+    expect(Boolean(advertised?.prompts)).toBe(parsed.content.prompts);
+    expect(Boolean(advertised?.completions)).toBe(parsed.content.completions);
+    const prompts = (await client.listPrompts()).prompts.map((prompt) => prompt.name).sort();
+    await client.close();
+    expect(prompts).toEqual([...(parsed.upstream?.content.firstPartyPrompts ?? [])].sort());
+    expect(prompts.length).toBeGreaterThan(0);
   });
 
   it('hides gateway tools from a caller without their scope, matching the scopes it names', async () => {
