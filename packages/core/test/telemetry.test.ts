@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TokenVerificationUnavailableError } from '../src/auth/verifier.js';
 import { parseConfig } from '../src/config.js';
 import { createGatewayApp } from '../src/http-app.js';
@@ -261,6 +261,52 @@ describe('trace completion', () => {
       await consume(response);
       await Promise.all(background);
       expect(batches).toHaveLength(1);
+    }
+  });
+});
+
+describe('trace completion of a dropped streamed body', () => {
+  it('finishes the trace when the registry reports the unread body collected', async () => {
+    // Capture the registry the module creates instead of waiting on the garbage collector.
+    const registered: { target: object; held: () => void }[] = [];
+    let collect: ((held: () => void) => void) | undefined;
+    class CapturingRegistry {
+      constructor(callback: (held: () => void) => void) {
+        collect = callback;
+      }
+      register(target: object, held: () => void) {
+        registered.push({ target, held });
+      }
+    }
+    vi.stubGlobal('FinalizationRegistry', CapturingRegistry);
+    vi.resetModules();
+    try {
+      const fresh = await import('../src/telemetry/instrument.js');
+      const tracer = await import('../src/telemetry/tracer.js');
+      const batches: SpanRecord[][] = [];
+      const trace = tracer
+        .createTracer({
+          exporter: { export: async (spans) => void batches.push([...spans]) },
+          unauthenticatedSampleRatio: 1,
+        })
+        .startTrace('POST /mcp');
+      const background: Promise<unknown>[] = [];
+      const body = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => undefined) });
+      const response = fresh.finishTraceWithResponse(
+        trace,
+        new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+        (work) => void background.push(work),
+      );
+      expect(registered).toHaveLength(1);
+      expect(registered[0]?.target).toBe(response.body);
+      await new Promise((r) => setTimeout(r, 5));
+      expect(batches).toHaveLength(0);
+      collect?.(registered[0]?.held as () => void);
+      await Promise.all(background);
+      expect(batches).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
     }
   });
 });

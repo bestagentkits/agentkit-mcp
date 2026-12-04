@@ -1,5 +1,13 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import {
+  BUILTIN_SKILL_FILES,
+  createGatewayApp,
+  createStaticSkillProvider,
+  type GatewayModule,
+  parseConfig,
+} from '@agentkit-mcp/core';
+import { serve } from '@hono/node-server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type RunningServer, startNodeServer } from '../src/index.js';
 
@@ -133,5 +141,77 @@ describe('Node adapter telemetry', () => {
     expect(JSON.parse(received?.body ?? '{}').resourceSpans[0].scopeSpans[0].spans[0].name).toBe(
       'GET /api/v1/capabilities',
     );
+  });
+
+  it('exports the trace of a streamed tool call whose client aborted mid-stream', async () => {
+    const collector = await startCollector();
+    let release: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // A tool that never answers keeps the event stream open until the client goes away.
+    const slow: GatewayModule = {
+      id: 'slow',
+      description: 'slow module',
+      scopes: [],
+      available: () => ({ ok: true }),
+      registerTools(server) {
+        server.registerTool('slow_wait', { description: 'waits' }, async () => {
+          release();
+          return new Promise(() => undefined);
+        });
+      },
+    };
+    const config = parseConfig(
+      {
+        ...BASE_ENV,
+        MODULES: 'slow',
+        OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
+        OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '1',
+      },
+      { version: '1' },
+    );
+    const app = createGatewayApp({
+      config,
+      skills: await createStaticSkillProvider(BUILTIN_SKILL_FILES),
+      modules: [slow],
+    });
+    const server = await new Promise<ReturnType<typeof serve>>((resolve) => {
+      const created = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(created));
+    });
+    closers.push(
+      () =>
+        new Promise((resolve) => {
+          if ('closeAllConnections' in server) server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    );
+    const { port } = server.address() as AddressInfo;
+    const aborted = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: {
+        host: '127.0.0.1:8787',
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-11-25',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'slow_wait', arguments: {} },
+      }),
+      signal: aborted.signal,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/^text\/event-stream/);
+    await started;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(collector.received).toEqual([]);
+    aborted.abort();
+    const [received] = await waitFor(collector.received, 1);
+    const spans = JSON.parse(received?.body ?? '{}').resourceSpans[0].scopeSpans[0].spans;
+    expect(spans[0].name).toBe('POST /mcp');
   });
 });
