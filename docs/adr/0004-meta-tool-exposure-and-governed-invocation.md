@@ -1,7 +1,8 @@
 # ADR 0004: On-demand meta-tools and governed invocation
 
 Status: proposed. Records a decision already implemented; the owner accepts or revises it. The
-default exposure mode (Hybrid is proposed) is a separate, open decision.
+default exposure mode (hybrid) and the direct and hybrid modes are recorded in
+[ADR 0007](0007-exposure-profiles-and-modes.md).
 
 ## Context
 
@@ -43,7 +44,8 @@ self-declared, and an upstream can change a tool after the user reviewed it.
 ## Rejected alternatives
 
 - **Direct proxying of every upstream tool as the only mode:** context bloat and no review point.
-  Direct and Hybrid modes remain planned on top of profiles, not instead of governance.
+  The direct and hybrid modes are built on profiles and run this same governed path
+  ([ADR 0007](0007-exposure-profiles-and-modes.md)), not instead of governance.
 - **Trusting `readOnlyHint` as proof:** any upstream could self-declare safety.
 - **Reusable approvals:** a single approval would authorize changed arguments or a redefined tool.
 
