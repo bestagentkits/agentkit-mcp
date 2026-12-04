@@ -364,6 +364,64 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE catalog_refresh_state.owner = excluded.owner`,
     ],
   },
+  {
+    // MCP Events webhook delivery (off unless MCP_EVENTS_ENABLED). `event_outbox` holds facts
+    // written in the same batch as the transition they describe; `event_deliveries` is one row per
+    // (event, subscription), so a re-emitted event id never delivers twice, and drives retries,
+    // dead letters and the redacted diagnostics. A subscription's signing secret is sealed like an
+    // upstream credential. Every row carries `owner`. Every statement is idempotent.
+    id: '0012_events_outbox',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS event_outbox (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        type TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        subject TEXT NOT NULL,
+        data TEXT NOT NULL,
+        occurred_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS event_outbox_occurred_at ON event_outbox (occurred_at)',
+      `CREATE TABLE IF NOT EXISTS event_subscriptions (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        created_by_client_id TEXT NOT NULL,
+        url TEXT NOT NULL,
+        types TEXT NOT NULL,
+        status TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        verified_at INTEGER,
+        last_delivery_at INTEGER,
+        last_error_code TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS event_subscriptions_owner ON event_subscriptions (owner, status)',
+      `CREATE TABLE IF NOT EXISTS event_deliveries (
+        id TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL,
+        subscription_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL,
+        lease_until INTEGER,
+        last_status INTEGER,
+        last_error_code TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        delivered_at INTEGER,
+        expires_at INTEGER NOT NULL,
+        UNIQUE (event_id, subscription_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS event_deliveries_due ON event_deliveries (status, next_attempt_at)',
+      'CREATE INDEX IF NOT EXISTS event_deliveries_subscription ON event_deliveries (subscription_id, status)',
+      'CREATE INDEX IF NOT EXISTS event_deliveries_updated_at ON event_deliveries (updated_at)',
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();

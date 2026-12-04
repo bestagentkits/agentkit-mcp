@@ -1,5 +1,6 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
+import type { EventDeliveryResult } from '../../events/index.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
@@ -120,6 +121,11 @@ export interface GatewayMaintenanceOptions extends ScheduledRefreshOptions {
   purgeAuditRounds?: number;
   /** Rate limit counter purge rounds (up to 500 counters each); defaults to {@link SCHEDULED_PURGE_COUNTER_ROUNDS}. */
   purgeCounterRounds?: number;
+  /**
+   * MCP Events webhook deliveries one run attempts (with `MCP_EVENTS_ENABLED`); defaults to
+   * `DEFAULT_DELIVERIES_PER_RUN`, sized for Workers Free next to the catalog refresh.
+   */
+  eventDeliveryLimit?: number;
 }
 
 /** Most purge rounds of either kind one scheduled run accepts. */
@@ -137,8 +143,10 @@ function purgeRounds(name: string, value: number | undefined, fallback: number):
 export interface GatewayMaintenanceResult {
   refresh: ScheduledRefreshResult | null;
   purge: GatewayPurgeResult | null;
+  /** MCP Events delivery; null when events are off or the step failed. */
+  events: EventDeliveryResult | null;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('refresh' | 'purge')[];
+  failed: ('refresh' | 'purge' | 'events')[];
 }
 
 /** The gateway module plus the purge and the scheduled run bound to its configured retention and clock. */
@@ -147,9 +155,10 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
   /**
    * One scheduled maintenance run for a runtime timer (the Workers cron trigger, or a Node
    * interval): purge expired audit events and rate limit counters whenever a database is bound,
-   * then refresh due catalogs when the module is enabled and available on this instance, up to the
+   * then, when the module is enabled and available on this instance, deliver due MCP Events
+   * webhooks (only with `MCP_EVENTS_ENABLED`) and refresh due catalogs, up to the
    * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it. The purge is bounded
-   * to the Workers Free rounds unless `options` sets more. A failing step never skips the other;
+   * to the Workers Free rounds unless `options` sets more. A failing step never skips the others;
    * out-of-range purge-round options throw before either runs, while an out-of-range refresh option
    * fails only the refresh step.
    */
@@ -204,10 +213,10 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), auditRetentionDays });
     },
     async runScheduled(services, maintenance = {}) {
-      const { purgeAuditRounds, purgeCounterRounds, ...runOptions } = maintenance;
+      const { purgeAuditRounds, purgeCounterRounds, eventDeliveryLimit, ...runOptions } = maintenance;
       const auditRounds = purgeRounds('purgeAuditRounds', purgeAuditRounds, SCHEDULED_PURGE_AUDIT_ROUNDS);
       const counterRounds = purgeRounds('purgeCounterRounds', purgeCounterRounds, SCHEDULED_PURGE_COUNTER_ROUNDS);
-      const result: GatewayMaintenanceResult = { refresh: null, purge: null, failed: [] };
+      const result: GatewayMaintenanceResult = { refresh: null, purge: null, events: null, failed: [] };
       const { db } = services;
       if (!db) return result;
       const now = runOptions.now ?? (options.now ?? Date.now)();
@@ -224,7 +233,24 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         console.error('scheduled gateway purge failed', error instanceof Error ? error.name : 'unknown');
         result.failed.push('purge');
       }
-      if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
+      const ready = services.config.enabledModules.includes(module.id) && module.available(services).ok;
+      // Events before the refresh: bounded deliveries whose latency matters more than a catalog.
+      if (ready && services.config.eventsEnabled) {
+        try {
+          await ensureSchema(db);
+          const events = (await load(services)).events;
+          if (events) {
+            result.events = await events.deliverDue({
+              now,
+              ...(eventDeliveryLimit !== undefined ? { limit: eventDeliveryLimit } : {}),
+            });
+          }
+        } catch (error) {
+          console.error('scheduled event delivery failed', error instanceof Error ? error.name : 'unknown');
+          result.failed.push('events');
+        }
+      }
+      if (ready) {
         try {
           await ensureSchema(db);
           result.refresh = await refreshStaleCatalogs(await load(services), {

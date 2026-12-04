@@ -46,6 +46,20 @@ describe('worker scheduled handler', () => {
     expect(summary.results).toEqual([]);
   });
 
+  it('runs the MCP Events delivery step only with MCP_EVENTS_ENABLED and logs its summary', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const summaries = () =>
+      log.mock.calls.map(([line]) => JSON.parse(String(line)) as { type: string; events?: unknown });
+    await worker.scheduled(EVENT, { ...baseEnv, DB: openNodeSqlite() });
+    expect(summaries().at(-1)).toMatchObject({ type: 'scheduled_maintenance', events: null });
+    await worker.scheduled(EVENT, { ...baseEnv, MCP_EVENTS_ENABLED: 'true', DB: openNodeSqlite() });
+    expect(summaries().at(-1)).toMatchObject({
+      type: 'scheduled_maintenance',
+      events: { claimed: 0, delivered: 0 },
+      failed: [],
+    });
+  });
+
   it('skips quietly without a database binding', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     await expect(worker.scheduled(EVENT, baseEnv)).resolves.toBeUndefined();

@@ -102,6 +102,12 @@ export interface GatewayConfig {
    * deployment.
    */
   ownerSubject?: string;
+  /**
+   * `MCP_EVENTS_ENABLED`: the gateway-owned MCP Events webhook delivery (event outbox, webhook
+   * subscriptions under `/api/v1/events`, scheduled delivery). Off by default; needs the `gateway`
+   * module. Off means no routes, no outbox writes and no deliveries.
+   */
+  eventsEnabled: boolean;
 }
 
 export interface OtlpConfig {
@@ -169,6 +175,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     version: env.APP_VERSION ?? defaults.version,
     upstreamAllowPrivateNetworks: parseBoolean(env, 'UPSTREAM_ALLOW_PRIVATE_NETWORKS'),
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
+    eventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
       env,
       'UPSTREAM_MAX_RESULT_BYTES',
@@ -191,6 +198,9 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (env.CONTRIBUTOR_API_AUDIENCE) config.contributorApiAudience = requireUrl(env, 'CONTRIBUTOR_API_AUDIENCE');
   const ownerSubject = parseOwnerSubject(env.GATEWAY_OWNER_SUBJECT);
   if (ownerSubject !== undefined) config.ownerSubject = ownerSubject;
+  if (config.eventsEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error('MCP_EVENTS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_EVENTS_ENABLED');
+  }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
   }

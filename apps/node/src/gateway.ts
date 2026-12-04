@@ -21,6 +21,12 @@ import { clientAddressOf } from './client-address.js';
 import { parseNodeOptions, withoutEmptyValues } from './options.js';
 import { type BaseLookup, createPinnedFetch } from './pinned-egress.js';
 
+/**
+ * MCP Events webhook deliveries one Node maintenance run attempts: Node has no per-invocation
+ * budget, and 25 deliveries of at most two 5-second waits each fit well inside the 15-minute timer.
+ */
+export const NODE_EVENT_DELIVERIES_PER_RUN = 25;
+
 /** Fallback version when `APP_VERSION` is unset; matches the Worker adapter. */
 export const VERSION = '0.0.0-development';
 
@@ -113,6 +119,7 @@ export async function createNodeGateway(
               gatewayModule.runScheduled(services, {
                 purgeAuditRounds: PURGE_AUDIT_ROUNDS,
                 purgeCounterRounds: PURGE_COUNTER_ROUNDS,
+                eventDeliveryLimit: NODE_EVENT_DELIVERIES_PER_RUN,
               }),
           }
         : {}),

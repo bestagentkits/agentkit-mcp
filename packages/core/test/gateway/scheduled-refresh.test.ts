@@ -765,6 +765,6 @@ describe('gateway module scheduled run', () => {
   it('does nothing without a database', async () => {
     const s = await setup();
     const result = await createGatewayModule(s.options).runScheduled({ ...s.services, db: undefined });
-    expect(result).toEqual({ refresh: null, purge: null, failed: [] });
+    expect(result).toEqual({ refresh: null, purge: null, events: null, failed: [] });
   });
 });

@@ -75,7 +75,20 @@ const json = (value: unknown) => (value === undefined || value === null ? null :
  * is computed in SQL from the stored approved fingerprint, so a racing refresh or approval is never
  * overwritten with a stale read.
  */
-export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
+export interface CatalogOptions {
+  /**
+   * Statements appended to a refresh's batch when it redefines existing tools (the MCP Events
+   * outbox). Not called when no existing tool's fingerprint changed.
+   */
+  onSchemaChanged?: (
+    owner: string,
+    connectionId: string,
+    changes: { name: string; previousFingerprint: string; fingerprint: string }[],
+    at: number,
+  ) => Promise<SqlStatement[]>;
+}
+
+export function createCatalog(db: SqlDatabase, now: () => number = Date.now, catalogOptions: CatalogOptions = {}) {
   async function get(owner: string, connectionId: string, name: string): Promise<CatalogTool | null> {
     const row = await db
       .prepare('SELECT * FROM catalog_tools WHERE owner = ? AND connection_id = ? AND name = ?')
@@ -103,6 +116,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
       const seen = new Set<string>();
       const statements: SqlStatement[] = [];
       const summary: RefreshSummary = { total: 0, added: 0, changed: 0, quarantined: 0, removed: 0, skipped: 0 };
+      const changes: { name: string; previousFingerprint: string; fingerprint: string }[] = [];
 
       for (const tool of tools) {
         if (typeof tool?.name !== 'string' || !TOOL_NAME.test(tool.name) || seen.has(tool.name)) {
@@ -146,7 +160,10 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
           );
           continue;
         }
-        if (previous.fingerprint !== fingerprint) summary.changed += 1;
+        if (previous.fingerprint !== fingerprint) {
+          summary.changed += 1;
+          changes.push({ name: tool.name, previousFingerprint: previous.fingerprint, fingerprint });
+        }
         statements.push(
           db
             .prepare(
@@ -170,6 +187,9 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
       }
       summary.total = seen.size;
       statements.push(...(options.alsoRun ?? []));
+      if (changes.length > 0 && catalogOptions.onSchemaChanged) {
+        statements.push(...(await catalogOptions.onSchemaChanged(owner, connectionId, changes, at)));
+      }
       if (statements.length > 0) await db.batch(statements);
       return summary;
     },

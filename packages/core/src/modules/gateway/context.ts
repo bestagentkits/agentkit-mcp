@@ -1,6 +1,12 @@
 import { type AuditSink, redactPayload, withoutPayloads } from '../../audit/audit.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { type GatewayConfig, isLoopback } from '../../config.js';
+import {
+  approvalRequiredStatements,
+  createEventsService,
+  type EventsService,
+  toolSchemaChangedStatements,
+} from '../../events/index.js';
 import { DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from '../../net/destination-policy.js';
 import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
@@ -97,6 +103,8 @@ export interface GatewayContext {
   now: () => number;
   /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
   clientAddress(request: Request): string | undefined;
+  /** MCP Events webhook delivery; present only with `MCP_EVENTS_ENABLED`. */
+  events?: EventsService;
 }
 
 export class GatewayUnavailableError extends Error {
@@ -163,6 +171,17 @@ async function build(
     maxConnections: MAX_CONNECTIONS_PER_OWNER,
     ...(options.sleep ? { sleep: options.sleep } : {}),
   });
+  // With events off nothing below writes to the outbox: no hooks are installed.
+  const events = config.eventsEnabled
+    ? createEventsService({
+        db,
+        vault,
+        policy: destinationPolicy,
+        now,
+        source: new URL(config.resourceUrl).origin,
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      })
+    : undefined;
   return {
     db,
     config,
@@ -172,11 +191,21 @@ async function build(
         : withoutPayloads(services.audit),
     connections,
     oauth,
-    catalog: createCatalog(db, now),
+    catalog: createCatalog(
+      db,
+      now,
+      events
+        ? {
+            onSchemaChanged: (owner, connectionId, changes, at) =>
+              toolSchemaChangedStatements(db, owner, connectionId, changes, at),
+          }
+        : {},
+    ),
     profiles: createProfileStore(db, now),
     approvals: createApprovalService(db, {
       now,
       ...(options.approvalTtlMs !== undefined ? { ttlMs: options.approvalTtlMs } : {}),
+      ...(events ? { onPending: (approval) => approvalRequiredStatements(db, approval) } : {}),
     }),
     rateLimiter: createRateLimiter(db, { now, rules }),
     destinationPolicy,
@@ -189,6 +218,7 @@ async function build(
       }),
     now,
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
+    ...(events ? { events } : {}),
   };
 }
 

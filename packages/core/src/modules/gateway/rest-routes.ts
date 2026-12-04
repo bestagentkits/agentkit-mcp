@@ -7,6 +7,7 @@ import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerCatalogItemRoutes } from './rest-catalog-items.js';
 import { registerConnectionRoutes } from './rest-connections.js';
+import { registerEventRoutes } from './rest-events.js';
 import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
@@ -76,6 +77,8 @@ export function registerGatewayRoutes(
   registerCatalogItemRoutes(api);
   registerApprovalRoutes(api);
   registerProfileRoutes(api);
+  // MCP Events stay unmounted (404) unless the operator turns them on.
+  if (services.config.eventsEnabled) registerEventRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     console.error('gateway api error', error instanceof Error ? error.name : 'unknown');

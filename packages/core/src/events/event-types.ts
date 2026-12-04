@@ -1,0 +1,81 @@
+/**
+ * The gateway's business event catalog. Each type is emitted only from a committed state transition
+ * (see ADR 0015) and carries identifiers and types, never arguments, results, credentials or PII.
+ * These are business events delivered to webhooks; they are unrelated to the MCP
+ * `notifications/*_list_changed` catalog signals.
+ */
+
+/** Version of the envelope and of every payload shape below; bumped only for a breaking change. */
+export const EVENT_SCHEMA_VERSION = 1;
+
+/** Most tools one `mcp.tool.schema_changed` event names; `changedCount` keeps the full number. */
+export const MAX_TOOLS_PER_SCHEMA_EVENT = 50;
+
+export interface EventTypeDefinition {
+  version: number;
+  description: string;
+  /** Payload field names, for the public catalog. */
+  dataFields: readonly string[];
+  /**
+   * SQL boolean over the outbox row `e`: the event's subject is still visible to its owner. Checked
+   * again at delivery time; a delivery whose subject is gone is cancelled as `access_revoked`.
+   */
+  subjectVisibleSql: string;
+}
+
+export const EVENT_TYPES = {
+  'approval.required': {
+    version: EVENT_SCHEMA_VERSION,
+    description: 'A tool call is waiting for a human approval (a pending approval was stored)',
+    dataFields: ['approvalId', 'connectionId', 'toolName', 'expiresAt'],
+    subjectVisibleSql:
+      "EXISTS (SELECT 1 FROM approvals a WHERE a.owner = e.owner AND a.id = json_extract(e.data, '$.approvalId'))",
+  },
+  'mcp.tool.schema_changed': {
+    version: EVENT_SCHEMA_VERSION,
+    description:
+      'A catalog refresh committed new definitions for existing upstream tools (each is quarantined until its owner approves the new fingerprint)',
+    dataFields: ['connectionId', 'tools', 'changedCount'],
+    subjectVisibleSql:
+      "EXISTS (SELECT 1 FROM upstream_connections c WHERE c.owner = e.owner AND c.id = json_extract(e.data, '$.connectionId'))",
+  },
+} as const satisfies Record<string, EventTypeDefinition>;
+
+export type EventType = keyof typeof EVENT_TYPES;
+
+export const EVENT_TYPE_NAMES = Object.keys(EVENT_TYPES) as [EventType, ...EventType[]];
+
+export interface ApprovalRequiredData {
+  approvalId: string;
+  connectionId: string;
+  toolName: string;
+  /** ISO 8601 time the approval expires. */
+  expiresAt: string;
+}
+
+export interface ToolSchemaChangedData {
+  connectionId: string;
+  /** At most {@link MAX_TOOLS_PER_SCHEMA_EVENT} tools, by name. */
+  tools: { name: string; fingerprint: string }[];
+  changedCount: number;
+}
+
+/** The public catalog `GET /api/v1/events/types` answers with. */
+export function eventCatalog() {
+  return EVENT_TYPE_NAMES.map((type) => ({
+    type,
+    version: EVENT_TYPES[type].version,
+    description: EVENT_TYPES[type].description,
+    dataFields: [...EVENT_TYPES[type].dataFields],
+  }));
+}
+
+/**
+ * A stable event id derived from the fact itself, so committing the same fact twice (a retried
+ * batch, two runtimes racing) yields the same id and the outbox keeps one row.
+ */
+export async function deriveEventId(type: EventType, owner: string, ...parts: string[]): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify([type, owner, ...parts]));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return `evt_${Array.from(hash.slice(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+}

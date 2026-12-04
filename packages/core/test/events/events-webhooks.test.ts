@@ -1,0 +1,579 @@
+import { describe, expect, it } from 'vitest';
+import { sqlAuditSink } from '../../src/audit/audit.js';
+import { parseConfig } from '../../src/config.js';
+import { eventStatements, MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION } from '../../src/events/outbox.js';
+import { MAX_DELIVERY_ATTEMPTS, RETRY_BASE_MS } from '../../src/events/webhook-delivery.js';
+import { verifyWebhook } from '../../src/events/webhook-signature.js';
+import { createGatewayModule } from '../../src/modules/gateway/index.js';
+import type { ModuleServices } from '../../src/modules/module.js';
+import { createGatewayHarness, KEYRING, type Payload, payload, stubResolver } from './../gateway/gateway-harness.js';
+import { ISSUER, RESOURCE } from '../helpers.js';
+
+const MANAGE = 'mcp:manage';
+const AGENT = 'mcp:discover mcp:invoke';
+const HOOK_URL = 'https://hooks.example.com/agentkit?team=ops';
+const T0 = Date.UTC(2026, 11, 4, 12, 0, 0);
+const ENV = { MCP_EVENTS_ENABLED: 'true' };
+
+interface Received {
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+}
+
+type Responder = (request: Received) => Response | Promise<Response>;
+
+/** Echoes verification challenges and accepts deliveries unless a test queues other answers. */
+function createReceiver() {
+  const received: Received[] = [];
+  const queue: Responder[] = [];
+  const echo: Responder = (request) => {
+    const body = JSON.parse(request.body) as { type?: string; challenge?: string };
+    return body.type === 'verification'
+      ? Response.json({ challenge: body.challenge })
+      : new Response(null, { status: 204 });
+  };
+  async function handle(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+    const request = new Request(input, init);
+    const record: Received = {
+      url: request.url,
+      headers: Object.fromEntries(request.headers),
+      body: await request.text(),
+    };
+    received.push(record);
+    return (queue.shift() ?? echo)(record);
+  }
+  const deliveries = () => received.filter((r) => !r.body.includes('"type":"verification"'));
+  return { received, queue, handle, deliveries, echo };
+}
+
+async function setup(extraEnv: Record<string, string> = ENV) {
+  const clock = { now: T0 };
+  const now = () => clock.now;
+  const receiver = createReceiver();
+  let upstreamFetch: typeof fetch | undefined;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname.endsWith('.example.com')) return receiver.handle(input, init);
+    return (upstreamFetch as typeof fetch)(input, init);
+  }) as typeof fetch;
+  const moduleOptions = { fetch: fetchImpl, resolver: stubResolver, now };
+  const h = await createGatewayHarness(extraEnv, moduleOptions);
+  upstreamFetch = h.upstream.fetch;
+  const manager = await h.token(MANAGE, 'user-1', 'console');
+  const added = await h.addConnection(manager);
+  expect(added.status).toBe(201);
+  const connectionId = added.json.connection.id as string;
+  const scheduler = createGatewayModule(moduleOptions);
+  const services: ModuleServices = {
+    config: parseConfig(
+      {
+        MCP_RESOURCE_URL: RESOURCE,
+        OAUTH_ISSUER: ISSUER,
+        MODULES: 'gateway',
+        DATA_ENCRYPTION_KEYS: KEYRING,
+        ...extraEnv,
+      },
+      { version: 'test' },
+    ),
+    db: h.db,
+    audit: sqlAuditSink(h.db),
+    authenticate: async () => new Response(null, { status: 401 }),
+  };
+  const run = (options: { eventDeliveryLimit?: number } = {}) =>
+    scheduler.runScheduled(services, { now: clock.now, ...options });
+
+  /** Ask for an approval of the risky `fails` tool as an agent of `sub`. */
+  async function requestApproval(sub = 'user-1', args: Record<string, unknown> = { text: 'hello' }) {
+    const agent = await h.mcp(await h.token(AGENT, sub, 'agent'));
+    const result = payload(
+      await agent.callTool({
+        name: 'mcp_call_tool',
+        arguments: { server: 'upstream', tool: 'fails', arguments: args },
+      }),
+    );
+    expect(result.status).toBe('approval_required');
+    return result.approvalId as string;
+  }
+
+  /** Create and verify a subscription; returns its id and secret. */
+  async function subscribe(bearer = manager, url = HOOK_URL, types = ['approval.required']) {
+    const created = await h.api('POST', '/events/subscriptions', bearer, { url, types });
+    expect(created.status).toBe(201);
+    const verified = await h.api('POST', `/events/subscriptions/${created.json.subscription.id}/verify`, bearer);
+    expect(verified.status).toBe(200);
+    expect(verified.json.subscription.status).toBe('active');
+    return { id: created.json.subscription.id as string, secret: created.json.secret as string };
+  }
+
+  async function deliveryRows() {
+    return (
+      await h.db.prepare('SELECT * FROM event_deliveries ORDER BY created_at, id').all<{
+        id: string;
+        event_id: string;
+        subscription_id: string;
+        status: string;
+        attempts: number;
+        next_attempt_at: number;
+        last_error_code: string | null;
+        owner: string;
+      }>()
+    ).results;
+  }
+
+  async function outboxRows() {
+    return (await h.db.prepare('SELECT * FROM event_outbox ORDER BY occurred_at, id').all<Payload>()).results;
+  }
+
+  return {
+    ...h,
+    clock,
+    receiver,
+    manager,
+    connectionId,
+    run,
+    requestApproval,
+    subscribe,
+    deliveryRows,
+    outboxRows,
+  };
+}
+
+describe('MCP Events: feature flag', () => {
+  it('mounts no routes and writes no outbox rows while MCP_EVENTS_ENABLED is off', async () => {
+    const s = await setup({});
+    for (const [method, path] of [
+      ['GET', '/events/types'],
+      ['GET', '/events/subscriptions'],
+      ['POST', '/events/subscriptions'],
+    ] as const) {
+      const res = await s.api(method, path, s.manager, method === 'POST' ? { url: HOOK_URL, types: [] } : undefined);
+      expect(res.status, `${method} ${path}`).toBe(404);
+    }
+    await s.requestApproval();
+    s.tools.current = s.tools.current.map((tool) => ({ ...tool, description: `${tool.description} v2` }));
+    expect((await s.api('POST', `/connections/${s.connectionId}/refresh`, s.manager)).status).toBe(200);
+    expect(await s.outboxRows()).toEqual([]);
+    expect((await s.run()).events).toBeNull();
+    expect(s.receiver.received).toEqual([]);
+  });
+
+  it('refuses MCP_EVENTS_ENABLED without the gateway module', () => {
+    expect(() =>
+      parseConfig({ MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, MCP_EVENTS_ENABLED: 'true' }, { version: 't' }),
+    ).toThrow(/needs the gateway module/);
+  });
+});
+
+describe('MCP Events: subscriptions', () => {
+  it('shows the secret once, never in reads or audit, and lists the catalog', async () => {
+    const s = await setup();
+    const types = await s.api('GET', '/events/types', s.manager);
+    expect(types.json.items.map((t: Payload) => t.type)).toEqual(['approval.required', 'mcp.tool.schema_changed']);
+    const created = await s.api('POST', '/events/subscriptions', s.manager, {
+      url: HOOK_URL,
+      types: ['approval.required'],
+    });
+    expect(created.status).toBe(201);
+    const secret = created.json.secret as string;
+    expect(secret).toMatch(/^whsec_/);
+    expect(created.json.subscription).toMatchObject({ status: 'pending_verification', types: ['approval.required'] });
+    const id = created.json.subscription.id as string;
+    const read = await s.api('GET', `/events/subscriptions/${id}`, s.manager);
+    const listed = await s.api('GET', '/events/subscriptions', s.manager);
+    expect(JSON.stringify([read.json, listed.json])).not.toContain(secret.slice(6));
+    const audit = await s.db.prepare('SELECT * FROM audit_events').all<Payload>();
+    expect(JSON.stringify(audit.results)).not.toContain(secret.slice(6));
+    expect(JSON.stringify(audit.results)).not.toContain('team=ops');
+    const stored = await s.db.prepare('SELECT * FROM event_subscriptions').all<Payload>();
+    expect(JSON.stringify(stored.results)).not.toContain(secret.slice(6));
+  });
+
+  it('requires a person without mcp:invoke and caps subscriptions per owner', async () => {
+    const s = await setup();
+    // A client credentials token: its subject is its own client id.
+    const service = await s.token(MANAGE, 'svc-client', 'svc-client');
+    const refused = await s.api('POST', '/events/subscriptions', service, {
+      url: HOOK_URL,
+      types: ['approval.required'],
+    });
+    expect(refused.status).toBe(403);
+    expect(refused.json.error).toBe('human_principal_required');
+    const agent = await s.token(`${MANAGE} mcp:invoke`, 'user-1', 'agent');
+    const sod = await s.api('POST', '/events/subscriptions', agent, { url: HOOK_URL, types: ['approval.required'] });
+    expect(sod.json.error).toBe('separation_of_duties');
+    const noManage = await s.token('mcp:discover', 'user-1', 'console');
+    expect((await s.api('GET', '/events/subscriptions', noManage)).status).toBe(403);
+    for (let i = 0; i < 10; i++) {
+      const res = await s.api('POST', '/events/subscriptions', s.manager, {
+        url: HOOK_URL,
+        types: ['approval.required'],
+      });
+      expect(res.status).toBe(201);
+    }
+    const capped = await s.api('POST', '/events/subscriptions', s.manager, {
+      url: HOOK_URL,
+      types: ['approval.required'],
+    });
+    expect(capped.status).toBe(409);
+    expect(capped.json.error).toBe('limit_reached');
+  });
+
+  it('refuses unsafe destinations before storing them', async () => {
+    const s = await setup();
+    const cases: [string, string][] = [
+      ['http://hooks.example.com/x', 'insecure_scheme'],
+      ['https://10.0.0.1/x', 'blocked_destination'],
+      ['https://169.254.169.254/latest', 'blocked_destination'],
+      ['https://[::1]/x', 'blocked_destination'],
+      ['https://localhost/x', 'blocked_destination'],
+      ['https://intranet/x', 'blocked_destination'],
+      ['https://rebind.test/x', 'blocked_destination'],
+      ['https://gw.test/api/v1/connections', 'blocked_destination'],
+      ['https://staging.mcp.agentkit.best/x', 'blocked_destination'],
+      ['https://user:pass@hooks.example.com/x', 'blocked_destination'],
+      ['https://hooks.example.com/x#frag', 'invalid_url'],
+      ['not a url', 'invalid_url'],
+    ];
+    for (const [url, error] of cases) {
+      const res = await s.api('POST', '/events/subscriptions', s.manager, { url, types: ['approval.required'] });
+      expect([res.status, res.json.error], url).toEqual([400, error]);
+    }
+    expect((await s.api('GET', '/events/subscriptions', s.manager)).json.items).toEqual([]);
+    expect(s.receiver.received).toEqual([]);
+  });
+
+  it('activates only after the endpoint echoes a signed challenge, without following redirects', async () => {
+    const s = await setup();
+    const created = await s.api('POST', '/events/subscriptions', s.manager, {
+      url: HOOK_URL,
+      types: ['approval.required'],
+    });
+    const { id } = created.json.subscription;
+    const secret = created.json.secret as string;
+
+    s.receiver.queue.push(() => Response.json({ challenge: 'wrong' }));
+    const wrong = await s.api('POST', `/events/subscriptions/${id}/verify`, s.manager);
+    expect([wrong.status, wrong.json.error]).toEqual([422, 'challenge_failed']);
+
+    s.receiver.queue.push(
+      () => new Response(null, { status: 302, headers: { location: 'https://other.example.com/' } }),
+    );
+    const redirected = await s.api('POST', `/events/subscriptions/${id}/verify`, s.manager);
+    expect(redirected.status).toBe(422);
+    expect((await s.api('GET', `/events/subscriptions/${id}`, s.manager)).json.subscription).toMatchObject({
+      status: 'pending_verification',
+      lastErrorCode: 'redirect_refused',
+    });
+    expect(s.receiver.received.every((r) => r.url.startsWith('https://hooks.example.com/'))).toBe(true);
+
+    // An unverified subscription receives nothing.
+    await s.requestApproval();
+    expect(await s.deliveryRows()).toEqual([]);
+
+    const ok = await s.api('POST', `/events/subscriptions/${id}/verify`, s.manager);
+    expect(ok.json.subscription.status).toBe('active');
+    const challenge = s.receiver.received.at(-1) as Received;
+    expect(JSON.parse(challenge.body)).toMatchObject({ type: 'verification' });
+    const verified = await verifyWebhook(
+      secret,
+      {
+        id: challenge.headers['webhook-id'] ?? null,
+        timestamp: challenge.headers['webhook-timestamp'] ?? null,
+        signature: challenge.headers['webhook-signature'] ?? null,
+      },
+      challenge.body,
+      { nowSeconds: Math.floor(T0 / 1000) },
+    );
+    expect(verified).toEqual({ ok: true });
+    const audit = await s.db
+      .prepare(
+        "SELECT outcome FROM audit_events WHERE action = 'gateway.events.subscription.verify' ORDER BY at, rowid",
+      )
+      .all<{ outcome: string }>();
+    expect(audit.results.map((r) => r.outcome)).toEqual(['denied', 'denied', 'success']);
+  });
+
+  it('isolates tenants: no reads, verification, deletion or deliveries across owners', async () => {
+    const s = await setup();
+    const mine = await s.subscribe();
+    const other = await s.token(MANAGE, 'user-2', 'console');
+    expect((await s.api('GET', `/events/subscriptions/${mine.id}`, other)).status).toBe(404);
+    expect((await s.api('POST', `/events/subscriptions/${mine.id}/verify`, other)).status).toBe(404);
+    expect((await s.api('GET', `/events/subscriptions/${mine.id}/deliveries`, other)).status).toBe(404);
+    expect((await s.api('DELETE', `/events/subscriptions/${mine.id}`, other)).status).toBe(404);
+    expect((await s.api('GET', '/events/subscriptions', other)).json.items).toEqual([]);
+    // user-2's approval never reaches user-1's subscription.
+    expect((await s.addConnection(other)).status).toBe(201);
+    await s.requestApproval('user-2');
+    expect(await s.outboxRows()).toHaveLength(1);
+    expect(await s.deliveryRows()).toEqual([]);
+    await s.run();
+    expect(s.receiver.deliveries()).toEqual([]);
+  });
+});
+
+describe('MCP Events: delivery', () => {
+  it('delivers approval.required once, signed, with a minimal native-shaped envelope', async () => {
+    const s = await setup();
+    const sub = await s.subscribe();
+    s.clock.now += 1_000;
+    const approvalId = await s.requestApproval('user-1', { text: 'do-not-leak-this-argument' });
+    // Asking again for the same pending call stores nothing new: one fact, one event.
+    expect(await s.requestApproval('user-1', { text: 'do-not-leak-this-argument' })).toBe(approvalId);
+    expect(await s.outboxRows()).toHaveLength(1);
+    expect(await s.deliveryRows()).toHaveLength(1);
+
+    const result = await s.run();
+    expect(result.events).toMatchObject({ claimed: 1, delivered: 1, retried: 0, dead: 0, cancelled: 0 });
+    const [delivery] = s.receiver.deliveries();
+    if (!delivery) throw new Error('no delivery');
+    expect(delivery.headers['x-mcp-subscription-id']).toBe(sub.id);
+    expect(delivery.headers['content-type']).toBe('application/json');
+    expect(
+      await verifyWebhook(
+        sub.secret,
+        {
+          id: delivery.headers['webhook-id'] ?? null,
+          timestamp: delivery.headers['webhook-timestamp'] ?? null,
+          signature: delivery.headers['webhook-signature'] ?? null,
+        },
+        delivery.body,
+        { nowSeconds: Math.floor(s.clock.now / 1000) },
+      ),
+    ).toEqual({ ok: true });
+    const envelope = JSON.parse(delivery.body);
+    expect(envelope).toEqual({
+      eventId: expect.stringMatching(/^evt_[0-9a-f]{32}$/),
+      name: 'approval.required',
+      timestamp: new Date(T0 + 1_000).toISOString(),
+      data: {
+        approvalId,
+        connectionId: s.connectionId,
+        toolName: 'fails',
+        expiresAt: expect.any(String),
+      },
+      cursor: null,
+      _meta: {
+        'best.agentkit/event': { version: 1, source: 'https://gw.test', subject: `approvals/${approvalId}` },
+      },
+    });
+    expect(delivery.body).not.toContain('do-not-leak-this-argument');
+    expect(delivery.body).not.toContain('user-1');
+
+    const listed = await s.api('GET', `/events/subscriptions/${sub.id}/deliveries`, s.manager);
+    expect(listed.json.items).toMatchObject([
+      { status: 'delivered', attempts: 1, lastStatus: 204, type: 'approval.required' },
+    ]);
+    expect((await s.api('GET', `/events/subscriptions/${sub.id}`, s.manager)).json.subscription.lastDeliveryAt).toBe(
+      s.clock.now,
+    );
+    // Nothing is due any more.
+    expect((await s.run()).events).toMatchObject({ claimed: 0 });
+    expect(s.receiver.deliveries()).toHaveLength(1);
+  });
+
+  it('retries with exponential backoff, keeping the webhook-id, then recovers', async () => {
+    const s = await setup();
+    await s.subscribe();
+    await s.requestApproval();
+    s.receiver.queue.push(() => new Response('down', { status: 503 }));
+    expect((await s.run()).events).toMatchObject({ claimed: 1, retried: 1 });
+    let [row] = await s.deliveryRows();
+    expect(row).toMatchObject({ status: 'pending', attempts: 1, last_error_code: 'http_503' });
+    expect(row?.next_attempt_at).toBe(s.clock.now + RETRY_BASE_MS);
+
+    // Not due yet: nothing is sent.
+    expect((await s.run()).events).toMatchObject({ claimed: 0 });
+
+    s.clock.now += RETRY_BASE_MS;
+    s.receiver.queue.push(() => {
+      throw new TypeError('connection reset');
+    });
+    expect((await s.run()).events).toMatchObject({ retried: 1 });
+    [row] = await s.deliveryRows();
+    expect(row).toMatchObject({ attempts: 2, last_error_code: 'transport_error' });
+    expect(row?.next_attempt_at).toBe(s.clock.now + 2 * RETRY_BASE_MS);
+
+    s.clock.now += 2 * RETRY_BASE_MS;
+    expect((await s.run()).events).toMatchObject({ delivered: 1 });
+    const sent = s.receiver.deliveries();
+    expect(sent).toHaveLength(3);
+    expect(new Set(sent.map((r) => r.headers['webhook-id'])).size).toBe(1);
+    expect(sent[0]?.headers['webhook-timestamp']).not.toBe(sent[2]?.headers['webhook-timestamp']);
+    expect((await s.deliveryRows())[0]).toMatchObject({ status: 'delivered', attempts: 3 });
+  });
+
+  it('dead-letters after the attempt cap, on 410 Gone, on a redirect and at expiry', async () => {
+    const s = await setup();
+    await s.subscribe();
+    await s.requestApproval();
+    // Backoff (1, 2, 4, 8 minutes) outlives a 10-minute approval, so give this event a day.
+    await s.db
+      .prepare('UPDATE event_deliveries SET expires_at = ?')
+      .bind(T0 + 24 * 60 * 60_000)
+      .run();
+    for (let attempt = 1; attempt <= MAX_DELIVERY_ATTEMPTS; attempt++) {
+      s.receiver.queue.push(() => new Response(null, { status: 500 }));
+      await s.run();
+      s.clock.now += 16 * RETRY_BASE_MS;
+    }
+    expect((await s.deliveryRows())[0]).toMatchObject({
+      status: 'dead',
+      attempts: MAX_DELIVERY_ATTEMPTS,
+      last_error_code: 'max_attempts',
+    });
+    expect(s.receiver.deliveries()).toHaveLength(MAX_DELIVERY_ATTEMPTS);
+
+    const gone = await setup();
+    await gone.subscribe();
+    await gone.requestApproval();
+    gone.receiver.queue.push(() => new Response(null, { status: 410 }));
+    expect((await gone.run()).events).toMatchObject({ dead: 1 });
+    expect((await gone.deliveryRows())[0]).toMatchObject({ status: 'dead', last_error_code: 'http_410' });
+
+    const redirect = await setup();
+    await redirect.subscribe();
+    await redirect.requestApproval();
+    redirect.receiver.queue.push(
+      () => new Response(null, { status: 307, headers: { location: 'https://169.254.169.254/' } }),
+    );
+    await redirect.run();
+    expect((await redirect.deliveryRows())[0]).toMatchObject({ status: 'dead', last_error_code: 'redirect_refused' });
+    expect(redirect.receiver.received.every((r) => r.url.startsWith('https://hooks.example.com/'))).toBe(true);
+
+    // An approval notice expires with the approval (10 minutes by default).
+    const late = await setup();
+    await late.subscribe();
+    await late.requestApproval();
+    late.clock.now += 11 * 60_000;
+    expect((await late.run()).events).toMatchObject({ dead: 1 });
+    expect((await late.deliveryRows())[0]).toMatchObject({ status: 'dead', last_error_code: 'expired', attempts: 0 });
+    expect(late.receiver.deliveries()).toEqual([]);
+  });
+
+  it('rechecks access at delivery time: a deleted subscription or subject delivers nothing', async () => {
+    const s = await setup();
+    const sub = await s.subscribe();
+    await s.requestApproval();
+    expect((await s.api('DELETE', `/events/subscriptions/${sub.id}`, s.manager)).status).toBe(204);
+    expect((await s.deliveryRows())[0]).toMatchObject({ status: 'cancelled', last_error_code: 'subscription_deleted' });
+    expect((await s.run()).events).toMatchObject({ claimed: 0 });
+
+    const revoked = await setup();
+    await revoked.subscribe();
+    await revoked.requestApproval();
+    // Deleting the connection deletes its approvals: the event's subject is gone.
+    expect((await revoked.api('DELETE', `/connections/${revoked.connectionId}`, revoked.manager)).status).toBe(204);
+    expect((await revoked.run()).events).toMatchObject({ claimed: 1, cancelled: 1 });
+    expect((await revoked.deliveryRows())[0]).toMatchObject({ status: 'cancelled', last_error_code: 'access_revoked' });
+    expect(revoked.receiver.deliveries()).toEqual([]);
+
+    // A destination that turns private after verification is refused at delivery time.
+    const rebound = await setup();
+    await rebound.subscribe(rebound.manager, 'https://rebind-later.example.com/hook');
+    await rebound.requestApproval();
+    await rebound.db.prepare("UPDATE event_subscriptions SET url = 'https://rebind.test/hook'").run();
+    await rebound.run();
+    expect((await rebound.deliveryRows())[0]).toMatchObject({ status: 'dead', last_error_code: 'blocked_destination' });
+  });
+
+  it('records each fact once and dead-letters past the per-subscription quota', async () => {
+    const s = await setup();
+    const sub = await s.subscribe();
+    const event = {
+      id: 'evt_00000000000000000000000000000001',
+      owner: 'user-1',
+      type: 'approval.required' as const,
+      subject: 'approvals/a1',
+      data: { approvalId: 'a1', connectionId: s.connectionId, toolName: 'fails', expiresAt: 'x' },
+      occurredAt: s.clock.now + 1,
+      expiresAt: s.clock.now + 60_000,
+    };
+    await s.db.batch(eventStatements(s.db, event));
+    await s.db.batch(eventStatements(s.db, event));
+    expect(await s.outboxRows()).toHaveLength(1);
+    expect(await s.deliveryRows()).toHaveLength(1);
+
+    const fill = [];
+    for (let i = 1; i < MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION; i++) {
+      fill.push(
+        s.db
+          .prepare(
+            `INSERT INTO event_deliveries (id, event_id, subscription_id, owner, status, next_attempt_at, created_at,
+               updated_at, expires_at) VALUES (?, ?, ?, 'user-1', 'pending', ?, ?, ?, ?)`,
+          )
+          .bind(
+            `msg_fill_${i}`,
+            `evt_fill_${i}`,
+            sub.id,
+            s.clock.now + 10_000_000,
+            s.clock.now,
+            s.clock.now,
+            s.clock.now,
+          ),
+      );
+    }
+    await s.db.batch(fill);
+    await s.db.batch(eventStatements(s.db, { ...event, id: 'evt_00000000000000000000000000000002' }));
+    const over = (await s.deliveryRows()).find((row) => row.event_id === 'evt_00000000000000000000000000000002');
+    expect(over).toMatchObject({ status: 'dead', last_error_code: 'quota_exceeded' });
+  });
+
+  it('shares each run fairly across owners', async () => {
+    const s = await setup();
+    const one = await s.subscribe();
+    const other = await s.token(MANAGE, 'user-2', 'console');
+    await s.subscribe(other);
+    const insertEvent = async (owner: string, n: number) => {
+      await s.db.batch(
+        eventStatements(s.db, {
+          id: `evt_${owner}_${n}`,
+          owner,
+          type: 'approval.required',
+          subject: `approvals/${n}`,
+          data: { approvalId: `a${n}`, connectionId: 'c', toolName: 't', expiresAt: 'x' },
+          occurredAt: s.clock.now + n,
+          expiresAt: s.clock.now + 60 * 60_000,
+        }),
+      );
+    };
+    for (let n = 1; n <= 5; n++) await insertEvent('user-1', n);
+    await insertEvent('user-2', 9);
+    s.clock.now += 1_000;
+    const result = await s.run({ eventDeliveryLimit: 3 });
+    // The subjects do not exist, so each claimed delivery is cancelled; what matters is who was claimed.
+    expect(result.events).toMatchObject({ claimed: 3, cancelled: 3 });
+    const owners = (await s.deliveryRows()).filter((row) => row.status !== 'pending').map((row) => row.owner);
+    expect(owners.sort()).toEqual(['user-1', 'user-1', 'user-2']);
+    expect(one.id).toBeTruthy();
+  });
+
+  it('emits mcp.tool.schema_changed only when a refresh commits new definitions', async () => {
+    const s = await setup();
+    const sub = await s.subscribe(s.manager, HOOK_URL, ['mcp.tool.schema_changed']);
+    s.clock.now += 1_000;
+    // Unchanged refresh: no event.
+    expect((await s.api('POST', `/connections/${s.connectionId}/refresh`, s.manager)).status).toBe(200);
+    expect(await s.outboxRows()).toEqual([]);
+    s.tools.current = s.tools.current.map((tool) =>
+      tool.name === 'echo' ? { ...tool, description: 'Echo text back, louder' } : tool,
+    );
+    expect((await s.api('POST', `/connections/${s.connectionId}/refresh`, s.manager)).status).toBe(200);
+    expect((await s.api('POST', `/connections/${s.connectionId}/refresh`, s.manager)).status).toBe(200);
+    const events = await s.outboxRows();
+    expect(events).toHaveLength(1);
+    expect(JSON.parse(events[0]?.data as string)).toMatchObject({
+      connectionId: s.connectionId,
+      tools: [{ name: 'echo', fingerprint: expect.any(String) }],
+      changedCount: 1,
+    });
+    // An approval event is not delivered to a schema-only subscription.
+    await s.requestApproval();
+    expect(await s.deliveryRows()).toHaveLength(1);
+    await s.run();
+    const [delivery] = s.receiver.deliveries();
+    expect(JSON.parse(delivery?.body ?? '{}')).toMatchObject({ name: 'mcp.tool.schema_changed' });
+    expect(delivery?.headers['x-mcp-subscription-id']).toBe(sub.id);
+  });
+});
