@@ -43,8 +43,10 @@ only what the code in this repository does today.
   its client ID. It never sees its owner's connections or inherits the owner's kits or admin rights,
   holds at most `skills:read` and the `mcp:*` scopes (any other scope on its token is ignored),
   reaches only modules that opt in (the gateway; never `account`, `contributor` or `build_with_ak`),
-  cannot decide approvals or add `allow` policies, and gets `approval_unavailable` for a call that
-  needs approval. Audit events name the principal kind, the delegation chain and the service owner.
+  cannot decide approvals, add `allow` policies or approve tools, resources or prompts, and gets
+  `approval_unavailable` for a call that needs approval. All clients of one owner share one set of
+  rate limits and caps, and a client unseen for 30 days has its tenant deleted by the scheduler.
+  Audit events name the principal kind, the delegation chain and the service owner.
   See the [auth contract](docs/auth-contract.md#service-principals-oauth-client-credentials) and
   [ADR 0011](docs/adr/0011-service-principals-and-machine-identity.md).
 - **MCP over MCP gateway** (`MODULES=gateway`, on in staging): each signed-in user connects their own
@@ -280,12 +282,13 @@ only what the code in this repository does today.
     MCP handshake, the SDK's stream GET and one `tools/list` page) and receive at most 1 MiB across
     them, refuses redirects and does not re-seal an old-key credential. So whatever an upstream
     serves, a connection costs at most 7 D1 queries and 12 outbound fetches (each request plus its
-    DNS-over-HTTPS A and AAAA lookups), and a run on a migrated database adds at most 10 D1 queries
-    (schema check, a bounded purge, cleanup, selection, summary). An upstream that advertises
+    DNS-over-HTTPS A and AAAA lookups), and a run on a migrated database adds at most 11 D1 queries
+    (schema check, a bounded purge, the idle service tenant check, cleanup, selection, summary; 3
+    more in a run that deletes an idle service tenant). An upstream that advertises
     prompts or resources gets one more request for each list it advertises (`prompts/list`,
     `resources/list`, `resources/templates/list`, first page only, at most 50 items each), written in
     the same catalog batch: at most 7 requests and 21 fetches, with the same 7 D1 queries. At the
-    default limit of 1 a run makes at most 17 D1 queries and 21 fetches. An `oauth` connection whose access token is expired
+    default limit of 1 a run makes at most 18 D1 queries and 21 fetches. An `oauth` connection whose access token is expired
     or about to expire is renewed first, outside the 4-request allowance: one token request to the
     grant's token endpoint (redirects refused, so 3 fetches with its DNS lookups) under the
     connection's refresh lease: one D1 write takes the lease and one stores the renewed grant and
@@ -294,8 +297,8 @@ only what the code in this repository does today.
     connection to the next run without changing its status, error or backoff (`renewalBusy` in the
     run's totals); a re-authorization racing the store costs at most 4 more. So an
     OAuth connection costs at most 17 D1 queries and 24 fetches, and at the default limit a run
-    makes at most 27 D1 queries and 24 fetches, about half of each Free limit; a limit of 2 still
-    fits (44 queries, 48 fetches) but leaves no headroom. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
+    makes at most 28 D1 queries and 24 fetches, about half of each Free limit; a limit of 2 still
+    fits (45 queries, 48 with a tenant deletion, and 48 fetches) but leaves no headroom. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
     queries count separately against D1's own limit of 50 queries per invocation on Free (and the
     1,000 internal-service subrequests), so the default fits both. A renewal the authorization
     server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;

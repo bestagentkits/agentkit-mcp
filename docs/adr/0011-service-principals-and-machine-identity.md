@@ -32,22 +32,40 @@ a service token like a person's: same principal shape, same module access, same 
    principal even when unmarked, so an issuer that omits the marker never yields a person's
    rights.
 3. **Own tenant, no inheritance.** A service principal's tenant key is its client ID. It never
-   reads its owner's rows, and the owner named in its token is recorded but never adopted. The
+   reads its owner's rows, and the owner named in its token is never adopted; it is recorded and
+   only groups the owner's clients under one budget (point 8). The
    gateway grants it nothing from the owner: no kits, entitlements or admin rights.
 4. **Effective rights are an intersection, denied by default.** Token scopes are narrowed to
    `skills:read`, `mcp:discover`, `mcp:invoke` and `mcp:manage` before any check, so a leaked or
-   misissued scope is ignored. Modules opt in to service principals (`servicePrincipals`); a module
+   misissued scope is ignored. That drops `skills:install`, `skills:toggle` and `events:read`, which
+   the issuer may grant on this audience, because they act on a person's kits or serve no module
+   here for a machine. Modules opt in to service principals (`servicePrincipals`); a module
    that does not registers nothing for one and its routes answer `403 principal_not_allowed`. The
    `account`, `contributor` and `build_with_ak` modules stay closed because they act on a person's
    data.
-5. **Approvals need a person.** Only a `user` principal decides approvals. A service principal
-   cannot add an `allow` policy, because it can mint a manage-only and an invoke-only token for
-   itself and so defeat separation of duties. A call of a service principal that needs approval is
-   refused with `approval_unavailable` instead of being queued for a decision nobody can make.
+5. **Approvals and reviews need a person.** Only a `user` principal decides approvals. A service
+   principal can mint a manage-only and an invoke-only token for itself and so defeat separation of
+   duties, so it is refused (`403 principal_not_allowed`) every gate that stands for a human review:
+   adding an `allow` policy, approving a tool's reviewed fingerprint, approving a quarantined
+   resource, template or prompt, and turning on a connection's `trustAnnotations` or
+   `autoApproveContent`. It may still tighten (deny and approve rules, disabling tools and
+   connections, turning those flags off). A call of a service principal that needs approval is
+   refused with `approval_unavailable` instead of being queued for a decision nobody can make. What
+   it can call without a person is what the policy engine allows by risk; for an upstream it
+   connected itself, read risk rests on that upstream's own read-only annotations, which is accepted
+   because the call runs with the credential the client supplied.
 6. **Explicit actor in audit.** Audit events gain `principal_kind`, `actor_chain` and
    `service_owner` columns next to `subject` and `client_id`; never a token or secret.
 7. **No introspection.** Revocation and secret rotation take effect when the issued token expires,
    at most 60 seconds for a service token.
+8. **One budget per owner.** Every per-owner limit (rate limits, connection, policy and profile
+   caps, the scheduled refresh's fair share) counts all the clients of one service owner together,
+   so an owner cannot multiply its quotas by minting clients. The owner's personal tenant keeps its
+   own budget.
+9. **Idle service tenants end.** The gateway cannot observe a revocation, so it records each service
+   tenant's owner and last-seen time. The scheduled refresh skips a tenant unseen for 24 hours, and
+   the scheduled maintenance run deletes a tenant unseen for 30 days, with its sealed credentials,
+   catalogs, policies and profiles, audited as a `system` action. User tenants are never touched.
 
 ## Not supported, and not claimed
 
@@ -66,6 +84,7 @@ a service token like a person's: same principal shape, same module access, same 
 - A service principal cannot run write or destructive upstream tools until a design lets a person
   approve or allow them for it; this is deliberate and listed as an open gap.
 - Embedders whose own verifier reports no principal kind keep today's behavior: such principals
-  are users.
+  are users. A verifier that reports `system` or an unknown kind is refused with `invalid_token`,
+  so no verifier can mint the gateway's internal authority.
 - An issuer that raises the service token lifetime above 60 seconds is refused here until this
   bound is revisited, which keeps the revocation bound honest.
