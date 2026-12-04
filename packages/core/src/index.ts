@@ -9,10 +9,22 @@ export {
   sqlAuditSink,
 } from './audit/audit.js';
 export { hasScope, SCOPES, type Scope } from './auth/scopes.js';
+export {
+  ACCESS_TOKEN_TYPE,
+  createTokenExchanger,
+  type DelegatedToken,
+  TOKEN_EXCHANGE_GRANT,
+  TokenExchangeError,
+  type TokenExchangeErrorCode,
+  type TokenExchangeRequest,
+  type TokenExchanger,
+  type TokenExchangerOptions,
+} from './auth/token-exchange.js';
 export { createTokenVerifier, type Principal, principalOf } from './auth/verifier.js';
 export * from './catalog/index.js';
 export {
   type AuthMode,
+  type GatewayClientConfig,
   type GatewayConfig,
   isLoopback,
   MAX_SCHEDULED_REFRESH_LIMIT,
@@ -28,6 +40,13 @@ export {
 } from './http-app.js';
 export type { ModuleState, ResolvedRuntime } from './mcp-server.js';
 export { buildMcpServer, SERVER_NAME } from './mcp-server.js';
+export {
+  BUILD_WITH_AK_TOOL_NAMES,
+  BUILD_WITH_AK_TOOL_SCOPES,
+  type BuildWithAkModuleOptions,
+  buildWithAkModule,
+  createBuildWithAkModule,
+} from './modules/build-with-ak/index.js';
 export {
   BUILTIN_DEFAULT_PROFILE,
   createGatewayModule,
