@@ -84,7 +84,8 @@ export interface JobRunner {
   /**
    * Pick up to `limit` abandoned or never-started jobs and run them (one attempt each). With
    * `bounded`, each attempt keeps to its kind's bounded worst case; a job that does not fit is given
-   * back unfinished and counted as `deferred`.
+   * back unfinished and counted as `deferred`, and a job whose next attempt would be its last is
+   * skipped, left for a poll's unbounded attempt.
    */
   recover(limit: number, options?: { bounded?: boolean }): Promise<{ recovered: number; deferred: number }>;
   /** Expire, settle and purge (see {@link maintainJobs}). */
@@ -120,6 +121,7 @@ export function createJobRunner(options: { db: SqlDatabase; kinds: readonly JobK
     }
     kinds.set(kind.kind, kind);
   }
+  const attemptLimits = new Map([...kinds.values()].map((kind) => [kind.kind, kind.maxAttempts]));
 
   const settle = (job: Job, leaseId: string, settlement: JobSettlement) =>
     settleJob(db, job.id, leaseId, settlement, now());
@@ -237,7 +239,11 @@ export function createJobRunner(options: { db: SqlDatabase; kinds: readonly JobK
     },
     async recover(limit, recovery = {}) {
       const context: JobAttemptContext = { bounded: recovery.bounded ?? false };
-      const due = await recoverableJobs(db, now(), JOB_START_GRACE_MS, limit);
+      // A bounded attempt never takes a job's last attempt: a pause there would stop the job at
+      // its limit, so that attempt is left to a poll, which runs without the bounds.
+      const due = await recoverableJobs(db, now(), JOB_START_GRACE_MS, limit, {
+        ...(context.bounded ? { beforeLastAttempt: attemptLimits } : {}),
+      });
       let recovered = 0;
       let deferred = 0;
       for (const job of due) {

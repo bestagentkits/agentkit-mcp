@@ -399,20 +399,30 @@ export async function releaseJob(
  * Jobs a runner should pick up: `working`, not cancelled, unexpired, and either abandoned (the
  * lease ran out) or never started within `startGraceMs` of creation (the runtime that created it
  * stopped before running it). Oldest first.
+ *
+ * With `beforeLastAttempt` (each kind's attempt limit), only jobs whose next attempt would not be
+ * their last are returned, and only of those kinds; the filter is in the query, so such jobs never
+ * crowd others out of `limit`.
  */
 export async function recoverableJobs(
   db: SqlDatabase,
   now: number,
   startGraceMs: number,
   limit: number,
+  options: { beforeLastAttempt?: ReadonlyMap<string, number> } = {},
 ): Promise<Job[]> {
+  const kinds = [...(options.beforeLastAttempt ?? [])];
+  // Numbered parameters from ?4 on: two per kind, the kind and its attempt limit.
+  const attempts = options.beforeLastAttempt
+    ? `AND (${kinds.map((_, i) => `(kind = ?${4 + 2 * i} AND attempts < ?${5 + 2 * i} - 1)`).join(' OR ') || '0'})`
+    : '';
   const { results } = await db
     .prepare(
       `SELECT * FROM jobs WHERE status = 'working' AND cancel_requested_at IS NULL AND expires_at > ?1
-         AND (lease_until <= ?1 OR (lease_until IS NULL AND created_at <= ?2))
+         AND (lease_until <= ?1 OR (lease_until IS NULL AND created_at <= ?2)) ${attempts}
        ORDER BY created_at LIMIT ?3`,
     )
-    .bind(now, now - startGraceMs, limit)
+    .bind(now, now - startGraceMs, limit, ...kinds.flat())
     .all<JobRow>();
   return results.map(toJob);
 }

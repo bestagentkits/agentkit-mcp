@@ -783,10 +783,11 @@ describe('scheduled maintenance budget with an abandoned job', () => {
     expectWithinFreeLimits(counter, fetches, result);
     expect(await job(raw)).toMatchObject({ status: 'working', attempts: 2, lease_until: NOW });
 
-    // Not lost: the next run (or poll) finishes it.
+    // Not lost, and not stopped by the cron either: its next attempt is its last, which the cron
+    // leaves to a status poll's unbounded attempt.
     const next = await run();
-    expect(next.result.jobs).toMatchObject({ recovered: 1, deferred: 0 });
-    expect(await job(raw)).toMatchObject({ status: 'completed', attempts: 3 });
+    expect(next.result.jobs).toMatchObject({ recovered: 0, deferred: 0 });
+    expect(await job(raw)).toMatchObject({ status: 'working', attempts: 2 });
   });
 
   it('gives back a resumed job whose upstream needs more than the scheduled limits', async () => {

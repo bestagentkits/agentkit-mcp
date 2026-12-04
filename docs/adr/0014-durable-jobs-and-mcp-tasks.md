@@ -79,8 +79,9 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
    3 + 21 = 664 queries; a 37th connection would leave the resumed job no fetches. A job resumed
    by the cron runs bounded by the scheduled refresh's request,
    redirect and byte limits; when they stop it, the job is paused, not failed: its lease ends at
-   once and the attempt counts, so the next poll finishes it without those limits, and a job the
-   cron keeps pausing still ends at its attempt limit.
+   once and the attempt counts, so the next poll finishes it without those limits. The cron never
+   takes a job's last attempt (it skips a job whose attempts already reach its limit less one), so
+   a pause can never stop a job; that attempt is left to a poll.
 8. **Opt-in advertisement.** `MCP_TASKS_ENABLED` (default off; staging turns it on) gates the extension capability, the
    `tasks/*` handlers and the `mcp_refresh_catalog` tool. A client that declares the extension on
    the request gets a task; any other client, including every 2025-era client, gets the same

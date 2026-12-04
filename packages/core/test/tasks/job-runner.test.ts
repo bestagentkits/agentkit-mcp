@@ -149,25 +149,59 @@ describe('job runner', () => {
     expect(seen).toEqual([true, false]);
   });
 
-  it('stops a job given back on every bounded attempt at its attempt limit', async () => {
+  it('leaves the last attempt of a job given back by bounded attempts to a poll', async () => {
+    const seen: boolean[] = [];
     const h = await setup([
       kind({
-        run: async () => {
-          throw new JobDeferred();
+        run: async (_job, _signal, { bounded }) => {
+          seen.push(bounded);
+          if (bounded) throw new JobDeferred();
+          return { content: [], finished: true };
         },
       }),
     ]);
     const job = await h.create();
     h.clock.now += JOB_START_GRACE_MS;
-    for (let i = 0; i < 3; i++)
+    for (let i = 0; i < 2; i++)
       expect(await h.runner.recover(5, { bounded: true })).toEqual({ recovered: 0, deferred: 1 });
-    expect(await h.runner.recover(5, { bounded: true })).toEqual({ recovered: 1, deferred: 0 });
-    const settled = await h.db.prepare('SELECT status, error FROM jobs WHERE id = ?').bind(job.id).first<{
-      status: string;
-      error: string;
-    }>();
-    expect(settled?.status).toBe('failed');
-    expect(JSON.parse(settled?.error ?? '{}')).toMatchObject({ data: { reason: 'attempts_exhausted' } });
+    // Its next attempt would be its third and last: bounded recovery no longer picks it up.
+    expect(await h.runner.recover(5, { bounded: true })).toEqual({ recovered: 0, deferred: 0 });
+    expect(await h.db.prepare('SELECT status, attempts FROM jobs').first()).toEqual({ status: 'working', attempts: 2 });
+    // A poll's unbounded attempt still may: it finishes the job on its last attempt.
+    expect(await h.runner.execute(job.id)).toMatchObject({ status: 'completed', attempts: 3 });
+    expect(seen).toEqual([true, true, false]);
+  });
+
+  it('skips jobs on their last attempt in the query, so they never crowd out other jobs', async () => {
+    const ran: string[] = [];
+    const h = await setup([
+      kind({
+        run: async (job) => {
+          ran.push(job.id);
+          return { content: [] };
+        },
+      }),
+    ]);
+    const last = await h.create();
+    await h.abandon(last);
+    await h.abandon(last);
+    expect(await h.db.prepare('SELECT attempts FROM jobs WHERE id = ?').bind(last.id).first()).toEqual({ attempts: 2 });
+    const next = await h.create();
+    await h.abandon(next);
+    // The older job comes first in age order, but a bounded run of one picks the newer one.
+    expect(await h.runner.recover(1, { bounded: true })).toEqual({ recovered: 1, deferred: 0 });
+    expect(ran).toEqual([next.id]);
+    // An unbounded recovery still takes it.
+    expect(await h.runner.recover(1)).toEqual({ recovered: 1, deferred: 0 });
+    expect(ran).toEqual([next.id, last.id]);
+  });
+
+  it('never picks up a kind with a single attempt in a bounded recovery', async () => {
+    const h = await setup([kind({ maxAttempts: 1, run: async () => ({ content: [] }) })]);
+    await h.create();
+    h.clock.now += JOB_START_GRACE_MS;
+    expect(await h.runner.recover(5, { bounded: true })).toEqual({ recovered: 0, deferred: 0 });
+    expect(await h.runner.recover(5)).toEqual({ recovered: 1, deferred: 0 });
   });
 
   it('treats a deferral outside a bounded attempt as a gateway fault', async () => {
