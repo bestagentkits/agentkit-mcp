@@ -40,6 +40,13 @@ Workers Free, so each call must fit 50 external subrequests and 50 D1 queries pe
    (`{error: {code, message, remediation, ...}}`), keeping the API's error code in `apiCode` and
    the code the standalone server would return in `legacyCode`, so a migrating client keeps its
    error handling without the gateway adopting the standalone `{error, code}` shape.
+8. **No gateway approval gate on submit.** `build_with_ak_submit_listing` keeps the standalone
+   server's behavior: it carries `destructiveHint` so hosts confirm with the user, the
+   `prepare_submission` prompt stops for explicit approval, and the API freezes the revision for
+   moderation without publishing it. The gateway's upstream approval policy does not apply.
+9. **Warn about a duplicate upstream.** While the module serves, a connection to the standalone
+   endpoint is accepted with a `warnings` entry on create, import and refresh naming the remedies
+   (delete the connection or disable the module). Discovery keeps listing its tools.
 
 ## Consequences
 

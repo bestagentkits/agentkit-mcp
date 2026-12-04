@@ -532,7 +532,9 @@ only what the code in this repository does today.
     idempotency keys, so concurrent edits rely on `expectedDraftRevisionId`.
   - The [compatibility matrix](docs/build-with-ak-compatibility.md) compares every tool, prompt and
     resource with the standalone server and covers coexistence, fresh consent, migration and
-    rollback; the standalone endpoint keeps working and is never redirected.
+    rollback; the standalone endpoint keeps working and is never redirected. Adding, importing or
+    refreshing a connection to that endpoint while the module is enabled succeeds with a
+    `warnings` entry naming the duplicate tools and how to remove them.
   - Per call on Workers Free: a cold read makes 3 external subrequests (metadata, exchange, API), a
     cached one 1; `build_with_ak_upload_media_payload` makes 7 (with 2 DNS-over-HTTPS lookups for
     the presigned URL), plus one trace export when tracing is on; each call writes 1 audit event
