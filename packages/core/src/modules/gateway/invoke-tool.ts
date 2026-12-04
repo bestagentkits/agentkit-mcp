@@ -319,7 +319,8 @@ export async function invokeTool(
   } catch (error) {
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
     const refused = budget.caused(error);
-    const failure = refused ? (callSent ? CALL_BUDGET_EXCEEDED_AFTER_SEND : CALL_BUDGET_EXCEEDED) : describeFailure(error);
+    const budgetFailure = callSent ? CALL_BUDGET_EXCEEDED_AFTER_SEND : CALL_BUDGET_EXCEEDED;
+    const failure = refused ? budgetFailure : describeFailure(error);
     span.end(failure.code);
     if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
     if (listChanged) await noteUse(ctx, owner, connection.id, null, true);
