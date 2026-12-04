@@ -7,6 +7,9 @@ describe('worker module load', () => {
 
   // Workers rejects an upload whose global scope generates random values, sets a timer or starts
   // I/O ("Disallowed operation called within global scope"), so loading the entry must do none.
+  // A fast guard only: it loads dependencies through their Node builds and spies on a fixed list.
+  // CI also starts the real bundle in workerd (scripts/worker-bundle-smoke.mjs), which catches
+  // anything this misses, such as a call only in a dependency's worker build.
   it('generates no random values, sets no timers and starts no I/O in global scope', async () => {
     vi.resetModules();
     const calls = [
