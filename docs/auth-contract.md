@@ -192,7 +192,15 @@ What a service principal may do:
   refresh skips a tenant not seen for 24 hours, and the scheduled maintenance run deletes a tenant
   not seen for 30 days: its connections, sealed upstream credentials and OAuth clients, catalogs,
   approvals, policies and profiles, audited as `gateway.service_tenant.purge` by the `system`
-  principal under the scheduler's client ID. User tenants are never recorded, skipped or deleted
+  principal under the scheduler's client ID. Before deleting, it revokes the tenant's upstream OAuth
+  grants at their authorization servers (RFC 7009), as deleting a connection does, at most 2 per
+  run: a tenant with more grants is revoked over several runs (each audited as
+  `gateway.service_tenant.revoke`) and then deleted. Revocation is best effort: a failed or
+  unconfirmed one is logged without detail and never stops the deletion, and the audit event counts
+  the grants revoked and confirmed. Only a service principal whose client ID equals its subject is
+  recorded, which the built-in verifier guarantees; a custom verifier that reports a person's
+  subject as `service` therefore never gets that tenant recorded, skipped or deleted. User tenants
+  are never recorded, skipped or deleted
   ([`service-tenants.ts`](../packages/core/src/modules/gateway/service-tenants.ts)).
 
 An embedder's own `verifyAccessToken` may report the kind in `AuthInfo.extra.principalKind`. An

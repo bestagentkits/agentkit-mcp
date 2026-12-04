@@ -1,8 +1,9 @@
-import type { AuditSink } from '../../audit/audit.js';
 import { budgetOwner, type Principal } from '../../auth/principal.js';
 import { type OwnerScope, ownerScope } from '../../store/owner-scope.js';
 import type { SqlDatabase } from '../../store/sql.js';
+import type { GatewayContext } from './context.js';
 import { DAY_MS, HOUR_MS } from './limits.js';
+import { revokeConnectionGrant } from './upstream-ops.js';
 
 /**
  * Service principal tenants. A service client's tenant is keyed by its client ID, so the gateway
@@ -22,8 +23,15 @@ export const SERVICE_TENANT_TOUCH_INTERVAL_MS = HOUR_MS;
 export const SERVICE_TENANT_REFRESH_IDLE_MS = DAY_MS;
 /** A service tenant not seen for this long is deleted by the scheduled maintenance run. */
 export const SERVICE_TENANT_PURGE_IDLE_MS = 30 * DAY_MS;
-/** Service tenants one scheduled run deletes at most (a select, then a batch, a check and an audit row each). */
+/** Service tenants one scheduled run works on at most (see {@link purgeIdleServiceTenants}). */
 export const SERVICE_TENANT_PURGE_LIMIT = 1;
+/**
+ * Upstream OAuth grants one scheduled run revokes at most, across the tenants it works on. Each
+ * revocation reads one credential and sends at most 2 requests (the refresh and the access token),
+ * 6 outbound fetches with their DNS lookups, so this bounds the purge to 2 D1 queries and 12 fetches
+ * of revocation. A tenant holding more grants is revoked over several runs before it is deleted.
+ */
+export const SERVICE_TENANT_REVOKE_LIMIT = 2;
 /** Entries one runtime remembers per database before it forgets them all and writes again. */
 const TOUCH_MEMORY_MAX = 10_000;
 
@@ -93,32 +101,110 @@ const TENANT_TABLES = [
   'upstream_connections',
 ] as const;
 
+/** What one purge did. */
+export interface ServiceTenantPurgeResult {
+  /** Tenants deleted. */
+  purged: number;
+  /** Upstream OAuth grants a revocation was attempted for. */
+  revoked: number;
+  /** Whether the run worked on any tenant (read its grants or ran its deletion). */
+  worked: boolean;
+}
+
 /**
- * Delete up to `limit` service tenants not seen since `now - SERVICE_TENANT_PURGE_IDLE_MS`: their
- * connections, sealed upstream credentials and OAuth clients, catalogs, approvals, policies and
- * profiles, in one atomic batch per tenant. Every delete re-checks the idle time, so a client that
- * calls again meanwhile keeps everything. Each deletion is audited as a system action on the
- * tenant. Returns how many tenants were deleted.
+ * Revoke one upstream OAuth grant, best effort: reuses the connection delete's revocation. A
+ * failure is logged by error name only and never stops the purge. Returns whether the
+ * authorization server confirmed it.
+ */
+async function revokeGrant(gateway: GatewayContext, owner: string, connectionId: string): Promise<boolean> {
+  try {
+    const confirmed = await revokeConnectionGrant(gateway, owner, connectionId);
+    if (confirmed === false) console.warn('service tenant grant revocation not confirmed');
+    return confirmed === true;
+  } catch (error) {
+    console.error('service tenant grant revocation failed', error instanceof Error ? error.name : 'unknown');
+    return false;
+  }
+}
+
+/**
+ * Work on up to `limit` service tenants not seen since `now - SERVICE_TENANT_PURGE_IDLE_MS`.
+ *
+ * First the tenant's upstream OAuth grants are revoked at their authorization servers (RFC 7009),
+ * best effort, at most `revokeLimit` per run: a revocation that fails or is not confirmed is logged
+ * and the purge goes on, because the client is gone and its sealed credential is deleted anyway.
+ * When the tenant holds more grants than the run may revoke, the revoked ones' credentials are
+ * deleted, the step is audited as `gateway.service_tenant.revoke`, and a later run continues.
+ *
+ * Once no unrevoked grant remains, the tenant is deleted: its connections, sealed upstream
+ * credentials and OAuth clients, catalogs, approvals, policies and profiles, in one atomic batch.
+ * Every statement re-checks the idle time, so a client that calls again meanwhile keeps everything
+ * (a grant already revoked stays revoked; the client re-authorizes it). Each deletion is audited as
+ * a system action on the tenant.
+ *
+ * D1 cost per run, each statement of a batch counted as one query: the selection, then per tenant
+ * one credential read per revoked grant and either the 11-statement deletion batch, a check and an
+ * audit row (13), or one credential delete and an audit row (2). With the default bounds that is
+ * at most 1 + 2 + 13 = 16 queries and 12 outbound fetches.
  */
 export async function purgeIdleServiceTenants(
-  db: SqlDatabase,
-  audit: AuditSink,
+  gateway: GatewayContext,
   principalFor: (subject: string) => Principal,
   now: number,
-  limit = SERVICE_TENANT_PURGE_LIMIT,
-): Promise<number> {
+  { limit = SERVICE_TENANT_PURGE_LIMIT, revokeLimit = SERVICE_TENANT_REVOKE_LIMIT } = {},
+): Promise<ServiceTenantPurgeResult> {
+  const { db, audit } = gateway;
   const cutoff = now - SERVICE_TENANT_PURGE_IDLE_MS;
+  // One more grant than the run may revoke, to tell whether any would remain.
   const { results } = await db
     .prepare(
       `SELECT t.subject, t.service_owner, t.last_seen_at,
-         (SELECT COUNT(*) FROM upstream_connections c WHERE c.owner = t.subject) AS connections
+         (SELECT COUNT(*) FROM upstream_connections c WHERE c.owner = t.subject) AS connections,
+         (SELECT json_group_array(id) FROM (
+           SELECT g.connection_id AS id FROM upstream_credentials g
+           JOIN upstream_connections u ON u.id = g.connection_id AND u.owner = g.owner
+           WHERE g.owner = t.subject AND u.auth_type = 'oauth' ORDER BY g.connection_id LIMIT ?)) AS grants
        FROM service_tenants t WHERE t.last_seen_at <= ? ORDER BY t.last_seen_at, t.subject LIMIT ?`,
     )
-    .bind(cutoff, limit)
-    .all<{ subject: string; service_owner: string | null; last_seen_at: number; connections: number }>();
-  let purged = 0;
+    .bind(revokeLimit + 1, cutoff, limit)
+    .all<{
+      subject: string;
+      service_owner: string | null;
+      last_seen_at: number;
+      connections: number;
+      grants: string;
+    }>();
+  const outcome: ServiceTenantPurgeResult = { purged: 0, revoked: 0, worked: results.length > 0 };
+  const idle = 'EXISTS (SELECT 1 FROM service_tenants WHERE subject = ? AND last_seen_at <= ?)';
   for (const tenant of results) {
-    const idle = 'EXISTS (SELECT 1 FROM service_tenants WHERE subject = ? AND last_seen_at <= ?)';
+    const grants = JSON.parse(tenant.grants) as string[];
+    const room = Math.max(0, revokeLimit - outcome.revoked);
+    const batch = grants.slice(0, room);
+    let confirmed = 0;
+    for (const connectionId of batch) {
+      if (await revokeGrant(gateway, tenant.subject, connectionId)) confirmed += 1;
+    }
+    outcome.revoked += batch.length;
+    const revocations = { grantsRevoked: batch.length, grantsConfirmed: confirmed };
+    const serviceOwner: Record<string, string> = tenant.service_owner ? { serviceOwner: tenant.service_owner } : {};
+    if (grants.length > batch.length) {
+      // More grants than this run may revoke: drop the revoked ones and continue on a later run.
+      if (batch.length === 0) continue;
+      await db
+        .prepare(
+          `DELETE FROM upstream_credentials WHERE owner = ? AND connection_id IN (${batch.map(() => '?').join(', ')})
+             AND ${idle}`,
+        )
+        .bind(tenant.subject, ...batch, tenant.subject, cutoff)
+        .run();
+      await audit.record(principalFor(tenant.subject), {
+        action: 'gateway.service_tenant.revoke',
+        outcome: 'success',
+        target: tenant.subject,
+        detail: { reason: 'inactive', lastSeenAt: tenant.last_seen_at, ...revocations, ...serviceOwner },
+      });
+      continue;
+    }
     await db.batch([
       ...TENANT_TABLES.map((table) =>
         db.prepare(`DELETE FROM ${table} WHERE owner = ? AND ${idle}`).bind(tenant.subject, tenant.subject, cutoff),
@@ -132,7 +218,7 @@ export async function purgeIdleServiceTenants(
       .bind(tenant.subject)
       .first();
     if (kept) continue;
-    purged += 1;
+    outcome.purged += 1;
     await audit.record(principalFor(tenant.subject), {
       action: 'gateway.service_tenant.purge',
       outcome: 'success',
@@ -141,9 +227,10 @@ export async function purgeIdleServiceTenants(
         reason: 'inactive',
         lastSeenAt: tenant.last_seen_at,
         connections: tenant.connections,
-        ...(tenant.service_owner ? { serviceOwner: tenant.service_owner } : {}),
+        ...revocations,
+        ...serviceOwner,
       },
     });
   }
-  return purged;
+  return outcome;
 }

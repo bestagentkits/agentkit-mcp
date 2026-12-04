@@ -64,13 +64,24 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * moves to `auth_required`, and its next use renews it.
  *
  * On Workers Free an invocation may make 50 external subrequests (the fetches) and, separately, 50
- * D1 queries. A run adds 11 D1 queries of its own (3 more when it deletes an idle service tenant),
- * so at the default `limit` of 1 it makes at most 28 D1 queries (31) and 24 fetches even when its
- * connection waits for a lease, renews under a race and advertises every optional list: about half
- * of each budget stays free for anything a later change adds to this path. Throughput comes from
- * the cron instead: every run takes the next due connection in the fair rotation above, so the
- * queue moves one connection per tick. A `limit` of 2 still fits (45 queries, 48 with a tenant
- * deletion, and 48 fetches) but leaves no headroom; raise it on Workers Paid.
+ * D1 queries. Cloudflare's D1 limits page documents that a `db.batch()` call counts as one query
+ * toward that cap (checked 2026-12-04), but this budget counts every statement of the run's own
+ * batches as a query anyway, so it holds even if that rule changed. The one exception is the catalog
+ * batch: its statement count follows the upstream's tool and item lists, so it cannot be bounded per
+ * statement and rests on the documented rule. Counted that way, a run adds 11 D1 queries of its own,
+ * each a single statement (2 schema checks, 4 audit and 1 counter purge statements, the idle service
+ * tenant selection, orphan cleanup, selection, summary). Work on an idle service tenant adds at most
+ * 15 queries (a credential read for each of at most `SERVICE_TENANT_REVOKE_LIMIT` (2) revoked
+ * grants, the 11-statement deletion batch, a check and the audit row) and 12 fetches (each
+ * revocation sends at most 2 requests with their DNS lookups), and a run that does any refreshes one
+ * connection fewer, but at least one ({@link refreshLimitAfterTenantWork}). So at the default
+ * `limit` of 1 a run makes at most 28 D1 queries and 24 fetches without tenant work, even when its
+ * connection waits for a lease, renews under a race and advertises every optional list, and at most
+ * 43 queries and 36 fetches with it. Throughput comes from the cron instead: every run takes the
+ * next due connection in the fair rotation above, so the queue moves one connection per tick. A
+ * `limit` of 2, the most that fits Workers Free, makes at most 45 queries and 48 fetches (43 and 36
+ * with tenant work, which leaves it one connection) and leaves no headroom; a larger `limit` needs
+ * Workers Paid.
  *
  * Connections are refreshed one at a time, so a run holds at most one claim: if the platform kills
  * the invocation (a CPU or memory limit), only the connection in flight is charged with the failure
@@ -83,8 +94,9 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
 
 export const SCHEDULED_REFRESH_DEFAULTS = {
   /**
-   * Most connections refreshed per run: one, which uses about half of the Workers Free
-   * per-invocation budget in the worst case and leaves the rest as headroom.
+   * Most connections refreshed per run: one, which leaves about half of the Workers Free
+   * per-invocation budget as headroom in the worst case without idle tenant work, and still fits
+   * with it.
    */
   limit: 1,
   /** Budget for one connection: connect plus every `tools/list` page. */
@@ -114,6 +126,17 @@ const BOUNDS = {
  * run; a larger catalog fails fast with `too_large`, charged to its own connection.
  */
 export const SCHEDULED_MAX_RESPONSE_BYTES = 1024 * 1024;
+
+/**
+ * The refresh limit of a run that already worked on an idle service tenant (revocations and the
+ * deletion batch, see the module comment): one connection fewer, but at least one, so the tenant
+ * work takes the place of a connection within the per-invocation budget. A limit that is not a
+ * whole number in range is returned unchanged, for the option check to refuse.
+ */
+export function refreshLimitAfterTenantWork(limit: number | undefined): number {
+  const value = limit ?? SCHEDULED_REFRESH_DEFAULTS.limit;
+  return Number.isSafeInteger(value) && value >= 2 && value <= MAX_SCHEDULED_REFRESH_LIMIT ? value - 1 : value;
+}
 
 /**
  * Extra time an `oauth` connection may need before listing: the pauses while another runtime holds

@@ -21,7 +21,6 @@ import {
   parseBody,
   refuseServicePrincipal,
 } from './rest-helpers.js';
-import { revokeConnectionGrant } from './rest-oauth.js';
 import { budgetScope, capHolder } from './service-tenants.js';
 import {
   auditRefresh,
@@ -31,6 +30,7 @@ import {
   RENEWAL_BUSY_RETRY_AFTER_S,
   type RefreshOutcome,
   refreshConnection,
+  revokeConnectionGrant,
   testUpstream,
 } from './upstream-ops.js';
 import { connectionView } from './views.js';

@@ -8,7 +8,7 @@ import { rateLimitNetwork } from '../../net/ip.js';
 import { type Trace, traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { isFlowToken } from '../../upstream/oauth-flow-store.js';
-import { isOpaqueValue, isScope, OAUTH_LIMITS, type OAuthGrant } from '../../upstream/oauth-grant.js';
+import { isOpaqueValue, isScope, OAUTH_LIMITS } from '../../upstream/oauth-grant.js';
 import { OAuthFlowError, type OAuthFlowErrorCode, sha256Base64Url } from '../../upstream/oauth-http.js';
 import {
   type CallbackAdmission,
@@ -21,7 +21,7 @@ import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { type ApiEnv, apiError, parseBody, readCappedText } from './rest-helpers.js';
 import { budgetScope } from './service-tenants.js';
-import { auditRefresh, isRenewalBusy, refreshConnection, testUpstream } from './upstream-ops.js';
+import { auditRefresh, currentGrant, isRenewalBusy, refreshConnection, testUpstream } from './upstream-ops.js';
 import { connectionView } from './views.js';
 
 /**
@@ -70,29 +70,6 @@ export const FLOW_STATUS: Record<OAuthFlowErrorCode, ContentfulStatusCode> = {
   token_request_failed: 502,
   invalid_grant: 502,
 };
-
-/** The grant an `oauth` connection holds, without refreshing it; null when it has none or it is unreadable. */
-async function currentGrant(gateway: GatewayContext, owner: string, id: string): Promise<OAuthGrant | null> {
-  try {
-    return (await gateway.connections.peekCredential(owner, id))?.oauth ?? null;
-  } catch {
-    // An unreadable credential (for example a retired key) cannot be revoked; deletion still proceeds.
-    return null;
-  }
-}
-
-/**
- * Revoke the connection's current OAuth grant at its authorization server (RFC 7009), best effort.
- * Returns null when the connection holds no grant, else whether the server confirmed revocation.
- */
-export async function revokeConnectionGrant(
-  gateway: GatewayContext,
-  owner: string,
-  id: string,
-): Promise<boolean | null> {
-  const grant = await currentGrant(gateway, owner, id);
-  return grant ? gateway.oauth.revoke(grant) : null;
-}
 
 export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
   api.post('/connections/:id/oauth/start', async (c) => {

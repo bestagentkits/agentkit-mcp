@@ -65,7 +65,11 @@ a service token like a person's: same principal shape, same module access, same 
 9. **Idle service tenants end.** The gateway cannot observe a revocation, so it records each service
    tenant's owner and last-seen time. The scheduled refresh skips a tenant unseen for 24 hours, and
    the scheduled maintenance run deletes a tenant unseen for 30 days, with its sealed credentials,
-   catalogs, policies and profiles, audited as a `system` action. User tenants are never touched.
+   catalogs, policies and profiles, audited as a `system` action. It first revokes the tenant's
+   upstream OAuth grants, best effort and a bounded number per run, so an upstream that supports
+   revocation ends a gone client's refresh tokens instead of keeping them until they expire. Only a
+   principal whose client ID is its subject is recorded, so a custom verifier that labels a person
+   `service` can never get that person's tenant deleted. User tenants are never touched.
 
 ## Not supported, and not claimed
 

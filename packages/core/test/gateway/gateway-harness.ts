@@ -42,33 +42,46 @@ export const defaultTools = (): ToolDef[] => [
  */
 export const FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION = 50;
 export const FREE_D1_QUERIES_PER_INVOCATION = 50;
-/** Counts every D1 call (`run`, `all`, `first`, `batch`) made through the wrapped database. */
+/**
+ * Counts every D1 call (`run`, `all`, `first`, `batch`) made through the wrapped database as
+ * `calls`, and every statement as `executed`, each statement of a batch on its own. `batches` keeps
+ * the SQL of each batch, so a test can tell which batch a statement count came from.
+ */
 export function countingDatabase(inner: SqlDatabase) {
-  const counter = { calls: 0, statements: [] as string[] };
-  const wrap = (statement: SqlStatement): SqlStatement & { inner: SqlStatement } => ({
+  const counter = { calls: 0, executed: 0, statements: [] as string[], batches: [] as string[][] };
+  type Counted = SqlStatement & { inner: SqlStatement; sql: string };
+  const wrap = (sql: string, statement: SqlStatement): Counted => ({
     inner: statement,
-    bind: (...values) => wrap(statement.bind(...values)),
+    sql,
+    bind: (...values) => wrap(sql, statement.bind(...values)),
     first: () => {
       counter.calls += 1;
+      counter.executed += 1;
       return statement.first();
     },
     all: () => {
       counter.calls += 1;
+      counter.executed += 1;
       return statement.all();
     },
     run: () => {
       counter.calls += 1;
+      counter.executed += 1;
       return statement.run();
     },
   });
   const db: SqlDatabase = {
     prepare: (sql) => {
-      counter.statements.push(sql.replace(/\s+/g, ' ').trim());
-      return wrap(inner.prepare(sql));
+      const normalized = sql.replace(/\s+/g, ' ').trim();
+      counter.statements.push(normalized);
+      return wrap(normalized, inner.prepare(sql));
     },
     batch: (statements) => {
+      const counted = statements as Counted[];
       counter.calls += 1;
-      return inner.batch(statements.map((statement) => (statement as ReturnType<typeof wrap>).inner));
+      counter.executed += counted.length;
+      counter.batches.push(counted.map((statement) => statement.sql));
+      return inner.batch(counted.map((statement) => statement.inner));
     },
   };
   return { db, counter };

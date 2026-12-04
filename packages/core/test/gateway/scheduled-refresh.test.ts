@@ -735,7 +735,8 @@ describe('gateway module scheduled run', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const services = { ...broken.services, config: { ...broken.services.config, dataEncryptionKeys: '{"k1":"x"}' } };
     const result = await createGatewayModule(broken.options).runScheduled(services, { now: NOW });
-    expect(result).toMatchObject({ refresh: null, failed: ['refresh'], purge: { deleted: 1 } });
+    // The idle tenant step needs the keyring too (it revokes upstream grants before deleting).
+    expect(result).toMatchObject({ refresh: null, failed: ['service_tenants', 'refresh'], purge: { deleted: 1 } });
     expect(await countOld(broken.db)).toBe(0);
   });
 
@@ -872,7 +873,10 @@ describe('service principal tenants in scheduled maintenance', () => {
         return s.db.batch(statements);
       },
     };
-    expect(await purgeIdleServiceTenants(racing, s.services.audit, schedulerPrincipal, NOW)).toBe(0);
+    expect(await purgeIdleServiceTenants({ ...s.ctx, db: racing }, schedulerPrincipal, NOW)).toMatchObject({
+      purged: 0,
+      worked: true,
+    });
     expect(await audit(s.db, 'gateway.service_tenant.purge')).toEqual([]);
     expect(
       (

@@ -20,6 +20,7 @@ import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { purgeExpiredRateLimits } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
+  refreshLimitAfterTenantWork,
   refreshStaleCatalogs,
   type ScheduledRefreshOptions,
   type ScheduledRefreshResult,
@@ -241,18 +242,24 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
         // Before the refresh, so a deleted tenant's connections are never refreshed in the same run.
+        // A run that worked on an idle tenant (or failed partway) refreshes one connection fewer.
+        let tenantWork = false;
         try {
           await ensureSchema(db);
-          result.serviceTenantsPurged = await purgeIdleServiceTenants(db, services.audit, schedulerPrincipal, now);
+          const purged = await purgeIdleServiceTenants(await load(services), schedulerPrincipal, now);
+          result.serviceTenantsPurged = purged.purged;
+          tenantWork = purged.worked;
         } catch (error) {
           console.error('scheduled service tenant purge failed', error instanceof Error ? error.name : 'unknown');
           result.failed.push('service_tenants');
+          tenantWork = true;
         }
         try {
           await ensureSchema(db);
+          const limit = runOptions.limit ?? services.config.scheduledRefreshLimit;
           result.refresh = await refreshStaleCatalogs(await load(services), {
             ...runOptions,
-            limit: runOptions.limit ?? services.config.scheduledRefreshLimit,
+            limit: tenantWork ? refreshLimitAfterTenantWork(limit) : limit,
             now,
           });
         } catch (error) {
