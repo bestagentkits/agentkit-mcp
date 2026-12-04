@@ -199,8 +199,20 @@ function serviceOwnerOf(value: unknown): ServiceOwner | undefined {
 }
 
 /**
- * Principal view of verified auth info, or undefined for anonymous calls. Auth info from a verifier
- * that reports no principal kind (an embedder's own) is a user, as before principal kinds existed.
+ * The principal kind verified auth info reports. An absent kind is a person (verifiers written
+ * before principal kinds existed); a present one must be a token kind, so `system` and unknown
+ * values are refused as `invalid_token` and no verifier can mint gateway-internal authority.
+ */
+export function tokenPrincipalKind(authInfo: AuthInfo): Exclude<PrincipalKind, 'system'> {
+  const kind = (authInfo.extra as { principalKind?: unknown } | undefined)?.principalKind;
+  if (kind === undefined) return 'user';
+  if (!isTokenPrincipalKind(kind)) throw invalidToken();
+  return kind;
+}
+
+/**
+ * Principal view of verified auth info, or undefined for anonymous calls. The kind follows
+ * `tokenPrincipalKind`, so auth info naming an unknown or internal kind throws `invalid_token`.
  * The scopes are narrowed again here, so a custom verifier that reports a service principal cannot
  * hand it broader rights.
  */
@@ -209,11 +221,10 @@ export function principalOf(authInfo: AuthInfo | undefined): Principal | undefin
   const extra = (authInfo.extra ?? {}) as {
     subject?: string;
     grantId?: string;
-    principalKind?: unknown;
     actors?: unknown;
     serviceOwner?: unknown;
   };
-  const kind = isTokenPrincipalKind(extra.principalKind) ? extra.principalKind : 'user';
+  const kind = tokenPrincipalKind(authInfo);
   const principal: Principal = {
     subject: extra.subject ?? authInfo.clientId,
     clientId: authInfo.clientId,

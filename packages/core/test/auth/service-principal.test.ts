@@ -200,8 +200,20 @@ describe('principal rules', () => {
       kind: 'user',
       scopes: ['account:read'],
     });
-    // A verifier cannot claim the gateway-internal kind.
-    expect(principalOf(info({ subject: 'u', principalKind: 'system' }, []))?.kind).toBe('user');
+  });
+
+  it('refuses auth info that names the gateway-internal or an unknown principal kind', () => {
+    for (const principalKind of ['system', 'robot', '', null, 1]) {
+      const refusal = (() => {
+        try {
+          principalOf(info({ subject: 'u', principalKind }, ['mcp:manage']));
+        } catch (error) {
+          return error;
+        }
+      })();
+      expect(refusal).toBeInstanceOf(OAuthError);
+      expect((refusal as OAuthError).code).toBe('invalid_token');
+    }
   });
 
   it('gives a service principal only the gateway scopes and a system principal none', () => {

@@ -15,6 +15,7 @@ import {
   type Principal,
   principalOf,
   TokenVerificationUnavailableError,
+  tokenPrincipalKind,
 } from './auth/verifier.js';
 import { describeCapabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
@@ -220,7 +221,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       verifier: {
         async verifyAccessToken(token: string) {
           try {
-            return await verifier.verifyAccessToken(token);
+            const info = await verifier.verifyAccessToken(token);
+            // Refused here, as a 401 invalid_token, when it names a kind no token may carry.
+            tokenPrincipalKind(info);
+            return info;
           } catch (error) {
             if (error instanceof TokenVerificationUnavailableError) unavailable = true;
             throw error;

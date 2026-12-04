@@ -1,10 +1,13 @@
 import type { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
+import { parseConfig } from '../src/config.js';
+import { createGatewayApp } from '../src/http-app.js';
+import { BUILTIN_SKILL_FILES, createStaticSkillProvider } from '../src/index.js';
 import type { GatewayModule, ModuleServices } from '../src/modules/module.js';
 import { moduleServes } from '../src/modules/module.js';
 import { ALL, createAccountHarness } from './first-party-api/account-harness.js';
-import { connectClient, createTestApp } from './helpers.js';
+import { connectClient, createTestApp, ISSUER, RESOURCE, rpc } from './helpers.js';
 
 const OWNER = '6f1c2a3e-0b7d-4c55-9a10-2f3e4d5c6b7a';
 const CLIENT = 'aksvc_DDDDDDDDDDDDDDDDDDDDDD';
@@ -53,7 +56,9 @@ describe('modules deny service principals by default', () => {
     expect(moduleServes(closed, undefined)).toBe(true);
   });
 
-  it('hides a module that does not opt in from a service principal, tools and routes alike', async () => {
+  // Synthetic probe modules are the only route-level coverage of the 403 wrapper: every shipped
+  // module that registers routes (the gateway) opts in, so no real route stays closed to test.
+  it('hides a module that does not opt in from a service principal, tools and routes alike (synthetic modules)', async () => {
     const { issuer, fetchApp } = await createTestApp(
       { MODULES: 'closed,open' },
       { modules: [probeModule('closed'), probeModule('open', true)] },
@@ -96,5 +101,34 @@ describe('modules deny service principals by default', () => {
     expect(res.headers.get('www-authenticate')).toBeNull();
     expect(h.fake.state.counts).toEqual({ metadata: 0, token: 0, api: 0 });
     expect(h.audits).toEqual([]);
+  });
+
+  it('answers 401 invalid_token when a custom verifier names an internal or unknown principal kind', async () => {
+    for (const principalKind of ['system', 'robot']) {
+      const app = createGatewayApp({
+        config: parseConfig(
+          { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, AUTH_MODE: 'required', MODULES: 'open' },
+          { version: '1' },
+        ),
+        skills: await createStaticSkillProvider(BUILTIN_SKILL_FILES),
+        modules: [probeModule('open', true)],
+        verifyAccessToken: async (token) => ({
+          token,
+          clientId: 'client-1',
+          scopes: ['skills:read'],
+          expiresAt: Math.floor(Date.now() / 1000) + 600,
+          resource: new URL(RESOURCE),
+          extra: { subject: 'someone', principalKind },
+        }),
+      });
+      const auth = { authorization: 'Bearer t' };
+      const mcp = await app.fetch(
+        new Request(RESOURCE, { ...rpc('tools/list'), headers: { ...rpc('tools/list').headers, ...auth } }),
+      );
+      expect(mcp.status).toBe(401);
+      expect(mcp.headers.get('www-authenticate')).toContain('invalid_token');
+      const route = await app.fetch(new Request('https://gw.test/api/v1/open', { headers: auth }));
+      expect(route.status).toBe(401);
+    }
   });
 });
