@@ -38,14 +38,18 @@ recorded in the [evidence report](../phase-0-evidence.md#protocol-hardening-evid
    forward. A property that merely has that name is kept.
 3. **`list_changed` over `subscriptions/listen`, from per-owner change counters.**
    - SQLite triggers bump an owner's `tools`, `prompts` or `resources` counter
-     (`catalog_revisions`) on every write that can change that owner's lists: catalog rows, content
-     rows, policies, profiles, and a connection's name, enablement or approval settings.
+     (`catalog_revisions`, migration `0011_catalog_revisions`) on every write that can change that
+     owner's lists: catalog rows, content rows, policies, profiles, and a connection's name,
+     enablement or approval settings.
    - Each listen request gets its own SDK handler, whose bus polls only the caller's counters, so a
      notification never crosses owners.
    - A stream reads a baseline, then one counter row every 30 seconds. It completes gracefully
      (`resultType: "complete"`) after 40 polls, at token expiry or on a storage error, and the
      client re-listens. That stays inside 50 queries per invocation. An owner holds at most 4
-     streams per runtime instance.
+     streams per runtime instance. Every service client of one service owner shares those 4, as it
+     shares the owner's other limits ([ADR 0011](0011-service-principals-and-machine-identity.md)).
+   - A service principal's counters are its own client tenant's, never its service owner's or a
+     person's, and a module that does not serve service principals contributes no feed to one.
    - Only callers holding `mcp:discover` get a feed. `listChanged` is advertised only on the 2026
      era and only to them. Anonymous and skills-only callers, and every 2025-era session, keep
      `false`.
@@ -70,7 +74,8 @@ recorded in the [evidence report](../phase-0-evidence.md#protocol-hardening-evid
      caller's `tracestate` or `baggage`, which are neither recorded nor forwarded, so caller-chosen
      data never reaches the collector or a third-party upstream.
    - New spans cover the token check, each invoke policy decision and each listen poll, all
-     labelled with fixed codes.
+     labelled with fixed codes. No span or metric carries a subject, client id, service owner or
+     client secret, whatever the principal kind.
 6. **Metrics are opt-in and derived from the same spans.** `OTEL_METRICS_EXPORTER=otlp` (default
    `none`) posts delta histograms `mcp.server.operation.duration` and
    `mcp.client.operation.duration` to `/v1/metrics` with each exported trace. They are labelled by

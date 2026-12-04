@@ -9,6 +9,7 @@ import { type Context, Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { COMPOSED_HANDLER } from 'hono/utils/constants';
 import { type AuditSink, logAuditSink, sqlAuditSink } from './audit/audit.js';
+import { rateLimitKey } from './auth/principal.js';
 import { SCOPES } from './auth/scopes.js';
 import {
   createTokenVerifier,
@@ -319,7 +320,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     const principal = principalOf(authInfo);
     const feed = principal ? changeFeedFor(runtime, principal) : undefined;
     if (!principal || !feed) return undefined;
-    const release = listenLimiter.acquire(principal.subject);
+    const release = listenLimiter.acquire(rateLimitKey(principal));
     const { parsedBody } = facts;
     const id = typeof parsedBody === 'object' && parsedBody !== null ? Reflect.get(parsedBody, 'id') : undefined;
     if (!release) return listenLimitResponse(id);

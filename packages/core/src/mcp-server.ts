@@ -71,12 +71,14 @@ export interface FactoryContext {
 }
 
 /**
- * The change feed for `subscriptions/listen`: every enabled module's feed for this principal,
- * summed counter by counter, or undefined when no module offers one.
+ * The change feed for `subscriptions/listen`: the feed of every enabled module that serves this
+ * principal, summed counter by counter, or undefined when no module offers one. A module that does
+ * not serve the principal (a service principal on a person-only module) contributes nothing, so a
+ * listen stream never reports changes to lists the caller cannot see.
  */
 export function changeFeedFor(runtime: ResolvedRuntime, principal: Principal | undefined): ChangeFeed | undefined {
   const feeds = runtime.modules
-    .filter((state) => state.enabled)
+    .filter((state) => state.enabled && moduleServes(state.module, principal))
     .flatMap((state) => state.module.changeFeed?.(runtime.services, principal) ?? []);
   if (feeds.length === 0) return undefined;
   if (feeds.length === 1) return feeds[0];

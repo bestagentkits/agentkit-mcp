@@ -200,3 +200,78 @@ describe('subscriptions/listen', () => {
     for (const stream of [...open.slice(1), again.stream]) await stream.cancel();
   });
 });
+
+describe('service principals', () => {
+  const SERVICE_OWNER = 'user-svc-owner';
+  const FIRST = 'aksvc_LLLLLLLLLLLLLLLLLLLLLL';
+  const SECOND = 'aksvc_MMMMMMMMMMMMMMMMMMMMMM';
+  /** A client credentials token as the AgentKit authorization server issues it for this gateway. */
+  const serviceToken = (h: Harness, scope: string, client = FIRST) =>
+    h.issuer.sign(
+      {
+        sub: client,
+        client_id: client,
+        principal_type: 'service',
+        owner_type: 'user',
+        owner_id: SERVICE_OWNER,
+        scope,
+      },
+      { expiresIn: '60s' },
+    );
+
+  it("hears its own tenant's changes, never its owner's", async () => {
+    const { h } = await setup();
+    const own = await serviceToken(h, MANAGE);
+    const { stream } = await listen(h, await serviceToken(h, AGENT));
+    expect((await stream.next())?.params?.notifications).toEqual(ALL_LISTS);
+    expect((await h.addConnection(await h.token(MANAGE, SERVICE_OWNER), 'owners')).status).toBe(201);
+    const quiet = await Promise.race([
+      stream.next(),
+      new Promise<'quiet'>((resolve) => setTimeout(() => resolve('quiet'), 100)),
+    ]);
+    expect(quiet).toBe('quiet');
+    expect((await h.addConnection(own, 'own')).status).toBe(201);
+    expect((await stream.next())?.method).toMatch(/^notifications\/(tools|prompts|resources)\/list_changed$/);
+    await stream.cancel();
+  });
+
+  it("shares one stream cap across every client of a service owner, apart from the owner's own", async () => {
+    const { h, agent } = await setup({ intervalMs: 1_000 });
+    const first = await serviceToken(h, AGENT, FIRST);
+    const second = await serviceToken(h, AGENT, SECOND);
+    const open = [];
+    for (let i = 0; i < 4; i += 1) {
+      const opened = await listen(h, i % 2 === 0 ? first : second, ALL_LISTS, 30 + i);
+      await opened.stream.next();
+      open.push(opened.stream);
+    }
+    const refused = await listen(h, second, ALL_LISTS, 40);
+    expect(await refused.response.json()).toMatchObject({ id: 40, error: { code: -32603 } });
+    // A person's own streams are budgeted separately from the service clients they own.
+    const person = await listen(h, await h.token(AGENT, SERVICE_OWNER), ALL_LISTS, 41);
+    expect((await person.stream.next())?.method).toBe('notifications/subscriptions/acknowledged');
+    const otherPerson = await listen(h, agent, ALL_LISTS, 42);
+    expect((await otherPerson.stream.next())?.method).toBe('notifications/subscriptions/acknowledged');
+    for (const stream of [...open, person.stream, otherPerson.stream]) await stream.cancel();
+  });
+
+  it('gets routing headers checked against the body on both eras', async () => {
+    const { h } = await setup();
+    const token = await serviceToken(h, AGENT);
+    const modern = modernRequest(token, 'tools/list');
+    const modernMismatch = await h.fetchApp('https://gw.test/mcp', {
+      ...modern,
+      headers: { ...modern.headers, 'mcp-method': 'prompts/list' },
+    });
+    expect(modernMismatch.status).toBe(400);
+    expect(await modernMismatch.json()).toMatchObject({ error: { code: -32020 } });
+
+    const legacy = rpc('tools/list');
+    const legacyMismatch = await h.fetchApp('https://gw.test/mcp', {
+      ...legacy,
+      headers: { ...legacy.headers, authorization: `Bearer ${token}`, 'mcp-method': 'prompts/list' },
+    });
+    expect(legacyMismatch.status).toBe(400);
+    expect(await legacyMismatch.json()).toMatchObject({ error: { code: -32020 } });
+  });
+});
