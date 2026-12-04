@@ -2,7 +2,7 @@ import type { Client } from '@modelcontextprotocol/client';
 import type { GatewayAppDeps } from '../../src/http-app.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
+import type { SqlDatabase, SqlStatement, SqlValue } from '../../src/store/sql.js';
 import { connectClient, createTestApp } from '../helpers.js';
 import {
   API_KEY,
@@ -74,6 +74,49 @@ export function countingDatabase(inner: SqlDatabase) {
   return { db, counter };
 }
 
+/** One D1 call: its SQL, bound values and how many rows it returned. */
+export interface Query {
+  sql: string;
+  values: SqlValue[];
+  rows: number;
+}
+
+/**
+ * A database that records every D1 call (`run`, `all`, `first`, `batch`, as Workers Free counts
+ * them) with its bound values and returned rows, so a test can replay each query's plan.
+ */
+export function recordingDatabase(inner: SqlDatabase) {
+  const log: Query[] = [];
+  type Recorded = SqlStatement & { inner: SqlStatement };
+  const wrap = (sql: string, statement: SqlStatement, values: SqlValue[]): Recorded => ({
+    inner: statement,
+    bind: (...bound) => wrap(sql, statement.bind(...bound), bound),
+    first: async <T>() => {
+      const row = await statement.first<T>();
+      log.push({ sql, values, rows: row ? 1 : 0 });
+      return row;
+    },
+    all: async <T>() => {
+      const result = await statement.all<T>();
+      log.push({ sql, values, rows: result.results.length });
+      return result;
+    },
+    run: async () => {
+      const result = await statement.run();
+      log.push({ sql, values, rows: 0 });
+      return result;
+    },
+  });
+  const db: SqlDatabase = {
+    prepare: (sql) => wrap(sql, inner.prepare(sql), []),
+    batch: (statements) => {
+      log.push({ sql: 'batch', values: [], rows: 0 });
+      return inner.batch(statements.map((statement) => (statement as Recorded).inner));
+    },
+  };
+  return { db, log };
+}
+
 /** Stub DNS: `rebind.test` resolves to the metadata address, everything else to a public one. */
 export const stubResolver = async (host: string) => (host === 'rebind.test' ? ['169.254.169.254'] : ['93.184.216.34']);
 
@@ -82,9 +125,11 @@ export async function createGatewayHarness(
   extraEnv: Record<string, string> = {},
   moduleOptions: GatewayModuleOptions = {},
   // Fake-upstream options plus the app dependencies a test may inject (the OTLP export fetch).
-  extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> & Pick<GatewayAppDeps, 'otlpFetch'> = {},
+  // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one).
+  extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
+    Pick<GatewayAppDeps, 'otlpFetch'> & { wrapDb?: (db: SqlDatabase) => SqlDatabase } = {},
 ) {
-  const { otlpFetch, ...upstreamOptions } = extra;
+  const { otlpFetch, wrapDb, ...upstreamOptions } = extra;
   const appDeps: Pick<GatewayAppDeps, 'otlpFetch'> = otlpFetch ? { otlpFetch } : {};
   const tools = { current: defaultTools() };
   const db = openNodeSqlite();
@@ -92,7 +137,7 @@ export async function createGatewayHarness(
   const module = createGatewayModule({ fetch: upstream.fetch, resolver: stubResolver, ...moduleOptions });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
-    { db, modules: [module], ...appDeps },
+    { db: wrapDb ? wrapDb(db) : db, modules: [module], ...appDeps },
   );
   const token = (scope: string, sub = 'user-1', clientId = 'client-1') =>
     issuer.sign({ scope, sub, client_id: clientId });

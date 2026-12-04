@@ -181,6 +181,11 @@ export const ConnectionView = z.object({
   trustAnnotations: z
     .boolean()
     .describe("The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"),
+  autoApproveContent: z
+    .boolean()
+    .describe(
+      'Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way)',
+    ),
   negotiatedVersion: z.string().nullable(),
   serverInfo: objectRecord().nullable(),
   lastError: z.string().nullable(),

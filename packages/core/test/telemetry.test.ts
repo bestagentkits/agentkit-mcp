@@ -530,6 +530,8 @@ describe('gateway tracing', () => {
     const added = await h.addConnection(manager);
     expect(added.status).toBe(201);
     const id = added.json.connection.id as string;
+    // New content waits for approval; approve it in storage so no extra request is traced.
+    await h.db.prepare("UPDATE catalog_items SET approved_fingerprint = fingerprint, state = 'active'").run();
     expect((await h.api('GET', `/resources?connectionId=${id}`, manager)).status).toBe(200);
     expect((await h.api('GET', '/prompts', manager)).status).toBe(200);
     const listed = await exportsOf(c, 3);

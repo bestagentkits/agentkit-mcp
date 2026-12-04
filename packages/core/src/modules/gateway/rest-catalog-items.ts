@@ -59,11 +59,27 @@ async function listItems(c: ApiContext, kinds: readonly CatalogItemKind[]) {
   return c.json({ items: items.map(catalogItemView), nextOffset });
 }
 
-/** Approve the reviewed fingerprint of one item, audited with its ids and fingerprint. */
+/**
+ * Approve the reviewed fingerprint of one item, audited with its ids and fingerprint. A refused
+ * approval (no such item, or one that changed since the review, also when a refresh changed it
+ * between the check and the write) answers its error and is audited as `denied`, never `success`.
+ */
 async function approve(c: ApiContext, connectionId: string, kind: CatalogItemKind, key: string, fingerprint: string) {
   const { gateway, principal } = c.var;
   const result = await approveCatalogItem(gateway.db, principal.subject, connectionId, kind, key, fingerprint);
   if (!result.ok) {
+    await gateway.audit.record(principal, {
+      action: 'gateway.catalog_item.approve',
+      outcome: 'denied',
+      target: connectionId,
+      detail: {
+        kind,
+        item: key.slice(0, 256),
+        reason: result.reason,
+        reviewed: fingerprint,
+        ...(result.item ? { fingerprint: result.item.fingerprint } : {}),
+      },
+    });
     const [status, message] = CATALOG_ITEM_FAILURES[result.reason];
     return apiError(c, status, result.reason, message);
   }

@@ -2489,6 +2489,9 @@ components:
         trustAnnotations:
           type: boolean
           description: "The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"
+        autoApproveContent:
+          type: boolean
+          description: "Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way)"
         negotiatedVersion:
           type:
             - string
@@ -2523,6 +2526,7 @@ components:
         - status
         - enabled
         - trustAnnotations
+        - autoApproveContent
         - negotiatedVersion
         - serverInfo
         - lastError
@@ -3727,6 +3731,8 @@ components:
         enabled:
           type: boolean
         trustAnnotations:
+          type: boolean
+        autoApproveContent:
           type: boolean
         credential:
           "$ref": "#/components/schemas/CredentialInput"

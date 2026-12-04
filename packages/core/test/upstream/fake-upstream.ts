@@ -186,6 +186,13 @@ export function serveContent(server: Server, content: FakeContent): void {
       contents: [
         { uri, mimeType: 'text/plain', text },
         { uri: `${uri}#blob`, blob: btoa('bytes') },
+        // A leaking resource also hides the key in base64 text, and sends binary bytes.
+        ...(uri.includes('leak')
+          ? [
+              { uri: `${uri}#json`, mimeType: 'application/json', blob: btoa(JSON.stringify({ key: API_KEY })) },
+              { uri: `${uri}#png`, mimeType: 'image/png', blob: btoa('\x89PNG\r\n\x1a\n\xff\xfe') },
+            ]
+          : []),
       ],
     };
   });

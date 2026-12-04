@@ -97,6 +97,19 @@ export function profileAllowsTool(profile: ExposureProfile, connectionId: string
   );
 }
 
+/**
+ * Whether the profile covers a connection's resources, resource templates and prompts: it exposes
+ * the connection and, when it lists tools, at least one tool of that connection. This is the reach
+ * the profile gives `mcp_call_tool` and discovery on the connection, in every mode, so a profile
+ * that narrows an agent to some connections' tools also narrows their content: with
+ * `tools: ["c1/search"]` only c1's content is served, whatever `connections` says.
+ */
+export function profileCoversConnection(profile: ExposureProfile, connectionId: string): boolean {
+  if (!profileAllowsConnection(profile, connectionId)) return false;
+  const prefix = `${connectionId}/`;
+  return profile.tools === null || profile.tools.some((reference) => reference.startsWith(prefix));
+}
+
 /** A stored JSON list of strings; anything malformed reads as an empty list, which exposes nothing. */
 function stringList(json: string | null): string[] | null {
   if (json === null) return null;

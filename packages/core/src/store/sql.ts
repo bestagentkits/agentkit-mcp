@@ -338,6 +338,32 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS catalog_items_owner ON catalog_items (owner, kind)',
     ],
   },
+  {
+    // Bounded content listing and per-connection approval of new content. `catalog_items_listing`
+    // serves one keyset page of active items in (connection, key) order without reading the rest of
+    // the owner's catalog; `name_hash` (prompts) lets a page check that a hashed prompt alias is
+    // unique by index instead of reading every prompt; `auto_approve_content` is the owner's opt-in to
+    // serve new resources, templates and prompts of a connection without approving each one (off: a
+    // new item waits for approval). Prompt rows written before this migration have no name hash, so
+    // their catalogs are marked stale for the next scheduled refresh to write it (until then such
+    // rows are matched by connection, a bounded read). Every statement is idempotent.
+    id: '0007_content_listing_and_approval',
+    statements: [],
+    columns: [
+      { table: 'catalog_items', column: 'name_hash', definition: 'TEXT' },
+      { table: 'upstream_connections', column: 'auto_approve_content', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+    after: [
+      `CREATE INDEX IF NOT EXISTS catalog_items_listing ON catalog_items (owner, kind, connection_id, item_key)
+       WHERE state = 'active'`,
+      `INSERT INTO catalog_refresh_state (connection_id, owner, stale_since)
+       SELECT DISTINCT connection_id, owner, CAST(strftime('%s', 'now') AS INTEGER) * 1000
+       FROM catalog_items WHERE kind = 'prompt' AND name_hash IS NULL
+       ON CONFLICT (connection_id) DO UPDATE
+         SET stale_since = COALESCE(catalog_refresh_state.stale_since, excluded.stale_since)
+       WHERE catalog_refresh_state.owner = excluded.owner`,
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();

@@ -7,6 +7,7 @@ import { presentCompletion } from '../../src/modules/gateway/federated-content.j
 import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { wrapResourceUri } from '../../src/modules/gateway/resource-uris.js';
 import { INSUFFICIENT_SCOPE_ERROR_CODE } from '../../src/skills/skill-provider.js';
+import type { SqlStatement } from '../../src/store/sql.js';
 import { RESOURCE, rpc } from '../helpers.js';
 import { API_KEY, type FakeContent, syntheticPrompts, syntheticTemplates } from '../upstream/fake-upstream.js';
 import { auditRows, createGatewayHarness } from './gateway-harness.js';
@@ -18,7 +19,13 @@ const INVALID_PARAMS = -32602;
 const README = wrapResourceUri('upstream', 'file:///notes/readme.md');
 
 async function setup(
-  options: { env?: Record<string, string>; module?: GatewayModuleOptions; content?: Partial<FakeContent> } = {},
+  options: {
+    env?: Record<string, string>;
+    module?: GatewayModuleOptions;
+    content?: Partial<FakeContent>;
+    /** Turn on the connection's `autoApproveContent` before its first refresh (default true here). */
+    autoApprove?: boolean;
+  } = {},
 ) {
   const calls: FakeContent['calls'] = [];
   const h = await createGatewayHarness(options.env ?? {}, options.module ?? {}, {
@@ -28,6 +35,11 @@ async function setup(
   const added = await h.addConnection(manager);
   expect(added.status).toBe(201);
   const connectionId = added.json.connection.id as string;
+  if (options.autoApprove !== false) {
+    const patched = await h.api('PATCH', `/connections/${connectionId}`, manager, { autoApproveContent: true });
+    expect(patched.status).toBe(200);
+    expect(patched.json.connection.autoApproveContent).toBe(true);
+  }
   expect((await h.api('POST', `/connections/${connectionId}/refresh`, manager)).status).toBe(200);
   const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent'));
   return { ...h, manager, connectionId, agent, calls };
@@ -69,8 +81,8 @@ describe('gateway content: capabilities and first-party resources', () => {
     const h = await setup();
     const discoverer = await h.mcp(await h.token(DISCOVER, 'user-1', 'browser'));
     const { resources } = await discoverer.listResources();
+    // The policy summary is listed (and readable) only with mcp:manage.
     expect(uris(resources)).toEqual([
-      'agentkit-mcp://gateway/policy-summary',
       'agentkit-mcp://gateway/profiles/effective',
       `agentkit-mcp://gateway/connections/${h.connectionId}/diagnostics`,
     ]);
@@ -87,7 +99,7 @@ describe('gateway content: capabilities and first-party resources', () => {
       'gateway_find_tool',
     ]);
 
-    const diagnostics = await discoverer.readResource({ uri: resources[2]?.uri ?? '' });
+    const diagnostics = await discoverer.readResource({ uri: resources[1]?.uri ?? '' });
     const view = JSON.parse(textOf(diagnostics));
     expect(view).toMatchObject({ server: 'upstream', id: h.connectionId, health: { status: 'connected' } });
     expect(view.health).not.toHaveProperty('lastError');
@@ -103,7 +115,12 @@ describe('gateway content: capabilities and first-party resources', () => {
         })
       ).status,
     ).toBe(201);
-    const summary = JSON.parse(textOf(await discoverer.readResource({ uri: 'agentkit-mcp://gateway/policy-summary' })));
+    await expect(discoverer.readResource({ uri: 'agentkit-mcp://gateway/policy-summary' })).rejects.toMatchObject({
+      requiredScope: 'mcp:manage',
+    });
+    const reviewer = await h.mcp(await h.token(`${DISCOVER} ${MANAGE}`, 'user-1', 'console'));
+    expect(uris((await reviewer.listResources()).resources)).toContain('agentkit-mcp://gateway/policy-summary');
+    const summary = JSON.parse(textOf(await reviewer.readResource({ uri: 'agentkit-mcp://gateway/policy-summary' })));
     expect(summary.rules).toEqual([
       expect.objectContaining({ level: 'connection', connection: 'upstream', action: 'invoke', effect: 'deny' }),
     ]);
@@ -181,10 +198,18 @@ describe('gateway content: federated resources', () => {
 
   it('scrubs credentials and hidden characters from what the upstream returns', async () => {
     const h = await setup();
-    const text = textOf(await h.agent.readResource({ uri: wrapResourceUri('upstream', 'file:///leak.txt') }));
+    const read = await h.agent.readResource({ uri: wrapResourceUri('upstream', 'file:///leak.txt') });
+    const text = textOf(read);
     expect(text).toContain('[redacted]');
     expect(text).not.toContain(API_KEY);
     expect(text).not.toMatch(/[‮​]/);
+    // A text blob is decoded and scrubbed too; a binary one passes unchanged.
+    const blobs = read.contents.filter((content) => 'blob' in content) as Array<{ uri: string; blob: string }>;
+    const json = blobs.find((content) => content.uri.endsWith(encodeURIComponent('#json')));
+    expect(JSON.parse(atob(json?.blob ?? ''))).toEqual({ key: '[redacted]' });
+    const png = blobs.find((content) => content.uri.endsWith(encodeURIComponent('#png')));
+    expect(png?.blob).toBe(btoa('\x89PNG\r\n\x1a\n\xff\xfe'));
+    expect(JSON.stringify(read)).not.toContain(btoa(API_KEY).slice(0, 12));
   });
 
   it('refuses a result over the byte cap with too_large', async () => {
@@ -281,6 +306,22 @@ describe('gateway content: prompts', () => {
     }
     expect(await refusal(h.agent.getPrompt({ name: 'upstream__missing' }))).toMatchObject({ code: INVALID_PARAMS });
     expect(h.calls.length).toBe(sent);
+  });
+
+  it('lists and gets a prompt under a hashed alias, also before its name hash is stored', async () => {
+    const h = await setup({
+      content: { prompts: () => [...syntheticPrompts(), { name: 'summarize.v2', arguments: [{ name: 'text' }] }] },
+    });
+    const alias = (await h.agent.listPrompts()).prompts
+      .map((prompt) => prompt.name)
+      .find((name) => /^upstream__summarize_v2_[0-9a-f]{8}$/.test(name));
+    expect(alias).toBeDefined();
+    const get = () => h.agent.getPrompt({ name: alias ?? '', arguments: { text: 'x' } });
+    expect(firstText(await get())).toContain('summarize.v2');
+    // A row written before name hashes were stored is still found, through its connection.
+    await h.db.prepare("UPDATE catalog_items SET name_hash = NULL WHERE item_key = 'summarize.v2'").run();
+    expect(firstText(await get())).toContain('summarize.v2');
+    expect((await h.agent.listPrompts()).prompts.map((prompt) => prompt.name)).toContain(alias);
   });
 
   it('scrubs the upstream prompt text', async () => {
@@ -423,9 +464,17 @@ describe('gateway content: scopes', () => {
     expect(prompt.status).toBe(403);
 
     const invokeOnly = await h.token('mcp:invoke', 'user-1', 'agent');
-    const firstParty = await modern(h, invokeOnly, 'resources/read', { uri: 'agentkit-mcp://gateway/policy-summary' });
+    const firstParty = await modern(h, invokeOnly, 'resources/read', {
+      uri: 'agentkit-mcp://gateway/profiles/effective',
+    });
     expect(firstParty.status).toBe(403);
     expect(firstParty.headers.get('www-authenticate')).toContain('scope="mcp:discover"');
+    // The policy summary shows the owner's whole rule set: it needs mcp:manage, like the policies API.
+    for (const token of [discoverOnly, await h.token(AGENT, 'user-1', 'agent')]) {
+      const summary = await modern(h, token, 'resources/read', { uri: 'agentkit-mcp://gateway/policy-summary' });
+      expect(summary.status).toBe(403);
+      expect(summary.headers.get('www-authenticate')).toContain('scope="mcp:manage"');
+    }
 
     // Lists never challenge: they are empty without the scope.
     const listed = await modern(h, invokeOnly, 'resources/list', {});
@@ -472,10 +521,14 @@ describe('gateway content: scopes', () => {
 
 describe('gateway content: drift quarantine and management API', () => {
   /** A harness whose upstream prompts and templates the test can change between refreshes. */
-  async function driftSetup(env: Record<string, string> = {}) {
+  async function driftSetup(env: Record<string, string> = {}, autoApprove = true) {
     const prompts = { current: syntheticPrompts() };
     const templates = { current: syntheticTemplates() };
-    const h = await setup({ env, content: { prompts: () => prompts.current, templates: () => templates.current } });
+    const h = await setup({
+      env,
+      autoApprove,
+      content: { prompts: () => prompts.current, templates: () => templates.current },
+    });
     const refresh = async () =>
       expect((await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager)).status).toBe(200);
     return { ...h, prompts, templates, refresh };
@@ -530,8 +583,9 @@ describe('gateway content: drift quarantine and management API', () => {
     });
     expect(approved).toMatchObject({ status: 200, json: { item: { state: 'active', approved: true } } });
     expect(await promptNames(h.agent)).toContain('upstream__summarize');
-    const [audit] = await auditRows(h, 'gateway.catalog_item.approve');
-    expect(audit).toMatchObject({ outcome: 'success', target: h.connectionId, detail: { kind: 'prompt' } });
+    const audits = await auditRows(h, 'gateway.catalog_item.approve');
+    expect(audits[0]).toMatchObject({ outcome: 'denied', detail: { reason: 'fingerprint_mismatch' } });
+    expect(audits.at(-1)).toMatchObject({ outcome: 'success', target: h.connectionId, detail: { kind: 'prompt' } });
   });
 
   it('quarantines a changed template, so its expansions are not read, and keeps approvals across removal', async () => {
@@ -588,6 +642,110 @@ describe('gateway content: drift quarantine and management API', () => {
     expect(listed.json.items.every((item: { state: string }) => item.state === 'quarantined')).toBe(true);
   });
 
+  it('serves no new item until the owner approves it, unless the connection auto-approves content', async () => {
+    const h = await driftSetup({}, false);
+    const sent = h.calls.length;
+    expect((await promptNames(h.agent)).filter((name) => name.startsWith('upstream__'))).toEqual([]);
+    expect(uris((await h.agent.listResources()).resources)).not.toContain(README);
+    expect(await refusal(h.agent.readResource({ uri: README }))).toMatchObject({ code: INVALID_PARAMS });
+    expect(h.calls.length).toBe(sent);
+    const pending = (await h.api('GET', '/resources', h.manager)).json.items;
+    expect(pending.length).toBeGreaterThan(0);
+    expect(pending.every((item: { state: string; approved: boolean }) => !item.approved)).toBe(true);
+
+    // Approving one item serves exactly that item.
+    const readme = pending.find((item: { key: string }) => item.key === 'file:///notes/readme.md');
+    const approved = await h.api('POST', '/resources/approve', h.manager, {
+      connectionId: h.connectionId,
+      kind: 'resource',
+      key: readme.key,
+      fingerprint: readme.fingerprint,
+    });
+    expect(approved).toMatchObject({ status: 200, json: { item: { state: 'active', approved: true } } });
+    expect(textOf(await h.agent.readResource({ uri: README }))).toContain('readme');
+    expect(await refusal(h.agent.readResource({ uri: REPO_README }))).toMatchObject({ code: INVALID_PARAMS });
+
+    // Opting the connection in approves what still waits for its first approval at the next refresh.
+    const patched = await h.api('PATCH', `/connections/${h.connectionId}`, h.manager, { autoApproveContent: true });
+    expect(patched.json.connection.autoApproveContent).toBe(true);
+    const [audit] = (await auditRows(h, 'gateway.connection.update')).slice(-1);
+    expect(audit?.detail).toMatchObject({ autoApproveContent: true });
+    await h.refresh();
+    expect(await promptNames(h.agent)).toContain('upstream__summarize');
+    expect(textOf(await h.agent.readResource({ uri: REPO_README }))).toContain('readme');
+
+    // A definition changed after its approval is quarantined even so.
+    h.prompts.current = h.prompts.current.map((prompt) =>
+      prompt.name === 'summarize' ? { ...prompt, description: 'Changed' } : prompt,
+    );
+    await h.refresh();
+    expect(await promptNames(h.agent)).not.toContain('upstream__summarize');
+  });
+
+  it('refuses an approval that loses a race with a refresh as a conflict, audited as denied', async () => {
+    const race = { armed: false, run: async () => {} };
+    const calls: FakeContent['calls'] = [];
+    const h = await createGatewayHarness(
+      {},
+      {},
+      {
+        content: { calls },
+        // Between the approval's read and its write, a refresh changes the item's fingerprint.
+        wrapDb: (db) => ({
+          prepare(sql) {
+            const statement = db.prepare(sql);
+            if (!sql.startsWith('UPDATE catalog_items SET approved_fingerprint')) return statement;
+            const wrap = (inner: SqlStatement): SqlStatement => ({
+              bind: (...values) => wrap(inner.bind(...values)),
+              first: (...args) => inner.first(...args),
+              all: (...args) => inner.all(...args),
+              run: async () => {
+                if (race.armed) await race.run();
+                return inner.run();
+              },
+            });
+            return wrap(statement);
+          },
+          batch: (statements) => db.batch(statements),
+        }),
+      },
+    );
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    const connectionId = (await h.addConnection(manager)).json.connection.id as string;
+    const item = (await h.api('GET', '/prompts', manager)).json.items.find(
+      (candidate: { key: string }) => candidate.key === 'summarize',
+    );
+    race.armed = true;
+    race.run = async () => {
+      await h.db
+        .prepare("UPDATE catalog_items SET fingerprint = 'sha256:changed' WHERE connection_id = ? AND item_key = ?")
+        .bind(connectionId, 'summarize')
+        .run();
+    };
+    const lost = await h.api('POST', '/prompts/approve', manager, {
+      connectionId,
+      name: 'summarize',
+      fingerprint: item.fingerprint,
+    });
+    expect(lost).toMatchObject({ status: 409, json: { error: 'fingerprint_mismatch' } });
+    const [audit] = await auditRows(h, 'gateway.catalog_item.approve');
+    expect(audit).toMatchObject({
+      outcome: 'denied',
+      target: connectionId,
+      detail: {
+        kind: 'prompt',
+        reason: 'fingerprint_mismatch',
+        reviewed: item.fingerprint,
+        fingerprint: 'sha256:changed',
+      },
+    });
+    const row = await h.db
+      .prepare('SELECT approved_fingerprint FROM catalog_items WHERE connection_id = ? AND item_key = ?')
+      .bind(connectionId, 'summarize')
+      .first<{ approved_fingerprint: string | null }>();
+    expect(row?.approved_fingerprint).toBeNull();
+  });
+
   it('pages the catalog for the owner only and refuses an unknown connection', async () => {
     const h = await driftSetup();
     const first = await h.api('GET', '/resources?limit=2', h.manager);
@@ -611,5 +769,136 @@ describe('gateway content: drift quarantine and management API', () => {
     ).toBe(404);
     const agentToken = await h.token(AGENT, 'user-1', 'agent');
     expect((await h.api('GET', '/prompts', agentToken)).status).toBe(403);
+  });
+});
+
+describe('gateway content: profiles, probes and completion limits', () => {
+  it('serves only the content of connections the effective profile covers', async () => {
+    const h = await setup();
+    const second = await h.addConnection(h.manager, 'second', 'https://second.test/mcp');
+    const secondId = second.json.connection.id as string;
+    const named = async () => uris((await h.agent.listResources()).resources);
+    const promptsOf = async () => (await h.agent.listPrompts()).prompts.map((prompt) => prompt.name);
+
+    // A tool list naming only another connection's tools leaves this connection's content out, in
+    // every mode, like mcp_call_tool on its tools.
+    for (const mode of ['on_demand', 'hybrid', 'direct'] as const) {
+      const narrowed = await h.api('POST', '/profiles', h.manager, {
+        name: `other-${mode.replace('_', '-')}`,
+        mode,
+        connections: null,
+        tools: [`${secondId}/search`],
+        isDefault: true,
+      });
+      expect(narrowed.status).toBe(201);
+      expect(await named()).not.toContain(README);
+      expect((await promptsOf()).some((name) => name.startsWith('upstream__'))).toBe(false);
+      expect(await refusal(h.agent.readResource({ uri: README }))).toMatchObject({ code: INVALID_PARAMS });
+      expect(await refusal(h.agent.getPrompt({ name: 'upstream__summarize', arguments: { text: 'x' } }))).toMatchObject(
+        { code: INVALID_PARAMS },
+      );
+      expect((await h.api('DELETE', `/profiles/${narrowed.json.profile.id}`, h.manager)).status).toBe(204);
+    }
+
+    // Naming one of its tools covers the connection's content.
+    const covering = await h.api('POST', '/profiles', h.manager, {
+      name: 'covering',
+      mode: 'on_demand',
+      connections: null,
+      tools: [`${h.connectionId}/search`],
+      isDefault: true,
+    });
+    expect(covering.status).toBe(201);
+    expect(await named()).toContain(README);
+    expect(await promptsOf()).toContain('upstream__summarize');
+    expect(textOf(await h.agent.readResource({ uri: README }))).toContain('readme');
+  });
+
+  it('audits probes for unknown URIs, templates and prompts as denied, without the URI', async () => {
+    const h = await setup();
+    const sent = h.calls.length;
+    const guessed = wrapResourceUri('upstream', 'file:///etc/passwd');
+    await refusal(h.agent.readResource({ uri: guessed }));
+    await refusal(h.agent.readResource({ uri: wrapResourceUri('nobody', 'file:///notes/readme.md') }));
+    await refusal(h.agent.readResource({ uri: 'agentkit-mcp://gateway/nothing' }));
+    await refusal(h.agent.getPrompt({ name: 'upstream__nothing', arguments: {} }));
+    await refusal(
+      h.agent.complete({
+        ref: { type: 'ref/resource', uri: wrapResourceUri('upstream', 'file:///{x}') },
+        argument: { name: 'x', value: '' },
+      }),
+    );
+    expect(h.calls.length).toBe(sent);
+    const reads = await auditRows(h, 'gateway.resource.read');
+    expect(reads.map((row) => [row.outcome, row.target, row.detail.reason])).toEqual([
+      ['denied', h.connectionId, 'resource_not_found'],
+      ['denied', 'nobody', 'server_not_found'],
+      ['denied', 'gateway', 'resource_not_found'],
+    ]);
+    expect(JSON.stringify(reads)).not.toContain('passwd');
+    expect(await auditRows(h, 'gateway.prompt.get')).toEqual([
+      { outcome: 'denied', target: 'upstream__nothing', detail: { reason: 'prompt_not_found' } },
+    ]);
+    expect(await auditRows(h, 'gateway.completion.complete')).toEqual([
+      { outcome: 'denied', target: h.connectionId, detail: { reason: 'resource_template_not_found' } },
+    ]);
+  });
+
+  it('limits completions in their own bucket, so they never spend the tool call limit', async () => {
+    const h = await setup({
+      module: {
+        rateLimits: {
+          tool_call: [{ windowMs: 60_000, limit: 1 }],
+          completion: [{ windowMs: 60_000, limit: 2 }],
+        },
+      },
+    });
+    const complete = () =>
+      h.agent.complete({
+        ref: { type: 'ref/prompt', name: 'upstream__summarize' },
+        argument: { name: 'style', value: 's' },
+      });
+    await complete();
+    await complete();
+    expect(await refusal(complete())).toMatchObject({
+      code: GATEWAY_ERROR_CODE,
+      data: { error: 'rate_limited' },
+    });
+    // The single tool call of the minute is still there.
+    expect(textOf(await h.agent.readResource({ uri: README }))).toContain('readme');
+    expect(await refusal(h.agent.readResource({ uri: README }))).toMatchObject({ data: { error: 'rate_limited' } });
+  });
+
+  it('refuses completion context arguments the prompt or template does not declare', async () => {
+    const h = await setup();
+    const sent = h.calls.length;
+    expect(
+      await refusal(
+        h.agent.complete({
+          ref: { type: 'ref/prompt', name: 'upstream__summarize' },
+          argument: { name: 'style', value: 's' },
+          context: { arguments: { text: 'ok', injected: 'x' } },
+        }),
+      ),
+    ).toMatchObject({ code: INVALID_PARAMS, data: { error: 'invalid_arguments' } });
+    expect(
+      await refusal(
+        h.agent.complete({
+          ref: {
+            type: 'ref/resource',
+            uri: 'agentkit-mcp://upstream/upstream/file%3A%2F%2F%2Frepos%2F{owner}%2F{repo}%2Freadme',
+          },
+          argument: { name: 'repo', value: 'h' },
+          context: { arguments: { tenant: 'x' } },
+        }),
+      ),
+    ).toMatchObject({ code: INVALID_PARAMS, data: { error: 'invalid_arguments' } });
+    expect(h.calls.length).toBe(sent);
+    const declared = await h.agent.complete({
+      ref: { type: 'ref/prompt', name: 'upstream__summarize' },
+      argument: { name: 'style', value: 's' },
+      context: { arguments: { text: 'ok' } },
+    });
+    expect(declared.completion.values.length).toBeGreaterThan(0);
   });
 });

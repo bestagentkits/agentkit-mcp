@@ -266,7 +266,9 @@ export async function refreshConnection(
       listed,
       ctx.now(),
       credentialSecrets(target.credential),
-      { requireApproval: ctx.config.upstreamRequireToolApproval },
+      // New content waits for approval unless the owner opted this connection in and the deployment
+      // does not require approval of every new upstream definition.
+      { requireApproval: ctx.config.upstreamRequireToolApproval || !connection.autoApproveContent },
     );
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,

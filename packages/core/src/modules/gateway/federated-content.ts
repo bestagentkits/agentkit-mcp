@@ -12,11 +12,14 @@ import type { AuditEvent } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
   type CatalogItem,
+  type CatalogItemPosition,
+  type CatalogItemRow,
   connectionCatalogItems,
-  listCatalogItems,
+  listCatalogItemPage,
   MAX_ITEM_DESCRIPTION_CHARS,
   type PromptDefinition,
   parseUriTemplate,
+  promptCandidates,
   type ResourceDefinition,
   type ResourceTemplateDefinition,
 } from '../../catalog/catalog-items.js';
@@ -33,13 +36,13 @@ import {
   readResource,
   type UpstreamTarget,
 } from '../../upstream/upstream-client.js';
-import { scrubUpstreamContent, scrubUpstreamText } from '../../upstream/upstream-error.js';
+import { scrubUpstreamBlob, scrubUpstreamContent, scrubUpstreamText } from '../../upstream/upstream-error.js';
 import { gatewayError, invalidParams, promptNotFound, resourceNotFound } from './content-errors.js';
 import type { GatewayContext } from './context.js';
 import { META_SERVER } from './direct-tools.js';
-import { assignAliases, loadOwnerPolicies, toolAlias } from './exposure.js';
+import { ALIAS_SEPARATOR, hashedAliasParts, loadOwnerPolicies, MAX_ALIAS_LENGTH, toolAlias } from './exposure.js';
 import { checkPromptArguments, FIRST_PARTY_PROMPT_NAMES } from './first-party-prompts.js';
-import { type ExposureProfile, profileAllowsConnection } from './profile-store.js';
+import { type ExposureProfile, profileCoversConnection } from './profile-store.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import {
   expandFromWrapped,
@@ -68,9 +71,12 @@ import {
  * connection inside the effective profile, user- and connection-level policy, argument checks, the
  * per-call request budget (4 requests, 2 redirects each), the result byte cap, cancellation through
  * the caller's request signal, hidden-character and credential scrubbing of what comes back, and an
- * audit event. Only active items are served (a changed definition stays quarantined until approved,
- * see `catalog-items.ts`). Disabled connections, connections the profile leaves out and other owners'
- * connections are never federated.
+ * audit event. Only active items are served (a new definition waits for its first approval unless
+ * the owner opted the connection in, and a changed one stays quarantined until approved, see
+ * `catalog-items.ts`). Disabled connections, connections the effective profile does not cover (see
+ * `profileCoversConnection`) and other owners' connections are never federated. A request for an
+ * item the caller cannot see (an unknown URI, template or prompt, or one on a connection outside its
+ * federation) is refused as not found and audited as `denied`, like a tool call for an unknown tool.
  */
 
 /** `_meta` keys naming the upstream original of a federated item. */
@@ -94,9 +100,9 @@ export interface FederationScope {
   /** Every connection of the owner, for the first-party diagnostics resources. */
   all: UpstreamConnection[];
   /**
-   * Connections whose items are listed: enabled, in the profile, discoverable, and allowed to be
-   * read under the owner's policies (a deny or an approve rule leaves a connection out, since none
-   * of its items could be read).
+   * Connections whose items are listed: enabled, covered by the profile, discoverable, and allowed
+   * to be read under the owner's policies (a deny or an approve rule leaves a connection out, since
+   * none of its items could be read).
    */
   federated: UpstreamConnection[];
 }
@@ -111,7 +117,7 @@ export async function federationScope(ctx: GatewayContext, owner: string): Promi
   const federated = all.filter(
     (connection) =>
       connection.enabled &&
-      profileAllowsConnection(profile, connection.id) &&
+      profileCoversConnection(profile, connection.id) &&
       decideConnectionOperation('discover', connection.id, rules).effect === 'allow' &&
       decideConnectionOperation('invoke', connection.id, rules).effect === 'allow',
   );
@@ -164,20 +170,117 @@ export interface AliasedPrompt {
   item: CatalogItem<PromptDefinition>;
 }
 
-/** Every federated prompt of the scope with its alias (one D1 query); first-party names are reserved. */
-export async function aliasedPrompts(ctx: GatewayContext, owner: string, scope: FederationScope) {
-  const items = await listCatalogItems(
-    ctx.db,
+/** The connection names of the scope's federated connections, by id. */
+function namesById(scope: FederationScope): Map<string, string> {
+  return new Map(scope.federated.map((connection) => [connection.id, connection.name]));
+}
+
+/**
+ * The aliases among `aliases` that more than one federated prompt carries (one query, none when no
+ * alias is hashed). Plain aliases are unique by construction; a hashed one is checked against the
+ * prompts of its candidate connections that share its name hash.
+ */
+async function ambiguousAliases(
+  ctx: GatewayContext,
+  owner: string,
+  scope: FederationScope,
+  aliases: readonly string[],
+): Promise<Set<string>> {
+  const ids = new Map(scope.federated.map((connection) => [connection.name, connection.id]));
+  const names = namesById(scope);
+  const byHash = new Map<string, readonly [string, string]>();
+  for (const alias of aliases) {
+    const parts = hashedAliasParts(alias);
+    for (const name of parts?.connectionNames ?? []) {
+      const id = ids.get(name);
+      if (id && parts) byHash.set(`${id}/${parts.nameHash}`, [id, parts.nameHash]);
+    }
+  }
+  if (byHash.size === 0) return new Set();
+  const counts = new Map<string, number>();
+  for (const row of await promptCandidates(ctx.db, owner, [], [...byHash.values()])) {
+    const name = names.get(row.connectionId);
+    if (name === undefined) continue;
+    const alias = await toolAlias(name, row.key);
+    counts.set(alias, (counts.get(alias) ?? 0) + 1);
+  }
+  return new Set([...counts].filter(([, count]) => count > 1).map(([alias]) => alias));
+}
+
+/**
+ * One page of the scope's federated prompts with their aliases, after `after` (one query, plus one
+ * when the page holds a hashed alias). An alias two prompts share, or one a first-party prompt
+ * holds, is neither listed nor callable.
+ */
+export async function promptPage(
+  ctx: GatewayContext,
+  owner: string,
+  scope: FederationScope,
+  after: CatalogItemPosition | null,
+  limit: number,
+): Promise<{ prompts: AliasedPrompt[]; last: CatalogItemPosition | null; more: boolean }> {
+  const names = namesById(scope);
+  const page = await listCatalogItemPage(ctx.db, owner, 'prompt', [...names.keys()], after, limit);
+  const named = await Promise.all(
+    page.rows.map(async (row) => {
+      const connectionName = names.get(row.connectionId) ?? '';
+      return { alias: await toolAlias(connectionName, row.key), item: itemOf(row, connectionName) };
+    }),
+  );
+  const ambiguous = await ambiguousAliases(
+    ctx,
     owner,
-    'prompt',
-    scope.federated.map((connection) => connection.id),
+    scope,
+    named.map((entry) => entry.alias),
   );
-  const named = await assignAliases(
-    items,
-    (item) => ({ connectionName: item.connectionName, name: item.definition.name }),
-    FIRST_PARTY_PROMPT_NAMES,
-  );
-  return named.map(({ alias, entry }): AliasedPrompt => ({ alias, item: entry }));
+  return {
+    prompts: named.filter(({ alias }) => !ambiguous.has(alias) && !FIRST_PARTY_PROMPT_NAMES.has(alias)),
+    last: page.last,
+    more: page.more,
+  };
+}
+
+/** A listing row as a catalog item of its connection. */
+export function itemOf<T>(row: CatalogItemRow<T>, connectionName: string): CatalogItem<T> {
+  return { connectionId: row.connectionId, connectionName, definition: row.definition };
+}
+
+/**
+ * The federated prompt `alias` names in the scope, or null when none or more than one does (one
+ * query, none for an alias that cannot name a federated connection). A plain alias names its
+ * connection and prompt exactly (a primary key lookup); a hashed one is looked up by its candidate
+ * connections and name hash. Each candidate's alias is recomputed and must equal `alias`.
+ */
+async function promptByAlias(
+  ctx: GatewayContext,
+  owner: string,
+  scope: FederationScope,
+  alias: string,
+): Promise<{ entry: AliasedPrompt; connection: UpstreamConnection } | null> {
+  if (alias.length > MAX_ALIAS_LENGTH || FIRST_PARTY_PROMPT_NAMES.has(alias)) return null;
+  const byName = new Map(scope.federated.map((connection) => [connection.name, connection]));
+  const parts = hashedAliasParts(alias);
+  const lookups: { byName: Array<readonly [string, string]>; byHash: Array<readonly [string, string]> } = {
+    byName: [],
+    byHash: [],
+  };
+  if (parts) {
+    for (const name of parts.connectionNames) {
+      const connection = byName.get(name);
+      if (connection) lookups.byHash.push([connection.id, parts.nameHash]);
+    }
+  } else {
+    const at = alias.indexOf(ALIAS_SEPARATOR);
+    const connection = at > 0 ? byName.get(alias.slice(0, at)) : undefined;
+    if (connection) lookups.byName.push([connection.id, alias.slice(at + ALIAS_SEPARATOR.length)]);
+  }
+  const matches: Array<{ entry: AliasedPrompt; connection: UpstreamConnection }> = [];
+  for (const row of await promptCandidates(ctx.db, owner, lookups.byName, lookups.byHash)) {
+    const connection = scope.federated.find((candidate) => candidate.id === row.connectionId);
+    if (!connection || (await toolAlias(connection.name, row.key)) !== alias) continue;
+    matches.push({ entry: { alias, item: itemOf(row, connection.name) }, connection });
+  }
+  return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
 export function promptEntry({ alias, item }: AliasedPrompt): Prompt {
@@ -221,7 +324,7 @@ interface FederatedOperation<T, R> {
 
 /**
  * The governed path of one federated operation, in the order of a tool call: consume the per-owner
- * tool call limit, decide connection-level `invoke` policy (a deny refuses, and so does an approve
+ * tool call limit (completions consume their own `completion` limit), decide connection-level `invoke` policy (a deny refuses, and so does an approve
  * rule: these read-only operations have no approval flow), check the arguments, then contact the
  * upstream with the stored credential under the per-call request budget and the result byte cap,
  * inheriting the caller's request signal. Every outcome is audited with ids, timing and the number
@@ -244,7 +347,9 @@ async function governed<T, R>(
       ...event,
       detail: { ...base, ...event.detail },
     });
-  const limit = await ctx.rateLimiter.checkAndConsume(owner, 'tool_call');
+  // Completions arrive as the user types: their own, more generous bucket keeps tool calls usable.
+  const bucket = op.action === 'gateway.completion.complete' ? 'completion' : 'tool_call';
+  const limit = await ctx.rateLimiter.checkAndConsume(owner, bucket);
   if (!limit.ok) {
     await auditRateLimited(ctx.audit, principal, op.action, limit, connection.id);
     throw gatewayError(
@@ -326,6 +431,21 @@ async function governed<T, R>(
   }
 }
 
+/**
+ * Audit a request for an item the caller cannot see as `denied`, the way a tool call for an unknown
+ * server or tool is: the target is a connection id, or the name the caller gave (a well-formed
+ * connection name, or a prompt alias cut to 128 characters), never a URI or argument value.
+ */
+async function auditProbe(
+  ctx: GatewayContext,
+  principal: Principal,
+  action: FederatedAction,
+  target: string,
+  reason: 'server_not_found' | 'resource_not_found' | 'resource_template_not_found' | 'prompt_not_found',
+): Promise<void> {
+  await ctx.audit.record(principal, { action, outcome: 'denied', target: target.slice(0, 128), detail: { reason } });
+}
+
 /** A short MIME type an upstream sent, or nothing. */
 function mime(value: unknown): { mimeType?: string } {
   return typeof value === 'string' && value.length <= 128 ? { mimeType: value } : {};
@@ -333,7 +453,11 @@ function mime(value: unknown): { mimeType?: string } {
 
 type ResourceContents = ReadResourceResult['contents'][number];
 
-/** One upstream resource content block as the caller sees it: URI wrapped, text scrubbed, blob as is. */
+/**
+ * One upstream resource content block as the caller sees it: URI wrapped, text scrubbed, and a blob
+ * scrubbed when it decodes as UTF-8 text (see `scrubUpstreamBlob`; one that does not is binary data,
+ * passed on within the result byte cap, and one that is not base64 is dropped).
+ */
 function presentContents(
   content: ResourceContents,
   connectionName: string,
@@ -344,8 +468,11 @@ function presentContents(
   if ('text' in content && typeof content.text === 'string') {
     return { uri, ...mime(content.mimeType), text: scrubUpstreamContent(content.text, secrets) };
   }
-  if ('blob' in content && typeof content.blob === 'string')
-    return { uri, ...mime(content.mimeType), blob: content.blob };
+  if ('blob' in content && typeof content.blob === 'string') {
+    const type = mime(content.mimeType);
+    const blob = scrubUpstreamBlob(content.blob, type.mimeType ?? null, secrets);
+    return blob === null ? null : { uri, ...type, blob };
+  }
   return null;
 }
 
@@ -359,23 +486,36 @@ export async function readFederatedResource(
   uri: string,
   request: ServerContext,
 ): Promise<ReadResourceResult> {
+  const action = 'gateway.resource.read';
   const split = splitUpstreamUri(uri);
-  if (!split) throw resourceNotFound(uri);
+  if (!split) {
+    await auditProbe(ctx, principal, action, 'upstream', 'resource_not_found');
+    throw resourceNotFound(uri);
+  }
   const owner = principal.subject;
   const [profile, connection] = await Promise.all([
     ctx.profiles.effective(owner),
     ctx.connections.getByName(owner, split.connectionName),
   ]);
-  if (!connection?.enabled || !profileAllowsConnection(profile, connection.id)) throw resourceNotFound(uri);
+  if (!connection?.enabled || !profileCoversConnection(profile, connection.id)) {
+    await auditProbe(ctx, principal, action, split.connectionName, 'server_not_found');
+    throw resourceNotFound(uri);
+  }
   const [items, rules] = await Promise.all([
     connectionCatalogItems(ctx.db, owner, connection.id, ['resource', 'resource_template']),
     loadOwnerPolicies(ctx.db, owner),
   ]);
-  if (decideConnectionOperation('discover', connection.id, rules).effect !== 'allow') throw resourceNotFound(uri);
+  if (decideConnectionOperation('discover', connection.id, rules).effect !== 'allow') {
+    await auditProbe(ctx, principal, action, split.connectionName, 'server_not_found');
+    throw resourceNotFound(uri);
+  }
   const target = matchResource(split.rest, items);
-  if (!target) throw resourceNotFound(uri);
+  if (!target) {
+    await auditProbe(ctx, principal, action, connection.id, 'resource_not_found');
+    throw resourceNotFound(uri);
+  }
   return governed(ctx, principal, request, {
-    action: 'gateway.resource.read',
+    action,
     connection,
     rules,
     kind: target.kind,
@@ -410,12 +550,11 @@ function matchResource(
   return null;
 }
 
-/** The federated prompt listed under `alias` with its connection, or null. 4 D1 queries. */
+/** The federated prompt listed under `alias` with its connection, or null. At most 4 D1 queries. */
 async function resolvePrompt(ctx: GatewayContext, owner: string, alias: string) {
   const scope = await federationScope(ctx, owner);
-  const entry = (await aliasedPrompts(ctx, owner, scope)).find((candidate) => candidate.alias === alias);
-  const connection = entry && scope.federated.find((candidate) => candidate.id === entry.item.connectionId);
-  return entry && connection ? { entry, connection, scope } : null;
+  const found = await promptByAlias(ctx, owner, scope, alias);
+  return found ? { ...found, scope } : null;
 }
 
 type PromptContent = GetPromptResult['messages'][number]['content'];
@@ -468,7 +607,10 @@ export async function getFederatedPrompt(
   request: ServerContext,
 ): Promise<GetPromptResult> {
   const resolved = await resolvePrompt(ctx, principal.subject, alias);
-  if (!resolved) throw promptNotFound(alias);
+  if (!resolved) {
+    await auditProbe(ctx, principal, 'gateway.prompt.get', alias, 'prompt_not_found');
+    throw promptNotFound(alias);
+  }
   const { entry, connection, scope } = resolved;
   const { definition } = entry.item;
   return governed(ctx, principal, request, {
@@ -531,7 +673,10 @@ export function presentCompletion(result: CompleteResult, secrets: readonly stri
 
 type CompleteParams = CompleteRequest['params'];
 
-/** The bounds a completion request must keep: argument and context sizes. */
+/**
+ * The bounds a completion request must keep: the argument and every context argument must be one the
+ * prompt or template declares, within the size limits.
+ */
 export function checkCompletionRequest(params: CompleteParams, argumentNames: readonly string[]): Error | null {
   const { argument } = params;
   if (!argumentNames.includes(argument.name)) {
@@ -552,6 +697,14 @@ export function checkCompletionRequest(params: CompleteParams, argumentNames: re
       `Completion context must hold at most ${MAX_COMPLETION_CONTEXT_ARGUMENTS} arguments of at most ${MAX_COMPLETION_VALUE_CHARS} characters`,
     );
   }
+  const unknown = context.find(([name]) => !argumentNames.includes(name));
+  if (unknown) {
+    return invalidParams(
+      'invalid_arguments',
+      `Unknown context argument "${unknown[0].slice(0, 64)}" for this reference`,
+      'Send only arguments the prompt or resource template declares.',
+    );
+  }
   return null;
 }
 
@@ -566,11 +719,12 @@ export async function completeFederated(
   request: ServerContext,
 ): Promise<CompleteResult> {
   const owner = principal.subject;
+  const action = 'gateway.completion.complete';
   const forward =
     (connection: UpstreamConnection, rules: readonly PolicyRule[], kind: string, item: string) =>
     (ref: CompleteParams['ref'], argumentNames: readonly string[]) =>
       governed(ctx, principal, request, {
-        action: 'gateway.completion.complete',
+        action,
         connection,
         rules,
         kind,
@@ -586,7 +740,10 @@ export async function completeFederated(
       });
   if (params.ref.type === 'ref/prompt') {
     const resolved = await resolvePrompt(ctx, owner, params.ref.name);
-    if (!resolved) throw promptNotFound(params.ref.name);
+    if (!resolved) {
+      await auditProbe(ctx, principal, action, params.ref.name, 'prompt_not_found');
+      throw promptNotFound(params.ref.name);
+    }
     const { definition } = resolved.entry.item;
     return forward(
       resolved.connection,
@@ -606,17 +763,26 @@ export async function completeFederated(
       `Resource template ${wrapped} not found`,
       'List resource templates again.',
     );
-  if (!split) throw unknown();
+  if (!split) {
+    await auditProbe(ctx, principal, action, 'upstream', 'resource_template_not_found');
+    throw unknown();
+  }
   const [profile, connection] = await Promise.all([
     ctx.profiles.effective(owner),
     ctx.connections.getByName(owner, split.connectionName),
   ]);
-  if (!connection?.enabled || !profileAllowsConnection(profile, connection.id)) throw unknown();
+  if (!connection?.enabled || !profileCoversConnection(profile, connection.id)) {
+    await auditProbe(ctx, principal, action, split.connectionName, 'server_not_found');
+    throw unknown();
+  }
   const [items, rules] = await Promise.all([
     connectionCatalogItems(ctx.db, owner, connection.id, ['resource_template']),
     loadOwnerPolicies(ctx.db, owner),
   ]);
-  if (decideConnectionOperation('discover', connection.id, rules).effect !== 'allow') throw unknown();
+  if (decideConnectionOperation('discover', connection.id, rules).effect !== 'allow') {
+    await auditProbe(ctx, principal, action, split.connectionName, 'server_not_found');
+    throw unknown();
+  }
   for (const { definition } of items) {
     const template = (definition as ResourceTemplateDefinition).uriTemplate;
     const parsed = typeof template === 'string' ? parseUriTemplate(template) : null;
@@ -628,5 +794,6 @@ export async function completeFederated(
       template,
     )({ type: 'ref/resource', uri: template }, parsed.variables);
   }
+  await auditProbe(ctx, principal, action, connection.id, 'resource_template_not_found');
   throw unknown();
 }
