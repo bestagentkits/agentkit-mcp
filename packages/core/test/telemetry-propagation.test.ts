@@ -27,11 +27,31 @@ async function settle(posted: Posted[], count: number) {
   for (let i = 0; i < 100 && posted.length < count; i++) await new Promise((r) => setTimeout(r, 5));
 }
 
-async function setup(env: Record<string, string> = {}) {
+type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
+/** Mints a token for `scope`; a person's token by default. */
+type Sign = (h: Harness, scope: string) => Promise<string>;
+
+const SERVICE_CLIENT = 'aksvc_TTTTTTTTTTTTTTTTTTTTTT';
+const SERVICE_OWNER_ID = `owner-${crypto.randomUUID()}`;
+/** A client credentials token as the AgentKit authorization server issues it for this gateway. */
+const serviceSign: Sign = (h, scope) =>
+  h.issuer.sign(
+    {
+      sub: SERVICE_CLIENT,
+      client_id: SERVICE_CLIENT,
+      principal_type: 'service',
+      owner_type: 'user',
+      owner_id: SERVICE_OWNER_ID,
+      scope,
+    },
+    { expiresIn: '60s' },
+  );
+
+async function setup(env: Record<string, string> = {}, sign: Sign = (h, scope) => h.token(scope)) {
   const c = collector();
   const h = await createGatewayHarness({ OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, ...env }, {}, { otlpFetch: c.fetch });
-  expect((await h.addConnection(await h.token('mcp:manage'))).status).toBe(201);
-  const invoker = await h.token('mcp:invoke');
+  expect((await h.addConnection(await sign(h, 'mcp:manage'))).status).toBe(201);
+  const invoker = await sign(h, 'mcp:invoke');
   /** A 2026-era mcp_call_tool whose `_meta` carries trace context, with other carriers in headers. */
   const call = async (meta: Record<string, string>, headers: Record<string, string> = {}) => {
     const res = await h.fetchApp(RESOURCE, {
@@ -56,7 +76,7 @@ async function setup(env: Record<string, string> = {}) {
     expect(res.status).toBe(200);
     await res.text();
   };
-  return { c, h, call };
+  return { c, h, call, invoker };
 }
 
 type Span = { traceId: string; spanId: string; parentSpanId?: string; name: string };
@@ -109,6 +129,32 @@ describe('W3C trace context', () => {
     expect(root?.traceId).toMatch(/^[0-9a-f]{32}$/);
     expect(root?.traceId).not.toBe(INBOUND_TRACE);
     expect(root?.parentSpanId).toBeUndefined();
+  });
+
+  it("continues a service principal's trace without recording its client, owner or token", async () => {
+    const { c, h, call, invoker } = await setup({ OTEL_METRICS_EXPORTER: 'otlp' }, serviceSign);
+    const before = c.posted.length;
+    const sentBefore = h.upstream.requests.length;
+    await call({ traceparent: `00-${INBOUND_TRACE}-${INBOUND_PARENT}-01`, baggage: BAGGAGE });
+    await settle(c.posted, before + 2);
+    const exported = c.posted.slice(before);
+    const traces = exported.find((post) => post.url === `${ENDPOINT}/v1/traces`);
+    expect(spansOf(traces?.body ?? '{}').find((span) => span.name === 'POST /mcp')).toMatchObject({
+      traceId: INBOUND_TRACE,
+      parentSpanId: INBOUND_PARENT,
+    });
+    expect(exported.map((post) => post.url).sort()).toEqual([`${ENDPOINT}/v1/metrics`, `${ENDPOINT}/v1/traces`]);
+    for (const post of exported) {
+      for (const forbidden of [SERVICE_CLIENT, SERVICE_OWNER_ID, invoker, BAGGAGE]) {
+        expect(post.body).not.toContain(forbidden);
+      }
+    }
+    const sent = h.upstream.requests.slice(sentBefore);
+    expect(sent.length).toBeGreaterThan(0);
+    for (const headers of sent) {
+      expect(headers.get('traceparent')).toMatch(new RegExp(`^00-${INBOUND_TRACE}-[0-9a-f]{16}-01$`));
+      expect(headers.get('baggage')).toBeNull();
+    }
   });
 
   it('sends no traceparent upstream when telemetry is off', async () => {
