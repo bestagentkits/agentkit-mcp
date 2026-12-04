@@ -108,6 +108,13 @@ export interface GatewayModule {
   description: string;
   /** Scopes this module enforces; advertised in protected resource metadata while enabled. */
   scopes: readonly Scope[];
+  /**
+   * Whether a service principal (OAuth client credentials) may use this module. Off unless a module
+   * opts in: for a service principal, a module without it registers no tools, content or scope
+   * challenges, and its HTTP routes answer 403. A module that acts on a person's data (their
+   * account, contributions or listings) never opts in.
+   */
+  servicePrincipals?: boolean;
   /** Whether the module can run here, e.g. it needs a database. A reason is shown when not. */
   available(services: ModuleServices): { ok: true } | { ok: false; reason: string };
   /**
@@ -143,6 +150,14 @@ export interface GatewayModule {
    * prepared they answer 503 and skills keep working.
    */
   registerRoutes?(app: Hono, services: ModuleServices): void;
+}
+
+/**
+ * Whether `module` serves `principal`. Anonymous callers and people are decided by the module's own
+ * scope rules; a service principal only reaches modules that opt in with `servicePrincipals`.
+ */
+export function moduleServes(module: GatewayModule, principal: Principal | undefined): boolean {
+  return principal?.kind !== 'service' || module.servicePrincipals === true;
 }
 
 /** Path prefix every module route lives under; the storage guard covers exactly these paths. */

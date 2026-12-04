@@ -11,12 +11,13 @@ import { McpServer, type McpServerOptions, ProtocolError, ProtocolErrorCode } fr
 import { type Principal, principalOf } from './auth/verifier.js';
 import type { Capabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
-import type {
-  ChangeFeed,
-  DynamicContentSource,
-  DynamicToolSource,
-  GatewayModule,
-  ModuleServices,
+import {
+  type ChangeFeed,
+  type DynamicContentSource,
+  type DynamicToolSource,
+  type GatewayModule,
+  type ModuleServices,
+  moduleServes,
 } from './modules/module.js';
 import {
   createSkillsExtension,
@@ -143,7 +144,11 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // resolver (an SDK-internal field, covered by the HTTP tests). Every other request, including the
   // compatibility tools with their own scopeChallenge, keeps the SDK's routing.
   const sdkChallenge = server.resolveScopeChallenge;
-  const enabled = runtime.modules.filter((state) => state.enabled).map((state) => state.module);
+  // A module that does not serve this principal (a service principal on a person-only module) is
+  // left out entirely: no tools, content or scope challenge, so it looks exactly like a disabled one.
+  const enabled = runtime.modules
+    .filter((state) => state.enabled && moduleServes(state.module, principal))
+    .map((state) => state.module);
   server.resolveScopeChallenge = (context) => {
     const skillsChallenge = skillsScopeChallenge(context);
     if (skillsChallenge) return skillsChallenge;

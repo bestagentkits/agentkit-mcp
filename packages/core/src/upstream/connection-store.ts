@@ -1,3 +1,4 @@
+import { type OwnerScope, ownerScope } from '../store/owner-scope.js';
 import type { SqlDatabase } from '../store/sql.js';
 import {
   CONNECTION_NAME,
@@ -65,7 +66,7 @@ export interface ConnectionStoreOptions {
    * a grant renewed while its connection was being deleted, which would otherwise stay alive.
    */
   revokeOAuth?: (grant: OAuthGrant) => Promise<boolean>;
-  /** Most connections one owner may hold; enforced atomically inside {@link ConnectionStore.add}. */
+  /** Most connections one owner scope may hold; enforced atomically inside {@link ConnectionStore.add}. */
   maxConnections?: number;
   /** Waits between checks of a renewal another runtime holds the lease for; tests inject their own. */
   sleep?: (ms: number) => Promise<void>;
@@ -448,9 +449,15 @@ export function createConnectionStore(
    * many there are (at most 49 at once, to stay within D1's 100 bound parameters per query). Each
    * insert is conditional, so a name that is taken (an existing connection, or a concurrent add) and
    * an owner already at the connection limit are reported per entry instead of failing the rest.
+   * The limit counts the connections of `scope` (by default the owner's own; a service principal's
+   * scope spans every client of its service owner).
    * Invalid input (name, URL, credential) throws before anything is written.
    */
-  async function addMany(owner: string, inputs: readonly NewConnection[]): Promise<AddResult[]> {
+  async function addMany(
+    owner: string,
+    inputs: readonly NewConnection[],
+    scope: OwnerScope = ownerScope(owner),
+  ): Promise<AddResult[]> {
     requireOwner(owner);
     if (inputs.length > MAX_ADD_BATCH)
       throw new ConnectionStoreError('invalid_update', `at most ${MAX_ADD_BATCH} at once`);
@@ -478,7 +485,7 @@ export function createConnectionStore(
     // Each count and insert runs in the one transaction, so concurrent adds (a create racing an
     // import) cannot pass the limit together; a credential row follows only an inserted connection.
     try {
-      return await insertPrepared(owner, prepared, at, limit);
+      return await insertPrepared(owner, prepared, at, limit, scope);
     } catch (error) {
       throw new AddBatchError(
         prepared.map((entry) => entry.id),
@@ -498,6 +505,7 @@ export function createConnectionStore(
     }[],
     at: number,
     limit: number,
+    scope: OwnerScope,
   ): Promise<AddResult[]> {
     await db.batch(
       prepared.flatMap(({ id, name, url, credential, sealed }) => [
@@ -505,10 +513,10 @@ export function createConnectionStore(
           .prepare(
             `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at)
              SELECT ?, ?, ?, ?, ?, 'pending', 1, ?, ?
-             WHERE (SELECT COUNT(*) FROM upstream_connections WHERE owner = ?) < ?
+             WHERE (SELECT COUNT(*) FROM upstream_connections WHERE ${scope.sql}) < ?
              ON CONFLICT (owner, name) DO NOTHING`,
           )
-          .bind(id, owner, name, url, credential.type, at, at, owner, limit),
+          .bind(id, owner, name, url, credential.type, at, at, ...scope.params, limit),
         db
           .prepare(
             `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
@@ -541,8 +549,8 @@ export function createConnectionStore(
 
   return {
     /** Add one connection; throws `name_taken` or `limit_reached` when it cannot be added. */
-    async add(owner: string, input: NewConnection): Promise<UpstreamConnection> {
-      const [result] = await addMany(owner, [input]);
+    async add(owner: string, input: NewConnection, scope?: OwnerScope): Promise<UpstreamConnection> {
+      const [result] = await addMany(owner, [input], scope);
       if (!result) throw new Error('no add result');
       if (!result.ok) throw result.error;
       return result.connection;

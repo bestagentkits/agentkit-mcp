@@ -72,11 +72,16 @@ describe('capability registry', () => {
   it('describes a skills-only instance: no gateway tools, no upstream, telemetry off', async () => {
     const { parsed } = await capabilitiesOf(await createTestApp());
     expect(parsed.modules).toEqual([
-      { id: 'skills', enabled: true, status: 'native Skills over MCP plus compatibility tools' },
-      { id: 'gateway', enabled: false, status: 'not enabled on this instance' },
-      { id: 'build_with_ak', enabled: false, status: 'not enabled on this instance' },
-      { id: 'account', enabled: false, status: 'not enabled on this instance' },
-      { id: 'contributor', enabled: false, status: 'not enabled on this instance' },
+      {
+        id: 'skills',
+        enabled: true,
+        status: 'native Skills over MCP plus compatibility tools',
+        servicePrincipals: true,
+      },
+      { id: 'gateway', enabled: false, status: 'not enabled on this instance', servicePrincipals: true },
+      { id: 'build_with_ak', enabled: false, status: 'not enabled on this instance', servicePrincipals: false },
+      { id: 'account', enabled: false, status: 'not enabled on this instance', servicePrincipals: false },
+      { id: 'contributor', enabled: false, status: 'not enabled on this instance', servicePrincipals: false },
     ]);
     expect(parsed.tools.map((tool) => tool.name)).not.toContain('mcp_call_tool');
     expect(parsed.upstream).toBeNull();
@@ -246,6 +251,7 @@ describe('capability registry', () => {
       id: 'gateway',
       enabled: false,
       status: 'unavailable: needs a database binding',
+      servicePrincipals: true,
     });
     expect(parsed.upstream).toBeNull();
   });
@@ -294,7 +300,12 @@ describe('capability registry', () => {
       authorizationServer: body.auth.authorizationServers[0],
       authMode: body.auth.mode,
       protocolVersions: body.protocol.versions,
-      modules: body.modules,
+      // The summary keeps its original three fields; the registry carries servicePrincipals too.
+      modules: body.modules.map(({ id, enabled, status }: { id: string; enabled: boolean; status: string }) => ({
+        id,
+        enabled,
+        status,
+      })),
     });
   });
 
@@ -384,8 +395,18 @@ describe('capability registry', () => {
       const built = await createTestApp({ MODULES: 'throwing,asynchronous' }, { modules: [throwing, asynchronous] });
       const { parsed } = await capabilitiesOf(built);
       expect(parsed.modules.filter((m) => m.id !== 'skills')).toEqual([
-        { id: 'throwing', enabled: true, status: 'throwing module; its tools could not be listed' },
-        { id: 'asynchronous', enabled: true, status: 'asynchronous module; its tools could not be listed' },
+        {
+          id: 'throwing',
+          enabled: true,
+          status: 'throwing module; its tools could not be listed',
+          servicePrincipals: false,
+        },
+        {
+          id: 'asynchronous',
+          enabled: true,
+          status: 'asynchronous module; its tools could not be listed',
+          servicePrincipals: false,
+        },
       ]);
       expect(parsed.tools.filter((tool) => tool.module !== 'skills')).toEqual([]);
       expect(parsed.tools.map((tool) => tool.name)).toContain('server_info');

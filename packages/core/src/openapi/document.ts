@@ -208,7 +208,7 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'ConnectionPatchRequest',
     ok: { 200: 'ConnectionSetupResult' },
-    errors: { 400: ['invalid_credential'], 404: ['not_found'] },
+    errors: { 400: ['invalid_credential'], 403: ['principal_not_allowed'], 404: ['not_found'] },
   },
   {
     method: 'delete',
@@ -343,7 +343,7 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'ToolPatchRequest',
     ok: { 200: 'ToolEnvelope' },
-    errors: fromFailures(UPDATE_FAILURES),
+    errors: { ...fromFailures(UPDATE_FAILURES), 403: ['principal_not_allowed'] },
   },
   {
     method: 'get',
@@ -366,7 +366,7 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'ResourceApprovalRequest',
     ok: { 200: 'CatalogItemEnvelope' },
-    errors: fromFailures(CATALOG_ITEM_FAILURES),
+    errors: { ...fromFailures(CATALOG_ITEM_FAILURES), 403: ['principal_not_allowed'] },
   },
   {
     method: 'get',
@@ -389,7 +389,7 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'PromptApprovalRequest',
     ok: { 200: 'CatalogItemEnvelope' },
-    errors: fromFailures(CATALOG_ITEM_FAILURES),
+    errors: { ...fromFailures(CATALOG_ITEM_FAILURES), 403: ['principal_not_allowed'] },
   },
   {
     method: 'get',
@@ -429,11 +429,11 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'createPolicy',
     tag: 'policies',
     summary: 'Add a user, connection or tool level allow, deny or approve rule',
-    description: `At most ${MAX_POLICIES_PER_OWNER} policies per owner.`,
+    description: `At most ${MAX_POLICIES_PER_OWNER} policies per owner. A service principal may add deny and approve rules but not allow rules.`,
     access: 'manage',
     body: 'PolicyRequest',
     ok: { 201: 'PolicyEnvelope' },
-    errors: { 400: ['invalid_target'], 409: ['limit_reached'] },
+    errors: { 400: ['invalid_target'], 403: ['principal_not_allowed'], 409: ['limit_reached'] },
   },
   {
     method: 'delete',

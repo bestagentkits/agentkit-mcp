@@ -348,6 +348,67 @@ describe('schema migrations', () => {
     db.close();
   });
 
+  it('upgrades a database with audit events through the actor identity migration and reads both', async () => {
+    const fresh = openNodeSqlite();
+    await ensureSchema(fresh);
+    const db = openNodeSqlite();
+    const before = MIGRATIONS.findIndex((m) => m.id === '0008_audit_actor_identity');
+    expect(before).toBeGreaterThan(0);
+    await db
+      .prepare('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
+      .run();
+    for (const m of MIGRATIONS.slice(0, before)) {
+      for (const sql of m.statements) await db.prepare(sql).run();
+      for (const c of m.columns ?? []) {
+        if (!(await columnsOf(db, c.table)).includes(c.column)) {
+          await db.prepare(`ALTER TABLE ${c.table} ADD COLUMN ${c.column} ${c.definition}`).run();
+        }
+      }
+      for (const sql of m.after ?? []) await db.prepare(sql).run();
+      await db.prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, 1)').bind(m.id).run();
+    }
+    expect(await columnsOf(db, 'audit_events')).not.toContain('principal_kind');
+    // An event written by the previous release, with only the columns it knew.
+    await db
+      .prepare(
+        "INSERT INTO audit_events (id, at, subject, client_id, action, target, outcome, detail) VALUES ('old', 1000, 'user-1', 'console', 'gateway.connection.add', 'c1', 'success', NULL)",
+      )
+      .run();
+
+    await ensureSchema(db);
+    expect(await columnsOf(db, 'audit_events')).toEqual(await columnsOf(fresh, 'audit_events'));
+    await sqlAuditSink(db).record(
+      {
+        subject: 'aksvc_x',
+        clientId: 'aksvc_x',
+        scopes: [],
+        expiresAt: 0,
+        kind: 'service',
+        serviceOwner: { type: 'team', id: 't1' },
+      },
+      { action: 'gateway.connection.add', outcome: 'success', target: 'c2' },
+    );
+    const { results } = await db
+      .prepare(
+        `SELECT id, subject, principal_kind, actor_chain, service_owner, target FROM audit_events
+         WHERE action = 'gateway.connection.add' ORDER BY at`,
+      )
+      .all<Record<string, string | null>>();
+    expect(results).toEqual([
+      { id: 'old', subject: 'user-1', principal_kind: null, actor_chain: null, service_owner: null, target: 'c1' },
+      {
+        id: expect.any(String),
+        subject: 'aksvc_x',
+        principal_kind: 'service',
+        actor_chain: null,
+        service_owner: 'team:t1',
+        target: 'c2',
+      },
+    ]);
+    fresh.close();
+    db.close();
+  });
+
   it('allows one default exposure profile per owner', async () => {
     const db = openNodeSqlite();
     await ensureSchema(db);
@@ -522,9 +583,9 @@ describe('module failure isolation and route auth', () => {
 describe('scopes and audit', () => {
   it('treats anonymous callers as holding no scope', () => {
     expect(hasScope(undefined, SCOPES.skillsRead)).toBe(false);
-    expect(hasScope({ subject: 's', clientId: 'c', scopes: ['mcp:invoke'], expiresAt: 0 }, SCOPES.mcpInvoke)).toBe(
-      true,
-    );
+    expect(
+      hasScope({ subject: 's', clientId: 'c', scopes: ['mcp:invoke'], expiresAt: 0, kind: 'user' }, SCOPES.mcpInvoke),
+    ).toBe(true);
   });
 
   it('redacts sensitive detail keys and persists audit rows', async () => {
@@ -537,7 +598,7 @@ describe('scopes and audit', () => {
     await ensureSchema(db);
     const sink: AuditSink = sqlAuditSink(db);
     await sink.record(
-      { subject: 'u1', clientId: 'c1', scopes: [], expiresAt: 0 },
+      { subject: 'u1', clientId: 'c1', scopes: [], expiresAt: 0, kind: 'user' },
       { action: 'tool.call', outcome: 'denied', target: 'conn/tool', detail: { token: 'secret-value' } },
     );
     const row = await db.prepare('SELECT subject, action, outcome, detail FROM audit_events').first();

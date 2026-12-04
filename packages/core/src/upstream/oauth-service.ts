@@ -1,5 +1,6 @@
 import type { DestinationPolicy } from '../net/destination-policy.js';
 import { createSafeFetch } from '../net/safe-fetch.js';
+import type { OwnerScope } from '../store/owner-scope.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { CredentialVault } from './credential-vault.js';
 import {
@@ -200,6 +201,7 @@ export function createOAuthService(options: OAuthServiceOptions) {
     connection: { id: string; url: string },
     input: StartInput,
     session: ReturnType<typeof startSession>,
+    budget: OwnerScope | undefined,
   ): Promise<StartResult> {
     const found = await session.discovery.discover(connection.url);
     const issuer = found.server.issuer;
@@ -229,17 +231,22 @@ export function createOAuthService(options: OAuthServiceOptions) {
       scope = `${scope} offline_access`;
     }
     const pkce = await createPkcePair();
-    const { state, expiresAt } = await flows.create(owner, connection.id, {
-      issuer,
-      tokenEndpoint: found.server.tokenEndpoint,
-      ...(found.server.revocationEndpoint ? { revocationEndpoint: found.server.revocationEndpoint } : {}),
-      issParameterSupported: found.server.issParameterSupported,
-      resource: found.resource,
-      ...(scope ? { scope } : {}),
-      client: oauthClient,
-      codeVerifier: pkce.verifier,
-      redirectUri,
-    });
+    const { state, expiresAt } = await flows.create(
+      owner,
+      connection.id,
+      {
+        issuer,
+        tokenEndpoint: found.server.tokenEndpoint,
+        ...(found.server.revocationEndpoint ? { revocationEndpoint: found.server.revocationEndpoint } : {}),
+        issParameterSupported: found.server.issParameterSupported,
+        resource: found.resource,
+        ...(scope ? { scope } : {}),
+        client: oauthClient,
+        codeVerifier: pkce.verifier,
+        redirectUri,
+      },
+      budget,
+    );
     return {
       authorizationUrl: session.client.authorizationUrl({
         server: found.server,
@@ -264,13 +271,20 @@ export function createOAuthService(options: OAuthServiceOptions) {
 
     /**
      * Discover, pick or register a client and record a pending flow; returns the URL to open. The
-     * pending-flow limit is checked before any outbound request (the caller meters the start rate).
+     * pending-flow limit counts the flows of `budget` (the owner's own by default; for a service
+     * principal, every client of its service owner) and is checked before any outbound request (the
+     * caller meters the start rate).
      */
-    async start(owner: string, connection: { id: string; url: string }, input: StartInput = {}): Promise<StartResult> {
-      await flows.assertRoom(owner);
+    async start(
+      owner: string,
+      connection: { id: string; url: string },
+      input: StartInput = {},
+      budget?: OwnerScope,
+    ): Promise<StartResult> {
+      await flows.assertRoom(owner, budget);
       const session = startSession();
       try {
-        return await startFlow(owner, connection, input, session);
+        return await startFlow(owner, connection, input, session, budget);
       } catch (error) {
         if (!session.exhausted()) throw error;
         throw new OAuthFlowError(

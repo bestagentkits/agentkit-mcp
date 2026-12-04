@@ -547,7 +547,7 @@ describe('gateway content: scopes', () => {
 
   it('refuses in band with insufficient_scope, and anonymous callers with not found, before any I/O', async () => {
     const load = () => Promise.reject(new Error('no I/O expected'));
-    const caller = { subject: 'user-1', clientId: 'browser', scopes: [DISCOVER], expiresAt: 0 };
+    const caller = { subject: 'user-1', clientId: 'browser', scopes: [DISCOVER], expiresAt: 0, kind: 'user' as const };
     const source = gatewayContentSource(caller, load);
     const request = {} as ServerContext;
     expect(await refusal(source.readResource(README, request))).toMatchObject({

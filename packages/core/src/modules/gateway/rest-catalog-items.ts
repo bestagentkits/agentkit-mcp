@@ -7,7 +7,14 @@ import {
   MAX_RESOURCE_URI_CHARS,
   type ManagedCatalogItem,
 } from '../../catalog/catalog-items.js';
-import { type ApiContext, type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
+import {
+  type ApiContext,
+  type ApiEnv,
+  apiError,
+  pageParams,
+  readBody,
+  refuseServicePrincipal,
+} from './rest-helpers.js';
 
 const CONNECTION_ID = z.string().min(1).max(64);
 const FINGERPRINT = z.string().max(80);
@@ -63,9 +70,18 @@ async function listItems(c: ApiContext, kinds: readonly CatalogItemKind[]) {
  * Approve the reviewed fingerprint of one item, audited with its ids and fingerprint. A refused
  * approval (no such item, or one that changed since the review, also when a refresh changed it
  * between the check and the write) answers its error and is audited as `denied`, never `success`.
+ * A service principal is refused: it cannot vouch for the upstreams it connected itself.
  */
 async function approve(c: ApiContext, connectionId: string, kind: CatalogItemKind, key: string, fingerprint: string) {
   const { gateway, principal } = c.var;
+  if (principal.kind === 'service') {
+    return refuseServicePrincipal(
+      c,
+      'gateway.catalog_item.approve',
+      'A service principal cannot approve resources or prompts; a person must review and approve them',
+      { target: connectionId, detail: { kind } },
+    );
+  }
   const result = await approveCatalogItem(gateway.db, principal.subject, connectionId, kind, key, fingerprint);
   if (!result.ok) {
     await gateway.audit.record(principal, {

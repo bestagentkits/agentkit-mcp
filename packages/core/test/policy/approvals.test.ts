@@ -18,6 +18,7 @@ let request: ApprovalRequest;
 const human = (overrides: Partial<Principal> = {}): Principal => ({
   subject: 'user-1',
   clientId: 'dashboard',
+  kind: 'user',
   scopes: ['mcp:manage'],
   expiresAt: 0,
   ...overrides,
@@ -95,6 +96,19 @@ describe('decideApproval', () => {
       ok: false,
       reason: 'self_approval',
     });
+    expect((await approvals.get('user-1', id))?.status).toBe('pending');
+  });
+
+  it('rejects any decision by a service, delegated or system principal, even on its own subject', async () => {
+    const id = await approvals.requestApproval(request);
+    for (const kind of ['service', 'delegated', 'system'] as const) {
+      for (const decision of ['approved', 'denied'] as const) {
+        expect(await approvals.decideApproval(id, human({ kind, clientId: 'console' }), decision)).toEqual({
+          ok: false,
+          reason: 'principal_not_allowed',
+        });
+      }
+    }
     expect((await approvals.get('user-1', id))?.status).toBe('pending');
   });
 

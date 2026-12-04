@@ -290,7 +290,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -306,6 +306,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"
@@ -1084,7 +1085,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -1100,6 +1101,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"
@@ -1246,7 +1248,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -1262,6 +1264,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"
@@ -1408,7 +1411,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -1424,6 +1427,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"
@@ -1571,7 +1575,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `self_approval`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `self_approval`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -1587,6 +1591,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - self_approval
             - separation_of_duties
         "404":
@@ -1692,7 +1697,7 @@ paths:
       tags:
         - policies
       summary: "Add a user, connection or tool level allow, deny or approve rule"
-      description: "At most 200 policies per owner."
+      description: "At most 200 policies per owner. A service principal may add deny and approve rules but not allow rules."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1721,7 +1726,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -1737,6 +1742,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "409":
           description: "Conflict: `limit_reached`"
@@ -2361,6 +2367,7 @@ components:
         - not_found
         - not_pending
         - payload_too_large
+        - principal_not_allowed
         - protocol_error
         - rate_limited
         - renewal_busy
@@ -3450,10 +3457,14 @@ components:
                 type: boolean
               status:
                 type: string
+              servicePrincipals:
+                type: boolean
+                description: "A service principal (OAuth client credentials) may use this module; otherwise it is hidden from one"
             required:
               - id
               - enabled
               - status
+              - servicePrincipals
             additionalProperties: false
         tools:
           type: array

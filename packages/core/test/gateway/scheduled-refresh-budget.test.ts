@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
 import { parseConfig } from '../../src/config.js';
@@ -6,6 +6,11 @@ import { diagnosticHint } from '../../src/modules/gateway/connection-health.js';
 import { contextLoader } from '../../src/modules/gateway/context.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { SCHEDULED_REFRESH_DEFAULTS } from '../../src/modules/gateway/scheduled-refresh.js';
+import {
+  SERVICE_TENANT_PURGE_IDLE_MS,
+  SERVICE_TENANT_REVOKE_LIMIT,
+  touchServiceTenant,
+} from '../../src/modules/gateway/service-tenants.js';
 import { BUDGET_EXCEEDED } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createDohResolver } from '../../src/net/dns.js';
@@ -26,6 +31,20 @@ import {
 
 const NOW = Date.UTC(2026, 11, 3, 12);
 const DAY = 24 * 60 * 60_000;
+/** The idle service tenant a run may revoke the grants of and delete. */
+const IDLE_CLIENT = 'aksvc_IIIIIIIIIIIIIIIIIIIIII';
+/** A revocation endpoint whose host refuses every connection. */
+const DOWN_REVOCATION = 'https://revoke-down.example/revoke';
+/** Statements the run itself makes on a migrated database, each a single statement. */
+const RUN_QUERIES = 11;
+/** Worst case of one connection, OAuth renewal under a held lease and a lost race included. */
+const CONNECTION_QUERIES = 17;
+/** Worst case of the work on one idle service tenant: revocations, the deletion batch, check, audit. */
+const TENANT_QUERIES = SERVICE_TENANT_REVOKE_LIMIT + 11 + 1 + 1;
+/** Each revocation sends at most 2 requests, each with its two DNS lookups. */
+const TENANT_FETCHES = SERVICE_TENANT_REVOKE_LIMIT * 2 * 3;
+
+afterEach(() => vi.restoreAllMocks());
 
 /** A DNS-over-HTTPS answer with one public address per record type. */
 function dohAnswer(url: URL): Response {
@@ -52,6 +71,12 @@ async function worstCaseRun(
     content?: boolean;
     /** Connections the run refreshes: 2 (one per owner) unless given; null runs the default. */
     limit?: number | null;
+    /** OAuth grants held by a service tenant idle past the purge age; no such tenant when absent. */
+    idleTenantGrants?: number;
+    /** The idle tenant's grants name a revocation endpoint that refuses every connection. */
+    revocationDown?: boolean;
+    /** Idle tenant credentials sealed under a key the keyring no longer holds. */
+    unreadableGrants?: number;
   } = {},
 ) {
   const limit = contention.limit === undefined ? 2 : contention.limit;
@@ -149,6 +174,47 @@ async function worstCaseRun(
     }
     ids.set(added.id, owner);
   }
+  if (contention.idleTenantGrants !== undefined) {
+    const principal = {
+      subject: IDLE_CLIENT,
+      clientId: IDLE_CLIENT,
+      scopes: [],
+      expiresAt: 0,
+      kind: 'service' as const,
+      serviceOwner: { type: 'user' as const, id: 'owner-9' },
+    };
+    await touchServiceTenant(raw, principal, NOW - SERVICE_TENANT_PURGE_IDLE_MS - DAY);
+    for (let i = 0; i < contention.idleTenantGrants; i++) {
+      const added = await setup.connections.add(IDLE_CLIENT, {
+        name: `idle${i}`,
+        url: OAUTH_UPSTREAM_URL,
+        credential: parseCredential(CREDENTIAL),
+      });
+      const tokens = oauth.issueTokens('idle-client');
+      await setup.connections.setCredential(IDLE_CLIENT, added.id, {
+        type: 'oauth',
+        oauth: {
+          issuer: AS_ISSUER,
+          tokenEndpoint: `${AS_ISSUER}/token`,
+          revocationEndpoint: contention.revocationDown ? DOWN_REVOCATION : `${AS_ISSUER}/revoke`,
+          resource: OAUTH_UPSTREAM_URL,
+          client: { id: 'idle-client', authMethod: 'none', registration: 'dynamic' },
+          accessToken: tokens.access,
+          refreshToken: tokens.refresh,
+          obtainedAt: NOW - 40 * DAY,
+        },
+      });
+    }
+  }
+  if (contention.unreadableGrants) {
+    await raw
+      .prepare(
+        `UPDATE upstream_credentials SET key_id = 'retired' WHERE connection_id IN (
+           SELECT connection_id FROM upstream_credentials WHERE owner = ? ORDER BY connection_id LIMIT ?)`,
+      )
+      .bind(IDLE_CLIENT, contention.unreadableGrants)
+      .run();
+  }
   if (owner0 === 'oauth_revoked') oauth.revokeAllRefreshTokens();
   if (contention.leaseHeld) {
     await raw
@@ -172,18 +238,55 @@ async function worstCaseRun(
   await raw.batch(Array.from({ length: 600 }, (_, i) => expiredCounter.bind(i, NOW - DAY)));
 
   // A fresh services object, as each cron invocation builds, so schema checks are counted too.
-  const { db, counter } = countingDatabase(raw);
-  const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate };
-  const result = await createGatewayModule(options).runScheduled(services, {
-    now: NOW,
-    ...(limit === null ? {} : { limit }),
-  });
-  return { raw, setup, ids, result, counter, fetches, oauth, pauses: () => pauses };
+  const run = async () => {
+    const { db, counter } = countingDatabase(raw);
+    const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate };
+    const result = await createGatewayModule(options).runScheduled(services, {
+      now: NOW,
+      ...(limit === null ? {} : { limit }),
+    });
+    return { result, counter };
+  };
+  const { result, counter } = await run();
+  return { raw, setup, ids, result, counter, fetches, oauth, pauses: () => pauses, run };
 }
 
-function expectWithinFreeLimits(counter: { calls: number }, fetches: { upstream: number; doh: number }) {
+type Counter = ReturnType<typeof countingDatabase>['counter'];
+
+/**
+ * D1 queries with every statement of a batch counted as one query, except the catalog batch, whose
+ * statement count follows the upstream's catalog and which counts as one call (the documented D1
+ * rule for `db.batch()`).
+ */
+function queries(counter: Counter): number {
+  const catalogExtra = counter.batches
+    .filter((batch) => batch.some((sql) => /^(INSERT INTO|UPDATE) catalog_(tools|items)\b/.test(sql)))
+    .reduce((sum, batch) => sum + batch.length - 1, 0);
+  return counter.executed - catalogExtra;
+}
+
+function expectWithinFreeLimits(counter: Counter, fetches: { upstream: number; doh: number }) {
   expect(counter.calls).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+  expect(queries(counter)).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
   expect(fetches.upstream + fetches.doh).toBeLessThanOrEqual(FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION);
+}
+
+/** The audit details of one action, oldest first. */
+async function auditDetails(raw: SqlDatabase, action: string) {
+  const { results } = await raw
+    .prepare('SELECT detail FROM audit_events WHERE action = ? ORDER BY at, rowid')
+    .bind(action)
+    .all<{ detail: string }>();
+  return results.map((row) => JSON.parse(row.detail) as Record<string, unknown>);
+}
+
+/** Rows a table still holds for the idle service tenant. */
+async function idleRows(raw: SqlDatabase, table: string): Promise<number> {
+  const row = await raw
+    .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE owner = ?`)
+    .bind(IDLE_CLIENT)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 /** The refresh audit events of the run, with the owner of each connection. */
@@ -207,7 +310,7 @@ describe('scheduled maintenance budget', () => {
     // The renewal costs the lease, the write storing the renewed grant (which releases the lease)
     // and one token request with its two DNS lookups.
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 10 + 7 * 2 + 2,
+      d1: 11 + 7 * 2 + 2,
       upstream: 4 * 2 + 1,
       doh: 2 * (4 * 2 + 1),
     });
@@ -239,15 +342,17 @@ describe('scheduled maintenance budget', () => {
     // Per connection: each wait is a refused lease and a re-read, then the lease and the write.
     const renewal = 2 * OAUTH_LEASE_WAITS + 2;
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 10 + 2 * (7 + renewal),
+      d1: 11 + 2 * (7 + renewal),
       upstream: 2 * (4 + 1),
       doh: 2 * 2 * (4 + 1),
     });
     expect(oauth.tokenRequests.map((form) => form.get('grant_type'))).toEqual(['refresh_token', 'refresh_token']);
     // The documented worst case adds the store's lost compare-and-swap rounds (two writes, two
     // reads and a final read, instead of one write): 7 + 4 + 1 + 5 = 17 queries per connection.
-    expect(counter.calls + 2 * 4).toBe(10 + 2 * 17);
-    expect(10 + 2 * 17).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+    expect(counter.calls + 2 * 4).toBe(RUN_QUERIES + 2 * CONNECTION_QUERIES);
+    // Two connections at worst fit; a run with idle tenant work refreshes one connection fewer.
+    expect(RUN_QUERIES + 2 * CONNECTION_QUERIES).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+    expect(RUN_QUERIES + TENANT_QUERIES + CONNECTION_QUERIES).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
   });
 
   it('defers a connection whose grant another runtime keeps renewing, leaving its state alone', async () => {
@@ -278,7 +383,7 @@ describe('scheduled maintenance budget', () => {
       expect(row).toEqual({ failures: 0, attempted_at: null, lease_until: null, stale_since: null });
     // Per connection: the claim, the credential read, a refused lease and a re-read before each
     // pause and once more after the last, and the write undoing the claim.
-    expect(counter.calls).toBe(10 + 2 * (1 + 1 + 2 * (OAUTH_LEASE_WAITS + 1) + 1));
+    expect(counter.calls).toBe(11 + 2 * (1 + 1 + 2 * (OAUTH_LEASE_WAITS + 1) + 1));
   });
 
   it('moves a connection whose renewal is refused with invalid_grant to auth_required', async () => {
@@ -320,7 +425,7 @@ describe('scheduled maintenance budget', () => {
       complete: false,
     });
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 10 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit,
+      d1: 11 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit,
       upstream: SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
       doh: 2 * SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
     });
@@ -340,7 +445,7 @@ describe('scheduled maintenance budget', () => {
     // in the catalog batch, so the D1 count does not change.
     const requests = SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3;
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 10 + 7 * 2,
+      d1: 11 + 7 * 2,
       upstream: requests * 2,
       doh: 2 * requests * 2,
     });
@@ -380,9 +485,123 @@ describe('scheduled maintenance budget', () => {
     // 7 upstream requests and one token request, each with two DNS lookups: 24 of 50 subrequests.
     expect(fetches.upstream + fetches.doh).toBe(3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1));
     expect(FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION - (fetches.upstream + fetches.doh)).toBeGreaterThanOrEqual(25);
-    // The run's own 10 queries plus at most 17 for the connection: 27 of 50.
-    expect(counter.calls).toBeLessThanOrEqual(10 + 17);
-    expect(FREE_D1_QUERIES_PER_INVOCATION - counter.calls).toBeGreaterThanOrEqual(23);
+    // The run's own 11 queries plus at most 17 for the connection: 28 of 50.
+    expect(counter.calls).toBeLessThanOrEqual(11 + 17);
+    expect(FREE_D1_QUERIES_PER_INVOCATION - counter.calls).toBeGreaterThanOrEqual(22);
+  });
+
+  it("revokes an idle service tenant's grants and deletes it within the budget at the default limit", async () => {
+    // The worst connection again, plus a tenant holding as many grants as one run revokes.
+    const worst = { owner1: 'oauth', leaseHeld: true, content: true, limit: null } as const;
+    const baseline = await worstCaseRun('oauth', worst);
+    const { raw, result, counter, fetches, oauth } = await worstCaseRun('oauth', {
+      ...worst,
+      idleTenantGrants: SERVICE_TENANT_REVOKE_LIMIT,
+    });
+
+    expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
+    expect(result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
+    // Both tokens of every grant were revoked before the tenant was deleted.
+    expect(oauth.revoked).toHaveLength(2 * SERVICE_TENANT_REVOKE_LIMIT);
+    for (const table of ['upstream_connections', 'upstream_credentials']) expect(await idleRows(raw, table)).toBe(0);
+    expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
+      expect.objectContaining({
+        connections: 2,
+        grantsAttempted: 2,
+        grantsConfirmed: 2,
+        grantsUnreadable: 0,
+        serviceOwner: 'user:owner-9',
+      }),
+    ]);
+    // The tenant work costs exactly its documented share, each batched statement counted.
+    expect(queries(counter) - queries(baseline.counter)).toBe(TENANT_QUERIES);
+    const total = (f: typeof fetches) => f.upstream + f.doh;
+    expect(total(fetches) - total(baseline.fetches)).toBe(TENANT_FETCHES);
+    expectWithinFreeLimits(counter, fetches);
+    // With the connection's lost compare-and-swap rounds as well: 11 + 15 + 17 = 43 of 50 queries,
+    // and 12 + 24 = 36 of 50 fetches.
+    expect(RUN_QUERIES + TENANT_QUERIES + CONNECTION_QUERIES).toBe(43);
+    expect(TENANT_FETCHES + 3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1)).toBe(36);
+  });
+
+  it('gives up one connection of a limit of 2 to idle tenant work, staying within the budget', async () => {
+    const worst = { owner1: 'oauth', leaseHeld: true, content: true, limit: 2 } as const;
+    const plain = await worstCaseRun('oauth', worst);
+    expect(plain.result.refresh).toMatchObject({ selected: 2, refreshed: 2 });
+    expectWithinFreeLimits(plain.counter, plain.fetches);
+
+    const { result, counter, fetches } = await worstCaseRun('oauth', {
+      ...worst,
+      idleTenantGrants: SERVICE_TENANT_REVOKE_LIMIT,
+    });
+    expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
+    expect(result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
+    expectWithinFreeLimits(counter, fetches);
+    // At worst: 11 + 2 × 17 = 45 queries without tenant work, 11 + 15 + 17 = 43 with it.
+    expect(RUN_QUERIES + 2 * CONNECTION_QUERIES).toBe(45);
+  });
+
+  it('revokes a tenant holding more grants than one run may revoke over several runs, then deletes it', async () => {
+    const { raw, result, counter, fetches, oauth, run } = await worstCaseRun('healthy', {
+      idleTenantGrants: SERVICE_TENANT_REVOKE_LIMIT + 1,
+    });
+
+    // The first run revokes as many as it may, drops those credentials and keeps the tenant.
+    expect(result).toMatchObject({ serviceTenantsPurged: 0, failed: [] });
+    expect(result.refresh).toMatchObject({ selected: 1 });
+    expectWithinFreeLimits(counter, fetches);
+    expect(oauth.revoked).toHaveLength(2 * SERVICE_TENANT_REVOKE_LIMIT);
+    expect(await idleRows(raw, 'upstream_credentials')).toBe(1);
+    expect(await idleRows(raw, 'upstream_connections')).toBe(SERVICE_TENANT_REVOKE_LIMIT + 1);
+    expect(await auditDetails(raw, 'gateway.service_tenant.revoke')).toEqual([
+      expect.objectContaining({ reason: 'inactive', grantsAttempted: 2, grantsConfirmed: 2, grantsUnreadable: 0 }),
+    ]);
+
+    // The next run revokes the last grant and deletes the tenant.
+    const next = await run();
+    expect(next.result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
+    expect(oauth.revoked).toHaveLength(2 * (SERVICE_TENANT_REVOKE_LIMIT + 1));
+    expect(await idleRows(raw, 'upstream_connections')).toBe(0);
+    expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
+      expect.objectContaining({ connections: 3, grantsAttempted: 1, grantsConfirmed: 1, grantsUnreadable: 0 }),
+    ]);
+  });
+
+  it('still deletes an idle tenant whose revocations fail, logging no secret', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { raw, result, counter, fetches } = await worstCaseRun('healthy', {
+      idleTenantGrants: SERVICE_TENANT_REVOKE_LIMIT,
+      revocationDown: true,
+    });
+
+    expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
+    expectWithinFreeLimits(counter, fetches);
+    expect(await idleRows(raw, 'upstream_credentials')).toBe(0);
+    expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
+      expect.objectContaining({ grantsAttempted: 2, grantsConfirmed: 0, grantsUnreadable: 0 }),
+    ]);
+    expect(warn).toHaveBeenCalledWith('service tenant grant revocation not confirmed');
+    const logged = JSON.stringify([...warn.mock.calls, ...error.mock.calls]);
+    expect(logged).not.toContain(IDLE_CLIENT);
+    expect(logged).not.toMatch(/token|revoke-down/i);
+  });
+
+  it('deletes an unreadable credential without contacting the upstream and counts it apart', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { raw, result, oauth } = await worstCaseRun('healthy', {
+      idleTenantGrants: SERVICE_TENANT_REVOKE_LIMIT,
+      unreadableGrants: 1,
+    });
+
+    expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
+    // Only the readable grant reached the authorization server (its two tokens).
+    expect(oauth.revoked).toHaveLength(2);
+    expect(await idleRows(raw, 'upstream_credentials')).toBe(0);
+    expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
+      expect.objectContaining({ grantsAttempted: 1, grantsConfirmed: 1, grantsUnreadable: 1 }),
+    ]);
+    expect(warn).toHaveBeenCalledWith('service tenant grant unreadable; deleted without revocation');
   });
 
   for (const kind of ['paginating', 'redirecting'] as const) {

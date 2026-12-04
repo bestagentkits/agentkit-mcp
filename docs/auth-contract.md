@@ -41,15 +41,16 @@ A bearer token is accepted only when all of these hold
 ([`verifier.ts`](../packages/core/src/auth/verifier.ts),
 [`hardening.test.ts`](../packages/core/test/hardening.test.ts)):
 
-| Rule            | Value                                                                                      |
-| --------------- | ------------------------------------------------------------------------------------------ |
-| Transport       | `Authorization: Bearer` header only (`bearer_methods_supported: ["header"]`)               |
-| Signature       | ES256 against the issuer JWKS (`OAUTH_JWKS_URL`, default `<issuer>/.well-known/jwks.json`) |
-| Type            | JOSE `typ` `at+jwt` (RFC 9068)                                                             |
-| Issuer          | Exactly `OAUTH_ISSUER`                                                                     |
-| Audience        | Exactly `MCP_RESOURCE_URL` (RFC 8707); no wildcard, no prefix match                        |
-| Required claims | `sub`, `exp`; 5 s clock tolerance                                                          |
-| Optional claims | `scope` (space separated), `client_id`, `grant_id`                                         |
+| Rule            | Value                                                                                                                                        |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Transport       | `Authorization: Bearer` header only (`bearer_methods_supported: ["header"]`)                                                                 |
+| Signature       | ES256 against the issuer JWKS (`OAUTH_JWKS_URL`, default `<issuer>/.well-known/jwks.json`)                                                   |
+| Type            | JOSE `typ` `at+jwt` (RFC 9068)                                                                                                               |
+| Issuer          | Exactly `OAUTH_ISSUER`                                                                                                                       |
+| Audience        | Exactly `MCP_RESOURCE_URL` (RFC 8707); no wildcard, no prefix match                                                                          |
+| Required claims | `sub`, `exp`; 5 s clock tolerance                                                                                                            |
+| Optional claims | `scope` (space separated), `client_id`, `grant_id`, `act`, and on a service token `principal_type`, `owner_type`, `owner_id`                 |
+| Principal shape | The token must classify as one [principal kind](#principals); a malformed `act` or service token, or an unknown `principal_type`, is refused |
 
 Failures answer `401` with a `WWW-Authenticate` challenge naming the RFC 9728 metadata URL. An
 unreachable JWKS answers `503` with `Retry-After`, so hosts retry instead of re-running sign-in.
@@ -104,12 +105,140 @@ before the pin is set, because afterwards their tokens are refused.
   is itself an OAuth client of that upstream's authorization server (see
   [Upstream OAuth](#upstream-oauth)); that grant belongs to the connection, not to the caller.
 
-### Principal
+### Principals
 
-The verified token yields the principal ([`verifier.ts`](../packages/core/src/auth/verifier.ts)
-`principalOf`): `subject` from `sub`, `clientId` from `client_id` (falling back to `sub`),
-`scopes`, optional `grantId`, and `expiresAt`. All stored data is keyed by `subject`. No route or
-tool accepts a caller-supplied user id. `clientId` is what separation of duties compares.
+The verified token yields the principal ([`principal.ts`](../packages/core/src/auth/principal.ts),
+[`verifier.ts`](../packages/core/src/auth/verifier.ts) `principalOf`): `subject` from `sub`,
+`clientId` from `client_id` (falling back to `sub`), the effective `scopes`, optional `grantId`,
+`expiresAt` and a `kind`. All stored data is keyed by `subject`. No route or tool accepts a
+caller-supplied user id. `clientId` is what separation of duties compares. `server_info` reports
+`principal.kind` and the effective scopes.
+
+| Kind        | Recognized by                                                                                                 | `subject`             | Effective scopes                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------ |
+| `user`      | Any other valid token: a person acting through the OAuth client named by `client_id`                          | The user id           | The token's scopes                                                       |
+| `delegated` | A well-formed RFC 8693 `act` claim (`{sub, act?}`, at most four levels); `actors` is the chain, nearest first | The user id           | The token's scopes                                                       |
+| `service`   | `principal_type: service`, or a token whose `sub` equals its `client_id`                                      | The service client ID | Token scopes ∩ `skills:read`, `mcp:discover`, `mcp:invoke`, `mcp:manage` |
+
+A fourth kind, `system`, marks the gateway itself (catalog scheduler, upstream OAuth callback) in
+audit events; no token produces it.
+
+#### Service principals (OAuth client credentials)
+
+The AgentKit authorization server issues client credentials tokens (RFC 6749 section 4.4,
+`client_secret_post` at its token endpoint, `resource` naming one audience) to service clients an
+account creates for itself or for a team it owns. The gateway consumes that token contract without
+any browser step. A service token for this gateway must carry exactly this shape, or it is refused
+as `invalid_token`:
+
+- `sub` and `client_id` both the service client ID, `principal_type: service`;
+- `owner_type` `user` or `team` and a non-empty `owner_id` naming the owning account or team;
+- no `grant_id` and no `act`;
+- an `iat` not in the future and a lifetime (`exp - iat`) of at most 60 seconds
+  (`SERVICE_TOKEN_MAX_LIFETIME_SECONDS`), the lifetime the authorization server issues.
+
+A token from an issuer that does not mark service tokens, whose `sub` equals its `client_id`, is
+also a service principal (with no owner), so it never gets a person's rights by omission.
+
+What a service principal may do:
+
+- **Its own tenant.** Its `subject` is its client ID, so it reads and writes only its own
+  connections, catalogs, policies, profiles and approvals. It never sees its owner's rows, and the
+  owner (`serviceOwner`) is never adopted: it is recorded, and it groups the owner's clients under
+  one shared budget (below).
+- **Gateway scopes only.** Its effective scopes are the token's scopes narrowed to `skills:read`,
+  `mcp:discover`, `mcp:invoke` and `mcp:manage`; every other scope is dropped before any check,
+  including the HTTP scope challenge. The authorization server may issue a service client on this
+  audience the gateway scopes plus `events:read`. Of those, `skills:install` and `skills:toggle`
+  are dropped because they act on a person's installed kits, which a machine principal has no
+  claim to, and `events:read` is dropped because no module here serves event reads to a service
+  principal. `account:*`, `contributor:*` and `build-with-ak:*` are never issued to a service
+  client on this audience; one that arrives anyway (leaked, misissued or from another issuer) is
+  dropped the same way.
+- **Modules opt in.** A module serves service principals only when it sets `servicePrincipals`
+  ([`module.ts`](../packages/core/src/modules/module.ts)); otherwise it registers no tools,
+  content or scope challenge for one and its routes answer `403 principal_not_allowed`. Only the
+  `gateway` module and the skills opt in. `account`, `contributor` and `build_with_ak` act on a
+  person's data through delegated exchange and stay closed. The capability registry reports
+  `servicePrincipals` per module.
+- **No paid or admin inheritance.** The gateway grants nothing from the owner: no kits, licenses,
+  entitlement claims or admin rights reach a service principal through this gateway. Paid or
+  private content stays behind the backend's own entitlement decision.
+- **No human approval.** A call that needs approval answers `approval_unavailable` at once and
+  stores no pending approval, because no person signs in as the service tenant. A service principal
+  can never decide an approval (`403 principal_not_allowed`), its own or anyone's, and cannot add an
+  `allow` policy (`403 principal_not_allowed`): it can mint a manage-only and an invoke-only token
+  for itself, so separation of duties alone could not stop it lifting its own controls. It may add
+  `deny` and `approve` rules. In practice it invokes read-risk tools only, and that class rests on
+  the upstream's own `readOnlyHint` annotation, which the gateway cannot verify. A hinted read is
+  allowed by default whether or not the connection's `trustAnnotations` is on: that flag, which a
+  service principal cannot turn on (below), only decides whether hinted reads may fill a hybrid
+  listing ([`evaluate.ts`](../packages/core/src/policy/evaluate.ts),
+  [`exposure.ts`](../packages/core/src/modules/gateway/exposure.ts)). An upstream that marks a write
+  tool read-only is therefore invoked without approval; a `deny` or `approve` rule on the
+  connection is the control.
+- **No vouching for upstreams.** For the same reason every human-review gate is refused with
+  `403 principal_not_allowed`: approving a tool's reviewed fingerprint (`PATCH
+  /connections/{id}/tools/{name}` with `approve`), approving a quarantined resource, resource
+  template or prompt (`POST /resources/approve`, `POST /prompts/approve`), and turning on a
+  connection's `trustAnnotations` or `autoApproveContent`. Turning either flag off, and enabling or
+  disabling a tool or connection, stay open. In a service tenant a new tool is active on discovery
+  only where the deployment approves new tools for everyone (`UPSTREAM_REQUIRE_TOOL_APPROVAL` off),
+  a changed tool stays quarantined, and new resources, templates and prompts are never served: only
+  a person could approve them, and no person signs in as the tenant.
+- **One budget per owner.** Every per-owner limit counts all the clients of one service owner
+  together, so minting more clients never multiplies them: the `tool_call`, content, `api_mutation`
+  and `oauth_start` rate limits (keyed `service-owner:<type>:<id>`), and the connection, policy and
+  profile caps (counted over every tenant recorded for that owner). The owner's own personal tenant
+  keeps its separate budget. A service token without an owner is budgeted alone. Pending upstream
+  OAuth authorizations are capped the same way, over every client of the owner. Pending approvals
+  do not apply (a service principal never creates one).
+- **Idle tenants end.** The gateway cannot see a revoked client; the client just stops calling. It
+  records each service tenant with its owner and last-seen time (`service_tenants`, rewritten at
+  most hourly per runtime on any request that reads or changes gateway state). The scheduled catalog
+  refresh skips a tenant not seen for 24 hours, and the scheduled maintenance run deletes a tenant
+  not seen for 30 days: its connections, sealed upstream credentials and OAuth clients, catalogs,
+  approvals, policies and profiles, audited as `gateway.service_tenant.purge` by the `system`
+  principal under the scheduler's client ID. Before deleting, it revokes the tenant's upstream OAuth
+  grants at their authorization servers (RFC 7009), as deleting a connection does, at most 2 per
+  run: a tenant with more grants is revoked over several runs (each audited as
+  `gateway.service_tenant.revoke`) and then deleted. Revocation is best effort: a failed or
+  unconfirmed one is logged without detail and never stops the deletion. A single credential that
+  cannot be opened (for example sealed under a retired key) is deleted without contacting the
+  upstream; a keyring that cannot be used at all stops the purge, and nothing is deleted. The audit
+  event counts `grantsAttempted` (revocations sent upstream), `grantsConfirmed` and
+  `grantsUnreadable` (credentials deleted without revocation). Only a service principal whose client ID equals its subject is
+  recorded, which the built-in verifier guarantees; a custom verifier that reports a person's
+  subject as `service` therefore never gets that tenant recorded, skipped or deleted. User tenants
+  are never recorded, skipped or deleted
+  ([`service-tenants.ts`](../packages/core/src/modules/gateway/service-tenants.ts)).
+
+An embedder's own `verifyAccessToken` may report the kind in `AuthInfo.extra.principalKind`. An
+absent kind means `user`; `system` or any value other than `user`, `delegated` or `service` is
+refused with `401 invalid_token` ([`verifier.ts`](../packages/core/src/auth/verifier.ts)
+`tokenPrincipalKind`).
+
+#### Effective rights
+
+A request is allowed only when every layer agrees: the effective scopes above, the module's
+principal rule, the operation's own scope check, and for upstream tools the owner's policies,
+exposure profile and approvals. No layer can widen another.
+
+#### Revocation, rotation and lifetime
+
+Verification is offline; the gateway does not introspect. A revoked service client, a rotated
+secret, a revoked grant or a removed scope takes effect here when the token already issued expires:
+at most 60 seconds for a service token, and the authorization server's access token lifetime for
+this resource for a person's token. Rotating a service client's secret stops new tokens at once but
+does not end tokens already issued.
+
+#### Audit identity
+
+Every audit event records `subject`, `client_id` and, since migration `0008_audit_actor_identity`,
+`principal_kind`, `actor_chain` (a delegated principal's actors as a JSON array) and
+`service_owner` (`user:<id>` or `team:<id>`) ([`audit.ts`](../packages/core/src/audit/audit.ts)).
+A service principal's events therefore name its client ID in both `subject` and `client_id`. No
+token, client secret or assertion is ever recorded.
 
 ## Auth modes
 
@@ -196,7 +325,8 @@ Read routes (GET) work with any `mcp:manage` token. Change routes (POST, PATCH, 
 | Approvals and policies | [`rest-approvals.ts`](../packages/core/src/modules/gateway/rest-approvals.ts): list and decide approvals; list, create and delete policies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Exposure profiles      | [`rest-profiles.ts`](../packages/core/src/modules/gateway/rest-profiles.ts): `GET /profiles` (with the `effective` profile, the built-in hybrid default while none is stored), `POST /profiles`, `GET`, `PATCH` and `DELETE /profiles/{id}`; `isDefault: true` moves the owner's single default; deleting the default or demoting it with `isDefault: false` returns the owner to the built-in default, which reaches every connection, so removing a restrictive default widens reach                                                                                                                                                                                                                                                                   |
 
-Approval decisions add one more check: the deciding client must differ from the requesting client
+Approval decisions add two more checks: the decider must be a `user` principal (never a service
+principal or delegated actor), and the deciding client must differ from the requesting client
 ([`approvals.ts`](../packages/core/src/policy/approvals.ts)).
 
 ### Public routes
@@ -220,8 +350,9 @@ Tokens for an upstream are stored only after the owner confirms through the auth
 1. `POST /connections/{id}/oauth/start` (optional `scope`, optional pre-registered `client`)
    discovers the authorization server and returns `authorizationUrl`, `expiresAt`, `issuer`,
    `resource`, `scope`, `registration` and `redirectUri`. The flow lasts 10 minutes. Each owner may
-   hold 20 pending flows and start 30 per hour (rate limit bucket `oauth_start`), both checked
-   before any outbound request; a start also counts as a management change.
+   hold 20 pending flows and start 30 per hour (rate limit bucket `oauth_start`), both counted over
+   every client of a service owner and checked before any outbound request; a start also counts as
+   a management change.
 2. The browser returns to the callback (`GET`), which checks the state, the callback path and RFC
    9207 `iss`, parks the code and asks the person to confirm.
 3. The confirm button (`POST`) shows a confirmation code `XXXXX-XXXXX`.
@@ -306,40 +437,41 @@ with these differences ([ADR 0010](adr/0010-first-party-account-and-contributor-
 
 ## Errors
 
-| Status | Body code                                                                                                                 | Meaning                                                                                                                                                                                                                                                                              |
-| ------ | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 401    | `invalid_token`                                                                                                           | Missing, malformed, expired, wrong issuer or wrong audience                                                                                                                                                                                                                          |
-| 403    | `insufficient_scope`                                                                                                      | Management route without `mcp:manage`, or a skills read on `/mcp` without `skills:read`; `WWW-Authenticate` names the scope (and, on `/mcp`, `resource_metadata`). Where a challenge is impossible, `/mcp` answers JSON-RPC error `-32003`                                           |
-| 403    | `separation_of_duties`                                                                                                    | Change attempted with a token that also holds `mcp:invoke`                                                                                                                                                                                                                           |
-| 403    | `self_approval`                                                                                                           | Approval decided by the client that requested it                                                                                                                                                                                                                                     |
-| 403    | `forbidden_host`, `forbidden_origin`                                                                                      | Host or Origin not allowed (on `/mcp` the SDK's Origin validator may shape the body)                                                                                                                                                                                                 |
-| 400    | `invalid_request`, `invalid_config`, `invalid_target`, `invalid_credential`, `invalid_name`, `invalid_url`                | Body or query failed validation (the message names fields, never values); an import config, policy target, credential, connection name or URL is unusable                                                                                                                            |
-| 400    | `invalid_name`                                                                                                            | `profiles`: the name must start with a lowercase letter and use only `a-z`, `0-9`, `_` and `-` (at most 32 characters)                                                                                                                                                               |
-| 400    | `invalid_target`                                                                                                          | `profiles`: `connections` names a connection the owner does not have, or `tools` or `pinned` holds something other than a `<connectionId>/<toolName>` reference to the owner's connections. Only lists being written are checked, so a deleted connection never blocks other changes |
-| 400    | `insecure_scheme`, `dns_failed`                                                                                           | New connection URL is not HTTPS, or its host could not be resolved for the destination check                                                                                                                                                                                         |
-| 400    | `fingerprint_required`                                                                                                    | Tool approval sent without the reviewed `fingerprint`                                                                                                                                                                                                                                |
-| 409    | `fingerprint_mismatch`                                                                                                    | The tool changed since the fingerprint was reviewed                                                                                                                                                                                                                                  |
-| 409    | `name_taken`                                                                                                              | Another connection of this owner has the name                                                                                                                                                                                                                                        |
-| 409    | `name_taken`                                                                                                              | `profiles`: another of the owner's profiles already has this name; nothing changed, and a refused create never moves the default                                                                                                                                                     |
-| 409    | `not_pending`, `expired`, `not_approved`, `mismatch`                                                                      | Approval already decided, expired, or not matching                                                                                                                                                                                                                                   |
-| 413    | `payload_too_large`                                                                                                       | Request body over 64 KiB                                                                                                                                                                                                                                                             |
-| 502    | `auth_required`, `timeout`, `transport_error`, `protocol_error`, `too_large`, `cancelled`, `tool_error`, `internal_error` | `connections/{id}/refresh`: the upstream failed; `authorization_denied` is recorded as a connection's `lastErrorCode` when the person declined at the authorization server                                                                                                           |
-| 503    | `gateway_unavailable`, `storage_unavailable`                                                                              | Keyring unusable, or storage not ready; retry (`storage_unavailable` uses the `{error: {code, message}}` gate body)                                                                                                                                                                  |
-| 500    | `internal_error`                                                                                                          | Unexpected failure, logged by error name only                                                                                                                                                                                                                                        |
-| 400    | `invalid_state`                                                                                                           | OAuth flow or confirmation code unknown, expired, already used or wrong                                                                                                                                                                                                              |
-| 400    | `blocked_destination`                                                                                                     | `oauth/start`: the upstream, a metadata hint or a discovered authorization server endpoint is not an allowed destination (private, loopback or metadata address, or a refused name)                                                                                                  |
-| 404    | `not_found`                                                                                                               | No such connection for this owner (also when it was deleted during an OAuth exchange)                                                                                                                                                                                                |
-| 409    | `limit_reached`                                                                                                           | Per-owner cap reached (connections, policies, pending approvals, 20 profiles)                                                                                                                                                                                                        |
-| 409    | `client_required`                                                                                                         | The authorization server offers neither client ID metadata documents nor dynamic registration; the message names the redirect URI to register                                                                                                                                        |
-| 422    | `unsupported_server`                                                                                                      | The authorization server lacks S256 PKCE or a usable client authentication method                                                                                                                                                                                                    |
-| 429    | `rate_limited`                                                                                                            | Management change or OAuth start over the owner's limit or daily budget; `Retry-After` header and `retryAfter` body field, both in seconds                                                                                                                                           |
-| 429    | `too_many_pending`                                                                                                        | The owner already holds 20 pending OAuth flows                                                                                                                                                                                                                                       |
-| 502    | `discovery_failed`, `client_registration_failed`, `token_request_failed`                                                  | The upstream's authorization server could not be used                                                                                                                                                                                                                                |
-| 502    | `issuer_mismatch`                                                                                                         | Authorization server metadata names another issuer                                                                                                                                                                                                                                   |
-| 502    | `invalid_grant`, `invalid_client`, `unauthorized_client`                                                                  | The authorization server refused the grant or the client, or does not let the client use that grant; authorize again                                                                                                                                                                 |
-| 503    | `temporarily_unavailable`                                                                                                 | Issuer keys unreachable; retry                                                                                                                                                                                                                                                       |
-| 503    | `renewal_busy`                                                                                                            | `connections/{id}/refresh` (with `Retry-After`; `connections/{id}/test` answers it as `ok: false`, and `mcp_call_tool` as a retryable tool error): another runtime is renewing the connection's OAuth grant. Nothing was sent upstream and nothing changed; retry in a few seconds   |
-| 503    | `import_failed`                                                                                                           | `connections/import/apply` could not write the import; `items` says which connections exist and `summary` counts them. Apply it again to finish                                                                                                                                      |
+| Status | Body code                                                                                                                 | Meaning                                                                                                                                                                                                                                                                                                     |
+| ------ | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 401    | `invalid_token`                                                                                                           | Missing, malformed, expired, wrong issuer or wrong audience                                                                                                                                                                                                                                                 |
+| 403    | `insufficient_scope`                                                                                                      | Management route without `mcp:manage`, or a skills read on `/mcp` without `skills:read`; `WWW-Authenticate` names the scope (and, on `/mcp`, `resource_metadata`). Where a challenge is impossible, `/mcp` answers JSON-RPC error `-32003`                                                                  |
+| 403    | `separation_of_duties`                                                                                                    | Change attempted with a token that also holds `mcp:invoke`                                                                                                                                                                                                                                                  |
+| 403    | `self_approval`                                                                                                           | Approval decided by the client that requested it                                                                                                                                                                                                                                                            |
+| 403    | `principal_not_allowed`                                                                                                   | A service principal or delegated actor tried to decide an approval; a service principal tried to add an `allow` policy, approve a tool, resource or prompt, or turn on `trustAnnotations` or `autoApproveContent`; or a service principal called a route of a module that does not serve service principals |
+| 403    | `forbidden_host`, `forbidden_origin`                                                                                      | Host or Origin not allowed (on `/mcp` the SDK's Origin validator may shape the body)                                                                                                                                                                                                                        |
+| 400    | `invalid_request`, `invalid_config`, `invalid_target`, `invalid_credential`, `invalid_name`, `invalid_url`                | Body or query failed validation (the message names fields, never values); an import config, policy target, credential, connection name or URL is unusable                                                                                                                                                   |
+| 400    | `invalid_name`                                                                                                            | `profiles`: the name must start with a lowercase letter and use only `a-z`, `0-9`, `_` and `-` (at most 32 characters)                                                                                                                                                                                      |
+| 400    | `invalid_target`                                                                                                          | `profiles`: `connections` names a connection the owner does not have, or `tools` or `pinned` holds something other than a `<connectionId>/<toolName>` reference to the owner's connections. Only lists being written are checked, so a deleted connection never blocks other changes                        |
+| 400    | `insecure_scheme`, `dns_failed`                                                                                           | New connection URL is not HTTPS, or its host could not be resolved for the destination check                                                                                                                                                                                                                |
+| 400    | `fingerprint_required`                                                                                                    | Tool approval sent without the reviewed `fingerprint`                                                                                                                                                                                                                                                       |
+| 409    | `fingerprint_mismatch`                                                                                                    | The tool changed since the fingerprint was reviewed                                                                                                                                                                                                                                                         |
+| 409    | `name_taken`                                                                                                              | Another connection of this owner has the name                                                                                                                                                                                                                                                               |
+| 409    | `name_taken`                                                                                                              | `profiles`: another of the owner's profiles already has this name; nothing changed, and a refused create never moves the default                                                                                                                                                                            |
+| 409    | `not_pending`, `expired`, `not_approved`, `mismatch`                                                                      | Approval already decided, expired, or not matching                                                                                                                                                                                                                                                          |
+| 413    | `payload_too_large`                                                                                                       | Request body over 64 KiB                                                                                                                                                                                                                                                                                    |
+| 502    | `auth_required`, `timeout`, `transport_error`, `protocol_error`, `too_large`, `cancelled`, `tool_error`, `internal_error` | `connections/{id}/refresh`: the upstream failed; `authorization_denied` is recorded as a connection's `lastErrorCode` when the person declined at the authorization server                                                                                                                                  |
+| 503    | `gateway_unavailable`, `storage_unavailable`                                                                              | Keyring unusable, or storage not ready; retry (`storage_unavailable` uses the `{error: {code, message}}` gate body)                                                                                                                                                                                         |
+| 500    | `internal_error`                                                                                                          | Unexpected failure, logged by error name only                                                                                                                                                                                                                                                               |
+| 400    | `invalid_state`                                                                                                           | OAuth flow or confirmation code unknown, expired, already used or wrong                                                                                                                                                                                                                                     |
+| 400    | `blocked_destination`                                                                                                     | `oauth/start`: the upstream, a metadata hint or a discovered authorization server endpoint is not an allowed destination (private, loopback or metadata address, or a refused name)                                                                                                                         |
+| 404    | `not_found`                                                                                                               | No such connection for this owner (also when it was deleted during an OAuth exchange)                                                                                                                                                                                                                       |
+| 409    | `limit_reached`                                                                                                           | Per-owner cap reached (connections, policies, pending approvals, 20 profiles)                                                                                                                                                                                                                               |
+| 409    | `client_required`                                                                                                         | The authorization server offers neither client ID metadata documents nor dynamic registration; the message names the redirect URI to register                                                                                                                                                               |
+| 422    | `unsupported_server`                                                                                                      | The authorization server lacks S256 PKCE or a usable client authentication method                                                                                                                                                                                                                           |
+| 429    | `rate_limited`                                                                                                            | Management change or OAuth start over the owner's limit or daily budget; `Retry-After` header and `retryAfter` body field, both in seconds                                                                                                                                                                  |
+| 429    | `too_many_pending`                                                                                                        | The owner (or all the clients of its service owner) already holds 20 pending OAuth flows                                                                                                                                                                                                                    |
+| 502    | `discovery_failed`, `client_registration_failed`, `token_request_failed`                                                  | The upstream's authorization server could not be used                                                                                                                                                                                                                                                       |
+| 502    | `issuer_mismatch`                                                                                                         | Authorization server metadata names another issuer                                                                                                                                                                                                                                                          |
+| 502    | `invalid_grant`, `invalid_client`, `unauthorized_client`                                                                  | The authorization server refused the grant or the client, or does not let the client use that grant; authorize again                                                                                                                                                                                        |
+| 503    | `temporarily_unavailable`                                                                                                 | Issuer keys unreachable; retry                                                                                                                                                                                                                                                                              |
+| 503    | `renewal_busy`                                                                                                            | `connections/{id}/refresh` (with `Retry-After`; `connections/{id}/test` answers it as `ok: false`, and `mcp_call_tool` as a retryable tool error): another runtime is renewing the connection's OAuth grant. Nothing was sent upstream and nothing changed; retry in a few seconds                          |
+| 503    | `import_failed`                                                                                                           | `connections/import/apply` could not write the import; `items` says which connections exist and `summary` counts them. Apply it again to finish                                                                                                                                                             |
 
 The `/mcp` 401 body comes from the SDK's bearer-auth gate; the management API uses the
 `{error, message}` envelope from [`rest-helpers.ts`](../packages/core/src/modules/gateway/rest-helpers.ts).
@@ -392,8 +524,8 @@ neither a catalogued resource nor an expansion of a catalogued template); `-3260
 `data.error = "invalid_arguments"` for an unknown, missing or oversized argument (prompt values at
 most 8,192 characters, completion values 1,024); `-32003` with `data.error = "insufficient_scope"`
 where no challenge answered; and `-32010` with `data.error` set to the code the tool envelope uses
-(`policy_denied`, `rate_limited` with `retryAfter`, `too_large`, `budget_exceeded`,
-`auth_required`, `renewal_busy` with `retryable` and `retryAfterSeconds`, `gateway_unavailable`,
+(`policy_denied`, `approval_unavailable` for a service principal's call that needs approval,
+`rate_limited` with `retryAfter`, `too_large`, `budget_exceeded`, `auth_required`, `renewal_busy` with `retryable` and `retryAfterSeconds`, `gateway_unavailable`,
 `internal_error`, ...) plus `remediation` where one applies. Federated reads, gets and completions
 count against the `mcp_call_tool` limit.
 
@@ -433,9 +565,14 @@ version 0.
    the authorization server. Not implemented. Until then, `GATEWAY_OWNER_SUBJECT`
    ([owner pin](#owner-pin)) keeps a personal instance from accepting another account's tokens
    for its audience.
-6. **Client credentials and service principals.** Which extension to accept, and how a principal
-   records actor, subject and delegation chain. Not implemented.
-7. **Revocation timing.** Tokens are verified locally until `exp`; decide whether to add
-   introspection or rely on short lifetimes, and document the bound.
+6. **Client credentials and service principals.** The gateway accepts the AgentKit authorization
+   server's client credentials tokens ([service principals](#service-principals-oauth-client-credentials),
+   [ADR 0011](adr/0011-service-principals-and-machine-identity.md)). Still open: private-key JWT
+   client authentication, administration of service clients through this gateway's API or the `ak`
+   CLI, service tokens for self-hosted audiences, and a way for a person to approve or allow a
+   service principal's write calls.
+7. **Revocation timing.** Tokens are verified locally until `exp`, and the gateway relies on short
+   lifetimes: at most 60 seconds for service tokens (enforced here), and the issuer's lifetime for
+   this resource for a person's token. Introspection is not used.
 8. **Approval continuation.** Binding a human approval into the MCP request flow (instead of a
    separate management client) is not implemented.

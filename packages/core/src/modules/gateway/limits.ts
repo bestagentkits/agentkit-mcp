@@ -1,3 +1,4 @@
+import type { OwnerScope } from '../../store/owner-scope.js';
 import type { SqlDatabase } from '../../store/sql.js';
 
 /** Most upstream connections one owner may hold. */
@@ -7,11 +8,11 @@ export const MAX_POLICIES_PER_OWNER = 200;
 /** Most live (pending, unexpired) approval requests one owner may have waiting. */
 export const MAX_PENDING_APPROVALS_PER_OWNER = 100;
 
-/** Connections the owner holds. */
-export async function countConnections(db: SqlDatabase, owner: string): Promise<number> {
+/** Connections the owners in `scope` hold (one tenant, or every tenant of one service owner). */
+export async function countConnections(db: SqlDatabase, scope: OwnerScope): Promise<number> {
   const row = await db
-    .prepare('SELECT COUNT(*) AS n FROM upstream_connections WHERE owner = ?')
-    .bind(owner)
+    .prepare(`SELECT COUNT(*) AS n FROM upstream_connections WHERE ${scope.sql}`)
+    .bind(...scope.params)
     .first<{ n: number }>();
   return row?.n ?? 0;
 }

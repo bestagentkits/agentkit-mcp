@@ -1,5 +1,6 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
+import type { Principal } from '../../auth/verifier.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import { gatewayChangeFeed } from './change-feed.js';
@@ -20,10 +21,13 @@ import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { purgeExpiredRateLimits } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
+  refreshLimitAfterTenantWork,
   refreshStaleCatalogs,
   type ScheduledRefreshOptions,
   type ScheduledRefreshResult,
+  schedulerPrincipal,
 } from './scheduled-refresh.js';
+import { purgeIdleServiceTenants, touchServiceTenant } from './service-tenants.js';
 
 export { destinationPolicyFor, type GatewayContext, type GatewayModuleOptions } from './context.js';
 export { MAX_ALIAS_LENGTH, toolAlias } from './exposure.js';
@@ -138,8 +142,10 @@ function purgeRounds(name: string, value: number | undefined, fallback: number):
 export interface GatewayMaintenanceResult {
   refresh: ScheduledRefreshResult | null;
   purge: GatewayPurgeResult | null;
+  /** Idle service principal tenants deleted (see `purgeIdleServiceTenants`). */
+  serviceTenantsPurged: number | null;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('refresh' | 'purge')[];
+  failed: ('refresh' | 'purge' | 'service_tenants')[];
 }
 
 /** The gateway module plus the purge and the scheduled run bound to its configured retention and clock. */
@@ -148,7 +154,8 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
   /**
    * One scheduled maintenance run for a runtime timer (the Workers cron trigger, or a Node
    * interval): purge expired audit events and rate limit counters whenever a database is bound,
-   * then refresh due catalogs when the module is enabled and available on this instance, up to the
+   * then, when the module is enabled and available on this instance, delete idle service principal
+   * tenants and refresh due catalogs, up to the
    * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it. The purge is bounded
    * to the Workers Free rounds unless `options` sets more. A failing step never skips the other;
    * out-of-range purge-round options throw before either runs, while an out-of-range refresh option
@@ -167,10 +174,19 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
 export function createGatewayModule(options: GatewayModuleOptions = {}): GatewayModuleWithMaintenance {
   const auditRetentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
   const load = contextLoader(options);
+  /** The gateway context for one caller; loading it records a service principal as seen. */
+  const callerContext = (services: ModuleServices, principal: Principal | undefined) => async () => {
+    const context = await load(services);
+    if (principal) await touchServiceTenant(context.db, principal, context.now());
+    return context;
+  };
   const module: GatewayModuleWithMaintenance = {
     id: 'gateway',
     description: 'MCP over MCP: policy-governed discovery and invocation of connected upstream MCP tools',
     scopes: [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage],
+    // A service principal works in its own tenant (its client ID), never its owner's rows, and the
+    // invocation path refuses it human approval; see invokeTool and the approval service.
+    servicePrincipals: true,
     available(services) {
       if (!services.db) return { ok: false, reason: 'needs a database binding' };
       if (!services.config.dataEncryptionKeys) return { ok: false, reason: 'needs DATA_ENCRYPTION_KEYS' };
@@ -178,7 +194,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     },
     registerTools(server, services, principal) {
       // Anonymous callers hold no scope, so they see no gateway tool.
-      const context = () => load(services);
+      const context = callerContext(services, principal);
       if (hasScope(principal, SCOPES.mcpDiscover)) {
         registerDiscoveryTools(server, principal, context);
         registerDiagnoseTool(server, principal, context);
@@ -190,12 +206,12 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       if (!principal || !hasScope(principal, SCOPES.mcpDiscover) || !hasScope(principal, SCOPES.mcpInvoke)) {
         return undefined;
       }
-      return directToolSource(principal, () => load(services));
+      return directToolSource(principal, callerContext(services, principal));
     },
     dynamicContent(services, principal) {
       // Returned for every caller so every caller sees the same capabilities; the source answers
       // anonymous and under-scoped callers with empty lists, not-found or insufficient_scope.
-      return gatewayContentSource(principal, () => load(services));
+      return gatewayContentSource(principal, callerContext(services, principal));
     },
     changeFeed(services, principal) {
       return gatewayChangeFeed(services.db, principal);
@@ -211,7 +227,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       const { purgeAuditRounds, purgeCounterRounds, ...runOptions } = maintenance;
       const auditRounds = purgeRounds('purgeAuditRounds', purgeAuditRounds, SCHEDULED_PURGE_AUDIT_ROUNDS);
       const counterRounds = purgeRounds('purgeCounterRounds', purgeCounterRounds, SCHEDULED_PURGE_COUNTER_ROUNDS);
-      const result: GatewayMaintenanceResult = { refresh: null, purge: null, failed: [] };
+      const result: GatewayMaintenanceResult = { refresh: null, purge: null, serviceTenantsPurged: null, failed: [] };
       const { db } = services;
       if (!db) return result;
       const now = runOptions.now ?? (options.now ?? Date.now)();
@@ -229,11 +245,25 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.failed.push('purge');
       }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
+        // Before the refresh, so a deleted tenant's connections are never refreshed in the same run.
+        // A run that worked on an idle tenant (or failed partway) refreshes one connection fewer.
+        let tenantWork = false;
         try {
           await ensureSchema(db);
+          const purged = await purgeIdleServiceTenants(await load(services), schedulerPrincipal, now);
+          result.serviceTenantsPurged = purged.purged;
+          tenantWork = purged.worked;
+        } catch (error) {
+          console.error('scheduled service tenant purge failed', error instanceof Error ? error.name : 'unknown');
+          result.failed.push('service_tenants');
+          tenantWork = true;
+        }
+        try {
+          await ensureSchema(db);
+          const limit = runOptions.limit ?? services.config.scheduledRefreshLimit;
           result.refresh = await refreshStaleCatalogs(await load(services), {
             ...runOptions,
-            limit: runOptions.limit ?? services.config.scheduledRefreshLimit,
+            limit: tenantWork ? refreshLimitAfterTenantWork(limit) : limit,
             now,
           });
         } catch (error) {
