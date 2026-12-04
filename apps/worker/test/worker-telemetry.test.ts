@@ -55,10 +55,21 @@ describe('worker telemetry', () => {
     expect(pending).toEqual([]);
   });
 
+  it('exports no trace of an anonymous request by default', async () => {
+    const calls = stubFetch();
+    const { pending, ctx } = executionContext();
+    const res = await worker.fetch(initialize(), { ...env, OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.test' }, ctx);
+    expect(res.status).toBe(200);
+    await res.text();
+    await Promise.all(pending);
+    expect(calls).toEqual([]);
+  });
+
   it('hands one export per invocation to waitUntil, after the response body', async () => {
     const calls = stubFetch();
     const { pending, ctx } = executionContext();
-    const traced = { ...env, OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.test' };
+    // The request is anonymous, so it is exported only inside the unauthenticated sample.
+    const traced = { ...env, OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.test', OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '1' };
     const res = await worker.fetch(initialize(), traced, ctx);
     expect(res.status).toBe(200);
     expect(pending).toHaveLength(1);
@@ -73,7 +84,11 @@ describe('worker telemetry', () => {
       throw new TypeError('collector unreachable');
     });
     const { pending, ctx } = executionContext();
-    const res = await worker.fetch(initialize(), { ...env, OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.test' }, ctx);
+    const res = await worker.fetch(
+      initialize(),
+      { ...env, OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.test', OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '1' },
+      ctx,
+    );
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('agentkit-mcp');
     await expect(Promise.all(pending)).resolves.toBeDefined();

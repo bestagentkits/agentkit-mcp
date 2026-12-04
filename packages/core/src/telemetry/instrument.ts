@@ -15,7 +15,7 @@ export function createGatewayTracer(config: GatewayConfig, exportFetch?: typeof 
     },
     ...(exportFetch ? { fetch: exportFetch } : {}),
   });
-  return createTracer({ exporter });
+  return createTracer({ exporter, unauthenticatedSampleRatio: config.otlp.unauthenticatedSampleRatio });
 }
 
 const MCP_METHOD = /^[a-z][a-zA-Z_]*(?:\/[a-zA-Z_]+){0,3}$/;
@@ -65,15 +65,29 @@ function observeBody(body: ReadableStream<Uint8Array>, onDone: () => void): Read
 }
 
 /**
- * Record the response on the root span and export the trace once the response body has been sent
- * (a streamed tool call ends with its body, not with its headers). The export is handed to
- * `waitUntil` when the runtime has one (Workers) and otherwise left to run in the background (Node);
- * either way it never delays or fails the response.
+ * Finishes the trace of a streamed body the runtime dropped without reading or cancelling it: once
+ * the wrapper stream is garbage, nobody can read it any more. The held value never references the
+ * stream, so registering does not keep it alive.
+ */
+const droppedBodies =
+  typeof FinalizationRegistry === 'function' ? new FinalizationRegistry<() => void>((finish) => finish()) : undefined;
+
+const isEventStream = (response: Response) =>
+  response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream') === true;
+
+/**
+ * Record the response on the root span and export the trace once the request's work is over. A
+ * buffered response (JSON, an error, no body) is complete when its handler returns, so its trace
+ * finishes at once, whether or not anyone reads the body. A streamed tool call (`text/event-stream`)
+ * ends with its body instead: when it is fully sent, fails or is cancelled, or is dropped unread and
+ * collected. The export is handed to `background` when the runtime offers one (Workers `waitUntil`,
+ * the Node adapter's shutdown drain) and otherwise left to run; either way it never delays or fails
+ * the response.
  */
 export function finishTraceWithResponse(
   trace: Trace,
   response: Response,
-  waitUntil: ((work: Promise<unknown>) => void) | undefined,
+  background: ((work: Promise<unknown>) => void) | undefined,
 ): Response {
   trace.root.setAttribute('http.response.status_code', response.status);
   if (response.status >= 500) trace.root.setAttribute('error.type', String(response.status));
@@ -82,26 +96,44 @@ export function finishTraceWithResponse(
   const done = new Promise<void>((resolve) => {
     finished = resolve;
   });
-  const exported = done.then(() => {
-    trace.root.end(status);
-    return trace.finish();
-  });
-  if (waitUntil) {
-    try {
-      waitUntil(exported);
-    } catch {
-      // The invocation already ended; the export still runs as far as the runtime allows.
-    }
-  }
-  if (!response.body) {
+  exportInBackground(
+    done.then(() => {
+      trace.root.end(status);
+      return trace.finish();
+    }),
+    background,
+  );
+  if (!response.body || !isEventStream(response)) {
     finished();
     return response;
   }
-  return new Response(observeBody(response.body, finished), {
+  const body = observeBody(response.body, finished);
+  droppedBodies?.register(body, finished);
+  return new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers: response.headers,
   });
+}
+
+/** End a trace whose handler threw and export it the same way as a normal response. */
+export function finishTraceWithError(
+  trace: Trace,
+  error: unknown,
+  background: ((work: Promise<unknown>) => void) | undefined,
+): void {
+  trace.root.setAttribute('error.type', error instanceof Error ? error.name : 'unknown');
+  trace.root.end('error');
+  exportInBackground(trace.finish(), background);
+}
+
+function exportInBackground(work: Promise<void>, background: ((work: Promise<unknown>) => void) | undefined): void {
+  if (!background) return;
+  try {
+    background(work);
+  } catch {
+    // The invocation already ended; the export still runs as far as the runtime allows.
+  }
 }
 
 /** What an upstream span describes. */

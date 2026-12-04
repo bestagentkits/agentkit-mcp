@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { parseConfig } from '../src/config.js';
+import { createGatewayApp } from '../src/http-app.js';
+import { BUILTIN_SKILL_FILES, createStaticSkillProvider } from '../src/index.js';
+import type { GatewayModule } from '../src/modules/module.js';
+import { finishTraceWithResponse } from '../src/telemetry/instrument.js';
 import { createOtlpExporter, encodeOtlpTraces } from '../src/telemetry/otlp-exporter.js';
 import { createTracer, MAX_ATTRIBUTE_LENGTH, type SpanRecord } from '../src/telemetry/tracer.js';
 import { createGatewayHarness, payload } from './gateway/gateway-harness.js';
-import { ISSUER, RESOURCE, rpc } from './helpers.js';
+import { createTestApp, ISSUER, RESOURCE, rpc } from './helpers.js';
 import { API_KEY } from './upstream/fake-upstream.js';
 
 const BASE_ENV = { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER };
@@ -77,6 +81,15 @@ describe('telemetry configuration', () => {
     expect(config.otlp?.tracesUrl).toBe('https://otel.test/otlp/v1/traces');
     expect(config.otlp?.headers).toEqual({ 'x-api-key': COLLECTOR_KEY, 'x-team': 'a b' });
     expect(JSON.stringify(config)).not.toContain(COLLECTOR_KEY);
+    expect(config.otlp?.unauthenticatedSampleRatio).toBe(0);
+  });
+
+  it('reads the unauthenticated sample ratio', () => {
+    const config = parseConfig(
+      { ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '0.25' },
+      { version: '1' },
+    );
+    expect(config.otlp?.unauthenticatedSampleRatio).toBe(0.25);
   });
 
   it.each([
@@ -88,6 +101,9 @@ describe('telemetry configuration', () => {
     [{ OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS: `ok=1,x=${COLLECTOR_KEY}%0d` }, 'entry 2'],
     [{ OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS: `host=${COLLECTOR_KEY}` }, 'exporter owns'],
     [{ OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS: 'a=1,A=2' }, 'repeats'],
+    [{ OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '0.5' }, 'OTEL_EXPORTER_OTLP_ENDPOINT is empty'],
+    [{ OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '2' }, 'from 0 to 1'],
+    [{ OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_UNAUTHENTICATED_SAMPLE_RATIO: 'all' }, 'from 0 to 1'],
   ])('refuses %o without echoing values', (env, message) => {
     let error: unknown;
     try {
@@ -115,7 +131,9 @@ describe('tracer', () => {
   it('exports one batch per trace with parent links and deferred attributes', async () => {
     const { batches, exporter } = capture();
     let clock = 1000;
-    const trace = createTracer({ exporter, now: () => clock }).startTrace('POST /mcp', { a: 1 });
+    const trace = createTracer({ exporter, now: () => clock, unauthenticatedSampleRatio: 1 }).startTrace('POST /mcp', {
+      a: 1,
+    });
     const child = trace.startSpan('upstream call_tool', 'client');
     trace.defer(Promise.resolve().then(() => child.setAttribute('late', 'yes')));
     clock = 1500;
@@ -138,7 +156,7 @@ describe('tracer', () => {
 
   it('bounds the batch, closes open spans and cuts long values', async () => {
     const { batches, exporter } = capture();
-    const trace = createTracer({ exporter, maxSpans: 3 }).startTrace('root');
+    const trace = createTracer({ exporter, maxSpans: 3, unauthenticatedSampleRatio: 1 }).startTrace('root');
     for (let i = 0; i < 5; i++) trace.startSpan(`s${i}`, 'internal', { long: 'x'.repeat(1000) });
     await trace.finish();
     const spans = batches[0] ?? [];
@@ -161,8 +179,75 @@ describe('tracer', () => {
           throw new Error('boom');
         },
       },
+      unauthenticatedSampleRatio: 1,
     }).startTrace('root');
     await expect(trace.finish()).resolves.toBeUndefined();
+  });
+
+  it('exports an unauthenticated trace only inside the sample', async () => {
+    const { batches, exporter } = capture();
+    const none = createTracer({ exporter, unauthenticatedSampleRatio: 0 });
+    await none.startTrace('anonymous').finish();
+    expect(batches).toHaveLength(0);
+    const signedIn = none.startTrace('authenticated');
+    signedIn.markAuthenticated();
+    await signedIn.finish();
+    expect(batches.map((batch) => batch[0]?.name)).toEqual(['authenticated']);
+
+    const draws = [0.05, 0.5];
+    const tenth = createTracer({ exporter, unauthenticatedSampleRatio: 0.1, random: () => draws.shift() ?? 1 });
+    await tenth.startTrace('sampled').finish();
+    await tenth.startTrace('not sampled').finish();
+    expect(batches.map((batch) => batch[0]?.name)).toEqual(['authenticated', 'sampled']);
+    expect(() => createTracer({ exporter, unauthenticatedSampleRatio: 1.5 })).toThrow(RangeError);
+  });
+});
+
+describe('trace completion', () => {
+  function pendingTrace() {
+    const batches: SpanRecord[][] = [];
+    const tracer = createTracer({
+      exporter: { export: async (spans) => void batches.push([...spans]) },
+      unauthenticatedSampleRatio: 1,
+    });
+    const background: Promise<unknown>[] = [];
+    return {
+      batches,
+      background,
+      trace: tracer.startTrace('GET /x'),
+      hand: (work: Promise<unknown>) => void background.push(work),
+    };
+  }
+
+  it('exports a buffered response whose body is never read', async () => {
+    const { batches, background, trace, hand } = pendingTrace();
+    const response = finishTraceWithResponse(trace, Response.json({ ok: true }), hand);
+    await Promise.all(background);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.[0]?.attributes['http.response.status_code']).toBe(200);
+    expect(response.bodyUsed).toBe(false);
+  });
+
+  it('exports a streamed response when it ends or is cancelled, not before', async () => {
+    for (const consume of [(r: Response) => r.text(), (r: Response) => r.body?.cancel()]) {
+      const { batches, background, trace, hand } = pendingTrace();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('event: message\ndata: {}\n\n'));
+          controller.close();
+        },
+      });
+      const response = finishTraceWithResponse(
+        trace,
+        new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
+        hand,
+      );
+      await new Promise((r) => setTimeout(r, 5));
+      expect(batches).toHaveLength(0);
+      await consume(response);
+      await Promise.all(background);
+      expect(batches).toHaveLength(1);
+    }
   });
 });
 
@@ -388,6 +473,121 @@ describe('gateway tracing', () => {
     expect(attr(span, 'gateway.outcome')).toBe('auth_required');
     expect(attr(span, 'error.type')).toBe('auth_required');
     expect(span?.status.code).toBe(2);
+  });
+
+  async function anonymousRequests(h: Awaited<ReturnType<typeof createGatewayHarness>>) {
+    const statuses: number[] = [];
+    for (const [url, init] of [
+      ['https://gw.test/api/v1/capabilities', {}],
+      ['https://gw.test/api/v1/not-a-route', {}],
+      ['https://gw.test/api/v1/policies', {}],
+      [RESOURCE, rpc('tools/list')],
+    ] as const) {
+      const res = await h.fetchApp(url, init);
+      statuses.push(res.status);
+      await res.text();
+    }
+    expect(statuses).toEqual([200, 401, 401, 401]);
+  }
+
+  it('exports nothing for requests that resolve no principal, by default', async () => {
+    const { c, h } = await traced();
+    await anonymousRequests(h);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(c.exports).toEqual([]);
+    const listed = await h.api('GET', '/policies', await h.token('mcp:manage'));
+    expect(listed.status).toBe(200);
+    const [exported] = await exportsOf(c, 1);
+    expect(exported?.spans[0]?.name).toBe('GET /api/v1/policies');
+  });
+
+  it('exports the configured sample of unauthenticated requests', async () => {
+    const c = collector();
+    const h = await createGatewayHarness(
+      { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '1' },
+      {},
+      { otlpFetch: c.fetch },
+    );
+    await anonymousRequests(h);
+    const exported = await exportsOf(c, 4);
+    expect(exported.map((e) => e.spans[0]?.name)).toEqual([
+      'GET /api/v1/capabilities',
+      'GET unmatched',
+      'GET /api/v1/policies',
+      'POST /mcp',
+    ]);
+    expect(attr(exported[3]?.spans[0], 'http.response.status_code')).toBe(401);
+  });
+
+  it('labels a route registered with app.all by its template', async () => {
+    const c = collector();
+    const things: GatewayModule = {
+      id: 'things',
+      description: 'things module',
+      scopes: [],
+      available: () => ({ ok: true }),
+      registerRoutes(app, services) {
+        app.all('/api/v1/things/:id', async (ctx) => {
+          const principal = await services.authenticate(ctx.req.raw);
+          return principal instanceof Response ? principal : ctx.json({ ok: true });
+        });
+      },
+    };
+    const { issuer, fetchApp } = await createTestApp(
+      { MODULES: 'things', OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT },
+      { modules: [things], otlpFetch: c.fetch },
+    );
+    const res = await fetchApp('https://gw.test/api/v1/things/thing-42', {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${await issuer.sign({ scope: 'skills:read' })}` },
+    });
+    expect(res.status).toBe(200);
+    const [exported] = await exportsOf(c, 1);
+    expect(exported?.spans[0]?.name).toBe('PUT /api/v1/things/:id');
+    expect(attr(exported?.spans[0], 'http.route')).toBe('/api/v1/things/:id');
+    expect(exported?.body).not.toContain('thing-42');
+  });
+
+  it('hands the export of a request whose handler threw to waitUntil', async () => {
+    const c = collector();
+    const config = parseConfig(
+      {
+        ...BASE_ENV,
+        OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT,
+        // The malformed token below never resolves a principal; sample it so its trace is exported.
+        OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '1',
+      },
+      { version: '1' },
+    );
+    const app = createGatewayApp({
+      config,
+      skills: await createStaticSkillProvider(BUILTIN_SKILL_FILES),
+      // A verifier answering with a malformed AuthInfo makes the handler throw outside the MCP SDK.
+      verifyAccessToken: async (token) => ({
+        token,
+        clientId: 'client-1',
+        scopes: undefined as unknown as string[],
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+        resource: new URL(RESOURCE),
+      }),
+      otlpFetch: c.fetch,
+    });
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (work: Promise<unknown>) => void pending.push(work), passThroughOnException() {} };
+    const res = await app.fetch(
+      new Request(RESOURCE, {
+        ...rpc('tools/list'),
+        headers: { ...rpc('tools/list').headers, authorization: 'Bearer t' },
+      }),
+      {},
+      ctx as never,
+    );
+    expect(res.status).toBe(500);
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
+    expect(c.exports).toHaveLength(1);
+    expect(attr(c.exports[0]?.spans[0], 'error.type')).toBe('TypeError');
+    expect(c.exports[0]?.spans[0]?.status.code).toBe(2);
   });
 
   it('never fails or delays a request when the collector is down', async () => {

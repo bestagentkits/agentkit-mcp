@@ -1,10 +1,12 @@
 /**
  * A minimal tracer: one trace per gateway request (an MCP request or a management API request),
  * its spans buffered in memory and exported once, in a single OTLP/HTTP request, when the request
- * ends. It deliberately has no context propagation, sampling or processors: callers pass the trace
- * explicitly, and attributes are set only by gateway code from an allowlist of safe values
+ * ends. It deliberately has no context propagation or processors: callers pass the trace explicitly
+ * and attributes are set only by gateway code from an allowlist of safe values
  * (method, route, status, hashed identifiers, tool names, outcome codes, byte counts). Arguments,
- * results, tokens, credentials and client addresses are never recorded.
+ * results, tokens, credentials and client addresses are never recorded. A trace is exported only
+ * once its request resolved a principal, or when it falls in the configured sample of the other
+ * requests, so anonymous traffic cannot drive collector volume.
  */
 
 export type AttributeValue = string | number | boolean;
@@ -46,9 +48,12 @@ export interface Trace {
   startSpan(name: string, kind: SpanKind, attributes?: Record<string, AttributeValue>): Span;
   /** Work whose result completes a span attribute (for example a hash); awaited before export. */
   defer(work: Promise<unknown>): void;
+  /** Record that the request resolved a principal, which makes the trace exportable. */
+  markAuthenticated(): void;
   /**
-   * Ends every open span (marked `gateway.span.unfinished`) and exports the trace once. Idempotent
-   * and never rejects, so callers can hand it to `waitUntil` or drop it.
+   * Ends every open span (marked `gateway.span.unfinished`) and exports the trace once, unless it is
+   * an unauthenticated trace outside the sample. Idempotent and never rejects, so callers can hand
+   * it to `waitUntil` or drop it.
    */
   finish(): Promise<void>;
 }
@@ -61,6 +66,13 @@ export interface TracerOptions {
   exporter: SpanExporter;
   now?: () => number;
   maxSpans?: number;
+  /**
+   * Fraction (0 to 1) of traces whose request never resolved a principal (anonymous, unmatched,
+   * refused with 401 or 403) that are still exported. The gateway default is 0: none.
+   */
+  unauthenticatedSampleRatio: number;
+  /** Uniform random number in [0, 1) used for that sample (tests). */
+  random?: () => number;
 }
 
 function randomHex(bytes: number): string {
@@ -80,6 +92,9 @@ export function createTracer(options: TracerOptions): Tracer {
   const now = options.now ?? Date.now;
   const maxSpans = options.maxSpans ?? MAX_SPANS_PER_TRACE;
   if (!Number.isSafeInteger(maxSpans) || maxSpans < 1) throw new RangeError('maxSpans must be a positive integer');
+  const ratio = options.unauthenticatedSampleRatio;
+  if (!(ratio >= 0 && ratio <= 1)) throw new RangeError('unauthenticatedSampleRatio must be between 0 and 1');
+  const random = options.random ?? Math.random;
   return {
     startTrace(name, attributes = {}) {
       const traceId = randomHex(16);
@@ -90,6 +105,9 @@ export function createTracer(options: TracerOptions): Tracer {
       let finishing: Promise<void> | undefined;
       /** Set once the batch is handed to the exporter; deferred attributes land before that. */
       let sealed = false;
+      let authenticated = false;
+      // Decided up front, so the sample is a fraction of requests, not of export attempts.
+      const sampled = ratio > 0 && random() < ratio;
 
       const makeSpan = (record: SpanRecord | null): Span => ({
         setAttribute(key, value) {
@@ -137,6 +155,9 @@ export function createTracer(options: TracerOptions): Tracer {
         defer(work) {
           deferred.push(work.catch(() => undefined));
         },
+        markAuthenticated() {
+          authenticated = true;
+        },
         finish() {
           finishing ??= (async () => {
             await Promise.all(deferred);
@@ -148,6 +169,7 @@ export function createTracer(options: TracerOptions): Tracer {
             open.clear();
             if (dropped > 0) rootRecord.attributes['gateway.telemetry.dropped_spans'] = dropped;
             sealed = true;
+            if (!authenticated && !sampled) return;
             try {
               await options.exporter.export(records);
             } catch {

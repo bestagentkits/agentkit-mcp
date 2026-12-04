@@ -27,7 +27,8 @@ export interface ServerDeps {
   /**
    * Receives every tool call's work as it starts. A streamed (SSE) response can end before its tool
    * call does, so a runtime that closes shared resources on shutdown (the Node adapter's database)
-   * uses this to wait for calls whose response was already cancelled.
+   * uses this to wait for calls whose response was already cancelled. Where the runtime has no
+   * `waitUntil`, pending trace exports are handed here too, so shutdown can flush them.
    */
   trackWork?: (work: Promise<unknown>) => void;
 }

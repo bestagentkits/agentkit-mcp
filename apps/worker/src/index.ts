@@ -43,6 +43,8 @@ export interface Env {
   OTEL_EXPORTER_OTLP_ENDPOINT?: string;
   /** Secret: `key=value` export headers such as a collector API key. Never logged. */
   OTEL_EXPORTER_OTLP_HEADERS?: string;
+  /** Fraction, 0 to 1, of unauthenticated requests whose traces are exported; defaults to 0 (none). */
+  OTEL_UNAUTHENTICATED_SAMPLE_RATIO?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -95,6 +97,7 @@ function appFor(env: Env): Promise<App> {
     Boolean(env.SKILLX_TOKEN),
     env.OTEL_EXPORTER_OTLP_ENDPOINT,
     env.OTEL_EXPORTER_OTLP_HEADERS,
+    env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;

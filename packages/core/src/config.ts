@@ -61,8 +61,8 @@ export interface GatewayConfig {
    */
   scheduledRefreshLimit?: number;
   /**
-   * OpenTelemetry trace export (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`). Absent
-   * means telemetry is off, the default.
+   * OpenTelemetry trace export (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`,
+   * `OTEL_UNAUTHENTICATED_SAMPLE_RATIO`). Absent means telemetry is off, the default.
    */
   otlp?: OtlpConfig;
 }
@@ -72,6 +72,12 @@ export interface OtlpConfig {
   tracesUrl: string;
   /** Extra export headers, typically a collector API key. A secret: non-enumerable, never logged. */
   headers: Readonly<Record<string, string>>;
+  /**
+   * `OTEL_UNAUTHENTICATED_SAMPLE_RATIO`: fraction, 0 to 1, of requests that never resolved a principal
+   * (anonymous, unmatched, refused with 401 or 403) whose traces are still exported. Defaults to 0, so
+   * anonymous traffic never adds collector volume; authenticated requests are always exported.
+   */
+  unauthenticatedSampleRatio: number;
 }
 
 /** Upper bound of `SCHEDULED_REFRESH_LIMIT` (and of the scheduled refresh `limit` option). */
@@ -219,6 +225,8 @@ const OTLP_HEADER_VALUE = /^[\t\x20-\x7e]*$/;
 /** Headers the exporter or the HTTP stack owns. */
 const OTLP_RESERVED_HEADERS = new Set(['host', 'content-type', 'content-length', 'connection', 'transfer-encoding']);
 const MAX_OTLP_HEADERS = 16;
+/** A decimal from 0 to 1 inclusive: `0`, `1`, `0.25`, `1.0`. */
+const SAMPLE_RATIO = /^(?:0(?:\.\d{1,6})?|1(?:\.0{1,6})?)$/;
 const MAX_OTLP_HEADER_BYTES = 8192;
 
 /**
@@ -231,9 +239,14 @@ const MAX_OTLP_HEADER_BYTES = 8192;
 function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefined {
   const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   const rawHeaders = env.OTEL_EXPORTER_OTLP_HEADERS?.trim();
+  const rawRatio = env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO?.trim();
   if (!endpoint) {
     if (rawHeaders) throw new Error('OTEL_EXPORTER_OTLP_HEADERS is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
+    if (rawRatio) throw new Error('OTEL_UNAUTHENTICATED_SAMPLE_RATIO is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
     return undefined;
+  }
+  if (rawRatio && !SAMPLE_RATIO.test(rawRatio)) {
+    throw new Error('OTEL_UNAUTHENTICATED_SAMPLE_RATIO must be a decimal from 0 to 1, for example 0.01');
   }
   let url: URL;
   try {
@@ -276,7 +289,10 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
     );
   }
   const base = url.href.replace(/\/+$/, '');
-  const otlp = { tracesUrl: `${base}/v1/traces` } as OtlpConfig;
+  const otlp = {
+    tracesUrl: `${base}/v1/traces`,
+    unauthenticatedSampleRatio: rawRatio ? Number(rawRatio) : 0,
+  } as OtlpConfig;
   Object.defineProperty(otlp, 'headers', { value: Object.freeze(headers), enumerable: false });
   return otlp;
 }

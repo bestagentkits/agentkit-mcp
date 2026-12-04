@@ -25,9 +25,10 @@ interface Received {
   body: string;
 }
 
-/** A loopback OTLP/HTTP collector that records each request. */
-async function startCollector(status = 200) {
+/** A loopback OTLP/HTTP collector that records each request and answers after `delayMs`. */
+async function startCollector(status = 200, delayMs = 0) {
   const received: Received[] = [];
+  const answered = { count: 0 };
   const server: Server = createServer((req: IncomingMessage, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -37,12 +38,16 @@ async function startCollector(status = 200) {
         apiKey: req.headers['x-api-key'] as string | undefined,
         body: Buffer.concat(chunks).toString('utf8'),
       });
-      res.writeHead(status, { 'content-type': 'application/json' }).end('{}');
+      setTimeout(() => {
+        res.writeHead(status, { 'content-type': 'application/json' }).end('{}', () => {
+          answered.count += 1;
+        });
+      }, delayMs);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   closers.push(() => new Promise((resolve) => server.close(() => resolve())));
-  return { received, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  return { received, answered, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
 async function start(env: Record<string, string>): Promise<RunningServer> {
@@ -62,6 +67,8 @@ describe('Node adapter telemetry', () => {
     const server = await start({
       OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
       OTEL_EXPORTER_OTLP_HEADERS: `x-api-key=${COLLECTOR_KEY}`,
+      // An unmatched path resolves no principal, so it is exported only inside this sample.
+      OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '1',
     });
     const res = await fetch(`${server.url}/api/v1/capabilities-not-a-route`);
     expect(res.status).toBe(404);
@@ -81,12 +88,50 @@ describe('Node adapter telemetry', () => {
 
   it('keeps serving when the collector answers errors', async () => {
     const collector = await startCollector(500);
-    const server = await start({ OTEL_EXPORTER_OTLP_ENDPOINT: collector.url });
+    const server = await start({ OTEL_EXPORTER_OTLP_ENDPOINT: collector.url, OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '1' });
     for (let i = 0; i < 3; i++) {
       const res = await fetch(`${server.url}/api/v1/nothing-here`);
       expect(res.status).toBe(404);
       await res.text();
     }
     expect((await waitFor(collector.received, 3)).length).toBe(3);
+  });
+
+  it('exports no trace of unauthenticated requests by default', async () => {
+    const collector = await startCollector();
+    const server = await start({ OTEL_EXPORTER_OTLP_ENDPOINT: collector.url });
+    for (const path of ['/api/v1/capabilities', '/api/v1/nothing-here']) {
+      const res = await fetch(`${server.url}${path}`);
+      await res.text();
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    expect(collector.received).toEqual([]);
+  });
+
+  it('flushes a pending export before close resolves', async () => {
+    const collector = await startCollector(200, 300);
+    const server = await startNodeServer({
+      ...BASE_ENV,
+      OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
+      OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '1',
+    });
+    const res = await fetch(`${server.url}/api/v1/capabilities`);
+    await res.text();
+    await server.close();
+    expect(collector.received).toHaveLength(1);
+    expect(collector.answered.count).toBe(1);
+  });
+
+  it('exports the trace of a request whose client aborted without reading the body', async () => {
+    const collector = await startCollector();
+    const server = await start({ OTEL_EXPORTER_OTLP_ENDPOINT: collector.url, OTEL_UNAUTHENTICATED_SAMPLE_RATIO: '1' });
+    const aborted = new AbortController();
+    const res = await fetch(`${server.url}/api/v1/capabilities`, { signal: aborted.signal });
+    expect(res.status).toBe(200);
+    aborted.abort();
+    const [received] = await waitFor(collector.received, 1);
+    expect(JSON.parse(received?.body ?? '{}').resourceSpans[0].scopeSpans[0].spans[0].name).toBe(
+      'GET /api/v1/capabilities',
+    );
   });
 });

@@ -22,8 +22,13 @@ import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps
 import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
 import { ensureSchema, type SqlDatabase } from './store/sql.js';
-import { createGatewayTracer, finishTraceWithResponse, mcpRequestAttributes } from './telemetry/instrument.js';
-import { bindTrace, type Trace } from './telemetry/tracer.js';
+import {
+  createGatewayTracer,
+  finishTraceWithError,
+  finishTraceWithResponse,
+  mcpRequestAttributes,
+} from './telemetry/instrument.js';
+import { bindTrace, type Trace, traceOf } from './telemetry/tracer.js';
 
 export interface GatewayAppDeps extends ServerDeps {
   /** Override token verification (tests). Defaults to JWKS verification against the configured issuer. */
@@ -218,7 +223,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     }
     const auth = await authenticate(request);
     if (auth instanceof Response) return auth;
-    return principalOf(auth) ?? unauthenticated();
+    const principal = principalOf(auth);
+    if (!principal) return unauthenticated();
+    traceOf(request)?.markAuthenticated();
+    return principal;
   }
   const mcpPath = new URL(config.resourceUrl).pathname;
   const runtime = resolveRuntime(deps, authenticateRoute);
@@ -236,6 +244,8 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   const degradedHandler = handlerFor(degraded);
 
   const tracer = createGatewayTracer(config, deps.otlpFetch);
+  /** Where a trace export runs past the response: Workers `waitUntil`, else the adapter's tracker. */
+  const background = (c: Context) => waitUntilOf(c) ?? deps.trackWork;
   const app = new Hono();
 
   app.use('*', async (c, next) => {
@@ -302,8 +312,11 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     if (auth instanceof Response) response = auth;
     else {
       authInfo = auth;
-      // Tool callbacks receive this same AuthInfo object, which is how upstream spans find the trace.
-      if (trace) bindTrace(trace, authInfo);
+      if (trace && authInfo) {
+        if (principalOf(authInfo)) trace.markAuthenticated();
+        // Tool callbacks receive this same AuthInfo object, which is how upstream spans find the trace.
+        bindTrace(trace, authInfo);
+      }
       const ready = await schemaReady();
       response = await (ready ? handler : degradedHandler).fetch(request, authInfo ? { authInfo } : undefined);
     }
@@ -320,12 +333,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     try {
       response = await serveMcp(c, trace);
     } catch (error) {
-      trace.root.setAttribute('error.type', error instanceof Error ? error.name : 'unknown');
-      trace.root.end('error');
-      void trace.finish();
+      finishTraceWithError(trace, error, background(c));
       throw error;
     }
-    return finishTraceWithResponse(trace, response, waitUntilOf(c));
+    return finishTraceWithResponse(trace, response, background(c));
   });
 
   app.get('/', (c) =>
@@ -350,7 +361,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       const route = routeTemplate(c);
       trace.root.setAttribute('http.route', route);
       trace.root.rename(`${c.req.method} ${route}`);
-      c.res = finishTraceWithResponse(trace, c.res, waitUntilOf(c));
+      c.res = finishTraceWithResponse(trace, c.res, background(c));
     });
   }
 
