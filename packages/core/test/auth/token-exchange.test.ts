@@ -22,6 +22,7 @@ function principal(overrides: Partial<Principal> = {}): Principal {
   return {
     subject: 'user-1',
     clientId: 'client-1',
+    kind: 'user',
     grantId: 'grant-1',
     scopes: [READ, WRITE],
     expiresAt: Math.floor(Date.now() / 1000) + 600,

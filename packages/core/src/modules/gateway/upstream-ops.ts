@@ -7,6 +7,7 @@ import { startUpstreamSpan } from '../../telemetry/instrument.js';
 import type { Trace } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { credentialSecrets, describeCredential, type UpstreamCredential } from '../../upstream/credential.js';
+import type { OAuthGrant } from '../../upstream/oauth-grant.js';
 import {
   type CallOptions,
   exceededResponseCap,
@@ -346,4 +347,27 @@ export async function auditRefresh(
         }
       : { trigger, code: outcome.error.code },
   });
+}
+
+/** The grant an `oauth` connection holds, without refreshing it; null when it has none or it is unreadable. */
+export async function currentGrant(gateway: GatewayContext, owner: string, id: string): Promise<OAuthGrant | null> {
+  try {
+    return (await gateway.connections.peekCredential(owner, id))?.oauth ?? null;
+  } catch {
+    // An unreadable credential (for example a retired key) cannot be revoked; deletion still proceeds.
+    return null;
+  }
+}
+
+/**
+ * Revoke the connection's current OAuth grant at its authorization server (RFC 7009), best effort.
+ * Returns null when the connection holds no grant, else whether the server confirmed revocation.
+ */
+export async function revokeConnectionGrant(
+  gateway: GatewayContext,
+  owner: string,
+  id: string,
+): Promise<boolean | null> {
+  const grant = await currentGrant(gateway, owner, id);
+  return grant ? gateway.oauth.revoke(grant) : null;
 }

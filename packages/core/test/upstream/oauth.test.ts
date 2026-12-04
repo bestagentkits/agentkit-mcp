@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import { ownerScope } from '../../src/store/owner-scope.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import {
   createConnectionStore,
@@ -227,6 +228,36 @@ describe('pending flow steps', () => {
     });
     // Another owner has its own room.
     await expect(flows.create('u2', 'c9', flow)).resolves.toMatchObject({ state: expect.any(String) });
+  });
+
+  it("shares the pending-flow limit across a service owner's clients and keeps it per tenant otherwise", async () => {
+    const { db, vault } = await stores();
+    const flows = createOAuthFlowStore(db, vault, () => 5_000);
+    const record = db.prepare(
+      'INSERT INTO service_tenants (subject, service_owner, first_seen_at, last_seen_at) VALUES (?, ?, 1, 1)',
+    );
+    await db.batch([
+      record.bind('aksvc_a', 'team:t1'),
+      record.bind('aksvc_b', 'team:t1'),
+      record.bind('aksvc_c', 'team:t2'),
+    ]);
+    const team = (client: string) => ownerScope(client, 'team:t1');
+    const half = MAX_PENDING_FLOWS_PER_OWNER / 2;
+    await Promise.all(Array.from({ length: half }, () => flows.create('aksvc_a', 'c1', flow, team('aksvc_a'))));
+    await Promise.all(Array.from({ length: half }, () => flows.create('aksvc_b', 'c2', flow, team('aksvc_b'))));
+    // A third client of the same owner finds the shared room used up, before and at the insert.
+    await expect(flows.assertRoom('aksvc_new', team('aksvc_new'))).rejects.toMatchObject({ code: 'too_many_pending' });
+    await expect(flows.create('aksvc_a', 'c1', flow, team('aksvc_a'))).rejects.toMatchObject({
+      code: 'too_many_pending',
+    });
+    // A client of another owner, and a person, each keep a room of their own.
+    await expect(flows.create('aksvc_c', 'c3', flow, ownerScope('aksvc_c', 'team:t2'))).resolves.toMatchObject({
+      state: expect.any(String),
+    });
+    await Promise.all(Array.from({ length: MAX_PENDING_FLOWS_PER_OWNER }, () => flows.create('u1', 'c4', flow)));
+    await expect(flows.assertRoom('u1')).rejects.toMatchObject({ code: 'too_many_pending' });
+    // Without a shared scope, a client is capped on its own rows only.
+    await expect(flows.assertRoom('aksvc_a')).resolves.toBeUndefined();
   });
 
   it('drops a confirmed flow after too many wrong codes', async () => {

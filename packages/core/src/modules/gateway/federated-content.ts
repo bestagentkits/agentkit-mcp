@@ -9,6 +9,7 @@ import type {
   ServerContext,
 } from '@modelcontextprotocol/server';
 import type { AuditEvent } from '../../audit/audit.js';
+import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
   type CatalogItem,
@@ -346,7 +347,7 @@ async function consumeLimit(
   target: string,
 ): Promise<void> {
   const bucket = action === 'gateway.completion.complete' ? 'completion' : 'tool_call';
-  const limit = await ctx.rateLimiter.checkAndConsume(principal.subject, bucket);
+  const limit = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), bucket);
   if (limit.ok) return;
   await auditRateLimited(ctx.audit, principal, action, limit, target.slice(0, 128));
   throw gatewayError('rate_limited', rateLimitMessage(limit), `Wait ${limit.retryAfter} seconds before trying again.`, {

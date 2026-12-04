@@ -1,13 +1,14 @@
 import type { Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { rateLimitNetwork } from '../../net/ip.js';
 import { type Trace, traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { isFlowToken } from '../../upstream/oauth-flow-store.js';
-import { isOpaqueValue, isScope, OAUTH_LIMITS, type OAuthGrant } from '../../upstream/oauth-grant.js';
+import { isOpaqueValue, isScope, OAUTH_LIMITS } from '../../upstream/oauth-grant.js';
 import { OAuthFlowError, type OAuthFlowErrorCode, sha256Base64Url } from '../../upstream/oauth-http.js';
 import {
   type CallbackAdmission,
@@ -19,7 +20,8 @@ import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { type ApiEnv, apiError, parseBody, readCappedText } from './rest-helpers.js';
-import { auditRefresh, isRenewalBusy, refreshConnection, testUpstream } from './upstream-ops.js';
+import { budgetScope } from './service-tenants.js';
+import { auditRefresh, currentGrant, isRenewalBusy, refreshConnection, testUpstream } from './upstream-ops.js';
 import { connectionView } from './views.js';
 
 /**
@@ -69,29 +71,6 @@ export const FLOW_STATUS: Record<OAuthFlowErrorCode, ContentfulStatusCode> = {
   invalid_grant: 502,
 };
 
-/** The grant an `oauth` connection holds, without refreshing it; null when it has none or it is unreadable. */
-async function currentGrant(gateway: GatewayContext, owner: string, id: string): Promise<OAuthGrant | null> {
-  try {
-    return (await gateway.connections.peekCredential(owner, id))?.oauth ?? null;
-  } catch {
-    // An unreadable credential (for example a retired key) cannot be revoked; deletion still proceeds.
-    return null;
-  }
-}
-
-/**
- * Revoke the connection's current OAuth grant at its authorization server (RFC 7009), best effort.
- * Returns null when the connection holds no grant, else whether the server confirmed revocation.
- */
-export async function revokeConnectionGrant(
-  gateway: GatewayContext,
-  owner: string,
-  id: string,
-): Promise<boolean | null> {
-  const grant = await currentGrant(gateway, owner, id);
-  return grant ? gateway.oauth.revoke(grant) : null;
-}
-
 export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
   api.post('/connections/:id/oauth/start', async (c) => {
     const { gateway, principal } = c.var;
@@ -116,7 +95,7 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     const connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(404, 'not_found', 'No such connection');
     // Metered before any outbound request: each start may discover and register at a third party.
-    const limited = await gateway.rateLimiter.checkAndConsume(principal.subject, 'oauth_start');
+    const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'oauth_start');
     if (!limited.ok) {
       await auditRateLimited(gateway.audit, principal, action, limited, id);
       c.header('Retry-After', String(limited.retryAfter));
@@ -130,6 +109,7 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
           ...(scope !== undefined ? { scope } : {}),
           ...(client ? { client: { id: client.id, ...(client.secret ? { secret: client.secret } : {}) } } : {}),
         },
+        budgetScope(principal),
       );
       await gateway.audit.record(principal, {
         action,
@@ -247,7 +227,7 @@ function page(c: Context, status: ContentfulStatusCode, title: string, message: 
 
 /** The audit principal of a callback step: the flow's owner, acting through the browser redirect. */
 function callbackPrincipal(owner: string): Principal {
-  return { subject: owner, clientId: 'oauth-callback', scopes: [], expiresAt: 0 };
+  return { subject: owner, clientId: 'oauth-callback', scopes: [], expiresAt: 0, kind: 'system' };
 }
 
 async function finishConnection(

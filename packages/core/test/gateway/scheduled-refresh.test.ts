@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
+import type { Principal } from '../../src/auth/principal.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
 import { claimCatalogRefresh } from '../../src/catalog/refresh-state.js';
 import { parseConfig } from '../../src/config.js';
@@ -9,7 +10,14 @@ import {
   refreshStaleCatalogs,
   SCHEDULED_MAX_RESPONSE_BYTES,
   SCHEDULER_CLIENT_ID,
+  schedulerPrincipal,
 } from '../../src/modules/gateway/scheduled-refresh.js';
+import {
+  purgeIdleServiceTenants,
+  SERVICE_TENANT_PURGE_IDLE_MS,
+  SERVICE_TENANT_REFRESH_IDLE_MS,
+  touchServiceTenant,
+} from '../../src/modules/gateway/service-tenants.js';
 import { refreshConnection, SCHEDULED_TOO_LARGE, testUpstream } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
@@ -119,6 +127,16 @@ async function refreshState(db: SqlDatabase, id: string) {
     .bind(id)
     .first<{ failures: number; lease_until: number | null }>();
 }
+
+/** A service principal as the built-in verifier reports it: its subject is its client ID. */
+const service = (subject: string, owner = 'user-9'): Principal => ({
+  subject,
+  clientId: subject,
+  scopes: [],
+  expiresAt: 0,
+  kind: 'service',
+  serviceOwner: { type: owner.startsWith('team') ? 'team' : 'user', id: owner },
+});
 
 describe('refreshStaleCatalogs', () => {
   it('refreshes only the oldest due connections, up to the limit', async () => {
@@ -724,11 +742,22 @@ describe('gateway module scheduled run', () => {
 
     const broken = await setup();
     await seedAudit(broken.db, NOW - 400 * DAY);
+    await touchServiceTenant(broken.db, service('aksvc_idle'), NOW - SERVICE_TENANT_PURGE_IDLE_MS - HOUR);
+    await broken.addConnection('idle', null, 'aksvc_idle');
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const services = { ...broken.services, config: { ...broken.services.config, dataEncryptionKeys: '{"k1":"x"}' } };
     const result = await createGatewayModule(broken.options).runScheduled(services, { now: NOW });
-    expect(result).toMatchObject({ refresh: null, failed: ['refresh'], purge: { deleted: 1 } });
+    // The idle tenant step needs the keyring too (it revokes upstream grants before deleting).
+    expect(result).toMatchObject({ refresh: null, failed: ['service_tenants', 'refresh'], purge: { deleted: 1 } });
     expect(await countOld(broken.db)).toBe(0);
+    // An unusable keyring stops the purge before anything is read: the idle tenant keeps everything.
+    for (const table of ['service_tenants', 'upstream_connections', 'upstream_credentials']) {
+      const column = table === 'service_tenants' ? 'subject' : 'owner';
+      const row = await broken.db
+        .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = 'aksvc_idle'`)
+        .first<{ n: number }>();
+      expect(row?.n).toBe(1);
+    }
   });
 
   it('refreshes up to the configured SCHEDULED_REFRESH_LIMIT', async () => {
@@ -765,6 +794,136 @@ describe('gateway module scheduled run', () => {
   it('does nothing without a database', async () => {
     const s = await setup();
     const result = await createGatewayModule(s.options).runScheduled({ ...s.services, db: undefined });
-    expect(result).toEqual({ refresh: null, purge: null, events: null, failed: [] });
+    expect(result).toEqual({ refresh: null, purge: null, events: null, serviceTenantsPurged: null, failed: [] });
+  });
+});
+
+describe('service principal tenants in scheduled maintenance', () => {
+  it('skips a service tenant unseen for a day, and never a user tenant', async () => {
+    const s = await setup();
+    const person = await s.addConnection('person', null);
+    await touchServiceTenant(s.db, service('aksvc_active'), NOW - HOUR);
+    const active = await s.addConnection('active', null, 'aksvc_active');
+    await touchServiceTenant(s.db, service('aksvc_idle'), NOW - SERVICE_TENANT_REFRESH_IDLE_MS - HOUR);
+    const idle = await s.addConnection('idle', null, 'aksvc_idle');
+
+    const result = await refreshStaleCatalogs(s.ctx, { limit: 5 });
+
+    expect(result).toMatchObject({ selected: 2, refreshed: 2 });
+    expect(await lastRefreshed(s.ctx, person.id)).toBe(NOW);
+    expect(await lastRefreshed(s.ctx, active.id, 'aksvc_active')).toBe(NOW);
+    expect(await lastRefreshed(s.ctx, idle.id, 'aksvc_idle')).toBeNull();
+    expect(s.listCalls.get('idle.test')).toBeUndefined();
+  });
+
+  it('counts every client of one service owner as one owner in the fair rotation', async () => {
+    const s = await setup();
+    for (const client of ['aksvc_a1', 'aksvc_a2']) {
+      await touchServiceTenant(s.db, service(client, 'team-1'), NOW - HOUR);
+      await s.addConnection(client.slice(6), null, client);
+    }
+    const person = await s.addConnection('person', NOW - 2 * DAY, 'user-2');
+
+    const result = await refreshStaleCatalogs(s.ctx, { limit: 2 });
+
+    // Two never-refreshed service connections would win alone; sharing an owner, one waits.
+    expect(result).toMatchObject({ selected: 2, refreshed: 2 });
+    expect(await lastRefreshed(s.ctx, person.id, 'user-2')).toBe(NOW);
+    expect([s.listCalls.get('a1.test'), s.listCalls.get('a2.test')].filter(Boolean)).toHaveLength(1);
+  });
+
+  it('deletes a service tenant idle for 30 days, audited as a system action, and keeps the rest', async () => {
+    const s = await setup();
+    const person = await s.addConnection('person', NOW - 2 * DAY);
+    await touchServiceTenant(s.db, service('aksvc_gone'), NOW - SERVICE_TENANT_PURGE_IDLE_MS - HOUR);
+    const gone = await s.addConnection('gone', null, 'aksvc_gone');
+    await s.db
+      .prepare(
+        "INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES ('p1', 'aksvc_gone', 'user', '*', 'invoke', 'deny', 1)",
+      )
+      .run();
+    await touchServiceTenant(s.db, service('aksvc_kept'), NOW - SERVICE_TENANT_PURGE_IDLE_MS + HOUR);
+    const kept = await s.addConnection('kept', NOW - 2 * DAY, 'aksvc_kept');
+
+    const result = await createGatewayModule(s.options).runScheduled(s.services, { now: NOW, limit: 5 });
+
+    expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
+    const count = async (table: string, owner: string) =>
+      (await s.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE owner = ?`).bind(owner).first<{ n: number }>())?.n;
+    for (const table of ['upstream_connections', 'upstream_credentials', 'policies']) {
+      expect(await count(table, 'aksvc_gone')).toBe(0);
+    }
+    expect(await s.db.prepare("SELECT 1 FROM service_tenants WHERE subject = 'aksvc_gone'").first()).toBeNull();
+    expect(await s.ctx.connections.get('aksvc_kept', kept.id)).not.toBeNull();
+    expect(await s.ctx.connections.get(OWNER, person.id)).not.toBeNull();
+    expect(s.listCalls.get('gone.test')).toBeUndefined();
+
+    const [purge] = await audit(s.db, 'gateway.service_tenant.purge');
+    expect(purge).toMatchObject({ subject: 'aksvc_gone', client_id: SCHEDULER_CLIENT_ID, target: 'aksvc_gone' });
+    expect(purge?.detail).toMatchObject({ reason: 'inactive', connections: 1, serviceOwner: 'user:user-9' });
+    const kind = await s.db
+      .prepare("SELECT principal_kind FROM audit_events WHERE action = 'gateway.service_tenant.purge'")
+      .first<{ principal_kind: string }>();
+    expect(kind?.principal_kind).toBe('system');
+    expect(gone.id).toBeTruthy();
+
+    // Nothing else is idle: the next run deletes nothing.
+    expect((await createGatewayModule(s.options).runScheduled(s.services, { now: NOW })).serviceTenantsPurged).toBe(0);
+  });
+
+  it('keeps a tenant whose client called again before the purge', async () => {
+    const s = await setup();
+    const old = NOW - SERVICE_TENANT_PURGE_IDLE_MS - HOUR;
+    await touchServiceTenant(s.db, service('aksvc_back'), old);
+    await s.addConnection('back', null, 'aksvc_back');
+    // Seen again by another runtime between the selection and the delete batch.
+    const racing: SqlDatabase = {
+      prepare: (sql) => s.db.prepare(sql),
+      batch: async (statements) => {
+        await s.db.prepare("UPDATE service_tenants SET last_seen_at = ? WHERE subject = 'aksvc_back'").bind(NOW).run();
+        return s.db.batch(statements);
+      },
+    };
+    expect(await purgeIdleServiceTenants({ ...s.ctx, db: racing }, schedulerPrincipal, NOW)).toMatchObject({
+      purged: 0,
+      worked: true,
+    });
+    expect(await audit(s.db, 'gateway.service_tenant.purge')).toEqual([]);
+    expect(
+      (
+        await s.db
+          .prepare("SELECT COUNT(*) AS n FROM upstream_connections WHERE owner = 'aksvc_back'")
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(1);
+  });
+
+  it('never records, skips or deletes a service tenant whose client ID is not its subject', async () => {
+    const s = await setup();
+    // A custom verifier reporting a person's subject as a service principal.
+    const mislabelled: Principal = { ...service('user-5'), clientId: 'aksvc_other' };
+    const old = NOW - SERVICE_TENANT_PURGE_IDLE_MS - HOUR;
+    await touchServiceTenant(s.db, mislabelled, old);
+    expect((await s.db.prepare('SELECT COUNT(*) AS n FROM service_tenants').first<{ n: number }>())?.n).toBe(0);
+    const person = await s.addConnection('person', null, 'user-5');
+    // Unrecorded, its tenant is refreshed and kept like any user tenant, however long ago it was seen.
+    const result = await createGatewayModule(s.options).runScheduled(s.services, { now: NOW, limit: 5 });
+
+    expect(result).toMatchObject({ serviceTenantsPurged: 0, failed: [] });
+    expect(await s.ctx.connections.get('user-5', person.id)).not.toBeNull();
+    expect(await lastRefreshed(s.ctx, person.id, 'user-5')).toBe(NOW);
+    expect(await audit(s.db, 'gateway.service_tenant.purge')).toEqual([]);
+  });
+
+  it('records only service principals, at most once per touch interval', async () => {
+    const s = await setup();
+    await touchServiceTenant(s.db, { ...service('user-3'), kind: 'user' }, NOW);
+    await touchServiceTenant(s.db, service('aksvc_t'), NOW);
+    await touchServiceTenant(s.db, service('aksvc_t'), NOW + 60_000);
+    const rows = await s.db.prepare('SELECT subject, service_owner, last_seen_at FROM service_tenants').all();
+    expect(rows.results).toEqual([{ subject: 'aksvc_t', service_owner: 'user:user-9', last_seen_at: NOW }]);
+    await touchServiceTenant(s.db, service('aksvc_t'), NOW + 2 * HOUR);
+    const later = await s.db.prepare('SELECT last_seen_at FROM service_tenants').first<{ last_seen_at: number }>();
+    expect(later?.last_seen_at).toBe(NOW + 2 * HOUR);
   });
 });

@@ -43,7 +43,13 @@ async function body(res: Response) {
   return JSON.parse(data ? data.slice(6) : text);
 }
 
-const principal = (scopes: string[]): Principal => ({ subject: 'user-1', clientId: 'client-1', scopes, expiresAt: 0 });
+const principal = (scopes: string[]): Principal => ({
+  subject: 'user-1',
+  clientId: 'client-1',
+  scopes,
+  expiresAt: 0,
+  kind: 'user',
+});
 
 describe('requireSkillsRead provider guard', () => {
   it('refuses list, get and read for a principal without skills:read before the provider runs', async () => {
