@@ -209,6 +209,83 @@ describe('capability registry', () => {
     expect(capabilities.upstream).toBeNull();
   });
 
+  it('lists the alternatives of a tool any one of several scopes unlocks', () => {
+    const either: GatewayModule = {
+      id: 'either',
+      description: 'either module',
+      scopes: [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage],
+      available: () => ({ ok: true }),
+      registerTools(server, _services, principal) {
+        const tool = (name: string) => server.registerTool(name, { description: name }, async () => ({ content: [] }));
+        if (hasScope(principal, SCOPES.mcpDiscover) || hasScope(principal, SCOPES.mcpInvoke)) tool('either_read');
+        if (
+          hasScope(principal, SCOPES.mcpManage) &&
+          (hasScope(principal, SCOPES.mcpDiscover) || hasScope(principal, SCOPES.mcpInvoke))
+        ) {
+          tool('either_manage');
+        }
+      },
+    };
+    const config = parseConfig(
+      { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, DEPLOY_ENV: 'test', MODULES: 'either' },
+      { version: '1.2.3' },
+    );
+    const { capabilities } = resolveRuntime({ config, skills: undefined as never, modules: [either] });
+    expect(capabilities.tools.filter((tool) => tool.module === 'either')).toEqual([
+      { name: 'either_read', module: 'either', scopes: [], scopesAnyOf: [['mcp:discover'], ['mcp:invoke']] },
+      {
+        name: 'either_manage',
+        module: 'either',
+        scopes: ['mcp:manage'],
+        scopesAnyOf: [
+          ['mcp:discover', 'mcp:manage'],
+          ['mcp:invoke', 'mcp:manage'],
+        ],
+      },
+    ]);
+    expect(() => CapabilitiesDocument.strict().parse(capabilities)).not.toThrow();
+  });
+
+  it('lists a module whose tool registration fails without its tools instead of failing the app', async () => {
+    const errors: unknown[][] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => void errors.push(args);
+    const throwing: GatewayModule = {
+      id: 'throwing',
+      description: 'throwing module',
+      scopes: [SCOPES.mcpDiscover],
+      available: () => ({ ok: true }),
+      registerTools(_server, _services, principal) {
+        if (principal?.subject !== 'user-1') throw new RangeError(`unexpected principal ${COLLECTOR_KEY}`);
+      },
+    };
+    const asynchronous: GatewayModule = {
+      id: 'asynchronous',
+      description: 'asynchronous module',
+      scopes: [SCOPES.mcpInvoke],
+      available: () => ({ ok: true }),
+      // Breaks the synchronous contract on purpose.
+      registerTools: (async () => undefined) as unknown as GatewayModule['registerTools'],
+    };
+    try {
+      const built = await createTestApp({ MODULES: 'throwing,asynchronous' }, { modules: [throwing, asynchronous] });
+      const { parsed } = await capabilitiesOf(built);
+      expect(parsed.modules.filter((m) => m.id !== 'skills')).toEqual([
+        { id: 'throwing', enabled: true, status: 'throwing module; its tools could not be listed' },
+        { id: 'asynchronous', enabled: true, status: 'asynchronous module; its tools could not be listed' },
+      ]);
+      expect(parsed.tools.filter((tool) => tool.module !== 'skills')).toEqual([]);
+      expect(parsed.tools.map((tool) => tool.name)).toContain('server_info');
+    } finally {
+      console.error = original;
+    }
+    expect(errors).toEqual([
+      ['capability probe failed', 'throwing', 'RangeError'],
+      ['capability probe failed', 'asynchronous', 'TypeError'],
+    ]);
+    expect(JSON.stringify(errors)).not.toContain(COLLECTOR_KEY);
+  });
+
   it('is a pure function of configuration and module state', () => {
     const config = parseConfig(
       { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, DEPLOY_ENV: 'test', APP_COMMIT: 'abc1234' },

@@ -2976,7 +2976,14 @@ components:
                 type: array
                 items:
                   type: string
-                description: "Scopes an authenticated caller needs to use the tool (all of them)"
+                description: "Scopes an authenticated caller needs to use the tool (all of them; with scopesAnyOf, those every set shares)"
+              scopesAnyOf:
+                type: array
+                items:
+                  type: array
+                  items:
+                    type: string
+                description: "Present when several scope sets each suffice: holding any one of them is enough"
             required:
               - name
               - module
@@ -3051,6 +3058,13 @@ components:
                       items:
                         type: string
                       description: "Scopes a caller needs before upstream tools are listed as direct tools"
+                    directToolScopesAnyOf:
+                      type: array
+                      items:
+                        type: array
+                        items:
+                          type: string
+                      description: "Present when several scope sets each suffice: holding any one of them is enough"
                   required:
                     - modes
                     - defaultMode

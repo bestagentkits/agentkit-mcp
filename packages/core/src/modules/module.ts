@@ -51,7 +51,12 @@ export interface GatewayModule {
   scopes: readonly Scope[];
   /** Whether the module can run here, e.g. it needs a database. A reason is shown when not. */
   available(services: ModuleServices): { ok: true } | { ok: false; reason: string };
-  /** Register MCP tools for one request's server. `principal` is undefined for anonymous calls. */
+  /**
+   * Register MCP tools for one request's server. `principal` is undefined for anonymous calls. Must
+   * be synchronous, do no I/O, have no side effects and not throw: besides every request, it runs at
+   * app construction with synthetic principals so the capability registry can list the module's
+   * tools (a module that throws there is listed without tools). Defer real work to the tool callbacks.
+   */
   registerTools?(server: McpServer, services: ModuleServices, principal: Principal | undefined): void;
   /** Per-request dynamic tools for this principal, or undefined for none. Must not do I/O itself. */
   dynamicTools?(services: ModuleServices, principal: Principal | undefined): DynamicToolSource | undefined;
