@@ -74,7 +74,18 @@ export const CapabilitiesDocument = z
         compatibilityTools: z.array(z.string()).describe('Tools offering the same capability to hosts without it'),
       }),
     ),
-    modules: z.array(z.object({ id: z.string(), enabled: z.boolean(), status: z.string() })),
+    modules: z.array(
+      z.object({
+        id: z.string(),
+        enabled: z.boolean(),
+        status: z.string(),
+        servicePrincipals: z
+          .boolean()
+          .describe(
+            'A service principal (OAuth client credentials) may use this module; otherwise it is hidden from one',
+          ),
+      }),
+    ),
     tools: z.array(ToolRef).describe('Tools this instance serves to a caller holding every listed scope'),
     content: z
       .object({
@@ -176,6 +187,7 @@ const probePrincipal = (scopes: readonly string[]): Principal => ({
   clientId: 'capability-probe',
   scopes: [...scopes],
   expiresAt: 0,
+  kind: 'user',
 });
 
 /** Every subset of `scopes`, smallest first, each in declaration order. */
@@ -312,12 +324,18 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       ...(gateway && config.mcpTasksEnabled ? [{ id: TASKS_EXTENSION_ID, enabled: true, compatibilityTools: [] }] : []),
     ],
     modules: [
-      { id: 'skills', enabled: true, status: 'native Skills over MCP plus compatibility tools' },
+      {
+        id: 'skills',
+        enabled: true,
+        status: 'native Skills over MCP plus compatibility tools',
+        servicePrincipals: true,
+      },
       ...modules.map((state) => ({
         id: state.module.id,
         enabled: state.enabled,
         status:
           state.enabled && !contributions.get(state.module) ? `${state.status}; ${PROBE_FAILED_STATUS}` : state.status,
+        servicePrincipals: state.module.servicePrincipals === true,
       })),
     ],
     tools: [

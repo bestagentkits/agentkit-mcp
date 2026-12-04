@@ -1,3 +1,4 @@
+import { type OwnerScope, ownerScope } from '../store/owner-scope.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { CredentialVault } from './credential-vault.js';
 import { isOpaqueValue, type OAuthClient, parseOAuthGrant } from './oauth-grant.js';
@@ -50,7 +51,10 @@ export interface OpenFlow extends ConsumedFlow {
 }
 
 export const OAUTH_FLOW_TTL_MS = 10 * 60 * 1000;
-/** Pending flows one owner may hold at once; older unexpired ones must finish or expire first. */
+/**
+ * Pending flows one owner may hold at once (all the service clients of one service owner together);
+ * older unexpired ones must finish or expire first.
+ */
 export const MAX_PENDING_FLOWS_PER_OWNER = 20;
 /** Wrong confirmation codes the owner may submit for one connection before its flows are dropped. */
 export const MAX_CONFIRMATION_ATTEMPTS = 5;
@@ -139,13 +143,16 @@ export function createOAuthFlowStore(db: SqlDatabase, vault: CredentialVault, no
     await db.prepare('DELETE FROM oauth_flows WHERE expires_at <= ?').bind(at).run();
   }
 
-  /** Refuse with `too_many_pending` when the owner already holds the most unexpired flows. */
-  async function assertRoom(owner: string): Promise<void> {
+  /**
+   * Refuse with `too_many_pending` when `scope` already holds the most unexpired flows: the owner's
+   * own by default, every client of its service owner for a service principal.
+   */
+  async function assertRoom(owner: string, scope: OwnerScope = ownerScope(owner)): Promise<void> {
     const at = now();
     await purgeExpired(at);
     const pending = await db
-      .prepare('SELECT COUNT(*) AS n FROM oauth_flows WHERE owner = ? AND expires_at > ?')
-      .bind(owner, at)
+      .prepare(`SELECT COUNT(*) AS n FROM oauth_flows WHERE ${scope.sql} AND expires_at > ?`)
+      .bind(...scope.params, at)
       .first<{ n: number }>();
     if ((pending?.n ?? 0) >= MAX_PENDING_FLOWS_PER_OWNER) throw tooManyPending();
   }
@@ -154,13 +161,15 @@ export function createOAuthFlowStore(db: SqlDatabase, vault: CredentialVault, no
     assertRoom,
 
     /**
-     * Record a flow and return the `state` to send. Refuses when the owner has too many pending; the
-     * count and the insert are one statement, so concurrent starts cannot pass the limit together.
+     * Record a flow and return the `state` to send. Refuses when `scope` (see {@link assertRoom}) has
+     * too many pending; the count and the insert are one statement, so concurrent starts cannot pass
+     * the limit together.
      */
     async create(
       owner: string,
       connectionId: string,
       flow: PendingFlow,
+      scope: OwnerScope = ownerScope(owner),
     ): Promise<{ state: string; expiresAt: number }> {
       const at = now();
       const state = randomToken(32);
@@ -170,7 +179,7 @@ export function createOAuthFlowStore(db: SqlDatabase, vault: CredentialVault, no
         .prepare(
           `INSERT INTO oauth_flows (state_hash, owner, connection_id, key_id, iv, ciphertext, created_at, expires_at)
            SELECT ?, ?, ?, ?, ?, ?, ?, ?
-           WHERE (SELECT COUNT(*) FROM oauth_flows WHERE owner = ? AND expires_at > ?) < ?`,
+           WHERE (SELECT COUNT(*) FROM oauth_flows WHERE ${scope.sql} AND expires_at > ?) < ?`,
         )
         .bind(
           await sha256Base64Url(state),
@@ -181,7 +190,7 @@ export function createOAuthFlowStore(db: SqlDatabase, vault: CredentialVault, no
           sealed.ciphertext,
           at,
           expiresAt,
-          owner,
+          ...scope.params,
           at,
           MAX_PENDING_FLOWS_PER_OWNER,
         )

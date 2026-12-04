@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import { notFound, ownedConnection } from './rest-connections.js';
-import { type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
+import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } from './rest-helpers.js';
 import { toolDetail } from './views.js';
 
 export const ToolPatch = z
@@ -36,6 +36,14 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
     const body = await readBody(c, ToolPatch);
     if (body instanceof Response) return body;
     if (body.approve) {
+      if (principal.kind === 'service') {
+        return refuseServicePrincipal(
+          c,
+          'gateway.tool.update',
+          'A service principal cannot approve tool definitions; a person must review and approve them',
+          { target: `${c.req.param('id')}/${c.req.param('name').slice(0, 128)}` },
+        );
+      }
       if (body.fingerprint === undefined) {
         const [status, message] = UPDATE_FAILURES.fingerprint_required;
         return apiError(c, status, 'fingerprint_required', message);

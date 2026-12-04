@@ -15,11 +15,12 @@ import {
   type Principal,
   principalOf,
   TokenVerificationUnavailableError,
+  tokenPrincipalKind,
 } from './auth/verifier.js';
 import { describeCapabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
 import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps } from './mcp-server.js';
-import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
+import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices, moduleServes } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
 import { ensureSchema, type SqlDatabase } from './store/sql.js';
 import { bindBackground } from './tasks/mcp-tasks.js';
@@ -83,6 +84,31 @@ export function resolveRuntime(
     protectedResourceMetadata: protectedResourceMetadataUrl(config),
   });
   return { services, modules, capabilities };
+}
+
+/**
+ * The services a module's HTTP routes run with: route authentication also refuses a principal the
+ * module does not serve (a service principal on a person-only module) with 403.
+ */
+function routeServices(services: ModuleServices, module: GatewayModule): ModuleServices {
+  if (module.servicePrincipals === true) return services;
+  return {
+    ...services,
+    async authenticate(request) {
+      const result = await services.authenticate(request);
+      if (result instanceof Response || moduleServes(module, result)) return result;
+      return Response.json(
+        {
+          error: {
+            code: 'principal_not_allowed',
+            message: `The ${module.id} module does not serve service principals`,
+            remediation: 'Use a token issued to a person for this API.',
+          },
+        },
+        { status: 403 },
+      );
+    },
+  };
 }
 
 /**
@@ -196,7 +222,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       verifier: {
         async verifyAccessToken(token: string) {
           try {
-            return await verifier.verifyAccessToken(token);
+            const info = await verifier.verifyAccessToken(token);
+            // Refused here, as a 401 invalid_token, when it names a kind no token may carry.
+            tokenPrincipalKind(info);
+            return info;
           } catch (error) {
             if (error instanceof TokenVerificationUnavailableError) unavailable = true;
             throw error;
@@ -388,7 +417,9 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       }
       await next();
     });
-    for (const state of enabledWithRoutes) state.module.registerRoutes?.(app, runtime.services);
+    for (const state of enabledWithRoutes) {
+      state.module.registerRoutes?.(app, routeServices(runtime.services, state.module));
+    }
   }
 
   app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such route' } }, 404));

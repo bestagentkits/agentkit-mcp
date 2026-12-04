@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import type { Principal } from '../auth/verifier.js';
+import type { Principal } from '../auth/principal.js';
 import type { Capabilities } from '../capabilities.js';
 import { jsonResult } from './tool-results.js';
 
@@ -26,12 +26,28 @@ const ServerInfoOutput = z.object({
     .looseObject({})
     .describe('The capability registry: the GET /api/v1/capabilities document (CapabilitiesDocument)'),
   principal: z
-    .object({ subject: z.string(), clientId: z.string(), scopes: z.array(z.string()) })
+    // Kept terse: this schema rides on every tools/list. docs/auth-contract.md explains the fields.
+    .object({
+      subject: z.string(),
+      clientId: z.string(),
+      kind: z.enum(['user', 'delegated', 'service']),
+      scopes: z.array(z.string()),
+    })
     .nullable()
-    .describe('The authenticated caller, or null for an anonymous call'),
+    .describe('The caller with effective scopes, or null if anonymous'),
 });
 
 const HealthOutput = z.object({ status: z.enum(['ok', 'degraded']), checkedAt: z.string() });
+
+/** The caller as server_info shows it. A `system` principal never reaches a tool. */
+function principalView(principal: Principal) {
+  return {
+    subject: principal.subject,
+    clientId: principal.clientId,
+    kind: principal.kind === 'system' ? 'user' : principal.kind,
+    scopes: principal.scopes,
+  };
+}
 
 export function registerDiagnosticsTools(
   server: McpServer,
@@ -58,11 +74,9 @@ export function registerDiagnosticsTools(
         authorizationServer: capabilities.auth.authorizationServers[0] ?? '',
         authMode: capabilities.auth.mode,
         protocolVersions: capabilities.protocol.versions,
-        modules: capabilities.modules,
+        modules: capabilities.modules.map(({ id, enabled, status }) => ({ id, enabled, status })),
         capabilities,
-        principal: principal
-          ? { subject: principal.subject, clientId: principal.clientId, scopes: principal.scopes }
-          : null,
+        principal: principal ? principalView(principal) : null,
       }),
   );
 

@@ -162,7 +162,13 @@ describe('composite skill provider', () => {
   });
 
   it('passes the caller through so a source can hide entries per principal', async () => {
-    const principal: Principal = { subject: 'user-1', clientId: 'client-1', scopes: ['skills:read'], expiresAt: 0 };
+    const principal: Principal = {
+      subject: 'user-1',
+      clientId: 'client-1',
+      scopes: ['skills:read'],
+      expiresAt: 0,
+      kind: 'user',
+    };
     const seen: unknown[] = [];
     const spy: SkillProvider = {
       list: async (p) => {

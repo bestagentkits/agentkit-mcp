@@ -76,9 +76,10 @@ describe('owner pin in the token verifier', () => {
   it('resolves a service client token to the user that owns the client', async () => {
     const { verifier, issuer } = await pinnedVerifier(OWNER);
     const claims = { sub: 'aksvc_1', client_id: 'aksvc_1', principal_type: 'service' };
-    const own = await issuer.sign({ ...claims, owner_type: 'user', owner_id: OWNER });
+    // Service tokens live at most 60 seconds, as the authorization server issues them.
+    const own = await issuer.sign({ ...claims, owner_type: 'user', owner_id: OWNER }, { expiresIn: '60s' });
     expect((await verifier.verifyAccessToken(own)).clientId).toBe('aksvc_1');
-    const foreign = await issuer.sign({ ...claims, owner_type: 'user', owner_id: OTHER });
+    const foreign = await issuer.sign({ ...claims, owner_type: 'user', owner_id: OTHER }, { expiresIn: '60s' });
     expect((await refusal(verifier.verifyAccessToken(foreign))).code).toBe('invalid_token');
   });
 
@@ -105,13 +106,16 @@ describe('owner pin in the token verifier', () => {
 
   it('refuses a service client owned by a team, whose members cannot be checked offline', async () => {
     const { verifier, issuer } = await pinnedVerifier(OWNER);
-    const team = await issuer.sign({
-      sub: 'aksvc_2',
-      client_id: 'aksvc_2',
-      principal_type: 'service',
-      owner_type: 'team',
-      owner_id: OWNER,
-    });
+    const team = await issuer.sign(
+      {
+        sub: 'aksvc_2',
+        client_id: 'aksvc_2',
+        principal_type: 'service',
+        owner_type: 'team',
+        owner_id: OWNER,
+      },
+      { expiresIn: '60s' },
+    );
     expect((await refusal(verifier.verifyAccessToken(team))).code).toBe('invalid_token');
   });
 

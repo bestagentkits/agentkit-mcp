@@ -1,4 +1,4 @@
-import type { Principal } from '../auth/verifier.js';
+import { canDecideApprovals, type Principal } from '../auth/principal.js';
 import type { SqlDatabase } from '../store/sql.js';
 import { canonicalJson } from './canonical-json.js';
 
@@ -37,7 +37,14 @@ export interface Approval extends ApprovalRequest {
   consumedAt: number | null;
 }
 
-export type ApprovalFailure = 'not_found' | 'self_approval' | 'not_pending' | 'not_approved' | 'expired' | 'mismatch';
+export type ApprovalFailure =
+  | 'not_found'
+  | 'self_approval'
+  | 'principal_not_allowed'
+  | 'not_pending'
+  | 'not_approved'
+  | 'expired'
+  | 'mismatch';
 export type ApprovalResult = { ok: true; approval: Approval } | { ok: false; reason: ApprovalFailure };
 
 export interface ApprovalPage {
@@ -82,7 +89,8 @@ interface ApprovalRow {
  *
  * Callers authorize first: deciding and listing need `mcp:manage`; requesting and consuming happen
  * inside an `mcp:invoke` call. The decider must be the same owner on a different OAuth client than
- * the requester. Residual risk: a client id identifies an OAuth client, not a human, so a user who
+ * the requester, and a person acting directly ({@link canDecideApprovals}): a service principal or a
+ * delegated actor never decides, whatever approval it names. Residual risk: a client id identifies an OAuth client, not a human, so a user who
  * gives an agent tokens for two clients lets that agent approve itself. Approval surfaces should use
  * a client that only a human operates.
  */
@@ -141,6 +149,8 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
     /** Records a human decision on a pending, unexpired approval of the decider's own owner. */
     async decideApproval(id: string, decider: Principal, decision: ApprovalDecision): Promise<ApprovalResult> {
       if (decision !== 'approved' && decision !== 'denied') throw new TypeError('Invalid approval decision');
+      // Checked before any read, so a machine principal learns nothing about the approval either.
+      if (!canDecideApprovals(decider)) return { ok: false, reason: 'principal_not_allowed' };
       const at = now();
       const row = await db
         .prepare(

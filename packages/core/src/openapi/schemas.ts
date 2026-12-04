@@ -64,6 +64,7 @@ export const UPSTREAM_CODES = exhaustive<UpstreamErrorCode>()([
 export const APPROVAL_FAILURE_CODES = exhaustive<ApprovalFailure>()([
   'not_found',
   'self_approval',
+  'principal_not_allowed',
   'not_pending',
   'not_approved',
   'expired',
@@ -79,6 +80,7 @@ export const API_ERROR_CODES = [
     'invalid_token',
     'insufficient_scope',
     'separation_of_duties',
+    'principal_not_allowed',
     'forbidden_host',
     'forbidden_origin',
     'temporarily_unavailable',

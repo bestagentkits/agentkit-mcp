@@ -8,6 +8,13 @@ export {
   redactPayload,
   sqlAuditSink,
 } from './audit/audit.js';
+export {
+  canDecideApprovals,
+  effectiveScopes,
+  type PrincipalKind,
+  SERVICE_PRINCIPAL_SCOPES,
+  type ServiceOwner,
+} from './auth/principal.js';
 export { hasScope, SCOPES, type Scope } from './auth/scopes.js';
 export {
   ACCESS_TOKEN_TYPE,
@@ -20,7 +27,13 @@ export {
   type TokenExchanger,
   type TokenExchangerOptions,
 } from './auth/token-exchange.js';
-export { createTokenVerifier, type Principal, principalOf } from './auth/verifier.js';
+export {
+  createTokenVerifier,
+  MAX_DELEGATION_DEPTH,
+  type Principal,
+  principalOf,
+  SERVICE_TOKEN_MAX_LIFETIME_SECONDS,
+} from './auth/verifier.js';
 export {
   type Capabilities,
   CapabilitiesDocument,

@@ -2,7 +2,8 @@ import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import type { ApprovalStatus } from '../../policy/approvals.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
-import { type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
+import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } from './rest-helpers.js';
+import { budgetScope, capHolder } from './service-tenants.js';
 import { approvalView } from './views.js';
 
 export const APPROVAL_STATUSES: readonly ApprovalStatus[] = ['pending', 'approved', 'denied', 'consumed', 'expired'];
@@ -19,6 +20,10 @@ export const PolicyBody = z
 export const DECISION_FAILURES = {
   not_found: [404, 'No such approval'],
   self_approval: [403, 'The client that requested a call cannot approve it; decide from a different client'],
+  principal_not_allowed: [
+    403,
+    'Only a person signed in directly can decide approvals; a service principal or delegated actor cannot',
+  ],
   not_pending: [409, 'The approval was already decided'],
   expired: [409, 'The approval expired; the agent must request it again'],
   not_approved: [409, 'The approval is not approved'],
@@ -95,6 +100,16 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     const body = await readBody(c, PolicyBody);
     if (body instanceof Response) return body;
     const owner = principal.subject;
+    // A service client can mint a manage-only token and an invoke token for itself, so separation of
+    // duties cannot stop it lifting its own controls. It may tighten (deny, approve), never allow.
+    if (principal.kind === 'service' && body.effect === 'allow') {
+      return refuseServicePrincipal(
+        c,
+        'gateway.policy.add',
+        'A service principal cannot add allow policies; a person or an instance operator must grant them',
+        { detail: { effect: body.effect } },
+      );
+    }
     if (body.level === 'user' && body.target !== '*') {
       return apiError(c, 400, 'invalid_request', 'A user-level policy targets "*"');
     }
@@ -112,13 +127,25 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
       }
     }
     const row: PolicyRow = { id: crypto.randomUUID(), ...body, created_at: gateway.now() };
-    // One statement, so concurrent adds cannot pass the cap together.
+    // One statement, so concurrent adds cannot pass the cap together; a service principal's cap is
+    // shared with every other client of its owner.
+    const scope = budgetScope(principal);
     const inserted = await gateway.db
       .prepare(
         `INSERT INTO policies (id, owner, level, target, action, effect, created_at)
-         SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM policies WHERE owner = ?) < ?`,
+         SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM policies WHERE ${scope.sql}) < ?`,
       )
-      .bind(row.id, owner, row.level, row.target, row.action, row.effect, row.created_at, owner, MAX_POLICIES_PER_OWNER)
+      .bind(
+        row.id,
+        owner,
+        row.level,
+        row.target,
+        row.action,
+        row.effect,
+        row.created_at,
+        ...scope.params,
+        MAX_POLICIES_PER_OWNER,
+      )
       .run();
     if (inserted.meta.changes === 0) {
       await gateway.audit.record(principal, {
@@ -130,7 +157,7 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         c,
         409,
         'limit_reached',
-        `You already have ${MAX_POLICIES_PER_OWNER} policies, the most allowed; delete one first`,
+        `${capHolder(principal)} ${MAX_POLICIES_PER_OWNER} policies, the most allowed; delete one first`,
       );
     }
     await gateway.audit.record(principal, {
