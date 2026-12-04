@@ -25,6 +25,8 @@ services:
       OAUTH_ISSUER: ${OAUTH_ISSUER:-https://agentkit.best}
       OAUTH_JWKS_URL: ${OAUTH_JWKS_URL:-}
       AUTH_MODE: ${AUTH_MODE:-required}
+      # Set to your own AgentKit user id so this instance accepts only your tokens.
+      GATEWAY_OWNER_SUBJECT: ${GATEWAY_OWNER_SUBJECT:-}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       DEPLOY_ENV: ${DEPLOY_ENV:-self-hosted}

@@ -81,6 +81,13 @@ export interface GatewayConfig {
    * the audience the authorization server issues delegated tokens for.
    */
   buildWithAkAudience?: string;
+  /**
+   * `GATEWAY_OWNER_SUBJECT`: pins a self-hosted instance to one owner. When set, the token verifier
+   * refuses every token whose owner (its `sub`; a client credentials token naming only its client has
+   * none) is not this subject. Absent means any subject is accepted, as on the hosted multi-tenant
+   * deployment.
+   */
+  ownerSubject?: string;
 }
 
 export interface OtlpConfig {
@@ -160,6 +167,8 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     ? requireUrl(env, 'BUILD_WITH_AK_API_URL')
     : `${config.issuer}/api/build-with-ak`;
   if (env.BUILD_WITH_AK_AUDIENCE) config.buildWithAkAudience = requireUrl(env, 'BUILD_WITH_AK_AUDIENCE');
+  const ownerSubject = parseOwnerSubject(env.GATEWAY_OWNER_SUBJECT);
+  if (ownerSubject !== undefined) config.ownerSubject = ownerSubject;
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
   }
@@ -352,6 +361,16 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
   } as OtlpConfig;
   Object.defineProperty(otlp, 'headers', { value: Object.freeze(headers), enumerable: false });
   return otlp;
+}
+
+/** One subject compared exactly with a token's owner; unset or blank means no pin. */
+function parseOwnerSubject(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  if (value === undefined || value === '') return undefined;
+  if (/[\s\p{Cc}]/u.test(value)) {
+    throw new Error('GATEWAY_OWNER_SUBJECT must be a single subject id without whitespace or control characters');
+  }
+  return value;
 }
 
 /** A whole number from 1 to {@link MAX_SCHEDULED_REFRESH_LIMIT}; errors never echo the value. */

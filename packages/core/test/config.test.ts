@@ -217,3 +217,24 @@ describe('parseConfig SkillX settings', () => {
     });
   });
 });
+
+describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
+  it('leaves the instance unpinned when unset, empty or blank', () => {
+    expect(parseConfig(base, { version: '1' }).ownerSubject).toBeUndefined();
+    for (const value of ['', '  ']) {
+      expect(parseConfig({ ...base, GATEWAY_OWNER_SUBJECT: value }, { version: '1' }).ownerSubject).toBeUndefined();
+    }
+  });
+
+  it('trims and keeps a single subject id', () => {
+    expect(parseConfig({ ...base, GATEWAY_OWNER_SUBJECT: ' user-1 ' }, { version: '1' }).ownerSubject).toBe('user-1');
+  });
+
+  it('refuses a value with whitespace or control characters inside', () => {
+    for (const value of ['user 1', 'user\t1', 'user-1,\nuser-2', 'user\u00001']) {
+      expect(() => parseConfig({ ...base, GATEWAY_OWNER_SUBJECT: value }, { version: '1' })).toThrow(
+        'GATEWAY_OWNER_SUBJECT must be a single subject id without whitespace or control characters',
+      );
+    }
+  });
+});

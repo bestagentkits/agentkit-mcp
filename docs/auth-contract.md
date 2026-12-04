@@ -54,6 +54,24 @@ A bearer token is accepted only when all of these hold
 Failures answer `401` with a `WWW-Authenticate` challenge naming the RFC 9728 metadata URL. An
 unreachable JWKS answers `503` with `Retry-After`, so hosts retry instead of re-running sign-in.
 
+### Owner pin
+
+`GATEWAY_OWNER_SUBJECT` ([`config.ts`](../packages/core/src/config.ts)) pins a self-hosted instance
+to one owner. When set, the verifier adds one rule after the checks above: the token's owner must
+equal that subject exactly. The owner is `sub`, also for a client acting on a user's behalf (a
+`client_id` different from `sub`, with or without an RFC 8693 `act` claim). A client credentials
+token carries its client identifier in `sub` (RFC 9068 section 2.2); the AgentKit authorization
+server marks it `principal_type: service` and names the client's owner in `owner_type` and
+`owner_id`. A service client owned by a user resolves to that user, so the owner's own CI and agents
+keep working. One owned by a team, or a token whose `sub` equals its `client_id` without a user
+owner, resolves to no owner and is refused while the pin is set, because team membership cannot be
+checked offline.
+
+A refused token gets the same `401 invalid_token` answer and challenge as any other verification
+failure, so the response never reveals that the signature was good or who the owner is. Unset or
+empty leaves the instance unpinned, which is how the hosted multi-tenant deployment runs. A value
+with whitespace or control characters inside is refused at startup.
+
 ### Audience and resource rules
 
 - Each instance accepts only its own resource URL as audience. Staging refuses production tokens
@@ -358,7 +376,9 @@ version 0.
    `build-with-ak:*` on this instance's audience, and the Build with AK API must accept the
    gateway as the delegated actor; until then the module stays off.
 5. **Self-hosted instance registration.** Verified resource registration and de-registration at
-   the authorization server. Not implemented.
+   the authorization server. Not implemented. Until then, `GATEWAY_OWNER_SUBJECT`
+   ([owner pin](#owner-pin)) keeps a personal instance from accepting another account's tokens
+   for its audience.
 6. **Client credentials and service principals.** Which extension to accept, and how a principal
    records actor, subject and delegation chain. Not implemented.
 7. **Revocation timing.** Tokens are verified locally until `exp`; decide whether to add

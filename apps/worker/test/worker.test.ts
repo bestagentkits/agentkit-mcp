@@ -45,6 +45,23 @@ describe('worker entry', () => {
     expect(await res.text()).not.toContain('not a url');
   });
 
+  it('refuses to serve with an owner pin that is not a single subject id', async () => {
+    const res = await worker.fetch(new Request('https://staging.mcp.agentkit.best/healthz'), {
+      ...env,
+      GATEWAY_OWNER_SUBJECT: 'user-1 user-2',
+    });
+    expect(res.status).toBe(503);
+    expect(await res.text()).not.toContain('user-2');
+  });
+
+  it('serves normally with a valid owner pin', async () => {
+    const res = await worker.fetch(new Request('https://staging.mcp.agentkit.best/healthz'), {
+      ...env,
+      GATEWAY_OWNER_SUBJECT: 'user-1',
+    });
+    expect(res.status).toBe(200);
+  });
+
   it('requires a token in required mode', async () => {
     const res = await worker.fetch(
       new Request('https://staging.mcp.agentkit.best/mcp', {

@@ -141,6 +141,14 @@ describe('Node server', () => {
     expect((error as Error).message).not.toContain(secret);
   });
 
+  it('refuses an owner pin that is not a single subject id', async () => {
+    const error = await startNodeServer({ ...BASE_ENV, GATEWAY_OWNER_SUBJECT: 'user-1 user-2' }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/GATEWAY_OWNER_SUBJECT must be a single subject id/);
+  });
+
   it('rejects a port that is already in use and leaves nothing open', async () => {
     const server = await start();
     await expect(startNodeServer({ ...BASE_ENV, PORT: `${server.port}` })).rejects.toMatchObject({
