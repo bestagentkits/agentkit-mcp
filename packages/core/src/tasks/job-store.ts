@@ -453,12 +453,13 @@ export interface JobMaintenanceResult {
 /**
  * Housekeeping in one batch: fail active jobs past their TTL, settle cancellations whose runner is
  * gone, and delete jobs that expired more than `purgeGraceMs` ago (expired jobs already answer as
- * expired; the grace only keeps the row for diagnostics). Each step touches at most `limit` rows.
+ * expired; the grace only keeps the row for diagnostics). Each update touches at most `limit` rows
+ * and the delete at most `purgeLimit` (default `limit`); the batch is three statements either way.
  */
 export async function maintainJobs(
   db: SqlDatabase,
   now: number,
-  options: { purgeGraceMs: number; limit: number },
+  options: { purgeGraceMs: number; limit: number; purgeLimit?: number },
 ): Promise<JobMaintenanceResult> {
   const expiredError = JSON.stringify(jobError('expired', 'The task expired before it finished'));
   const [expired, cancelled, purged] = (await db.batch([
@@ -480,7 +481,7 @@ export async function maintainJobs(
       .bind(now, options.limit),
     db
       .prepare('DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE expires_at <= ? LIMIT ?)')
-      .bind(now - options.purgeGraceMs, options.limit),
+      .bind(now - options.purgeGraceMs, options.purgeLimit ?? options.limit),
   ])) as Array<{ meta?: { changes?: number }; changes?: number | bigint } | undefined>;
   return { expired: changesOf(expired), cancelled: changesOf(cancelled), purged: changesOf(purged) };
 }

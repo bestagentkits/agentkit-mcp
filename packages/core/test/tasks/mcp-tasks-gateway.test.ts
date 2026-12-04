@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
+import { JOB_MAINTENANCE_COST } from '../../src/modules/gateway/catalog-refresh-jobs.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
-import { JOB_LEASE_MS, JOB_START_GRACE_MS } from '../../src/tasks/job-runner.js';
+import {
+  JOB_LEASE_MS,
+  JOB_MAINTENANCE_LIMIT,
+  JOB_PAID_PURGE_LIMIT,
+  JOB_PURGE_GRACE_MS,
+  JOB_START_GRACE_MS,
+} from '../../src/tasks/job-runner.js';
 import { claimJob, createJob, type Job, requestCancel } from '../../src/tasks/job-store.js';
 import {
   countingDatabase,
@@ -437,4 +444,51 @@ describe('MCP Tasks: crash recovery', () => {
     expect(counted.counter.calls).toBeLessThanOrEqual(12 + 17);
     expect(12 + 17).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
   });
+
+  it.each([
+    ['free', JOB_MAINTENANCE_LIMIT],
+    ['paid', JOB_PAID_PURGE_LIMIT],
+  ] as const)(
+    'purges up to its per-run limit of expired job rows on the %s budget, in one statement',
+    async (plan, limit) => {
+      const h = await setup();
+      // More expired rows, all past the retention grace, than even the paid limit deletes in one run.
+      const old = h.clock.now - 2 * JOB_PURGE_GRACE_MS;
+      const insert = h.db.prepare(
+        `INSERT INTO jobs (id, owner, client_id, required_scope, kind, params, request_digest, origin, status,
+         poll_interval_ms, created_at, updated_at, expires_at)
+       VALUES (?, 'user-1', 'client-1', 'mcp:discover', 'catalog_refresh', '{}', 'd', 'mcp', 'completed', 1000, ?, ?, ?)`,
+      );
+      await h.db.batch(
+        Array.from({ length: JOB_PAID_PURGE_LIMIT + 50 }, (_, i) => insert.bind(`old-${i}`, old, old, old)),
+      );
+      const module = createGatewayModule({ fetch: h.upstream.fetch, resolver: stubResolver, now: () => h.clock.now });
+      const counted = countingDatabase(h.db);
+      const config = parseConfig(
+        {
+          MCP_RESOURCE_URL: RESOURCE,
+          OAUTH_ISSUER: 'https://as.test',
+          MODULES: 'gateway',
+          DATA_ENCRYPTION_KEYS: KEYRING,
+          SCHEDULED_RUN_BUDGET: plan,
+        },
+        { version: '0.0.0-test' },
+      );
+      const services = {
+        config,
+        db: counted.db,
+        audit: sqlAuditSink(counted.db),
+        authenticate: async () => new Response(null, { status: 401 }),
+      };
+      const result = await module.runScheduled(services, { now: h.clock.now });
+      expect(result.failed).toEqual([]);
+      expect(result.jobs).toMatchObject({ purged: limit });
+      const left = await h.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE id LIKE 'old-%'").first<{ n: number }>();
+      expect(left?.n).toBe(JOB_PAID_PURGE_LIMIT + 50 - limit);
+      // Either way the upkeep is the one three-statement batch the budget charges.
+      expect(JOB_MAINTENANCE_COST).toEqual({ queries: 3, fetches: 0 });
+      // A Free cron every 15 minutes purges at most about 19,200 rows a day.
+      expect(JOB_MAINTENANCE_LIMIT * 4 * 24).toBe(19_200);
+    },
+  );
 });

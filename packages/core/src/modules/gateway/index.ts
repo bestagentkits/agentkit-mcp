@@ -2,7 +2,7 @@ import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
-import { JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
+import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import {
@@ -28,7 +28,14 @@ import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { createRateLimiter, purgeExpiredRateLimits, resolveRateLimitRules } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
-import { affordableUnits, createRunBudget, type RunBudget, type RunCost, runBudgetFor } from './run-budget.js';
+import {
+  affordableUnits,
+  createRunBudget,
+  type RunBudget,
+  type RunCost,
+  runBudgetFor,
+  WORKERS_PAID_RUN_BUDGET,
+} from './run-budget.js';
 import {
   capRefreshLimit,
   refreshStaleCatalogs,
@@ -244,6 +251,8 @@ async function runGatewaySteps(
   load: (services: ModuleServices) => Promise<GatewayContext>,
   services: ModuleServices,
   budget: RunBudget,
+  /** The ceiling `budget` was created with. */
+  limits: RunCost,
   result: GatewayMaintenanceResult,
   runOptions: ScheduledRefreshOptions & { now: number },
 ): Promise<void> {
@@ -302,7 +311,9 @@ async function runGatewaySteps(
     if (budget.canAfford(JOB_MAINTENANCE_COST)) {
       budget.charge(JOB_MAINTENANCE_COST);
       ran = true;
-      Object.assign(jobs, await runner.maintain());
+      // A paid (or unbounded) budget deletes more expired rows in the same one statement.
+      const paid = limits.queries >= WORKERS_PAID_RUN_BUDGET.queries;
+      Object.assign(jobs, await runner.maintain(paid ? { purgeLimit: JOB_PAID_PURGE_LIMIT } : {}));
     } else {
       result.deferred.push('job_maintenance');
     }
@@ -393,7 +404,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       const { purgeAuditRounds, purgeCounterRounds, runBudget, ...runOptions } = maintenance;
       const auditRounds = purgeRounds('purgeAuditRounds', purgeAuditRounds, SCHEDULED_PURGE_AUDIT_ROUNDS);
       const counterRounds = purgeRounds('purgeCounterRounds', purgeCounterRounds, SCHEDULED_PURGE_COUNTER_ROUNDS);
-      const budget = createRunBudget(runBudget ?? runBudgetFor(services.config.scheduledRunBudget));
+      const limits = runBudget ?? runBudgetFor(services.config.scheduledRunBudget);
+      const budget = createRunBudget(limits);
       const result: GatewayMaintenanceResult = {
         refresh: null,
         purge: null,
@@ -421,7 +433,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.failed.push('purge');
       }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
-        await runGatewaySteps(load, services, budget, result, { ...runOptions, now });
+        await runGatewaySteps(load, services, budget, limits, result, { ...runOptions, now });
       }
       result.budgetRemaining = budget.remaining();
       return result;

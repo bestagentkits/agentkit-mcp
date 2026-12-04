@@ -89,13 +89,22 @@ export interface JobRunner {
    */
   recover(limit: number, options?: { bounded?: boolean }): Promise<{ recovered: number; deferred: number }>;
   /** Expire, settle and purge (see {@link maintainJobs}). */
-  maintain(options?: { limit?: number }): Promise<JobMaintenanceResult>;
+  maintain(options?: { limit?: number; purgeLimit?: number }): Promise<JobMaintenanceResult>;
 }
 
 /** Days a job row is kept after it expired, for diagnostics; expired jobs already read as expired. */
 export const JOB_PURGE_GRACE_MS = 24 * 60 * 60 * 1000;
-/** Rows one maintenance statement touches at most. */
+/**
+ * Rows one maintenance statement touches at most. On the Workers Free run budget the cron (every 15
+ * minutes) therefore purges at most about 19,200 expired job rows a day.
+ */
 export const JOB_MAINTENANCE_LIMIT = 200;
+/**
+ * Expired job rows one maintenance pass deletes on a run budget at least Workers Paid's (or Node's
+ * unbounded one): the same single statement, so the budget charge is unchanged, with ten times the
+ * rows, about 192,000 a day on the same cron.
+ */
+export const JOB_PAID_PURGE_LIMIT = 2_000;
 
 /** How an attempt ended: the job as it was left, and whether it was given back unfinished. */
 interface Attempted {
@@ -257,6 +266,7 @@ export function createJobRunner(options: { db: SqlDatabase; kinds: readonly JobK
       return maintainJobs(db, now(), {
         purgeGraceMs: JOB_PURGE_GRACE_MS,
         limit: maintenance.limit ?? JOB_MAINTENANCE_LIMIT,
+        purgeLimit: maintenance.purgeLimit ?? maintenance.limit ?? JOB_MAINTENANCE_LIMIT,
       });
     },
   };

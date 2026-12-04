@@ -61,8 +61,12 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
    the attempt stops. If that runtime stops first, the next status poll after its lease runs out
    (or the scheduled run) settles the job as cancelled without resuming it. Work that already finished is reported as finished.
 7. **TTL, retention and polling.** A job and its result are kept one hour (`ttlMs`), then read as
-   expired; rows are purged a day later. The poll hint is two seconds while a job runs. The
-   scheduled run expires, settles and purges in one batch and resumes at most one abandoned job,
+   expired; rows are purged a day later. Each statement of the upkeep batch touches at most 200
+   rows, so on `free` the 15-minute cron purges at most about 19,200 job rows a day; a larger
+   backlog only costs storage, since expired rows already read as expired. On a `paid` (or Node's
+   unbounded) run budget the purge deletes up to 2,000 rows a run (about 192,000 a day on the same
+   cron) in the same single statement, so the budget charge is unchanged. The poll hint is two
+   seconds while a job runs. The scheduled run expires, settles and purges in one batch and resumes at most one abandoned job,
    whatever `SCHEDULED_REFRESH_LIMIT` says, both through the run budget it shares with the purge,
    the idle service tenant purge and the catalog refresh (`run-budget.ts`; `SCHEDULED_RUN_BUDGET`
    `free`, the default, allows 45 D1 queries and 50 fetches, each batched statement counted). The
