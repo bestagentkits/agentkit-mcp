@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { JOB_START_GRACE_MS } from '../../src/tasks/job-runner.js';
-import { createJob } from '../../src/tasks/job-store.js';
+import { JOB_LEASE_MS, JOB_START_GRACE_MS } from '../../src/tasks/job-runner.js';
+import { claimJob, createJob, requestCancel } from '../../src/tasks/job-store.js';
 import { auditRows, createGatewayHarness } from '../gateway/gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
@@ -138,5 +138,39 @@ describe('REST jobs', () => {
     h.clock.now += JOB_START_GRACE_MS;
     const job = await h.settled(id);
     expect(job).toMatchObject({ status: 'completed', attempts: 1 });
+  });
+
+  it('finishes a cancellation whose attempt a stopped runtime abandoned when it is polled', async () => {
+    const h = await setup();
+    const created = await createJob(
+      h.db,
+      {
+        principal: { owner: 'user-1', clientId: 'console', grantId: null },
+        requiredScope: MANAGE,
+        kind: 'catalog_refresh',
+        target: h.connectionId,
+        params: {},
+        origin: 'rest',
+        ttlMs: 60 * 60_000,
+        pollIntervalMs: 2_000,
+        maxActivePerOwner: 5,
+      },
+      h.clock.now,
+    );
+    if (!created.ok) throw new Error(created.reason);
+    const id = created.job.id;
+    // A runtime held the attempt when the cancel arrived, then stopped without settling it.
+    await claimJob(h.db, id, { id: 'dead', until: h.clock.now + JOB_LEASE_MS }, h.clock.now);
+    expect(await requestCancel(h.db, id, h.clock.now)).toMatchObject({ status: 'working' });
+    expect((await h.api('GET', `/jobs/${id}`, h.manager)).json.job.status).toBe('working');
+
+    h.clock.now += JOB_LEASE_MS;
+    const reads = h.upstream.requests.length;
+    const polled = await h.api('GET', `/jobs/${id}`, h.manager);
+    expect(polled.json.job).toMatchObject({ status: 'cancelled', attempts: 1 });
+    const row = await h.db.prepare('SELECT status, lease_id FROM jobs WHERE id = ?').bind(id).first();
+    expect(row).toEqual({ status: 'cancelled', lease_id: null });
+    // Settling never resumes the attempt.
+    expect(h.upstream.requests).toHaveLength(reads);
   });
 });

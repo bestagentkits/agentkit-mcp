@@ -58,7 +58,8 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
 6. **Cooperative cancellation that widens nothing.** Cancelling needs the same binding as a read
    and changes only the job: a job no runtime holds is cancelled at once, a running attempt is
    aborted when it runs in this runtime, and otherwise the request is recorded and honoured when
-   the attempt stops. Work that already finished is reported as finished.
+   the attempt stops. If that runtime stops first, the next status poll after its lease runs out
+   (or the scheduled run) settles the job as cancelled without resuming it. Work that already finished is reported as finished.
 7. **TTL, retention and polling.** A job and its result are kept one hour (`ttlMs`), then read as
    expired; rows are purged a day later. The poll hint is two seconds while a job runs. The
    scheduled run expires, settles and purges in one batch and resumes at most one abandoned job,

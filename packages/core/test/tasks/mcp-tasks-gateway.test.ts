@@ -3,7 +3,7 @@ import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { JOB_LEASE_MS, JOB_START_GRACE_MS } from '../../src/tasks/job-runner.js';
-import { claimJob, createJob, type Job } from '../../src/tasks/job-store.js';
+import { claimJob, createJob, type Job, requestCancel } from '../../src/tasks/job-store.js';
 import {
   countingDatabase,
   createGatewayHarness,
@@ -375,6 +375,21 @@ describe('MCP Tasks: crash recovery', () => {
     expect(done.result.structuredContent).toMatchObject({ server: 'upstream' });
     const row = await h.db.prepare('SELECT attempts FROM jobs WHERE id = ?').bind(job.id).first<{ attempts: number }>();
     expect(row?.attempts).toBe(2);
+  });
+
+  it('settles a cancellation an abandoned attempt never honoured when the task is polled', async () => {
+    const h = await setup();
+    const job = await h.storedJob();
+    await claimJob(h.db, job.id, { id: 'dead', until: h.clock.now + JOB_LEASE_MS }, h.clock.now);
+    expect(await requestCancel(h.db, job.id, h.clock.now)).toMatchObject({ status: 'working' });
+    expect((await h.get(h.agent, job.id)).body.result.status).toBe('working');
+
+    h.clock.now += JOB_LEASE_MS;
+    const reads = h.upstream.requests.length;
+    expect((await h.get(h.agent, job.id)).body.result.status).toBe('cancelled');
+    expect(await h.status(job.id)).toBe('cancelled');
+    // Settling never resumes the attempt.
+    expect(h.upstream.requests.length).toBe(reads);
   });
 
   it('starts a never-started job and settles stale ones from the scheduled run', async () => {

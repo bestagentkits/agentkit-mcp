@@ -238,10 +238,35 @@ export function needsRecovery(job: Job, now: number, startGraceMs: number): bool
 }
 
 /**
+ * Whether a cancellation was recorded for an active job whose attempt no runtime holds any more (its
+ * lease ran out, or it never started): nothing is left to stop, so the job can be settled now.
+ */
+export function needsCancelSettled(job: Job, now: number): boolean {
+  if (job.status !== 'working' && job.status !== 'input_required') return false;
+  return job.cancelRequestedAt !== null && (job.leaseUntil === null || job.leaseUntil <= now);
+}
+
+/**
+ * What a status poll does to a job it may read: finishes a cancellation whose attempt was abandoned,
+ * or resumes an abandoned job through `start`. Returns the job as the poll should report it.
+ */
+export async function pollJob(
+  runner: JobRunner,
+  job: Job,
+  now: number,
+  startGraceMs: number,
+  start: () => void,
+): Promise<Job> {
+  if (needsCancelSettled(job, now)) return (await runner.cancel(job.id)) ?? job;
+  if (needsRecovery(job, now, startGraceMs)) start();
+  return job;
+}
+
+/**
  * MCP access to the caller's tasks. A task is the caller's only when owner, client and grant all
  * match the token, the token still holds the scope the creating tool needed, and the resource the
  * job acted on still exists; anything else reads as not found. A poll that finds a job abandoned by
- * a stopped runtime starts recovery in the background.
+ * a stopped runtime starts recovery in the background, or settles it when it was being cancelled.
  */
 function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGraceMs: number): TaskAccess {
   async function lookup(taskId: string, ctx: ServerContext) {
@@ -263,8 +288,9 @@ function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGraceMs: nu
       const found = await lookup(taskId, ctx);
       if (found === undefined || found === 'expired') return found;
       const { job, gateway, runner, authInfo } = found;
-      if (needsRecovery(job, gateway.now(), startGraceMs)) runInBackground(authInfo, () => runner.execute(job.id));
-      return job;
+      return pollJob(runner, job, gateway.now(), startGraceMs, () =>
+        runInBackground(authInfo, () => runner.execute(job.id)),
+      );
     },
     async cancel(taskId, ctx) {
       const found = await lookup(taskId, ctx);

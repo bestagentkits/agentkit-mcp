@@ -10,7 +10,7 @@ import {
   gatewayJobRunner,
   IdempotencyKey,
   JOB_KINDS,
-  needsRecovery,
+  pollJob,
   startJob,
 } from './catalog-refresh-jobs.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
@@ -124,11 +124,13 @@ export function registerJobRoutes(api: Hono<ApiEnv>): void {
   api.get('/jobs/:id', async (c) => {
     const job = await visibleJob(c);
     if (job instanceof Response) return job;
-    // A poll that finds the job abandoned by a stopped runtime resumes it in the background.
-    if (needsRecovery(job, c.var.gateway.now(), JOB_START_GRACE_MS)) {
-      startJob(gatewayJobRunner(c.var.gateway), job, keepAlive(c), undefined);
-    }
-    return c.json({ job: jobView(job, true) });
+    // A poll that finds the job abandoned by a stopped runtime resumes it in the background, or
+    // finishes the cancellation that runtime could no longer honour.
+    const runner = gatewayJobRunner(c.var.gateway);
+    const polled = await pollJob(runner, job, c.var.gateway.now(), JOB_START_GRACE_MS, () =>
+      startJob(runner, job, keepAlive(c), undefined),
+    );
+    return c.json({ job: jobView(polled, true) });
   });
 
   api.post('/jobs/:id/cancel', async (c) => {
