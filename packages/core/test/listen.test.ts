@@ -1,6 +1,12 @@
 import type { ServerEvent } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
-import { ListenStreamLimiter, pollingEventBus } from '../src/listen.js';
+import {
+  LISTEN_INVOCATION_QUERY_BUDGET,
+  LISTEN_MAX_POLLS,
+  ListenStreamLimiter,
+  listenMaxPolls,
+  pollingEventBus,
+} from '../src/listen.js';
 import type { CatalogRevision } from '../src/modules/module.js';
 
 const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -57,6 +63,63 @@ describe('pollingEventBus', () => {
     expect([ended, failing.reads]).toEqual([3, 2]);
   });
 
+  it('re-checks authorization every few polls and ends when it fails or throws', async () => {
+    for (const verdict of [async () => false, async () => Promise.reject(new Error('key set down'))]) {
+      let ended = 0;
+      let checks = 0;
+      const feed = feedOf([rev(0)]);
+      pollingEventBus(
+        {
+          feed,
+          expiresAtMs: Date.now() + 60_000,
+          intervalMs: 1,
+          maxPolls: 10,
+          revalidateEvery: 3,
+          revalidate: () => {
+            checks += 1;
+            return verdict();
+          },
+        },
+        () => {
+          ended += 1;
+        },
+      ).subscribe(() => {});
+      await settle();
+      // The baseline and 3 polls, then the failed check ends the stream before a fourth read.
+      expect([ended, checks, feed.reads]).toEqual([1, 1, 4]);
+    }
+
+    let checks = 0;
+    const kept = feedOf([rev(0)]);
+    pollingEventBus(
+      {
+        feed: kept,
+        expiresAtMs: Date.now() + 60_000,
+        intervalMs: 1,
+        maxPolls: 7,
+        revalidateEvery: 3,
+        revalidate: async () => {
+          checks += 1;
+          return true;
+        },
+      },
+      () => {},
+    ).subscribe(() => {});
+    await settle();
+    expect([checks, kept.reads]).toEqual([2, 8]);
+  });
+
+  it('ends no later than the token expiry, even mid-interval', async () => {
+    let endedAt = 0;
+    const expiresAtMs = Date.now() + 15;
+    pollingEventBus({ feed: feedOf([rev(0)]), expiresAtMs, intervalMs: 10_000 }, () => {
+      endedAt = Date.now();
+    }).subscribe(() => {});
+    await settle(60);
+    expect(endedAt).toBeGreaterThanOrEqual(expiresAtMs);
+    expect(endedAt - expiresAtMs).toBeLessThan(40);
+  });
+
   it('ignores outside publishes and stops polling once unsubscribed', async () => {
     const feed = feedOf([rev(0), rev(5)]);
     const events: ServerEvent[] = [];
@@ -82,5 +145,21 @@ describe('ListenStreamLimiter', () => {
     first?.();
     expect(limiter.acquire('a')).toBeDefined();
     expect(limiter.acquire('a')).toBeUndefined();
+  });
+});
+
+describe('listenMaxPolls', () => {
+  it('keeps a whole listen invocation within the query budget', () => {
+    // Warm instance: one admission query and the baseline read leave room for every poll.
+    expect(listenMaxPolls(1)).toBe(LISTEN_MAX_POLLS);
+    // Cold instance that applied a migration batch of 22 statements first.
+    expect(listenMaxPolls(22 + 1)).toBe(LISTEN_INVOCATION_QUERY_BUDGET - 23 - 1);
+    for (const spent of [0, 1, 10, 23, 30, 48, 49, 60]) {
+      expect(spent + 1 + listenMaxPolls(spent)).toBeLessThanOrEqual(
+        Math.max(LISTEN_INVOCATION_QUERY_BUDGET, spent + 1),
+      );
+      expect(listenMaxPolls(spent)).toBeGreaterThanOrEqual(0);
+    }
+    expect(listenMaxPolls(1, 5)).toBe(5);
   });
 });

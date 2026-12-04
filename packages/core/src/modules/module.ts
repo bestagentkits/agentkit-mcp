@@ -84,7 +84,23 @@ export interface CatalogRevision {
  */
 export interface ChangeFeed {
   revision(): Promise<CatalogRevision>;
+  /**
+   * Admit one new listen stream before it opens, for example by charging the owner's rate limit so
+   * streams stay bounded across runtime instances. Reports the storage queries it made. Absent means
+   * every stream is admitted at no cost. Throws when storage fails, which refuses the stream.
+   */
+  admit?(): Promise<ListenAdmission>;
 }
+
+/** Whether a listen stream may open, and the storage queries deciding that cost. */
+export type ListenAdmission =
+  | { ok: true; queries: number }
+  | {
+      ok: false;
+      queries: number;
+      /** Whole seconds until a stream can open. */
+      retryAfter: number;
+    };
 
 /** What a scope challenge resolver sees of one request. */
 export interface ScopeChallengeContext {

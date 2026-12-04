@@ -11,6 +11,7 @@ import {
   COMPLETIONS_PER_MINUTE,
   DAY_MS,
   HOUR_MS,
+  LISTEN_OPENS_PER_HOUR,
   MINUTE_MS,
   OAUTH_CALLBACKS_PER_MINUTE,
   OAUTH_STARTS_PER_HOUR,
@@ -21,10 +22,10 @@ import {
 
 /**
  * What a limit counts: `mcp_call_tool` calls (and federated resource reads and prompt gets),
- * federated completions, management API changes or upstream OAuth starts per owner, or requests to
- * the unauthenticated OAuth callback routes per client address.
+ * federated completions, management API changes, upstream OAuth starts or `subscriptions/listen`
+ * stream opens per owner, or requests to the unauthenticated OAuth callback routes per client address.
  */
-export type RateLimitBucket = 'tool_call' | 'completion' | 'api_mutation' | 'oauth_start' | 'oauth_callback';
+export type RateLimitBucket = 'tool_call' | 'completion' | 'api_mutation' | 'oauth_start' | 'oauth_callback' | 'listen';
 
 export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'tool_call',
@@ -32,6 +33,7 @@ export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'api_mutation',
   'oauth_start',
   'oauth_callback',
+  'listen',
 ];
 
 /** At most `limit` consumptions per owner in each fixed, epoch-aligned window of `windowMs`. */
@@ -61,6 +63,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
   oauth_start: [{ windowMs: HOUR_MS, limit: OAUTH_STARTS_PER_HOUR }],
   // Keyed by a hash of the client address: anyone can reach these routes, and each costs D1 reads.
   oauth_callback: [{ windowMs: MINUTE_MS, limit: OAUTH_CALLBACKS_PER_MINUTE }],
+  // Bounds an owner's listen streams across runtime instances, which the per-instance cap cannot.
+  listen: [{ windowMs: HOUR_MS, limit: LISTEN_OPENS_PER_HOUR }],
 };
 
 const MIN_WINDOW_MS = 1_000;
@@ -295,6 +299,7 @@ export function rateLimitMessage(refusal: RateLimitRefusal): string {
     api_mutation: 'management changes',
     oauth_start: 'OAuth authorization starts',
     oauth_callback: 'OAuth callback requests from one address',
+    listen: 'listen streams opened',
   }[refusal.bucket];
   return `Rate limit reached: at most ${refusal.limit} ${what} per ${describeWindow(refusal.windowMs)}; retry after ${refusal.retryAfter} s`;
 }

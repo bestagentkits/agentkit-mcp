@@ -44,10 +44,23 @@ recorded in the [evidence report](../phase-0-evidence.md#protocol-hardening-evid
    - Each listen request gets its own SDK handler, whose bus polls only the caller's counters, so a
      notification never crosses owners.
    - A stream reads a baseline, then one counter row every 30 seconds. It completes gracefully
-     (`resultType: "complete"`) after 40 polls, at token expiry or on a storage error, and the
-     client re-listens. That stays inside 50 queries per invocation. An owner holds at most 4
-     streams per runtime instance. Every service client of one service owner shares those 4, as it
-     shares the owner's other limits ([ADR 0011](0011-service-principals-and-machine-identity.md)).
+     (`resultType: "complete"`) after at most 40 polls, at token expiry or on a storage error, and
+     the client re-listens.
+   - The whole listen invocation stays within 50 storage queries, including a cold instance's
+     schema migration in the same invocation: the poll cap is what remains after the migration
+     statements (each statement of a batch counted), the admission query and the baseline read. A
+     request whose migration left no room for those two is refused with `retryAfter: 1`, and the
+     client re-listens on the now warm instance.
+   - Opening a stream is charged to the owner's `listen` rate limit in the database (30 an hour by
+     default, one query), so an owner's streams stay bounded across runtime instances, to about 10
+     open at once. On top of that an owner holds at most 4 streams per runtime instance; that cap is
+     per instance, not global. Both count every service client of one service owner together, as
+     its other limits do ([ADR 0011](0011-service-principals-and-machine-identity.md)).
+   - A stream ends no later than its token's expiry. Every 10 polls (about 5 minutes) it re-verifies
+     the token (signature against the current issuer keys, expiry, owner pin) and that it still gets
+     a change feed, at no storage cost. Verification is offline, so a grant or client revoked at
+     the authorization server keeps receiving data-free change signals until that re-check fails or
+     the token expires.
    - A service principal's counters are its own client tenant's, never its service owner's or a
      person's, and a module that does not serve service principals contributes no feed to one.
    - Only callers holding `mcp:discover` get a feed. `listChanged` is advertised only on the 2026
@@ -97,7 +110,8 @@ recorded in the [evidence report](../phase-0-evidence.md#protocol-hardening-evid
 ## Consequences
 
 - Hosts on the 2026 era learn of catalog and governance changes within about 30 seconds, with no
-  session state. A listen stream costs at most about 41 storage reads over 20 minutes.
+  session state. A listen stream costs at most 42 storage queries over 20 minutes on a warm
+  instance, and polls less on a cold one.
 - Triggers add row writes to catalog refreshes that change rows. An unchanged upsert fires nothing.
   The counters table holds one small row per owner.
 - On Node, an open listen stream holds shutdown until the grace period closes its socket. The client

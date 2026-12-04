@@ -18,7 +18,7 @@ import {
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
-import { purgeExpiredRateLimits } from './rate-limit.js';
+import { createRateLimiter, purgeExpiredRateLimits, resolveRateLimitRules } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
   refreshLimitAfterTenantWork,
@@ -174,6 +174,7 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
 export function createGatewayModule(options: GatewayModuleOptions = {}): GatewayModuleWithMaintenance {
   const auditRetentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
   const load = contextLoader(options);
+  const rateLimitRules = resolveRateLimitRules(options.rateLimits);
   /** The gateway context for one caller; loading it records a service principal as seen. */
   const callerContext = (services: ModuleServices, principal: Principal | undefined) => async () => {
     const context = await load(services);
@@ -214,7 +215,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       return gatewayContentSource(principal, callerContext(services, principal));
     },
     changeFeed(services, principal) {
-      return gatewayChangeFeed(services.db, principal);
+      const { db } = services;
+      if (!db) return undefined;
+      return gatewayChangeFeed(db, principal, {
+        rateLimiter: createRateLimiter(db, { now: options.now ?? Date.now, rules: rateLimitRules }),
+        rules: rateLimitRules,
+        audit: services.audit,
+      });
     },
     scopeChallenge: gatewayScopeChallenge,
     registerRoutes(app, services) {

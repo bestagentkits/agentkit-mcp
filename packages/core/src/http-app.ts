@@ -21,10 +21,13 @@ import {
 import { describeCapabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
 import {
+  LISTEN_FIXED_QUERIES,
+  LISTEN_INVOCATION_QUERY_BUDGET,
   LISTEN_MAX_POLLS,
   LISTEN_POLL_INTERVAL_MS,
   ListenStreamLimiter,
   listenLimitResponse,
+  listenMaxPolls,
   pollingEventBus,
   serveListenStream,
 } from './listen.js';
@@ -36,9 +39,15 @@ import {
   type ResolvedRuntime,
   type ServerDeps,
 } from './mcp-server.js';
-import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices, moduleServes } from './modules/module.js';
+import {
+  type GatewayModule,
+  type ListenAdmission,
+  MODULE_ROUTE_PREFIX,
+  type ModuleServices,
+  moduleServes,
+} from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
-import { ensureSchema, type SqlDatabase } from './store/sql.js';
+import { ensureSchemaCounted, type SqlDatabase } from './store/sql.js';
 import {
   type AuthorizationOutcome,
   continueInboundTrace,
@@ -65,8 +74,11 @@ export interface GatewayAppDeps extends ServerDeps {
   modules?: readonly GatewayModule[];
   /** Fetch used to export traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (tests); defaults to the global fetch. */
   otlpFetch?: typeof fetch;
-  /** Listen stream polling (tests); defaults to {@link LISTEN_POLL_INTERVAL_MS} and {@link LISTEN_MAX_POLLS}. */
-  listen?: { intervalMs?: number; maxPolls?: number };
+  /**
+   * Listen stream polling (tests); defaults to {@link LISTEN_POLL_INTERVAL_MS}, {@link LISTEN_MAX_POLLS}
+   * and {@link LISTEN_REVALIDATE_POLLS}.
+   */
+  listen?: { intervalMs?: number; maxPolls?: number; revalidateEvery?: number };
 }
 
 /** Resolve module state once per app. Unknown ids in `MODULES` are a configuration error. */
@@ -315,6 +327,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     authInfo: AuthInfo | undefined,
     facts: McpRequestFacts,
     trace: Trace | undefined,
+    schemaSpent: number,
   ): Promise<Response | undefined> {
     if (facts.route !== 'modern' || facts.method !== 'subscriptions/listen') return undefined;
     const principal = principalOf(authInfo);
@@ -324,13 +337,43 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     const { parsedBody } = facts;
     const id = typeof parsedBody === 'object' && parsedBody !== null ? Reflect.get(parsedBody, 'id') : undefined;
     if (!release) return listenLimitResponse(id);
+    if (schemaSpent + LISTEN_FIXED_QUERIES > LISTEN_INVOCATION_QUERY_BUDGET) {
+      // A cold start that spent the invocation's budget on migrations leaves no room for the
+      // stream's own reads: refuse it for a second; the client re-listens on the now warm instance.
+      release();
+      return listenLimitResponse(id, 1);
+    }
+    let admission: ListenAdmission;
+    try {
+      admission = (await feed.admit?.()) ?? { ok: true, queries: 0 };
+    } catch (error) {
+      release();
+      throw error;
+    }
+    if (!admission.ok) {
+      release();
+      return listenLimitResponse(id, admission.retryAfter);
+    }
     let close: () => Promise<void> = async () => undefined;
+    const token = authInfo?.token;
     const options = {
       feed,
+      // The stream never outlives the token it was opened with.
       expiresAtMs: principal.expiresAt * 1000,
       intervalMs: deps.listen?.intervalMs ?? LISTEN_POLL_INTERVAL_MS,
-      maxPolls: deps.listen?.maxPolls ?? LISTEN_MAX_POLLS,
+      // What is left of the invocation's query budget after the schema and admission queries.
+      maxPolls: listenMaxPolls(schemaSpent + admission.queries, deps.listen?.maxPolls ?? LISTEN_MAX_POLLS),
       onPoll: (outcome: 'unchanged' | 'changed' | 'error') => recordListenPoll(trace, outcome),
+      // Offline verification sees no revocation before expiry, but a re-check catches a retired
+      // issuer key, the owner pin and a token that no longer gets this feed. No storage query.
+      revalidate: async () => {
+        if (!token) return false;
+        const info = await verifier.verifyAccessToken(token);
+        tokenPrincipalKind(info);
+        const current = principalOf(info);
+        return current?.subject === principal.subject && changeFeedFor(runtime, current) !== undefined;
+      },
+      ...(deps.listen?.revalidateEvery === undefined ? {} : { revalidateEvery: deps.listen.revalidateEvery }),
     };
     const bus = pollingEventBus(options, () => {
       close().catch(() => undefined);
@@ -365,16 +408,17 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   // takes skills down: the MCP endpoint drops module tools and module routes answer 503.
   const { db } = runtime.services;
   const needsSchema = Boolean(db) && runtime.modules.some((m) => m.enabled);
-  async function schemaReady(): Promise<boolean> {
-    if (!db || !needsSchema) return true;
+  /** The storage queries this request spent making the schema ready, or undefined when it is not. */
+  async function schemaQueries(): Promise<number | undefined> {
+    if (!db || !needsSchema) return 0;
     try {
-      await ensureSchema(db);
-      return true;
+      return await ensureSchemaCounted(db);
     } catch (error) {
       console.error('gateway storage unavailable', error instanceof Error ? error.name : 'unknown');
-      return false;
+      return undefined;
     }
   }
+  const schemaReady = async (): Promise<boolean> => (await schemaQueries()) !== undefined;
 
   app.get('/healthz', (c) =>
     c.json({
@@ -430,10 +474,11 @@ export function createGatewayApp(deps: GatewayAppDeps) {
           continueInboundTrace(trace, inspected.facts.trace);
           labelMcpRequest(trace, inspected.facts);
         }
-        const ready = await schemaReady();
+        const spent = await schemaQueries();
+        const ready = spent !== undefined;
         const { parsedBody } = inspected.facts;
         response =
-          (ready ? await serveListen(request, authInfo, inspected.facts, trace) : undefined) ??
+          (ready ? await serveListen(request, authInfo, inspected.facts, trace, spent) : undefined) ??
           (await (ready ? handler : degradedHandler).fetch(request, {
             ...(authInfo ? { authInfo } : {}),
             ...(parsedBody !== undefined ? { parsedBody } : {}),

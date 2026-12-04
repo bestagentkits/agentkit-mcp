@@ -519,41 +519,60 @@ function revisionTriggers(): string[] {
 const applied = new WeakMap<SqlDatabase, Promise<void>>();
 
 /** Apply pending migrations once per database handle. Safe to call on every request. */
-export function ensureSchema(db: SqlDatabase): Promise<void> {
-  let pending = applied.get(db);
-  if (!pending) {
-    pending = migrate(db).catch((error: unknown) => {
-      applied.delete(db);
-      throw error;
-    });
-    applied.set(db, pending);
-  }
-  return pending;
+export async function ensureSchema(db: SqlDatabase): Promise<void> {
+  await ensureSchemaCounted(db);
 }
 
-async function migrate(db: SqlDatabase): Promise<void> {
+/**
+ * {@link ensureSchema}, reporting the storage queries this call made itself, each statement of a
+ * batch counted as one: 0 when the schema was already ready or another call is applying it, 2 on
+ * a migrated database, and more when this call applies migrations. A caller with a per-invocation
+ * query budget (a listen stream) subtracts it.
+ */
+export async function ensureSchemaCounted(db: SqlDatabase): Promise<number> {
+  const existing = applied.get(db);
+  if (existing) {
+    await existing;
+    return 0;
+  }
+  const counter = { queries: 0 };
+  const pending = migrate(db, counter).catch((error: unknown) => {
+    applied.delete(db);
+    throw error;
+  });
+  applied.set(db, pending);
+  await pending;
+  return counter.queries;
+}
+
+/** Applies pending migrations, counting each statement it runs (a batch's statements one by one). */
+async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<void> {
   await db
     .prepare('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
     .run();
   const { results } = await db.prepare('SELECT id FROM schema_migrations').all<{ id: string }>();
+  counter.queries += 2;
   const done = new Set(results.map((row) => row.id));
   for (const migration of MIGRATIONS) {
     if (done.has(migration.id)) continue;
-    const additions = await missingColumns(db, migration.columns ?? []);
+    const additions = await missingColumns(db, migration.columns ?? [], counter);
+    const statements = [
+      ...migration.statements.map((sql) => db.prepare(sql)),
+      ...additions.map(({ table, column, definition }) =>
+        db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
+      ),
+      ...(migration.after ?? []).map((sql) => db.prepare(sql)),
+      db
+        .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
+        .bind(migration.id, Date.now()),
+    ];
+    counter.queries += statements.length;
     try {
-      await db.batch([
-        ...migration.statements.map((sql) => db.prepare(sql)),
-        ...additions.map(({ table, column, definition }) =>
-          db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
-        ),
-        ...(migration.after ?? []).map((sql) => db.prepare(sql)),
-        db
-          .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
-          .bind(migration.id, Date.now()),
-      ]);
+      await db.batch(statements);
     } catch (error) {
       // Another runtime that cold-started at the same time applied it first; its batch committed and
       // ours (for example a duplicate ALTER TABLE ... ADD COLUMN) rolled back. Anything else is real.
+      counter.queries += 1;
       if (!(await isApplied(db, migration.id))) throw error;
     }
   }
@@ -562,7 +581,11 @@ async function migrate(db: SqlDatabase): Promise<void> {
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
 /** The columns of `wanted` whose table exists without them. Names are code constants, checked anyway. */
-async function missingColumns(db: SqlDatabase, wanted: readonly ColumnAddition[]): Promise<ColumnAddition[]> {
+async function missingColumns(
+  db: SqlDatabase,
+  wanted: readonly ColumnAddition[],
+  counter: { queries: number },
+): Promise<ColumnAddition[]> {
   const existing = new Map<string, Set<string>>();
   const missing: ColumnAddition[] = [];
   for (const addition of wanted) {
@@ -572,6 +595,7 @@ async function missingColumns(db: SqlDatabase, wanted: readonly ColumnAddition[]
     let columns = existing.get(addition.table);
     if (!columns) {
       const { results } = await db.prepare(`PRAGMA table_info(${addition.table})`).all<{ name: string }>();
+      counter.queries += 1;
       columns = new Set(results.map((row) => row.name));
       existing.set(addition.table, columns);
     }

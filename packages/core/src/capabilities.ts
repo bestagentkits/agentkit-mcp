@@ -160,7 +160,12 @@ export const CapabilitiesDocument = z
           .number()
           .int()
           .describe('A listen stream completes after about this long; the client re-listens'),
-        maxStreamsPerOwner: z.number().int(),
+        maxStreamsPerOwner: z
+          .number()
+          .int()
+          .describe(
+            'Listen streams one owner may hold open in one runtime instance; not a global bound, since opening a stream is also rate limited per owner across instances',
+          ),
       })
       .describe('Change notifications; the 2025 era has no stream to carry them and never advertises listChanged'),
     telemetry: z.object({

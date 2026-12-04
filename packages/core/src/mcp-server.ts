@@ -83,6 +83,16 @@ export function changeFeedFor(runtime: ResolvedRuntime, principal: Principal | u
   if (feeds.length === 0) return undefined;
   if (feeds.length === 1) return feeds[0];
   return {
+    async admit() {
+      // Every feed admits in turn; the first refusal refuses the stream.
+      let queries = 0;
+      for (const feed of feeds) {
+        const admission = (await feed.admit?.()) ?? { ok: true, queries: 0 };
+        queries += admission.queries;
+        if (!admission.ok) return { ...admission, queries };
+      }
+      return { ok: true, queries };
+    },
     async revision() {
       const all = await Promise.all(feeds.map((feed) => feed.revision()));
       return all.reduce(

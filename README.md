@@ -209,7 +209,9 @@ only what the code in this repository does today.
       - Each stream checks one per-owner change counter every 30 seconds (one D1 read).
       - A stream completes gracefully after 40 checks (about 20 minutes), at token expiry or on a
         storage error. The client then re-listens.
-      - An owner may hold at most 4 open streams per runtime instance.
+      - Opening a stream counts against the owner's `listen` rate limit (30 an hour, across every
+        instance), and an owner may hold at most 4 open streams per runtime instance.
+      - A stream ends at its token's expiry at the latest and re-verifies the token every 10 checks.
       - A hybrid profile re-ranked by later use is not signalled.
       - The 2025 era advertises `listChanged: false`: with no session and `GET` answered `405`, it
         has no stream to carry notifications. Those hosts see a changed list the next time they

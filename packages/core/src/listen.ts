@@ -8,14 +8,43 @@ import type { CatalogRevision, ChangeFeed } from './modules/module.js';
 export const LISTEN_POLL_INTERVAL_MS = 30_000;
 
 /**
- * Reads one stream makes before it ends gracefully (about 20 minutes at the default interval). Kept
- * under the Workers Free budget of 50 storage queries per invocation together with the baseline read
- * and the request's own queries; the client opens a new stream when this one completes.
+ * Reads one stream makes at most before it ends gracefully (about 20 minutes at the default
+ * interval); the client opens a new stream when this one completes. {@link listenMaxPolls} lowers it
+ * so a whole listen invocation stays within {@link LISTEN_INVOCATION_QUERY_BUDGET}.
  */
 export const LISTEN_MAX_POLLS = 40;
 
-/** Listen streams one owner may hold open in one runtime instance. */
+/** Storage queries one listen invocation may make in all: the Workers Free limit per invocation. */
+export const LISTEN_INVOCATION_QUERY_BUDGET = 50;
+
+/**
+ * Queries a stream needs before its first poll at the default rules: one admission query (the
+ * owner's rate limit) and the baseline read. A request that already spent more than the rest of the
+ * budget on schema migrations does not open a stream.
+ */
+export const LISTEN_FIXED_QUERIES = 2;
+
+/**
+ * Every this many polls a stream re-checks that the caller's token still verifies (signature,
+ * issuer key, expiry, owner pin) and still gets a change feed. It costs no storage query.
+ */
+export const LISTEN_REVALIDATE_POLLS = 10;
+
+/**
+ * Listen streams one owner may hold open in one runtime instance. Not a global bound: across
+ * instances, opening a stream is also charged to the owner's rate limit by the module offering the
+ * feed (see {@link ChangeFeed.admit}).
+ */
 export const MAX_LISTEN_STREAMS_PER_OWNER = 4;
+
+/**
+ * The polls a stream may make after `spent` storage queries in its invocation (schema migration,
+ * admission) and its baseline read, capped at `cap`. Zero when nothing is left: the stream is
+ * acknowledged and completes at once, and the client re-listens on a warm instance.
+ */
+export function listenMaxPolls(spent: number, cap: number = LISTEN_MAX_POLLS): number {
+  return Math.max(0, Math.min(cap, LISTEN_INVOCATION_QUERY_BUDGET - spent - 1));
+}
 
 /** JSON-RPC code the SDK's own listen router answers a full subscription table with. */
 const SUBSCRIPTION_LIMIT_CODE = -32603;
@@ -29,6 +58,12 @@ export interface ListenOptions {
   now?: () => number;
   /** Called once per counter read, for telemetry. */
   onPoll?: (outcome: 'unchanged' | 'changed' | 'error') => void;
+  /**
+   * Whether the caller is still authorized, asked every {@link LISTEN_REVALIDATE_POLLS} polls; the
+   * stream ends when it answers false or throws.
+   */
+  revalidate?: () => Promise<boolean>;
+  revalidateEvery?: number;
 }
 
 const EVENTS: readonly [keyof CatalogRevision, ServerEvent][] = [
@@ -49,6 +84,7 @@ export function pollingEventBus(options: ListenOptions, end: () => void): Server
   const now = options.now ?? Date.now;
   const intervalMs = options.intervalMs ?? LISTEN_POLL_INTERVAL_MS;
   const maxPolls = options.maxPolls ?? LISTEN_MAX_POLLS;
+  const revalidateEvery = Math.max(1, options.revalidateEvery ?? LISTEN_REVALIDATE_POLLS);
   return {
     publish() {
       // Events come only from the poll below; nothing else may push into a principal's stream.
@@ -82,12 +118,25 @@ export function pollingEventBus(options: ListenOptions, end: () => void): Server
           return undefined;
         }
       };
+      const stillAuthorized = async (): Promise<boolean> => {
+        if (!options.revalidate) return true;
+        try {
+          return await options.revalidate();
+        } catch {
+          return false;
+        }
+      };
       const tick = async () => {
         if (stopped) return;
         if (options.expiresAtMs - now() <= 0) {
           finish();
           return;
         }
+        if (polls > 0 && polls % revalidateEvery === 0 && !(await stillAuthorized())) {
+          finish();
+          return;
+        }
+        if (stopped) return;
         polls += 1;
         const current = await read();
         if (!current || stopped) return;
@@ -132,13 +181,21 @@ export class ListenStreamLimiter {
   }
 }
 
-/** The answer to a listen request over the owner's limit, shaped as the SDK's own listen router answers it. */
-export function listenLimitResponse(id: unknown): Response {
+/**
+ * The answer to a listen request over the owner's limit, shaped as the SDK's own listen router
+ * answers it. `retryAfter` (seconds) is set when the owner's rate limit, not the instance's stream
+ * cap, refused it.
+ */
+export function listenLimitResponse(id: unknown, retryAfter?: number): Response {
   return Response.json(
     {
       jsonrpc: '2.0',
       id: typeof id === 'string' || typeof id === 'number' ? id : null,
-      error: { code: SUBSCRIPTION_LIMIT_CODE, message: 'Subscription limit reached' },
+      error: {
+        code: SUBSCRIPTION_LIMIT_CODE,
+        message: 'Subscription limit reached',
+        ...(retryAfter === undefined ? {} : { data: { retryAfter } }),
+      },
     },
     { status: 200 },
   );

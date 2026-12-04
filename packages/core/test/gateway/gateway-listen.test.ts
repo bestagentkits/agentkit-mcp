@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { LISTEN_INVOCATION_QUERY_BUDGET } from '../../src/listen.js';
 import { readCatalogRevision } from '../../src/modules/gateway/change-feed.js';
+import type { GatewayModuleOptions } from '../../src/modules/gateway/context.js';
+import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
 import { rpc } from '../helpers.js';
-import { createGatewayHarness } from './gateway-harness.js';
+import { countingDatabase, createGatewayHarness } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -62,8 +65,11 @@ function sseReader(response: Response) {
   };
 }
 
-async function setup(listen: { intervalMs?: number; maxPolls?: number } = { intervalMs: 10 }) {
-  const h = await createGatewayHarness({}, {}, { listen });
+async function setup(
+  listen: { intervalMs?: number; maxPolls?: number; revalidateEvery?: number } = { intervalMs: 10 },
+  moduleOptions: GatewayModuleOptions = {},
+) {
+  const h = await createGatewayHarness({}, moduleOptions, { listen });
   const manager = await h.token(MANAGE);
   const added = await h.addConnection(manager);
   expect(added.status).toBe(201);
@@ -198,6 +204,78 @@ describe('subscriptions/listen', () => {
     const again = await listen(h, agent, ALL_LISTS, 21);
     expect((await again.stream.next())?.method).toBe('notifications/subscriptions/acknowledged');
     for (const stream of [...open.slice(1), again.stream]) await stream.cancel();
+  });
+});
+
+describe('subscriptions/listen budgets', () => {
+  const HOUR = 60 * 60_000;
+
+  it("charges every open to the owner's rate limit, so streams stay bounded across instances", async () => {
+    const { h, agent } = await setup({ intervalMs: 1_000 }, { rateLimits: { listen: [{ windowMs: HOUR, limit: 2 }] } });
+    for (const id of [50, 51]) {
+      const opened = await listen(h, agent, ALL_LISTS, id);
+      expect((await opened.stream.next())?.method).toBe('notifications/subscriptions/acknowledged');
+      // Closed at once, so the per-instance concurrency cap never fills.
+      await opened.stream.cancel();
+    }
+    const refused = await listen(h, agent, ALL_LISTS, 52);
+    const body = (await refused.response.json()) as {
+      id: number;
+      error: { code: number; data: { retryAfter: number } };
+    };
+    expect(body).toMatchObject({ id: 52, error: { code: -32603 } });
+    expect(body.error.data.retryAfter).toBeGreaterThan(0);
+    const counted = await h.db
+      .prepare("SELECT owner, count FROM rate_limit_counters WHERE bucket = 'listen'")
+      .all<{ owner: string; count: number }>();
+    expect(counted.results).toEqual([{ owner: 'user-1', count: 2 }]);
+    expect(
+      (
+        await h.db
+          .prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action = 'gateway.listen'")
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(1);
+    // Another owner keeps its own budget.
+    const other = await listen(h, await h.token(AGENT, 'user-2'), ALL_LISTS, 53);
+    expect((await other.stream.next())?.method).toBe('notifications/subscriptions/acknowledged');
+    await other.stream.cancel();
+  });
+
+  it('keeps a listen invocation on a cold instance after a deploy within the query budget', async () => {
+    let counter: ReturnType<typeof countingDatabase>['counter'] | undefined;
+    const h = await createGatewayHarness(
+      {},
+      {},
+      {
+        listen: { intervalMs: 1 },
+        wrapDb: (db: SqlDatabase) => {
+          const counting = countingDatabase(db);
+          counter = counting.counter;
+          return counting.db;
+        },
+      },
+    );
+    // The database is migrated except for the newest migration, as on the first request after a
+    // deploy that adds one; the app's own handle has not run any migration yet.
+    await ensureSchema(h.db);
+    await h.db.prepare("DELETE FROM schema_migrations WHERE id = '0011_catalog_revisions'").run();
+    const { stream } = await listen(h, await h.token(AGENT));
+    expect((await stream.next())?.method).toBe('notifications/subscriptions/acknowledged');
+    expect(await stream.next()).toMatchObject({ id: 9, result: { resultType: 'complete' } });
+    const migrated = counter?.batches.find((batch) => batch.some((sql) => sql.includes('catalog_revisions')));
+    expect(migrated?.length).toBeGreaterThan(10);
+    expect(counter?.executed).toBe(LISTEN_INVOCATION_QUERY_BUDGET);
+  });
+
+  it('keeps streaming while the token still verifies and gets the feed', async () => {
+    const { h, manager, agent, connectionId: id } = await setup({ intervalMs: 5, revalidateEvery: 1 });
+    const { stream } = await listen(h, agent);
+    await stream.next();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect((await h.api('PATCH', `/connections/${id}`, manager, { enabled: false })).status).toBe(200);
+    expect((await stream.next())?.method).toMatch(/list_changed$/);
+    await stream.cancel();
   });
 });
 
