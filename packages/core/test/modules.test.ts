@@ -222,8 +222,15 @@ describe('schema migrations', () => {
     const indexes = await catalogIndexes(db);
     expect(indexes).toEqual(await catalogIndexes(fresh));
     expect(indexes.map((i) => i.name)).toEqual(
-      expect.arrayContaining(['catalog_tools_exposable', 'catalog_tools_used', 'catalog_tools_name_hash']),
+      expect.arrayContaining([
+        'catalog_tools_exposable',
+        'catalog_tools_used_read',
+        'catalog_tools_used_verified',
+        'catalog_tools_name_hash',
+      ]),
     );
+    expect(await columnsOf(db, 'upstream_connections')).toEqual(await columnsOf(fresh, 'upstream_connections'));
+    expect(await columnsOf(db, 'upstream_connections')).toContain('trust_annotations');
     const index = await db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'exposure_profiles_default'")
       .first<{ sql: string }>();
@@ -243,8 +250,17 @@ describe('schema migrations', () => {
         "INSERT INTO catalog_tools (connection_id, owner, name, revision, input_schema, fingerprint, risk, state, discovered_at) VALUES ('c', 'u', 't', 1, '{}', 'f', 'read', 'active', 1)",
       )
       .run();
+    await db
+      .prepare(
+        "INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at) VALUES ('c', 'u', 'srv', 'https://up.test/mcp', 'none', 'connected', 1, 1, 1)",
+      )
+      .run();
     await ensureSchema(db);
     await expectProfileSchema(db, fresh);
+    // An existing connection's annotations start untrusted.
+    expect(await db.prepare('SELECT trust_annotations FROM upstream_connections').first()).toEqual({
+      trust_annotations: 0,
+    });
     // An existing catalog row starts unused.
     expect(await db.prepare('SELECT use_count, last_used_at FROM catalog_tools').first()).toEqual({
       use_count: 0,

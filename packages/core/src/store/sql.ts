@@ -51,8 +51,9 @@ export interface Migration {
 /**
  * True for a catalog row whose annotations do not declare `readOnlyHint: true`, the only way a
  * stored `read` risk can rest on the upstream's own claim (see `toolRisk`). Malformed annotations
- * count as no claim, as `parseAnnotations` reads them. Shared by the `catalog_tools_used` index and
- * the hybrid query, which must repeat the predicate verbatim for SQLite to use that partial index.
+ * count as no claim, as `parseAnnotations` reads them. Shared by the `catalog_tools_used_verified`
+ * index and the hybrid query over untrusted connections, which must repeat the predicate verbatim
+ * for SQLite to use that partial index.
  */
 export const NOT_READ_ONLY_HINTED =
   "(CASE WHEN json_valid(annotations) THEN json_type(annotations, '$.readOnlyHint') END) IS NOT 'true'";
@@ -254,8 +255,9 @@ export const MIGRATIONS: readonly Migration[] = [
     // ranks the most-used tools for hybrid exposure. The partial unique index keeps at most one
     // default profile per owner even when two changes race. The catalog indexes keep a direct
     // listing and a direct call bounded whatever the catalog size: `catalog_tools_exposable` serves
-    // a direct listing in (connection, name) order, `catalog_tools_used` the hybrid listing by use
-    // (only reads the gateway classified without the upstream's read-only hint),
+    // a direct listing in (connection, name) order, `catalog_tools_used_read` the hybrid listing by
+    // use over connections whose annotations the owner trusts, `catalog_tools_used_verified` the
+    // same over the others (only reads without the upstream's read-only hint),
     // and `catalog_tools_name_hash` resolves a hashed alias. Every statement is idempotent and the
     // columns are added only when missing, so concurrent migrations cannot fail each other.
     id: '0005_exposure_profiles',
@@ -282,11 +284,16 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'catalog_tools', column: 'last_used_at', definition: 'INTEGER' },
       // The hash that ends the tool's hashed direct alias; written by every catalog refresh.
       { table: 'catalog_tools', column: 'name_hash', definition: 'TEXT' },
+      // The owner vouches for the upstream's annotations, so its hinted reads may fill hybrid.
+      { table: 'upstream_connections', column: 'trust_annotations', definition: 'INTEGER NOT NULL DEFAULT 0' },
     ],
     after: [
       `CREATE INDEX IF NOT EXISTS catalog_tools_exposable ON catalog_tools (owner, connection_id, name)
        WHERE enabled = 1 AND state = 'active'`,
-      `CREATE INDEX IF NOT EXISTS catalog_tools_used
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_read
+       ON catalog_tools (owner, use_count DESC, last_used_at DESC, name, connection_id)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read'`,
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_verified
        ON catalog_tools (owner, use_count DESC, last_used_at DESC, name, connection_id)
        WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read' AND ${NOT_READ_ONLY_HINTED}`,
       'CREATE INDEX IF NOT EXISTS catalog_tools_name_hash ON catalog_tools (connection_id, name_hash)',

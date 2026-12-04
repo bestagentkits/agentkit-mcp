@@ -134,11 +134,13 @@ only what the code in this repository does today.
       name, at most 200.
     - `hybrid` is the default. It also lists at most `hybridLimit` tools (default 20, at most 50):
       the pinned tools of any risk first, then, most used first, tools the owner has used through
-      the gateway that the gateway classifies `read` from its own evidence (never from the
-      upstream's `readOnlyHint` alone) and the owner's policy runs without approval. The catalog
-      has no such evidence yet, so today hybrid lists only pinned tools. Without a stored profile
-      every owner gets this built-in hybrid default (all connections, no pins), so a new owner sees
-      only the meta-tools until they pin a tool or switch to `direct`.
+      the gateway that are read-only and that the owner's policy runs without approval. An
+      upstream's own `readOnlyHint` counts only on a connection whose annotations the owner trusts
+      (`PATCH /api/v1/connections/{id}` with `{"trustAnnotations": true}`): the owner vouches for
+      that upstream. Trust changes nothing else; a drifted tool is still quarantined. Until the
+      owner trusts a connection, hybrid lists only pinned tools. Without a stored profile every
+      owner gets this built-in hybrid default (all connections, no pins), so a new owner sees only
+      the meta-tools until they pin a tool, trust a connection or switch to `direct`.
     - A tool is listed only while it is in the profile, enabled, neither quarantined nor stale,
       has an object input schema, is not hidden by a `discover` deny and is not denied for
       `invoke`. The profile also scopes `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`,
@@ -165,7 +167,8 @@ only what the code in this repository does today.
       To repeat an `approval_required` call, use `mcp_call_tool` with the `approvalId`, or the alias
       with `_meta["best.agentkit/approvalId"]`.
     - The list is computed per request: 1 D1 query in `on_demand`, 4 in `direct` and 5 with pins or
-      in `hybrid` (profile, connections, policies, pins, catalog). Each catalog read is a bounded,
+      in `hybrid` (profile, connections, policies, pins, catalog), or 6 when a hybrid profile spans
+      both trusted and untrusted connections (one catalog query for each). Each catalog read is a bounded,
       index-ordered query, so the rows read track the rows listed, with no outbound fetch at any
       catalog size. A call reads only its own tool by index.
     - The server advertises `tools.listChanged: false`. Serving is stateless, so hosts see a
@@ -224,7 +227,7 @@ only what the code in this repository does today.
     would end past its 5-minute deadline, so slow upstreams (10 s each)
     limit one run to about 30 connections and defer the rest, unclaimed, to the next run.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
-  `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
+  `connections` (create, list, read, `PATCH` to enable or disable, to trust the upstream's annotations and to replace the credential,
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
   `tools` with enable and approve), `approvals` (list, decide), `policies` (user, connection and
   tool level allow, deny or approval rules) and `profiles` (exposure profiles: list with the

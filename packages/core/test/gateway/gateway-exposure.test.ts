@@ -66,6 +66,56 @@ describe('exposure: the built-in hybrid default', () => {
     expect(await h.directNames()).toEqual(['upstream__announce']);
   });
 
+  it("auto-fills hinted reads only once the owner trusts the connection's annotations", async () => {
+    const h = await setup();
+    for (let i = 0; i < 2; i += 1) expect(text(await h.metaCall('echo', { text: 'x' }))).toBe('x');
+    // echo is read only by its own upstream hint, so an untrusted connection keeps it unlisted.
+    expect(await h.directNames()).toEqual([]);
+    expect((await h.api('GET', `/connections/${h.connectionId}`, h.manager)).json.connection.trustAnnotations).toBe(
+      false,
+    );
+
+    const path = `/connections/${h.connectionId}`;
+    const both = await h.api('PATCH', path, await h.token('mcp:manage mcp:invoke', 'user-1', 'agent'), {
+      trustAnnotations: true,
+    });
+    expect([both.status, both.json.error]).toEqual([403, 'separation_of_duties']);
+    expect(
+      (await h.api('PATCH', path, await h.token(AGENT, 'user-1', 'agent'), { trustAnnotations: true })).status,
+    ).toBe(403);
+    const stranger = await h.token(MANAGE, 'user-2', 'console');
+    expect((await h.api('PATCH', path, stranger, { trustAnnotations: true })).status).toBe(404);
+    expect((await h.api('PATCH', path, h.manager, { trustAnnotations: 'yes' })).status).toBe(400);
+    expect(await h.directNames()).toEqual([]);
+
+    const trusted = await h.api('PATCH', path, h.manager, { trustAnnotations: true });
+    expect(trusted.status).toBe(200);
+    expect(trusted.json.connection.trustAnnotations).toBe(true);
+    expect((await h.api('GET', path, h.manager)).json.connection.trustAnnotations).toBe(true);
+    const [audited] = (await auditRows(h, 'gateway.connection.update')).slice(-1);
+    expect(audited).toMatchObject({ outcome: 'success', target: h.connectionId, detail: { trustAnnotations: true } });
+    // search_pull_requests is a hinted read too, but unused; fails is of unknown risk.
+    expect(await h.directNames()).toEqual(['upstream__echo']);
+
+    expect((await h.api('PATCH', path, h.manager, { trustAnnotations: false })).status).toBe(200);
+    expect(await h.directNames()).toEqual([]);
+  });
+
+  it('still quarantines a drifted tool of a trusted connection', async () => {
+    const h = await setup();
+    expect((await h.api('PATCH', `/connections/${h.connectionId}`, h.manager, { trustAnnotations: true })).status).toBe(
+      200,
+    );
+    expect(text(await h.metaCall('echo', { text: 'x' }))).toBe('x');
+    expect(await h.directNames()).toEqual(['upstream__echo']);
+    h.tools.current = h.tools.current.map((tool) =>
+      tool.name === 'echo' ? { ...tool, description: 'Now does something else' } : tool,
+    );
+    expect((await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager)).status).toBe(200);
+    expect(await h.directNames()).toEqual([]);
+    expect(payload(await h.call('upstream__echo', { text: 'x' })).error.code).toBe('tool_not_found');
+  });
+
   it('advertises tools.listChanged false: serving is stateless', async () => {
     const h = await setup();
     expect(h.agent.getServerCapabilities()?.tools?.listChanged).toBe(false);

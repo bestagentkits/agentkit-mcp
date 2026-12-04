@@ -41,21 +41,25 @@ to push `notifications/tools/list_changed`.
    - `hybrid`: the meta-tools plus at most `hybridLimit` tools (default 20, at most 50). Pinned
      tools of any risk stay exactly as the owner chose them and come first. The rest of the limit
      is filled, most used first, only with tools that have reached the upstream through the
-     gateway, that the gateway classifies as `read` from its own evidence, and that the owner's
-     policy lets run without approval. A `read` that rests only on the upstream's
-     `readOnlyHint` (a `hinted` read in [`risk.ts`](../../packages/core/src/policy/risk.ts)) is
-     never auto-filled: the hint is the upstream's own claim, and an upstream must not earn a place
-     in the host's list by declaring itself safe. A hinted read still runs without approval by
-     policy default and can still be pinned. Today the catalog's only source of `read` is that
-     hint, so until the gateway gains its own evidence for a read, hybrid lists only pinned
-     tools.
+     gateway, that are a `read` the gateway can stand behind, and that the owner's policy lets run
+     without approval. A `read` that rests only on the upstream's `readOnlyHint` (a `hinted` read
+     in [`risk.ts`](../../packages/core/src/policy/risk.ts)) qualifies only when the owner trusts
+     that connection's annotations: an upstream must not earn a place in the host's list by
+     declaring itself safe, but the owner may vouch for it. The owner sets
+     `trustAnnotations: true` on the connection (`PATCH /api/v1/connections/{id}`, `mcp:manage`
+     without `mcp:invoke`, audited; stored as `upstream_connections.trust_annotations` by migration
+     `0005`, default false). Trust changes only hybrid auto-fill: not policy, approvals or the
+     annotations a listed tool carries, and a drifted tool of a trusted connection is quarantined
+     as any other. A hinted read still runs without approval by policy default and can still be
+     pinned. Today the catalog's only source of `read` is the upstream's hint, so hybrid lists only
+     pinned tools until the owner trusts a connection.
 
    A tool is exposable only when it is in the profile, enabled, active (neither quarantined by
    drift nor stale), has an object input schema, is not hidden by a `discover` deny and is not
    denied for `invoke`.
 4. **Hybrid is the default.** An owner with no stored profile gets the built-in hybrid profile:
    all connections, no pins and a limit of 20. A new owner therefore sees only the meta-tools until
-   they pin a tool or a used tool qualifies for auto-fill.
+   they pin a tool, or trust a connection whose used read tools then fill the listing.
 5. **Pure aliases.** An alias depends only on the connection name and the tool name, never on
    listing order, pins or usage. A direct tool is named `<connection>__<tool>` when that name is
    unambiguous and safe (`[A-Za-z0-9_-]`, at most 64 characters). An unambiguous name has no `__`
@@ -93,9 +97,12 @@ to push `notifications/tools/list_changed`.
    is listed, because answers such as `approval_required` are not upstream output.
 9. **Computed per request, with a bounded cost.** `tools/list` costs 1 D1 query in `on_demand` (the
    profile), 4 in `direct` (the profile, the enabled connections, the owner's policies and one
-   catalog read) and 5 with pins or in `hybrid` (plus the pins by primary key). It reads only the
-   listed columns, and each catalog read is served in index order by a partial index
-   (`catalog_tools_exposable` for `direct`, `catalog_tools_used` for `hybrid`) with a `LIMIT` of
+   catalog read) and 5 with pins or in `hybrid` (plus the pins by primary key). A `hybrid` profile
+   over both trusted and untrusted connections runs one used-rows query for each, merged by use,
+   so it costs at most 6. It reads only the listed columns, and each catalog read is served in
+   index order by a partial index (`catalog_tools_exposable` for `direct`;
+   `catalog_tools_used_read` for trusted and `catalog_tools_used_verified`, which holds no hinted
+   read, for untrusted connections in `hybrid`) with a `LIMIT` of
    the mode's bound plus the pins and one row per tool-level rule, so the rows read track the rows
    listed, not the catalog size. It makes no external fetch. A direct call resolves only its own
    tool: a plain alias by primary key, a hashed one through the `catalog_tools_name_hash` index,
@@ -161,8 +168,11 @@ Tests: [`exposure.test.ts`](../../packages/core/test/gateway/exposure.test.ts),
 
 - Hosts that cannot set `_meta` retry approved direct calls through `mcp_call_tool`.
 - A tool appears in hybrid mode only after its first call through the meta-tools, unless it is
-  pinned, and only when the gateway's own evidence classifies it `read`. With no such evidence
-  today, an owner who wants tools listed in hybrid pins them or uses `direct`.
+  pinned, and only when it is a read the gateway can stand behind. Until the owner trusts a
+  connection's annotations, hybrid lists only pinned tools.
+- Trusting a connection is the owner vouching for that upstream: a tool it falsely marks
+  read-only and that has been used can then be listed for the host. It still needs no more than a
+  hinted read already gets, since hinted reads run without approval by default.
 - A host caches the list until it lists again, so a newly quarantined or denied tool may still be
   named there. Calling it then gets `tool_not_found`, because the call re-resolves the tool.
 - Two tools whose aliases collide are reachable only through the meta-tools.

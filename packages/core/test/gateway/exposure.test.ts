@@ -282,6 +282,27 @@ describe('resolveExposure', () => {
     expect(await s.aliases()).toEqual(['srv__hinted', 'srv__verified']);
   });
 
+  it('auto-fills a hinted read of a connection whose annotations the owner trusts', async () => {
+    const s = await setup();
+    const other = await s.ctx.connections.add(OWNER, {
+      name: 'other',
+      url: 'https://other.test/mcp',
+      credential: parseCredential(CREDENTIAL),
+    });
+    await s.ctx.catalog.refresh(OWNER, other.id, [{ name: 'hinted', inputSchema: OBJECT, annotations: READ }]);
+    await s.catalog([{ name: 'hinted', annotations: READ }, { name: 'verified' }]);
+    await s.verifiedRead('verified');
+    await s.use('hinted', 5);
+    await s.use('verified', 1);
+    for (let i = 0; i < 3; i += 1) await s.ctx.catalog.recordUse(OWNER, other.id, 'hinted');
+    expect(await s.aliases()).toEqual(['srv__verified']);
+    await s.ctx.connections.update(OWNER, s.connection.id, { trustAnnotations: true });
+    // Trusted and untrusted candidates merge by use; the untrusted connection's hinted read stays out.
+    expect(await s.aliases()).toEqual(['srv__hinted', 'srv__verified']);
+    await s.ctx.connections.update(OWNER, other.id, { trustAnnotations: true });
+    expect(await s.aliases()).toEqual(['srv__hinted', 'other__hinted', 'srv__verified']);
+  });
+
   it('skips tools that are disabled, quarantined, stale or denied by policy', async () => {
     const s = await setup();
     await s.catalog([

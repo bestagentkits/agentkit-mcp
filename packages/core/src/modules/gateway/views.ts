@@ -16,6 +16,7 @@ export function connectionView(connection: UpstreamConnection) {
     authType: connection.authType,
     status: connection.status,
     enabled: connection.enabled,
+    trustAnnotations: connection.trustAnnotations,
     negotiatedVersion: connection.negotiatedVersion,
     serverInfo: connection.serverInfo,
     lastError: connection.lastError,

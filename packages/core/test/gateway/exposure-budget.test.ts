@@ -251,6 +251,52 @@ describe('exposure budget over 50 connections x 1,000 tools', () => {
     await expectIndexedCatalogReads(h.raw, listed.queries);
   });
 
+  it('lists a hybrid exposure over trusted and untrusted connections with one indexed query each', async () => {
+    const h = await largeSetup();
+    // Half the connections declare every tool read-only and are trusted; one untrusted one does too.
+    await h.raw
+      .prepare("UPDATE upstream_connections SET trust_annotations = 1 WHERE id BETWEEN 'conn-01' AND 'conn-24'")
+      .run();
+    await h.raw
+      .prepare(
+        `UPDATE catalog_tools SET annotations = '{"readOnlyHint":true}' WHERE connection_id BETWEEN 'conn-01' AND 'conn-25'`,
+      )
+      .run();
+    // The real connection's random id would make the tie order below vary, so it has no usage here;
+    // one untrusted verified read is the most used of all.
+    await h.raw.prepare('UPDATE catalog_tools SET use_count = 0 WHERE connection_id = ?').bind(h.connectionId).run();
+    await h.raw
+      .prepare("UPDATE catalog_tools SET use_count = 2000 WHERE connection_id = 'conn-30' AND name = 't0990'")
+      .run();
+    expect((await h.api('POST', '/profiles', { name: 'p', hybridLimit: 20, isDefault: true })).status).toBe(201);
+    const listed = await h.measure(() => h.mcp('tools/list', {}));
+    // The untrusted verified read leads; the rest tie on use and fall to the connection id, so the
+    // trusted connections' hinted reads follow.
+    expect(directNames(listed.result)).toEqual([
+      'server-30__t0990',
+      ...Array.from({ length: 19 }, (_, i) => `server-${i + 1}__t0990`),
+    ]);
+    // The profile, the connections, the policies and one used-rows query per trust level.
+    expect(listed).toMatchObject({ d1: 5, fetches: 0 });
+    expect(listed.rows).toBe(1 + CONNECTIONS + 20 + 20);
+    await expectIndexedCatalogReads(h.raw, listed.queries);
+    const used = listed.queries.filter((query) => query.sql.includes('use_count > 0'));
+    const indexes = await Promise.all(
+      used.map(async (query) => {
+        const { results } = await h.raw
+          .prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
+          .bind(...query.values)
+          .all<{ detail: string }>();
+        return results
+          .map((row) => row.detail)
+          .join('\n')
+          .match(/INDEX (catalog_tools_used_\w+)/)?.[1];
+      }),
+    );
+    // The untrusted query skips hinted rows inside its partial index instead of filtering them.
+    expect(indexes.sort()).toEqual(['catalog_tools_used_read', 'catalog_tools_used_verified']);
+  });
+
   it('lists the meta-tools alone with one exposure query in on_demand mode', async () => {
     const h = await largeSetup();
     expect((await h.api('POST', '/profiles', { name: 'p', mode: 'on_demand', isDefault: true })).status).toBe(201);
