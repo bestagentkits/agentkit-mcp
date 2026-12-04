@@ -1,5 +1,6 @@
 import type { AuthInfo, CallToolResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES, type Scope } from '../../auth/scopes.js';
 import { type Principal, principalOf } from '../../auth/verifier.js';
 import { createJobRunner, JobDeferred, type JobKind, type JobRunner } from '../../tasks/job-runner.js';
@@ -22,6 +23,7 @@ import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { enabledServer, guarded, isToolResult, ServerRef } from './meta-shared.js';
+import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
 import { withRenewal } from './rest-connections.js';
 import type { RunCost } from './run-budget.js';
 import {
@@ -312,6 +314,13 @@ export function registerRefreshTask(
     ({ server: name, idempotencyKey }, ctx) =>
       guarded(async () => {
         const gateway = await load();
+        // The same per-owner budget as the management API's refresh and job routes, spent before
+        // either answer mode, so neither a task nor a synchronous refresh can flood upstreams.
+        const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'api_mutation');
+        if (!limited.ok) {
+          await auditRateLimited(gateway.audit, principal, 'gateway.connection.refresh', limited, name);
+          return rateLimitedToolResult(limited);
+        }
         const connection = await enabledServer(gateway, owner, name);
         if (isToolResult(connection)) return connection;
         if (!clientDeclaresTasks(ctx))

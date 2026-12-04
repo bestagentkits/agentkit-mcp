@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
-import { createGatewayModule } from '../../src/modules/gateway/index.js';
+import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { JOB_LEASE_MS, JOB_START_GRACE_MS } from '../../src/tasks/job-runner.js';
 import { claimJob, createJob, type Job } from '../../src/tasks/job-store.js';
 import {
@@ -80,12 +80,12 @@ function holdableFetch() {
   return { state, fetchImpl };
 }
 
-async function setup(env: Record<string, string> = {}) {
+async function setup(env: Record<string, string> = {}, moduleOptions: GatewayModuleOptions = {}) {
   const clock = { now: Date.now() };
   const hold = holdableFetch();
   const h = await createGatewayHarness(
     { MCP_TASKS_ENABLED: 'true', ...env },
-    { fetch: hold.fetchImpl, now: () => clock.now },
+    { fetch: hold.fetchImpl, now: () => clock.now, ...moduleOptions },
   );
   hold.state.upstream = h.upstream.fetch;
   const manager = await h.token(MANAGE, 'user-1', 'console');
@@ -215,6 +215,35 @@ describe('MCP Tasks: catalog refresh as a task', () => {
     expect(conflict.body.result.structuredContent?.error?.code ?? conflict.body.result.content[0].text).toContain(
       'idempotency_conflict',
     );
+  });
+
+  it('spends the management change budget before either answer mode, and audits the first refusal', async () => {
+    // Adding the connection spends one change, a synchronous and a task refresh one each.
+    const h = await setup({}, { rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 3 }] } });
+    expect((await h.call(h.agent, { server: 'upstream' }, {})).body.result.isError).toBeFalsy();
+    const task = (await h.call(h.agent, { server: 'upstream' })).body.result;
+    expect(task.resultType).toBe('task');
+    await h.settled(h.agent, task.taskId);
+    const reads = h.upstream.requests.length;
+
+    for (const capabilities of [{}, DECLARES]) {
+      const refused = (await h.call(h.agent, { server: 'upstream' }, capabilities)).body.result;
+      expect(refused.isError).toBe(true);
+      const { error } = JSON.parse(refused.content[0].text);
+      expect(error).toMatchObject({ code: 'rate_limited' });
+      expect(error.retryAfter).toBeGreaterThan(0);
+    }
+    // Neither refusal reached the upstream or stored a job.
+    expect(h.upstream.requests.length).toBe(reads);
+    expect((await h.db.prepare('SELECT COUNT(*) AS n FROM jobs').first<{ n: number }>())?.n).toBe(1);
+    const { results } = await h.db
+      .prepare(
+        "SELECT target, detail FROM audit_events WHERE action = 'gateway.connection.refresh' AND outcome = 'denied'",
+      )
+      .all<{ target: string; detail: string }>();
+    expect(results).toHaveLength(1);
+    expect(results[0]?.target).toBe('upstream');
+    expect(JSON.parse(results[0]?.detail ?? '{}')).toMatchObject({ reason: 'rate_limited', bucket: 'api_mutation' });
   });
 
   it('refuses a creation past the per-owner quota of running tasks', async () => {
