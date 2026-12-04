@@ -217,9 +217,17 @@ describe('MCP Tasks: catalog refresh as a task', () => {
     );
   });
 
-  it('spends the management change budget before either answer mode, and audits the first refusal', async () => {
-    // Adding the connection spends one change, a synchronous and a task refresh one each.
-    const h = await setup({}, { rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 3 }] } });
+  it('spends its own refresh budget before either answer mode, and audits the first refusal', async () => {
+    // A synchronous and a task refresh use the refresh budget; adding the connection used one change.
+    const h = await setup(
+      {},
+      {
+        rateLimits: {
+          catalog_refresh: [{ windowMs: 60_000, limit: 2 }],
+          api_mutation: [{ windowMs: 60_000, limit: 3 }],
+        },
+      },
+    );
     expect((await h.call(h.agent, { server: 'upstream' }, {})).body.result.isError).toBeFalsy();
     const task = (await h.call(h.agent, { server: 'upstream' })).body.result;
     expect(task.resultType).toBe('task');
@@ -243,7 +251,14 @@ describe('MCP Tasks: catalog refresh as a task', () => {
       .all<{ target: string; detail: string }>();
     expect(results).toHaveLength(1);
     expect(results[0]?.target).toBe('upstream');
-    expect(JSON.parse(results[0]?.detail ?? '{}')).toMatchObject({ reason: 'rate_limited', bucket: 'api_mutation' });
+    expect(JSON.parse(results[0]?.detail ?? '{}')).toMatchObject({ reason: 'rate_limited', bucket: 'catalog_refresh' });
+
+    // The agent's exhausted refreshes never lock the person out of the management API: they can
+    // still refresh from REST and disable the connection, on the change budget the agent cannot spend.
+    expect((await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager)).status).toBe(200);
+    const disabled = await h.api('PATCH', `/connections/${h.connectionId}`, h.manager, { enabled: false });
+    expect(disabled.status).toBe(200);
+    expect(disabled.json.connection.enabled).toBe(false);
   });
 
   it('refuses a creation past the per-owner quota of running tasks', async () => {

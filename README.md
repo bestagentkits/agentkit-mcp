@@ -416,8 +416,9 @@ only what the code in this repository does today.
     answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
     are limited to 64 KiB (`413`).
   - Per-owner rate limits and daily budgets (UTC days), counted in the database so they hold across
-    Worker isolates: 60 `mcp_call_tool` calls per minute and 5,000 per day, and 30 management changes
-    per minute and 1,000 per day. Past a limit the API answers `429 rate_limited` with `Retry-After`
+    Worker isolates: 60 `mcp_call_tool` calls per minute and 5,000 per day, 30 management changes
+    per minute and 1,000 per day, and 10 `mcp_refresh_catalog` calls per minute and 300 per day (the
+    `catalog_refresh` bucket, separate so an agent never spends the change budget a person needs). Past a limit the API answers `429 rate_limited` with `Retry-After`
     and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. Every call that
     reaches the limiter counts, including a management change that then fails validation (`400`,
     `404`, `409`) and a tool call the gateway then refuses or answers with `approval_required`, so

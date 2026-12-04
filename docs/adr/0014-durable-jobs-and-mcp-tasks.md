@@ -84,13 +84,20 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
    `waitUntil` and shares that invocation's subrequest limit (50 on Workers Free, the poll's own
    requests included), so an upstream that needs more than remains is refused by the platform and
    the attempt ends with that failure instead of pausing; the Node runtime has no such limit. The
-   cron never
-   takes a job's last attempt (it skips a job whose attempts already reach its limit less one), so
-   a pause can never stop a job; that attempt is left to a poll.
+   cron never takes a job's last attempt (it skips a job whose attempts already reach its limit
+   less one), so a pause can never stop a job; that attempt is left to a poll.
 8. **Opt-in advertisement.** `MCP_TASKS_ENABLED` (default off; staging turns it on) gates the extension capability, the
    `tasks/*` handlers and the `mcp_refresh_catalog` tool. A client that declares the extension on
    the request gets a task; any other client, including every 2025-era client, gets the same
    refresh synchronously. The job store and `/api/v1/jobs` run whenever the gateway does.
+9. **Refreshes from MCP have their own rate limit.** `mcp_refresh_catalog` spends a per-owner
+   `catalog_refresh` bucket (10 a minute, 300 a UTC day) before it answers in either mode, and the
+   first refusal per window is audited. It never spends `api_mutation`: an agent token holds
+   `mcp:discover`, and a looping agent could otherwise exhaust the daily change budget and keep a
+   person from disabling the connection or adding a `deny` policy, which the management API's
+   separation of duties exists to prevent. The REST refresh and job routes stay on `api_mutation`
+   only and do not also spend `catalog_refresh`, so agent traffic can never refuse a management
+   token; they need `mcp:manage` without `mcp:invoke`, and `api_mutation` already bounds them.
 
 ## Not supported
 

@@ -340,9 +340,10 @@ export function registerRefreshTask(
     ({ server: name, idempotencyKey }, ctx) =>
       guarded(async () => {
         const gateway = await load();
-        // The same per-owner budget as the management API's refresh and job routes, spent before
-        // either answer mode, so neither a task nor a synchronous refresh can flood upstreams.
-        const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'api_mutation');
+        // The owner's refresh budget, spent before either answer mode, so neither a task nor a
+        // synchronous refresh can flood upstreams. Not the management budget: an agent must never
+        // be able to spend what a person needs to disable a connection or add a deny policy.
+        const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'catalog_refresh');
         if (!limited.ok) {
           await auditRateLimited(gateway.audit, principal, 'gateway.connection.refresh', limited, name);
           return rateLimitedToolResult(limited);
