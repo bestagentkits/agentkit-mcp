@@ -44,7 +44,19 @@ export interface Migration {
    * create already has these columns, so a fresh database and an earlier shape end up the same.
    */
   columns?: ColumnAddition[];
+  /** Applied last, after the column additions (for example indexes on added columns). Idempotent. */
+  after?: string[];
 }
+
+/**
+ * True for a catalog row whose annotations do not declare `readOnlyHint: true`, the only way a
+ * stored `read` risk can rest on the upstream's own claim (see `toolRisk`). Malformed annotations
+ * count as no claim, as `parseAnnotations` reads them. Shared by the `catalog_tools_used_verified`
+ * index and the hybrid query over untrusted connections, which must repeat the predicate verbatim
+ * for SQLite to use that partial index.
+ */
+export const NOT_READ_ONLY_HINTED =
+  "(CASE WHEN json_valid(annotations) THEN json_type(annotations, '$.readOnlyHint') END) IS NOT 'true'";
 
 /**
  * Schema migrations, applied in order and recorded in `schema_migrations`. Never edit an applied
@@ -238,6 +250,71 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'oauth_flows', column: 'attempts', definition: 'INTEGER NOT NULL DEFAULT 0' },
     ],
   },
+  {
+    // Exposure profiles (which connections and tools a host sees, and how) and per-tool usage that
+    // ranks the most-used tools for hybrid exposure. The partial unique index keeps at most one
+    // default profile per owner even when two changes race. The catalog indexes keep a direct
+    // listing and a direct call bounded whatever the catalog size: `catalog_tools_exposable` serves
+    // a direct listing in (connection, name) order, `catalog_tools_used_read` the hybrid listing by
+    // use over connections whose annotations the owner trusts, `catalog_tools_used_verified` the
+    // same over the others (only reads without the upstream's read-only hint), each with a
+    // per-connection twin for a profile that covers only some connections,
+    // and `catalog_tools_name_hash` resolves a hashed alias. Every statement is idempotent and the
+    // columns are added only when missing, so concurrent migrations cannot fail each other.
+    id: '0005_exposure_profiles',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS exposure_profiles (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        mode TEXT NOT NULL,
+        hybrid_limit INTEGER NOT NULL,
+        connections TEXT,
+        tools TEXT,
+        pinned TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner, name)
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS exposure_profiles_default ON exposure_profiles (owner) WHERE is_default = 1',
+    ],
+    columns: [
+      // Calls that reached the upstream through the gateway, and when the last one did.
+      { table: 'catalog_tools', column: 'use_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'catalog_tools', column: 'last_used_at', definition: 'INTEGER' },
+      // The hash that ends the tool's hashed direct alias; written by every catalog refresh.
+      { table: 'catalog_tools', column: 'name_hash', definition: 'TEXT' },
+      // The owner vouches for the upstream's annotations, so its hinted reads may fill hybrid.
+      { table: 'upstream_connections', column: 'trust_annotations', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+    after: [
+      `CREATE INDEX IF NOT EXISTS catalog_tools_exposable ON catalog_tools (owner, connection_id, name)
+       WHERE enabled = 1 AND state = 'active'`,
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_read
+       ON catalog_tools (owner, use_count DESC, last_used_at DESC, name, connection_id)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read'`,
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_verified
+       ON catalog_tools (owner, use_count DESC, last_used_at DESC, name, connection_id)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read' AND ${NOT_READ_ONLY_HINTED}`,
+      // The same, per connection, for a hybrid profile that covers only some connections.
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_read_by_connection
+       ON catalog_tools (connection_id, use_count DESC, last_used_at DESC, name)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read'`,
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_verified_by_connection
+       ON catalog_tools (connection_id, use_count DESC, last_used_at DESC, name)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read' AND ${NOT_READ_ONLY_HINTED}`,
+      'CREATE INDEX IF NOT EXISTS catalog_tools_name_hash ON catalog_tools (connection_id, name_hash)',
+      // Rows written before this migration have no name hash: mark their catalogs stale so the next
+      // scheduled refresh writes it (direct calls fall back to the tool name until then).
+      `INSERT INTO catalog_refresh_state (connection_id, owner, stale_since)
+       SELECT DISTINCT connection_id, owner, CAST(strftime('%s', 'now') AS INTEGER) * 1000
+       FROM catalog_tools WHERE name_hash IS NULL
+       ON CONFLICT (connection_id) DO UPDATE
+         SET stale_since = COALESCE(catalog_refresh_state.stale_since, excluded.stale_since)
+       WHERE catalog_refresh_state.owner = excluded.owner`,
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();
@@ -270,6 +347,7 @@ async function migrate(db: SqlDatabase): Promise<void> {
         ...additions.map(({ table, column, definition }) =>
           db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
         ),
+        ...(migration.after ?? []).map((sql) => db.prepare(sql)),
         db
           .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
           .bind(migration.id, Date.now()),

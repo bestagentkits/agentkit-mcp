@@ -1,4 +1,4 @@
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { CallToolResult, McpServer, ServerContext, Tool } from '@modelcontextprotocol/server';
 import type { Hono } from 'hono';
 import type { AuditSink } from '../audit/audit.js';
 import type { Scope } from '../auth/scopes.js';
@@ -20,6 +20,26 @@ export interface ModuleServices {
 }
 
 /**
+ * Tools a module lists and serves per request in addition to the ones it registers statically, for
+ * a tool set that depends on stored state (the gateway's directly exposed upstream tools). Both
+ * methods receive `reserved`, the statically registered names, which a dynamic tool never shadows.
+ */
+export interface DynamicToolSource {
+  /** Definitions appended to `tools/list`. */
+  list(reserved: ReadonlySet<string>): Promise<Tool[]>;
+  /**
+   * Serve a `tools/call` for a name no static tool has. Resolves undefined when the name is not one
+   * of this source's tools, so the SDK answers it as an unknown tool.
+   */
+  call(
+    name: string,
+    args: Record<string, unknown>,
+    request: ServerContext,
+    reserved: ReadonlySet<string>,
+  ): Promise<CallToolResult | undefined>;
+}
+
+/**
  * An optional, independently enabled capability (for example the MCP-over-MCP gateway). The
  * skills subsystem is not a module: it works with every module disabled or failing.
  */
@@ -33,6 +53,8 @@ export interface GatewayModule {
   available(services: ModuleServices): { ok: true } | { ok: false; reason: string };
   /** Register MCP tools for one request's server. `principal` is undefined for anonymous calls. */
   registerTools?(server: McpServer, services: ModuleServices, principal: Principal | undefined): void;
+  /** Per-request dynamic tools for this principal, or undefined for none. Must not do I/O itself. */
+  dynamicTools?(services: ModuleServices, principal: Principal | undefined): DynamicToolSource | undefined;
   /**
    * Mount HTTP routes (REST management API) under the gateway app, at paths that start with
    * MODULE_ROUTE_PREFIX. The database schema is ready before those routes run; if it cannot be

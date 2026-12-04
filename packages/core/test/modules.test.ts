@@ -198,6 +198,120 @@ describe('schema migrations', () => {
     },
   );
 
+  /** Every migration before the exposure profiles one, recorded in its full shape. */
+  const beforeProfiles = () => [
+    ...MIGRATIONS.slice(0, 3),
+    { id: '0004_upstream_oauth_and_health', statements: fullOAuthShape() },
+  ];
+
+  async function expectProfileSchema(db: SqlDatabase, fresh: SqlDatabase) {
+    for (const table of ['exposure_profiles', 'catalog_tools']) {
+      expect(await columnsOf(db, table)).toEqual(await columnsOf(fresh, table));
+    }
+    expect(await columnsOf(db, 'catalog_tools')).toEqual(
+      expect.arrayContaining(['use_count', 'last_used_at', 'name_hash']),
+    );
+    // The partial indexes that keep a listing and a direct call bounded, as a fresh database has them.
+    const catalogIndexes = (target: SqlDatabase) =>
+      target
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'catalog_tools' ORDER BY name",
+        )
+        .all<{ name: string; sql: string | null }>()
+        .then(({ results }) => results);
+    const indexes = await catalogIndexes(db);
+    expect(indexes).toEqual(await catalogIndexes(fresh));
+    expect(indexes.map((i) => i.name)).toEqual(
+      expect.arrayContaining([
+        'catalog_tools_exposable',
+        'catalog_tools_used_read',
+        'catalog_tools_used_verified',
+        'catalog_tools_name_hash',
+      ]),
+    );
+    expect(await columnsOf(db, 'upstream_connections')).toEqual(await columnsOf(fresh, 'upstream_connections'));
+    expect(await columnsOf(db, 'upstream_connections')).toContain('trust_annotations');
+    const index = await db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'exposure_profiles_default'")
+      .first<{ sql: string }>();
+    expect(index?.sql).toContain('WHERE is_default = 1');
+    const { results } = await db.prepare('SELECT id FROM schema_migrations ORDER BY id').all<{ id: string }>();
+    expect(results.map((r) => r.id)).toEqual(MIGRATIONS.map((m) => m.id));
+  }
+
+  it('upgrades a database with the OAuth migration to exposure profiles, as a fresh one has them', async () => {
+    expect(MIGRATIONS[4]?.id).toBe('0005_exposure_profiles');
+    const fresh = openNodeSqlite();
+    await ensureSchema(fresh);
+    const db = openNodeSqlite();
+    await applyByHand(db, beforeProfiles());
+    await db
+      .prepare(
+        "INSERT INTO catalog_tools (connection_id, owner, name, revision, input_schema, fingerprint, risk, state, discovered_at) VALUES ('c', 'u', 't', 1, '{}', 'f', 'read', 'active', 1)",
+      )
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at) VALUES ('c', 'u', 'srv', 'https://up.test/mcp', 'none', 'connected', 1, 1, 1)",
+      )
+      .run();
+    await ensureSchema(db);
+    await expectProfileSchema(db, fresh);
+    // An existing connection's annotations start untrusted.
+    expect(await db.prepare('SELECT trust_annotations FROM upstream_connections').first()).toEqual({
+      trust_annotations: 0,
+    });
+    // An existing catalog has no name hashes yet, so it is marked stale for the next scheduled refresh.
+    const stale = await db
+      .prepare('SELECT connection_id, owner, stale_since FROM catalog_refresh_state')
+      .all<{ connection_id: string; owner: string; stale_since: number }>();
+    expect(stale.results).toEqual([{ connection_id: 'c', owner: 'u', stale_since: expect.any(Number) }]);
+    expect(stale.results[0]?.stale_since).toBeGreaterThan(Date.now() - 60_000);
+    // An existing catalog row starts unused.
+    expect(await db.prepare('SELECT use_count, last_used_at FROM catalog_tools').first()).toEqual({
+      use_count: 0,
+      last_used_at: null,
+    });
+    fresh.close();
+    db.close();
+  });
+
+  it('records the exposure profiles migration when its table and columns already exist', async () => {
+    const fresh = openNodeSqlite();
+    await ensureSchema(fresh);
+    const db = openNodeSqlite();
+    await applyByHand(db, beforeProfiles());
+    const profiles = migration('0005_exposure_profiles');
+    // Another runtime applied the statements and columns but had not recorded the migration yet.
+    for (const sql of profiles.statements) await db.prepare(sql).run();
+    for (const c of profiles.columns ?? []) {
+      await db.prepare(`ALTER TABLE ${c.table} ADD COLUMN ${c.column} ${c.definition}`).run();
+    }
+    for (const sql of profiles.after ?? []) await db.prepare(sql).run();
+    await expect(ensureSchema(db)).resolves.toBeUndefined();
+    await expectProfileSchema(db, fresh);
+    fresh.close();
+    db.close();
+  });
+
+  it('allows one default exposure profile per owner', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const insert = (id: string, owner: string, isDefault: number) =>
+      db
+        .prepare(
+          "INSERT INTO exposure_profiles (id, owner, name, is_default, mode, hybrid_limit, created_at, updated_at) VALUES (?, ?, ?, ?, 'hybrid', 20, 1, 1)",
+        )
+        .bind(id, owner, id, isDefault)
+        .run();
+    await insert('a', 'u1', 1);
+    await insert('b', 'u1', 0);
+    await insert('c', 'u1', 0);
+    await insert('d', 'u2', 1);
+    await expect(insert('e', 'u1', 1)).rejects.toThrow(/UNIQUE/);
+    db.close();
+  });
+
   it('still fails a migration that is not applied anywhere', async () => {
     const db = openNodeSqlite();
     const broken: SqlDatabase = {

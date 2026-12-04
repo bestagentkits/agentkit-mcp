@@ -6,6 +6,7 @@ import { evaluatePolicy } from '../../policy/evaluate.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
+import { profileAllowsConnection, profileAllowsTool } from './profile-store.js';
 import { discoverFilter, toolSummary, visibleText } from './views.js';
 
 const ToolSummary = z.object({
@@ -17,7 +18,11 @@ const ToolSummary = z.object({
   state: z.string(),
 });
 
-/** Discovery meta-tools; the caller already holds `mcp:discover`. Nothing here contacts an upstream. */
+/**
+ * Discovery meta-tools; the caller already holds `mcp:discover`. Nothing here contacts an upstream.
+ * Each answers only within the owner's effective exposure profile, the same scope direct tools and
+ * `mcp_call_tool` use: an excluded connection is `server_not_found`, an excluded tool is missing.
+ */
 export function registerDiscoveryTools(
   server: McpServer,
   principal: Principal,
@@ -39,8 +44,9 @@ export function registerDiscoveryTools(
     () =>
       guarded(async () => {
         const ctx = await load();
-        const servers = (await ctx.connections.list(owner))
-          .filter((connection) => connection.enabled)
+        const [connections, profile] = await Promise.all([ctx.connections.list(owner), ctx.profiles.effective(owner)]);
+        const servers = connections
+          .filter((connection) => connection.enabled && profileAllowsConnection(profile, connection.id))
           .map((connection) => ({
             name: connection.name,
             status: connection.status,
@@ -70,16 +76,17 @@ export function registerDiscoveryTools(
     ({ query, server: name, limit }) =>
       guarded(async () => {
         const ctx = await load();
+        const profile = await ctx.profiles.effective(owner);
         let connectionId: string | undefined;
         if (name !== undefined) {
-          const connection = await enabledServer(ctx, owner, name);
+          const connection = await enabledServer(ctx, owner, name, profile);
           if (isToolResult(connection)) return connection;
           connectionId = connection.id;
         }
-        const filter = await discoverFilter(ctx.db, owner);
+        const discoverable = await discoverFilter(ctx.db, owner);
         const hits = await searchCatalog(ctx.db, owner, query, {
           limit,
-          filter,
+          filter: (tool) => profileAllowsTool(profile, tool.connectionId, tool.name) && discoverable(tool),
           ...(connectionId ? { connectionId } : {}),
         });
         return jsonResult({
@@ -106,10 +113,13 @@ export function registerDiscoveryTools(
     ({ server: name, limit, offset }) =>
       guarded(async () => {
         const ctx = await load();
-        const connection = await enabledServer(ctx, owner, name);
+        const profile = await ctx.profiles.effective(owner);
+        const connection = await enabledServer(ctx, owner, name, profile);
         if (isToolResult(connection)) return connection;
         const filter = await discoverFilter(ctx.db, owner);
-        const tools = (await visibleTools(ctx.db, owner, connection.id)).filter((entry) => filter(entry.tool));
+        const tools = (await visibleTools(ctx.db, owner, connection.id)).filter(
+          (entry) => profileAllowsTool(profile, entry.tool.connectionId, entry.tool.name) && filter(entry.tool),
+        );
         return jsonResult({
           tools: tools.slice(offset, offset + limit).map((entry) => toolSummary(entry.tool, entry.connectionName)),
           nextOffset: offset + limit < tools.length ? offset + limit : null,
@@ -143,10 +153,11 @@ export function registerDiscoveryTools(
     ({ server: name, tool: toolName }) =>
       guarded(async () => {
         const ctx = await load();
-        const connection = await enabledServer(ctx, owner, name);
+        const profile = await ctx.profiles.effective(owner);
+        const connection = await enabledServer(ctx, owner, name, profile);
         if (isToolResult(connection)) return connection;
         const tool = await ctx.catalog.get(owner, connection.id, toolName);
-        if (!tool?.enabled) {
+        if (!tool?.enabled || !profileAllowsTool(profile, connection.id, tool.name)) {
           return toolError('tool_not_found', `No enabled tool "${toolName}" on "${name}"`, 'Use mcp_search_tools.');
         }
         const decision = await evaluatePolicy(ctx.db, { subject: owner, action: 'discover', tool: policyRow(tool) });

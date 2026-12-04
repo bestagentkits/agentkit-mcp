@@ -1,7 +1,7 @@
 # ADR 0005: Separation of duties between invoking and managing
 
-Status: proposed. Records a decision already implemented; the owner accepts or revises it. Whether
-management meta-tools may exist alongside this rule is an open decision.
+Status: proposed. Records a decision already implemented; the owner accepts or revises it. Management
+meta-tools are not added; [ADR 0007](0007-exposure-profiles-and-modes.md) records that decision.
 
 ## Context
 
@@ -20,7 +20,8 @@ not prevent this when one token carries both invoke and manage rights.
    cannot race ([`approvals.ts`](../../packages/core/src/policy/approvals.ts)).
 3. **`mcp:manage` is never a default scope** ([`scopes.ts`](../../packages/core/src/auth/scopes.ts)).
 4. **No management over MCP.** The MCP endpoint exposes discovery and invocation only; there are
-   no in-band tools that change connections, policies or approvals.
+   no in-band tools that change connections, policies, approvals or exposure profiles, so an agent
+   cannot widen its own profile or switch itself to direct exposure.
 
 Tests: [`gateway-governance.test.ts`](../../packages/core/test/gateway/gateway-governance.test.ts),
 [`approvals.test.ts`](../../packages/core/test/policy/approvals.test.ts).

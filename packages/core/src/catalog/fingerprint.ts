@@ -31,3 +31,12 @@ export async function toolFingerprint(tool: FingerprintInput): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material)));
   return `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
+
+/**
+ * The first 8 hex characters of SHA-256 over a tool name. Stored as `catalog_tools.name_hash`, it
+ * ends the tool's hashed direct alias, so a call can find the tool by an index lookup.
+ */
+export async function toolNameHash(toolName: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(toolName)));
+  return Array.from(digest.subarray(0, 4), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}

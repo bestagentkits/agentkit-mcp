@@ -1,0 +1,168 @@
+import type { Tool } from '@modelcontextprotocol/server';
+import type { Principal } from '../../auth/verifier.js';
+import { capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS } from '../../catalog/index.js';
+import { toolError } from '../../tools/tool-results.js';
+import { stripHiddenCharacters } from '../../upstream/upstream-error.js';
+import type { DynamicToolSource } from '../module.js';
+import type { GatewayContext } from './context.js';
+import { ALIAS_SEPARATOR, type DirectTool, resolveDirectCall, resolveExposure } from './exposure.js';
+import { invokeTool } from './invoke-tool.js';
+import { guarded } from './meta-shared.js';
+import { consumeToolCall } from './rate-limit.js';
+
+/** `_meta` keys on a direct tool definition and, optionally, on a `tools/call` request for it. */
+export const META_SERVER = 'best.agentkit/server';
+export const META_TOOL = 'best.agentkit/tool';
+export const META_FINGERPRINT = 'best.agentkit/fingerprint';
+export const META_APPROVAL_ID = 'best.agentkit/approvalId';
+
+/** Longest `title` or `description` string kept inside a listed input schema (characters). */
+export const MAX_SCHEMA_TEXT_CHARS = 500;
+/** Largest single direct tool definition listed (UTF-8 bytes of its JSON); a larger one is left out. */
+export const MAX_DIRECT_TOOL_BYTES = 32 * 1024;
+/** Largest total of the direct tool definitions in one `tools/list` (UTF-8 bytes); the tail is left out. */
+export const MAX_DIRECT_LIST_BYTES = 256 * 1024;
+
+const MAX_META_STRING = 80;
+/** Schema keywords holding free text for a reader; nothing validates against them. */
+const SCHEMA_TEXT_KEYWORDS = new Set(['title', 'description', '$comment']);
+
+/** A short string value of a request `_meta` key, or undefined. */
+function metaString(meta: Record<string, unknown> | undefined, key: string): string | undefined {
+  const value = meta?.[key];
+  return typeof value === 'string' && value.length <= MAX_META_STRING ? value : undefined;
+}
+
+/** Untrusted upstream text as listed: hidden characters removed, then capped. */
+function listedText(text: string | null, max: number): string | null {
+  return text === null ? null : capText(stripHiddenCharacters(text), max);
+}
+
+/**
+ * A copy of an upstream input schema with every free-text keyword (`title`, `description`,
+ * `$comment`) stripped of hidden characters and capped. Validating keywords (`enum`, `const`,
+ * `pattern`, ...) are kept exactly, so the host builds the arguments the upstream expects; the
+ * gateway still validates calls against the stored schema.
+ */
+function listedSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(listedSchema);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [
+      key,
+      SCHEMA_TEXT_KEYWORDS.has(key) && typeof child === 'string'
+        ? listedText(child, MAX_SCHEMA_TEXT_CHARS)
+        : listedSchema(child),
+    ]),
+  );
+}
+
+/**
+ * The MCP definition of a directly listed upstream tool. Title, description and the schema's free
+ * text are untrusted upstream text: hidden characters are removed and each is capped, and the
+ * description says where the tool comes from. Annotations never claim more safety than the gateway
+ * knows: `readOnlyHint` is always false (an upstream's own read-only claim is not repeated), and only
+ * the cautionary `destructiveHint: true` and `openWorldHint: true` pass through from the upstream.
+ * The output schema is left out: gateway answers such as `approval_required` are not upstream output,
+ * and `mcp_get_tool` still returns the full definition.
+ */
+export function directToolDefinition({ alias, connectionName, tool }: DirectTool): Tool {
+  const title = listedText(tool.title, MAX_TITLE_CHARS);
+  const description = listedText(tool.description, MAX_DESCRIPTION_CHARS);
+  const provenance = `Tool "${tool.name}" of your connected MCP server "${connectionName}", called through the AgentKit gateway under your policies.`;
+  const upstream = tool.annotations ?? {};
+  return {
+    name: alias,
+    ...(title ? { title } : {}),
+    description: description ? `${provenance} ${description}` : provenance,
+    inputSchema: listedSchema(tool.inputSchema) as Tool['inputSchema'],
+    annotations: {
+      readOnlyHint: false,
+      ...(upstream.destructiveHint === true ? { destructiveHint: true } : {}),
+      ...(upstream.openWorldHint === true ? { openWorldHint: true } : {}),
+    },
+    _meta: { [META_SERVER]: connectionName, [META_TOOL]: tool.name, [META_FINGERPRINT]: tool.fingerprint },
+  };
+}
+
+const encoder = new TextEncoder();
+
+/**
+ * The definitions to list, in order, within {@link MAX_DIRECT_TOOL_BYTES} each and
+ * {@link MAX_DIRECT_LIST_BYTES} in total. A tool left out stays callable by its alias and through
+ * the meta-tools.
+ */
+export function boundedDefinitions(direct: readonly DirectTool[]): Tool[] {
+  const listed: Tool[] = [];
+  let total = 0;
+  for (const entry of direct) {
+    const definition = directToolDefinition(entry);
+    const bytes = encoder.encode(JSON.stringify(definition)).length;
+    if (bytes > MAX_DIRECT_TOOL_BYTES) continue;
+    if (total + bytes > MAX_DIRECT_LIST_BYTES) break;
+    total += bytes;
+    listed.push(definition);
+  }
+  return listed;
+}
+
+/**
+ * The gateway's directly exposed tools for one principal holding `mcp:discover` and `mcp:invoke`.
+ * `list` resolves the effective profile's exposure for this request (at most 5 bounded D1 queries;
+ * see `resolveExposure`). `call` first consumes the per-owner call limit, then resolves the alias by
+ * index lookups of that one tool (see `resolveDirectCall`): any exposable tool of the profile
+ * resolves, not only the ones the mode lists, and the alias of a tool never depends on listing
+ * order, pins or usage. The call then runs the governed path of `mcp_call_tool` ({@link invokeTool})
+ * pinned to the resolved fingerprint or, when the host echoes it in `_meta`, to the one it listed. A
+ * host that cannot set `_meta` repeats an `approval_required` call through `mcp_call_tool`, which
+ * consumes the same approval.
+ */
+export function directToolSource(principal: Principal, load: () => Promise<GatewayContext>): DynamicToolSource {
+  const owner = principal.subject;
+  return {
+    async list(reserved) {
+      const { direct } = await resolveExposure(await load(), owner, reserved);
+      return boundedDefinitions(direct);
+    },
+    async call(name, args, request) {
+      // Every alias contains the separator, so other unknown names cost no query.
+      if (!name.includes(ALIAS_SEPARATOR)) return undefined;
+      return guarded(async () => {
+        const ctx = await load();
+        const rateLimited = await consumeToolCall(ctx, principal);
+        if (rateLimited) return rateLimited;
+        const profile = await ctx.profiles.effective(owner);
+        const entry = await resolveDirectCall(ctx, owner, profile, name);
+        if (entry === 'ambiguous') {
+          return toolError(
+            'tool_not_found',
+            `The name "${name}" matches more than one of your tools`,
+            'Call the tool with mcp_call_tool, naming its server and tool.',
+          );
+        }
+        if (entry === 'not_found') {
+          return toolError(
+            'tool_not_found',
+            `No tool "${name}" is exposed to you`,
+            'List tools again: the tool may have changed, been disabled or left your exposure profile. ' +
+              'Use mcp_search_tools to find it.',
+          );
+        }
+        const meta = request.mcpReq._meta as Record<string, unknown> | undefined;
+        return invokeTool(
+          ctx,
+          principal,
+          {
+            server: entry.connectionName,
+            tool: entry.tool.name,
+            arguments: args,
+            fingerprint: metaString(meta, META_FINGERPRINT) ?? entry.tool.fingerprint,
+            approvalId: metaString(meta, META_APPROVAL_ID),
+          },
+          request,
+          { profile, alias: name, limitConsumed: true },
+        );
+      });
+    },
+  };
+}

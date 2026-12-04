@@ -31,36 +31,68 @@ export async function targetFor(
   connection: UpstreamConnection,
   budget?: RequestBudget,
 ): Promise<UpstreamTarget> {
-  const credential = await ctx.connections.getCredential(connection.owner, connection.id, { reseal: !budget });
+  const credential = await ctx.connections.getCredential(connection.owner, connection.id, {
+    reseal: budget?.reseal ?? true,
+  });
   if (!credential) throw new UpstreamError('auth_required', 'The connection has no stored credential; set one');
   const headerNames = describeCredential(credential).headerNames;
   const fetch = budget
-    ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: 0 }))
+    ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: budget.maxRedirects }))
     : ctx.upstreamFetch(headerNames);
   return { url: connection.url, credential, fetch };
 }
 
 /**
- * A fixed allowance of upstream HTTP requests for one refresh, with redirects refused, so each
- * request costs exactly one fetch plus its DNS check. A request past the allowance, or one that
- * meets a redirect, is refused. A refused background request (the SDK reconnecting its standalone
- * stream) does not fail the refresh by itself, so only a failure caused by a refused request counts
- * as the budget's.
+ * A fixed allowance of upstream HTTP requests for one operation, each following at most
+ * `maxRedirects` redirects, so the operation's outbound fetches (every hop plus its DNS check) are
+ * bounded. A request past the allowance, or one past its redirects, is refused before it is sent. A
+ * refused background request (the SDK reconnecting its standalone stream) does not fail the
+ * operation by itself, so only a failure caused by a refused request counts as the budget's.
  */
-interface RequestBudget {
+export interface RequestBudget {
   /** Whether the operation failed because this budget refused the failing request. */
   caused(error: unknown): boolean;
   wrap(inner: typeof fetch): typeof fetch;
+  /** Requests sent so far; a refused request is not counted. */
+  used(): number;
+  maxRedirects: number;
+  /** Whether reading the credential may re-seal one sealed under an old key (one more write). */
+  reseal: boolean;
 }
 
-function requestBudget(maxRequests: number): RequestBudget {
+/**
+ * The allowance of one tool call: the MCP handshake (initialize and its notification), the SDK's
+ * standalone stream GET and the `tools/call` request, each following at most 2 redirects. With a
+ * DNS-over-HTTPS A and AAAA lookup per hop that is at most 4 x 3 x 3 = 36 outbound fetches. Renewing
+ * an expiring OAuth grant first adds one token request (redirects refused, 3 fetches), and revoking
+ * a grant renewed while its connection was deleted one more (3 fetches): 42 at worst, inside the 50
+ * external subrequests Workers Free allows one invocation. Every request counts, so a client that
+ * sends one more (for example a version probe before the handshake) has its `tools/call` refused
+ * and the call fails closed with `budget_exceeded`; it is never sent past the allowance.
+ */
+export const CALL_MAX_REQUESTS = 4;
+export const CALL_MAX_REDIRECTS = 2;
+
+/** The failure a tool call returns when the upstream needs more requests than one call allows. */
+export const CALL_BUDGET_EXCEEDED: OpFailure = {
+  code: 'budget_exceeded',
+  message: `The upstream needed more HTTP requests than one call allows (${CALL_MAX_REQUESTS} requests, each following at most ${CALL_MAX_REDIRECTS} redirects); the refused request was not sent`,
+};
+
+export function requestBudget(
+  maxRequests: number,
+  options: { maxRedirects?: number; reseal?: boolean } = {},
+): RequestBudget {
   let used = 0;
   const refusals = new WeakSet<Error>();
   return {
+    maxRedirects: options.maxRedirects ?? 0,
+    reseal: options.reseal ?? false,
     caused: (error) => upstreamFailureCausedBy(error, (cause) => cause instanceof Error && refusals.has(cause)),
+    used: () => used,
     wrap: (inner) => async (input, init) => {
       if (used >= maxRequests) {
-        const refusal = new Error('scheduled refresh request budget exceeded');
+        const refusal = new Error('upstream request budget exceeded');
         refusals.add(refusal);
         throw refusal;
       }

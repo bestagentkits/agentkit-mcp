@@ -12,7 +12,7 @@ import {
   toolTitle,
   type UpstreamToolDefinition,
 } from './catalog-model.js';
-import { toolFingerprint } from './fingerprint.js';
+import { toolFingerprint, toolNameHash } from './fingerprint.js';
 
 export interface RefreshOptions {
   /** New tools start quarantined (no approved fingerprint) until a manager approves them. */
@@ -55,7 +55,7 @@ const UPSERT_ASSIGNMENTS = `title = excluded.title, description = excluded.descr
   revision = catalog_tools.revision + (CASE WHEN catalog_tools.fingerprint = excluded.fingerprint THEN 0 ELSE 1 END),
   fingerprint = excluded.fingerprint, risk = excluded.risk,
   state = CASE WHEN catalog_tools.approved_fingerprint IS excluded.fingerprint THEN 'active' ELSE 'quarantined' END,
-  discovered_at = excluded.discovered_at`;
+  discovered_at = excluded.discovered_at, name_hash = excluded.name_hash`;
 
 const json = (value: unknown) => (value === undefined || value === null ? null : JSON.stringify(value));
 
@@ -106,6 +106,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
         }
         seen.add(tool.name);
         const fingerprint = await toolFingerprint(tool);
+        const nameHash = await toolNameHash(tool.name);
         const metadata = [
           capText(toolTitle(tool), MAX_TITLE_CHARS),
           typeof tool.description === 'string' ? capText(tool.description, MAX_DESCRIPTION_CHARS) : null,
@@ -130,12 +131,13 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
             db
               .prepare(
                 `INSERT INTO catalog_tools (connection_id, owner, name, revision, title, description, input_schema,
-                   output_schema, annotations, fingerprint, risk, approved_fingerprint, state, enabled, pinned, discovered_at)
-                 VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)
+                   output_schema, annotations, fingerprint, risk, approved_fingerprint, state, enabled, pinned, discovered_at,
+                   name_hash)
+                 VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
                  ON CONFLICT (connection_id, name) DO UPDATE SET ${UPSERT_ASSIGNMENTS}
                  WHERE catalog_tools.owner = excluded.owner`,
               )
-              .bind(connectionId, owner, tool.name, ...metadata, approved, state, at),
+              .bind(connectionId, owner, tool.name, ...metadata, approved, state, at, nameHash),
           );
           continue;
         }
@@ -145,10 +147,11 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
             .prepare(
               `UPDATE catalog_tools SET title = ?, description = ?, input_schema = ?, output_schema = ?, annotations = ?,
                  fingerprint = ?, risk = ?, revision = revision + (CASE WHEN fingerprint = ? THEN 0 ELSE 1 END),
-                 state = CASE WHEN approved_fingerprint IS ? THEN 'active' ELSE 'quarantined' END, discovered_at = ?
+                 state = CASE WHEN approved_fingerprint IS ? THEN 'active' ELSE 'quarantined' END, discovered_at = ?,
+                 name_hash = ?
                WHERE owner = ? AND connection_id = ? AND name = ?`,
             )
-            .bind(...metadata, fingerprint, fingerprint, at, owner, connectionId, tool.name),
+            .bind(...metadata, fingerprint, fingerprint, at, nameHash, owner, connectionId, tool.name),
         );
       }
       for (const row of results) {
@@ -179,6 +182,17 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
         items: results.slice(0, page.limit).map(toCatalogTool),
         nextOffset: results.length > page.limit ? page.offset + page.limit : null,
       };
+    },
+
+    /** Count one call that reached the upstream (one statement); ranks the tool for hybrid exposure. */
+    async recordUse(owner: string, connectionId: string, name: string): Promise<void> {
+      await db
+        .prepare(
+          `UPDATE catalog_tools SET use_count = use_count + 1, last_used_at = ?
+           WHERE owner = ? AND connection_id = ? AND name = ?`,
+        )
+        .bind(now(), owner, connectionId, name)
+        .run();
     },
 
     async update(owner: string, connectionId: string, name: string, patch: ToolUpdate): Promise<ToolUpdateResult> {

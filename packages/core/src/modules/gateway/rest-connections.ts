@@ -35,11 +35,16 @@ const NewConnectionBody = z
 const ConnectionPatch = z
   .object({
     enabled: z.boolean().optional(),
+    // The owner vouches for the upstream's tool annotations (hybrid auto-fill only).
+    trustAnnotations: z.boolean().optional(),
     // Replaces the stored credential; validated by parseCredential like POST, never echoed.
     credential: z.unknown().optional(),
   })
   .strict()
-  .refine((body) => body.enabled !== undefined || body.credential !== undefined, 'nothing to update');
+  .refine(
+    (body) => body.enabled !== undefined || body.trustAnnotations !== undefined || body.credential !== undefined,
+    'nothing to update',
+  );
 
 export async function ownedConnection(c: ApiContext) {
   const { gateway, principal } = c.var;
@@ -190,8 +195,12 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const missing = { status: 404, error: 'not_found', message: 'No such connection' } as const;
     let connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(c, action, missing, id);
-    if (body.data.enabled !== undefined) {
-      connection = await gateway.connections.update(principal.subject, id, { enabled: body.data.enabled });
+    const { enabled, trustAnnotations } = body.data;
+    if (enabled !== undefined || trustAnnotations !== undefined) {
+      connection = await gateway.connections.update(principal.subject, id, {
+        ...(enabled !== undefined ? { enabled } : {}),
+        ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
+      });
       if (!connection) return refuse(c, action, missing, id);
     }
     let revoked: boolean | null = null;
@@ -212,7 +221,8 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       outcome: 'success',
       target: id,
       detail: {
-        ...(body.data.enabled !== undefined ? { enabled: body.data.enabled } : {}),
+        ...(enabled !== undefined ? { enabled } : {}),
+        ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
         // Which kind of credential was stored, never its value.
         ...(credential ? { authReplaced: true, authType: credential.type } : {}),
         ...(revoked !== null ? { grantRevoked: revoked } : {}),

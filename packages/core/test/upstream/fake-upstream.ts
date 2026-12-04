@@ -39,7 +39,7 @@ function buildServer(options: FakeUpstreamOptions): Server {
   const pageSize = options.pageSize ?? 2;
   const server = new Server(
     { name: 'fake-upstream', version: '9.9.9' },
-    { capabilities: { tools: {} }, instructions: 'Synthetic upstream for tests.' },
+    { capabilities: { tools: { listChanged: true } }, instructions: 'Synthetic upstream for tests.' },
   );
   server.setRequestHandler('tools/list', async (request) => {
     if (options.tools) return { tools: options.tools() };
@@ -95,6 +95,11 @@ function buildServer(options: FakeUpstreamOptions): Server {
         options.onHangStarted?.();
       });
       return { content: [{ type: 'text', text: 'hung' }] };
+    }
+    if (name === 'announce') {
+      // Tells the caller its tool list changed, on the call's own response stream.
+      await ctx.mcpReq.notify({ method: 'notifications/tools/list_changed' });
+      return { content: [{ type: 'text', text: 'announced' }] };
     }
     if (name === 'echo') return { content: [{ type: 'text', text: String(args?.text ?? '') }] };
     if (name === 'fails') return { content: [{ type: 'text', text: 'tool failed' }], isError: true };

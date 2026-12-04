@@ -76,6 +76,11 @@ const HIDDEN_CHARACTERS = new RegExp(
   'gu',
 );
 
+/** `text` without the {@link HIDDEN_CHARACTERS} that can hide or reorder it for a reader or a model. */
+export function stripHiddenCharacters(text: string): string {
+  return text.replace(HIDDEN_CHARACTERS, '');
+}
+
 function base64Utf8(value: string): string {
   let binary = '';
   for (const byte of new TextEncoder().encode(value)) binary += String.fromCharCode(byte);

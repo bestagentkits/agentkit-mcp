@@ -43,7 +43,8 @@ only what the code in this repository does today.
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
   and metadata addresses refused, this instance's own hosts including `ALLOWED_HOSTS` refused,
   credentialed cross-origin redirects refused). Agents use six
-  meta-tools instead of loading every upstream tool:
+  meta-tools instead of loading every upstream tool, plus the upstream tools their exposure
+  profile lists directly (see **Exposure profiles** below):
   - `mcp_list_servers`, `mcp_search_tools` (BM25), `mcp_list_tools`, `mcp_get_tool` need `mcp:discover`;
   - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the secret-free view of
     `GET /api/v1/connections/{id}/health` without its free-text error message (which may quote the
@@ -107,6 +108,13 @@ only what the code in this repository does today.
       default), counted as it streams. A larger result is refused with `too_large`, never
       truncated; the tool may still have run upstream, so ask for less data rather than retrying a
       write.
+    - Request budget: one call makes at most 4 upstream HTTP requests (the MCP handshake, its
+      notification, the SDK's stream GET and the call), each following at most 2 redirects. With
+      the DNS-over-HTTPS lookups that is at most 36 outbound fetches, plus 3 to renew an expiring
+      OAuth grant and 3 to revoke a refused one: 42 in the worst case, inside the 50 external
+      subrequests Workers Free allows one invocation. An upstream that needs more (including a
+      client that probes protocol versions and needs a fifth request) answers `budget_exceeded`;
+      the refused request is never sent and nothing is recorded on the connection.
     - Cancellation: when the caller's HTTP request is closed or aborted, the upstream request is
       aborted too, for streamed (SSE) and plain JSON responses alike; the Worker enables
       `enable_request_signal` so a disconnect reaches the request signal. Because serving is
@@ -119,6 +127,56 @@ only what the code in this repository does today.
       tag characters first and then of credentials (also percent-encoded, base64 or base64url, and
       the decoded user and password of a Basic credential). A caller that forces
       plain JSON responses gets no mid-call progress, only the result.
+  - **Exposure profiles** ([ADR 0007](docs/adr/0007-exposure-profiles-and-modes.md)): the owner's
+    default profile chooses which connections and tools are exposed, and how.
+    - `on_demand` lists only the meta-tools.
+    - `direct` also lists every exposable tool, pinned tools first and the rest by connection and
+      name, at most 200.
+    - `hybrid` is the default. It also lists at most `hybridLimit` tools (default 20, at most 50):
+      the pinned tools of any risk first, then, most used first, tools the owner has used through
+      the gateway that are read-only and that the owner's policy runs without approval. An
+      upstream's own `readOnlyHint` counts only on a connection whose annotations the owner trusts
+      (`PATCH /api/v1/connections/{id}` with `{"trustAnnotations": true}`): the owner vouches for
+      that upstream. Trust changes nothing else; a drifted tool is still quarantined. Until the
+      owner trusts a connection, hybrid lists only pinned tools. Without a stored profile every
+      owner gets this built-in hybrid default (all connections, no pins), so a new owner sees only
+      the meta-tools until they pin a tool, trust a connection or switch to `direct`.
+    - A tool is listed only while it is in the profile, enabled, neither quarantined nor stale,
+      has an object input schema, is not hidden by a `discover` deny and is not denied for
+      `invoke`. The profile also scopes `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`,
+      `mcp_get_tool` and `mcp_call_tool`; a left-out tool answers like a missing one.
+    - Listed tools need both `mcp:discover` and `mcp:invoke`. Each is named
+      `<connection>__<tool>`, for example `github__search_issues`. A name with characters outside
+      `[A-Za-z0-9_-]`, longer than 64 characters, ambiguous at the `__` split or whose alias would
+      end in `_` plus 8 hex digits (a tool named `deadbeef`, say) is cut and gets an 8-hex-digit
+      hash of the tool name. An alias depends only on the connection and tool names, never on
+      order, pins or usage. Two exposable tools of the profile that still share an alias, listed or
+      not, or an alias equal to a gateway tool name, are both left out of the listing and reachable
+      through `mcp_call_tool`, so a listed tool never shadows another.
+    - A listed definition always says `readOnlyHint: false` and passes through only the upstream's
+      cautionary `destructiveHint: true` and `openWorldHint: true`. Its description starts with a
+      sentence naming the tool and its connection. Its title, description and the `title`,
+      `description` and `$comment` text inside its input schema are stripped of hidden characters
+      and capped (500 characters in the schema). A definition over 32 KiB is left out, and the
+      listing stops at 256 KiB of direct definitions; a left-out tool stays callable.
+    - A call by alias resolves any exposable tool of the effective profile, not only the listed
+      ones, and counts against the call rate limit first, even for an unknown alias. It runs
+      exactly the `mcp_call_tool` path: rate limit, profile and
+      discoverability checks, fingerprint, policy, argument validation, approvals, result cap,
+      cancellation, scrubbing and audit (marked `via: "direct"`). It is pinned to the fingerprint
+      the gateway resolves, or to the one the host echoes in `_meta["best.agentkit/fingerprint"]`.
+      To repeat an `approval_required` call, use `mcp_call_tool` with the `approvalId`, or the alias
+      with `_meta["best.agentkit/approvalId"]`.
+    - The list is computed per request: 1 D1 query in `on_demand`, 4 in `direct` and 5 with pins or
+      in `hybrid` (profile, connections, policies, pins, catalog), or 6 when a hybrid profile spans
+      both trusted and untrusted connections (one catalog query for each), plus one when a hashed
+      alias is listed (to find tools sharing it). Each catalog read is a bounded, index-ordered
+      query: at most the listing bound, or that bound per connection for a hybrid profile that
+      covers only some connections, never the catalog size, with no outbound fetch. A call reads
+      only its own tool by index.
+    - The server advertises `tools.listChanged: false`. Serving is stateless, so hosts see a
+      changed list the next time they list tools.
+    - A call that reached the upstream counts as one use of the tool for hybrid ranking.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
     quarantined until the owner approves the new version. Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
@@ -129,8 +187,9 @@ only what the code in this repository does today.
     others. An upstream that keeps failing backs off (15 minutes, doubling per failure, at most a
     day); replacing its credential, re-enabling it or a successful test or manual refresh clears
     the backoff. Embedders call the module's `runScheduled(services)` from their own timer.
-    Upstream `notifications/tools/list_changed` is not observed (each upstream operation is a short
-    session), so a changed tool is detected on the next scheduled or manual refresh: within about
+    An upstream `notifications/tools/list_changed` is observed only when it arrives during a tool
+    call (each upstream operation is a short session); it marks that catalog stale, so the next
+    run refreshes it. Otherwise a changed tool is detected on the next scheduled or manual refresh: within about
     1 h 15 min while the instance has at most 4 × `SCHEDULED_REFRESH_LIMIT` enabled connections (8
     by default), and after about N / (4 × limit) hours beyond that. This bound holds on both
     adapters.
@@ -171,16 +230,19 @@ only what the code in this repository does today.
     would end past its 5-minute deadline, so slow upstreams (10 s each)
     limit one run to about 30 connections and defer the rest, unclaimed, to the next run.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
-  `connections` (create, list, read, `PATCH` to enable or disable and to replace the credential,
+  `connections` (create, list, read, `PATCH` to enable or disable, to trust the upstream's annotations and to replace the credential,
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
-  `tools` with enable and approve), `approvals` (list, decide) and `policies` (user, connection and
-  tool level allow, deny or approval rules).
+  `tools` with enable and approve), `approvals` (list, decide), `policies` (user, connection and
+  tool level allow, deny or approval rules) and `profiles` (exposure profiles: list with the
+  effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
+  and deleting or demoting the default returns the owner to the built-in hybrid default, which
+  reaches every connection, so removing a restrictive default widens what agents can reach).
   - Approving a tool requires the `fingerprint` you reviewed (`400 fingerprint_required` without it,
     `409 fingerprint_mismatch` if the tool changed since).
   - Separation of duties: a token that also holds `mcp:invoke` can read but not change anything
     (every POST, PATCH and DELETE answers `403 separation_of_duties`), so an agent can neither lift
     nor undo the controls on its own calls. Use a management client whose token has `mcp:manage` only.
-  - Per-owner caps: 50 connections, 200 policies and 100 pending approvals. Past a cap the API
+  - Per-owner caps: 50 connections, 200 policies, 100 pending approvals and 20 profiles. Past a cap the API
     answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
     are limited to 64 KiB (`413`).
   - Per-owner rate limits and daily budgets (UTC days), counted in the database so they hold across
