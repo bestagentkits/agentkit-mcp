@@ -232,6 +232,27 @@ describe('MCP Events: subscriptions', () => {
     });
     expect(refused.status).toBe(403);
     expect(refused.json.error).toBe('human_principal_required');
+    // A verified service principal and a delegated actor are refused by their principal kind.
+    const servicePrincipal = await s.issuer.sign(
+      {
+        sub: 'aksvc_events',
+        client_id: 'aksvc_events',
+        principal_type: 'service',
+        owner_type: 'user',
+        owner_id: 'user-1',
+        scope: MANAGE,
+      },
+      { expiresIn: '60s' },
+    );
+    const delegated = await s.issuer.sign({ sub: 'user-1', client_id: 'console', scope: MANAGE, act: { sub: 'bot' } });
+    for (const bearer of [servicePrincipal, delegated]) {
+      const res = await s.api('POST', '/events/subscriptions', bearer, { url: HOOK_URL, types: ['approval.required'] });
+      expect([res.status, res.json.error]).toEqual([403, 'human_principal_required']);
+    }
+    const kinds = await s.db
+      .prepare("SELECT detail FROM audit_events WHERE action = 'gateway.events.subscription.create' ORDER BY at, rowid")
+      .all<{ detail: string }>();
+    expect(kinds.results.map((row) => JSON.parse(row.detail).kind)).toEqual(['service', 'service', 'delegated']);
     const agent = await s.token(`${MANAGE} mcp:invoke`, 'user-1', 'agent');
     const sod = await s.api('POST', '/events/subscriptions', agent, { url: HOOK_URL, types: ['approval.required'] });
     expect(sod.json.error).toBe('separation_of_duties');

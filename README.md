@@ -24,7 +24,7 @@ only what the code in this repository does today.
 - **SkillX packages** (`SKILLX_PACKAGES`, off by default): pinned public packages from the SkillX
   registry are served next to the built-in skills, with signed-manifest digests checked on every
   read. Built-in skills win any URI collision, and a SkillX outage leaves the built-ins serving while
-  the packages are retried later.
+  the packages are retried later ([ADR 0012](docs/adr/0012-skillx-packages-beside-built-in-skills.md)).
 - **AgentKit OAuth resource server**: RFC 9728 protected resource metadata, local JWT verification
   against the issuer JWKS with exact issuer and audience (RFC 8707), `401` challenges that start the
   host's sign-in. Tokens are never forwarded upstream. A signed-in caller needs `skills:read` to
@@ -38,6 +38,17 @@ only what the code in this repository does today.
   public skills. The authorization server must issue `skills:read` before an instance requires real
   tokens; until it does, every signed-in host gets the challenge on skills requests. Embedders of `@agentkit-mcp/core` get the same rule: `createSkillsExtension` wraps
   its provider in the exported `requireSkillsRead` guard.
+- **Service principals** (OAuth client credentials, no browser): a client credentials token the
+  AgentKit authorization server issues for this gateway is accepted as its own principal, keyed by
+  its client ID. It never sees its owner's connections or inherits the owner's kits or admin rights,
+  holds at most `skills:read` and the `mcp:*` scopes (any other scope on its token is ignored),
+  reaches only modules that opt in (the gateway; never `account`, `contributor` or `build_with_ak`),
+  cannot decide approvals, add `allow` policies or approve tools, resources or prompts, and gets
+  `approval_unavailable` for a call that needs approval. All clients of one owner share one set of
+  rate limits and caps, and a client unseen for 30 days has its tenant deleted by the scheduler.
+  Audit events name the principal kind, the delegation chain and the service owner.
+  See the [auth contract](docs/auth-contract.md#service-principals-oauth-client-credentials) and
+  [ADR 0011](docs/adr/0011-service-principals-and-machine-identity.md).
 - **MCP over MCP gateway** (`MODULES=gateway`, on in staging): each signed-in user connects their own
   upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
@@ -271,12 +282,13 @@ only what the code in this repository does today.
     MCP handshake, the SDK's stream GET and one `tools/list` page) and receive at most 1 MiB across
     them, refuses redirects and does not re-seal an old-key credential. So whatever an upstream
     serves, a connection costs at most 7 D1 queries and 12 outbound fetches (each request plus its
-    DNS-over-HTTPS A and AAAA lookups), and a run on a migrated database adds at most 10 D1 queries
-    (schema check, a bounded purge, cleanup, selection, summary). An upstream that advertises
+    DNS-over-HTTPS A and AAAA lookups), and a run on a migrated database adds at most 11 D1 queries
+    (schema check, a bounded purge, the idle service tenant check, cleanup, selection, summary; 3
+    more in a run that deletes an idle service tenant). An upstream that advertises
     prompts or resources gets one more request for each list it advertises (`prompts/list`,
     `resources/list`, `resources/templates/list`, first page only, at most 50 items each), written in
     the same catalog batch: at most 7 requests and 21 fetches, with the same 7 D1 queries. At the
-    default limit of 1 a run makes at most 17 D1 queries and 21 fetches. An `oauth` connection whose access token is expired
+    default limit of 1 a run makes at most 18 D1 queries and 21 fetches. An `oauth` connection whose access token is expired
     or about to expire is renewed first, outside the 4-request allowance: one token request to the
     grant's token endpoint (redirects refused, so 3 fetches with its DNS lookups) under the
     connection's refresh lease: one D1 write takes the lease and one stores the renewed grant and
@@ -285,8 +297,8 @@ only what the code in this repository does today.
     connection to the next run without changing its status, error or backoff (`renewalBusy` in the
     run's totals); a re-authorization racing the store costs at most 4 more. So an
     OAuth connection costs at most 17 D1 queries and 24 fetches, and at the default limit a run
-    makes at most 27 D1 queries and 24 fetches, about half of each Free limit; a limit of 2 still
-    fits (44 queries, 48 fetches) but leaves no headroom. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
+    makes at most 28 D1 queries and 24 fetches, about half of each Free limit; a limit of 2 still
+    fits (45 queries, 48 with a tenant deletion, and 48 fetches) but leaves no headroom. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
     queries count separately against D1's own limit of 50 queries per invocation on Free (and the
     1,000 internal-service subrequests), so the default fits both. A renewal the authorization
     server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;
@@ -385,7 +397,8 @@ only what the code in this repository does today.
        connection is tested. Five wrong codes drop the pending authorization.
   - Each owner may hold 20 pending authorizations (`429 too_many_pending`) and start 30 per hour (the
     `oauth_start` rate limit bucket, `429 rate_limited` with `Retry-After`, on top of the management
-    change limits); both are checked before any request leaves the gateway, and the pending limit
+    change limits), all the clients of one service owner together; both are checked before any
+    request leaves the gateway, and the pending limit
     is enforced inside the insert, so concurrent starts cannot exceed it. One start makes at most
     10 outbound requests (discovery, metadata and registration; each metadata fetch follows at
     most 1 redirect), so with its DNS lookups it fits the Workers Free limit of 50 external
@@ -459,7 +472,7 @@ only what the code in this repository does today.
   New connections start `pending`; check each with `.../test`.
 
 - **MCP Events webhooks** (`MCP_EVENTS_ENABLED=true` with `MODULES=gateway`, off by default): a
-  person with an `mcp:manage` token (not a client credentials token, and without `mcp:invoke`)
+  person with an `mcp:manage` token (a person acting directly, not a service principal or delegated token, and without `mcp:invoke`)
   subscribes an `https` endpoint to `approval.required`, `mcp.tool.schema_changed` and
   `mcp.server.disconnected` under `/api/v1/events/subscriptions`. The signing secret is answered
   once; the endpoint receives nothing until it echoes a signed verification challenge. Events are

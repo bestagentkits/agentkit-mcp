@@ -89,8 +89,9 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
     its own token.
 11. **Who may subscribe.** `POST /api/v1/events/subscriptions` needs `mcp:manage` (the management
     gate) without `mcp:invoke` (separation of duties, [ADR 0005](0005-separation-of-duties.md)) and a
-    token acting for a person: a token whose subject equals its client id (a client credentials
-    token, RFC 9068) gets `403 human_principal_required`. Every subscription and delivery read,
+    person acting directly: the verified principal kind must be `user`, so a service principal
+    (client credentials) or a delegated actor gets `403 human_principal_required`, audited with the
+    refused kind. Every subscription and delivery read,
     verification and deletion filters on the token's subject; another owner's subscription is a
     `404`.
 12. **Destinations.** `https` only, no credentials or fragment, at most 2048 characters, never this
@@ -142,9 +143,6 @@ writes to the gateway's store or posts to a future ingestion endpoint, must prov
 - **Latency.** A healthy receiver gets an event within seconds of the commit. Retries follow the
   15-minute maintenance cadence (backoff rounded up to it), so a receiver that fails the immediate
   attempt of an `approval.required` (10-minute lifetime) may get it only as a dead letter (`expired`).
-- **The person check is a heuristic.** Tokens carry no principal kind yet; `subject != clientId`
-  separates client credentials from user tokens. It switches to the principal kind once service
-  principals land.
 - **Accepted platform limitation: DNS rebinding on Workers.** Every attempt resolves the host again
   over DNS-over-HTTPS and refuses a private, loopback, link-local or metadata answer
   (`blocked_destination`, a dead letter), and redirects are never followed. The Workers runtime

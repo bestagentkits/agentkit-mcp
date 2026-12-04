@@ -1,6 +1,6 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
-import type { Principal } from '../../auth/verifier.js';
+import type { Principal } from '../../auth/principal.js';
 import {
   checkWebhookUrl,
   DELIVERY_STATUSES,
@@ -34,13 +34,12 @@ export const EVENT_ROUTE_FAILURES = {
 } as const;
 
 /**
- * Whether the token acts for a person. A client credentials token carries its client id as the
- * subject (RFC 9068), so a principal whose subject is its client id is a service or an agent acting
- * for itself and may not register webhooks. Tightened to the principal kind once service
- * principals reach this branch (ADR 0015).
+ * Whether the verified principal is a person acting directly. A service principal (client
+ * credentials) has no person behind it, and a delegated actor is by definition not the person, so
+ * neither may choose where that person's events are sent.
  */
 export function isHumanUserPrincipal(principal: Principal): boolean {
-  return principal.subject !== principal.clientId;
+  return principal.kind === 'user';
 }
 
 function eventsOf(c: ApiContext): EventsService | Response {
@@ -49,7 +48,7 @@ function eventsOf(c: ApiContext): EventsService | Response {
 
 /**
  * Webhook subscriptions of MCP Events, mounted behind the `mcp:manage` gate only with
- * `MCP_EVENTS_ENABLED`. Creating needs a token of a person (not a service client) without
+ * `MCP_EVENTS_ENABLED`. Creating needs a person's own token (not a service principal or a delegated actor) without
  * `mcp:invoke` (the shared separation-of-duties gate); the secret is answered once and never logged
  * or audited. A subscription delivers nothing until its endpoint passes the verification challenge.
  */
@@ -72,13 +71,13 @@ export function registerEventRoutes(api: Hono<ApiEnv>): void {
       await gateway.audit.record(principal, {
         action: 'gateway.events.subscription.create',
         outcome: 'denied',
-        detail: { reason: 'human_principal_required' },
+        detail: { reason: 'human_principal_required', kind: principal.kind },
       });
       return apiError(
         c,
         403,
         'human_principal_required',
-        'Webhook subscriptions are created by a person: use a management client signed in as a user, not a service or client credentials token',
+        'Webhook subscriptions are created by a person: use a management client signed in as a user, not a service principal or a delegated token',
       );
     }
     const body = await readBody(c, NewSubscriptionBody);
