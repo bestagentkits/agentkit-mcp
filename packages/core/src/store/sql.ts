@@ -21,6 +21,15 @@ export interface SqlDatabase {
   batch(statements: SqlStatement[]): Promise<unknown[]>;
 }
 
+/**
+ * Statements another module adds to a batch (for example the MCP Events outbox), and work to start
+ * once that batch committed. `afterCommit` must not throw: it only schedules background work.
+ */
+export interface BatchExtension {
+  statements: SqlStatement[];
+  afterCommit?: () => void;
+}
+
 /** A column a migration adds only when the table exists without it. */
 export interface ColumnAddition {
   table: string;

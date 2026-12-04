@@ -1,4 +1,4 @@
-import type { SqlDatabase } from '../store/sql.js';
+import type { BatchExtension, SqlDatabase } from '../store/sql.js';
 import {
   CONNECTION_NAME,
   type ConnectionRow,
@@ -69,6 +69,20 @@ export interface ConnectionStoreOptions {
   maxConnections?: number;
   /** Waits between checks of a renewal another runtime holds the lease for; tests inject their own. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Statements committed in the same batch as a failure recorded by
+   * {@link ConnectionStore.recordFailure}, before its status update (the MCP Events outbox).
+   */
+  onFailure?: (failure: ConnectionFailure) => Promise<BatchExtension | null>;
+}
+
+/** A failed upstream operation about to be recorded on a connection. */
+export interface ConnectionFailure {
+  owner: string;
+  connectionId: string;
+  status: 'auth_required' | 'error';
+  errorCode: string;
+  at: number;
 }
 
 /** An access token this close to expiry is renewed before use. */
@@ -128,6 +142,22 @@ export function createConnectionStore(
     const row = await db
       .prepare('SELECT * FROM upstream_connections WHERE owner = ? AND id = ?')
       .bind(owner, id)
+      .first<ConnectionRow>();
+    return row ? toConnection(row) : null;
+  }
+
+  /** Apply a partial update. Returns the updated connection, or null when the owner has no such id. */
+  async function update(owner: string, id: string, patch: ConnectionUpdate): Promise<UpstreamConnection | null> {
+    requireOwner(owner);
+    const at = now();
+    const columns = updateColumns(patch, at);
+    if (columns.length === 0) throw new ConnectionStoreError('invalid_update', 'nothing to update');
+    columns.push(['updated_at', at]);
+    const assignments = columns.map(([column]) => `${column} = ?`).join(', ');
+    // RETURNING reads the updated row in the same statement (one D1 query, not two).
+    const row = await db
+      .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ? RETURNING *`)
+      .bind(...columns.map(([, value]) => value), owner, id)
       .first<ConnectionRow>();
     return row ? toConnection(row) : null;
   }
@@ -563,20 +593,53 @@ export function createConnectionStore(
 
     getByName,
 
-    /** Apply a partial update. Returns the updated connection, or null when the owner has no such id. */
-    async update(owner: string, id: string, patch: ConnectionUpdate): Promise<UpstreamConnection | null> {
+    update,
+
+    /**
+     * Record a failed upstream operation: the new status, error and code (and the rejected grant).
+     * With an `onFailure` hook its statements commit in one batch with the update, ahead of it, so
+     * they can read the status the connection had. Returns the updated connection, or null when the
+     * owner has no such id.
+     */
+    async recordFailure(
+      owner: string,
+      id: string,
+      failure: {
+        status: 'auth_required' | 'error';
+        lastError: string;
+        lastErrorCode: string;
+        rejectedGrantAt?: number;
+      },
+    ): Promise<UpstreamConnection | null> {
       requireOwner(owner);
+      const patch: ConnectionUpdate = {
+        status: failure.status,
+        lastError: failure.lastError,
+        lastErrorCode: failure.lastErrorCode,
+        ...(failure.rejectedGrantAt !== undefined ? { rejectedGrantAt: failure.rejectedGrantAt } : {}),
+      };
       const at = now();
+      const also = options.onFailure
+        ? await options.onFailure({
+            owner,
+            connectionId: id,
+            status: failure.status,
+            errorCode: failure.lastErrorCode,
+            at,
+          })
+        : null;
+      if (!also || also.statements.length === 0) return update(owner, id, patch);
       const columns = updateColumns(patch, at);
-      if (columns.length === 0) throw new ConnectionStoreError('invalid_update', 'nothing to update');
       columns.push(['updated_at', at]);
       const assignments = columns.map(([column]) => `${column} = ?`).join(', ');
-      // RETURNING reads the updated row in the same statement (one D1 query, not two).
-      const row = await db
-        .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ? RETURNING *`)
-        .bind(...columns.map(([, value]) => value), owner, id)
-        .first<ConnectionRow>();
-      return row ? toConnection(row) : null;
+      await db.batch([
+        ...also.statements,
+        db
+          .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ?`)
+          .bind(...columns.map(([, value]) => value), owner, id),
+      ]);
+      also.afterCommit?.();
+      return get(owner, id);
     },
 
     /**

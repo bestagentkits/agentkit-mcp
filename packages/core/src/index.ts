@@ -45,6 +45,7 @@ export {
   EVENT_TYPE_NAMES,
   EVENT_TYPES,
   type EventDeliveryResult,
+  type EventDispatchResult,
   type EventType,
   eventCatalog,
   generateWebhookSecret,

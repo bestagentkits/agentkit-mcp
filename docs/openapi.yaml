@@ -4545,13 +4545,14 @@ components:
           description: "https endpoint that receives signed deliveries"
         types:
           minItems: 1
-          maxItems: 2
+          maxItems: 3
           type: array
           items:
             type: string
             enum:
               - approval.required
               - mcp.tool.schema_changed
+              - mcp.server.disconnected
           description: "Event types to deliver; see GET /events/types"
       required:
         - url

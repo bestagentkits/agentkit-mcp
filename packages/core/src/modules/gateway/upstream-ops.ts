@@ -164,7 +164,8 @@ export async function recordFailure(
   used?: UpstreamCredential,
 ): Promise<UpstreamConnection> {
   const rejected = failure.code === 'auth_required' ? used?.oauth : undefined;
-  const updated = await ctx.connections.update(connection.owner, connection.id, {
+  // One batch with the MCP Events outbox when events are on (`mcp.server.disconnected`).
+  const updated = await ctx.connections.recordFailure(connection.owner, connection.id, {
     status: failure.code === 'auth_required' ? 'auth_required' : 'error',
     lastError: failure.message,
     lastErrorCode: failure.code,

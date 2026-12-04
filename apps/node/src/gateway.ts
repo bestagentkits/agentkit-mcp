@@ -52,7 +52,10 @@ export interface NodeGateway {
 export interface NodeGatewayOptions {
   /** DNS lookup behind the connect-time address check of outbound requests (tests stub it). */
   lookup?: BaseLookup;
-  /** Receives every tool call's work, so shutdown can wait for calls whose stream was cancelled. */
+  /**
+   * Receives every tool call's work and every immediate MCP Events delivery, so shutdown can wait
+   * for calls whose stream was cancelled and for attempts in flight.
+   */
   trackWork?: (work: Promise<unknown>) => void;
 }
 
@@ -88,7 +91,13 @@ export async function createNodeGateway(
     { allowPrivateNetworks: config.upstreamAllowPrivateNetworks },
     lookupOption(options),
   );
-  const gatewayModule = createGatewayModule({ fetch: egress.fetch, clientAddress: clientAddressOf });
+  // A committed event's deliveries are attempted right after the commit; the process outlives the
+  // request, and the tracker (when given) lets shutdown wait for the attempt.
+  const gatewayModule = createGatewayModule({
+    fetch: egress.fetch,
+    clientAddress: clientAddressOf,
+    background: options.trackWork ?? (() => undefined),
+  });
   const modules = DEFAULT_MODULES.map((module) => (module.id === gatewayModule.id ? gatewayModule : module));
   if (databasePath !== ':memory:') prepareDatabaseFile(databasePath);
   const db = openNodeSqlite(databasePath);

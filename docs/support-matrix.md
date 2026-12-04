@@ -111,7 +111,9 @@ capabilities the MCP server advertises.
   [evidence](phase-0-evidence.md#mcp-events-extension). The gateway's own webhook delivery
   (`MCP_EVENTS_ENABLED`, off by default) follows the extension's webhook wire format and is verified
   in-process only (signatures against the Standard Webhooks test vector, verification, SSRF and
-  redirect refusal, retry, dead letters, dedupe, access rechecks and tenant isolation in
+  redirect refusal, immediate delivery after the commit with no second send by the cron, retry,
+  dead letters, dedupe, access rechecks, tenant isolation and the `approval.required`,
+  `mcp.tool.schema_changed` and `mcp.server.disconnected` producers in
   [`events-webhooks.test.ts`](../packages/core/test/events/events-webhooks.test.ts)). No deployment
   enables it and no real receiver has been tested ([ADR 0015](adr/0015-mcp-events-webhook-gateway.md)).
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the

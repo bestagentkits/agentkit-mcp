@@ -1,5 +1,5 @@
 import { classifyToolRisk } from '../policy/risk.js';
-import type { SqlDatabase, SqlStatement } from '../store/sql.js';
+import type { BatchExtension, SqlDatabase, SqlStatement } from '../store/sql.js';
 import {
   type CatalogRow,
   type CatalogState,
@@ -78,14 +78,15 @@ const json = (value: unknown) => (value === undefined || value === null ? null :
 export interface CatalogOptions {
   /**
    * Statements appended to a refresh's batch when it redefines existing tools (the MCP Events
-   * outbox). Not called when no existing tool's fingerprint changed.
+   * outbox). Not called when no existing tool's fingerprint changed; `afterCommit` runs once the
+   * batch committed.
    */
   onSchemaChanged?: (
     owner: string,
     connectionId: string,
     changes: { name: string; previousFingerprint: string; fingerprint: string }[],
     at: number,
-  ) => Promise<SqlStatement[]>;
+  ) => Promise<BatchExtension | null>;
 }
 
 export function createCatalog(db: SqlDatabase, now: () => number = Date.now, catalogOptions: CatalogOptions = {}) {
@@ -187,10 +188,13 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       }
       summary.total = seen.size;
       statements.push(...(options.alsoRun ?? []));
-      if (changes.length > 0 && catalogOptions.onSchemaChanged) {
-        statements.push(...(await catalogOptions.onSchemaChanged(owner, connectionId, changes, at)));
-      }
+      const also =
+        changes.length > 0 && catalogOptions.onSchemaChanged
+          ? await catalogOptions.onSchemaChanged(owner, connectionId, changes, at)
+          : null;
+      if (also) statements.push(...also.statements);
       if (statements.length > 0) await db.batch(statements);
+      also?.afterCommit?.();
       return summary;
     },
 

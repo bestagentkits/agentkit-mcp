@@ -5,6 +5,7 @@ import {
   EVENT_TYPES,
   type EventType,
   MAX_TOOLS_PER_SCHEMA_EVENT,
+  type ServerDisconnectedData,
   type ToolSchemaChangedData,
 } from './event-types.js';
 
@@ -22,9 +23,15 @@ export interface OutboxEvent {
   type: EventType;
   /** The resource the event is about, for example `approvals/<id>`. */
   subject: string;
-  data: ApprovalRequiredData | ToolSchemaChangedData;
+  data: ApprovalRequiredData | ToolSchemaChangedData | ServerDisconnectedData;
   occurredAt: number;
   expiresAt: number;
+}
+
+/** The statements recording one event, and its id, for a producer to add to its own batch. */
+export interface EventWrite {
+  eventId: string;
+  statements: SqlStatement[];
 }
 
 /** A SQL boolean (with its values) that must hold for the event to be recorded. */
@@ -35,7 +42,8 @@ export interface EventGuard {
 
 /**
  * The statements that record `event` and fan it out to the owner's active subscriptions for its
- * type, for the caller to run in the same batch as the transition it describes, after it. Recording
+ * type, for the caller to run in the same batch as the transition it describes (after it, unless the
+ * guard reads the starting state). Recording
  * is `INSERT OR IGNORE` on the event id and fan-out is unique per (event, subscription), so the same
  * fact committed twice delivers once. Only subscriptions verified before the event occurred receive
  * it (no replay of older events). A subscription already holding
@@ -91,7 +99,7 @@ export interface PendingApprovalFact {
  * it a no-op when the insert did not happen (a live pending approval for the same call already
  * existed). The event expires with the approval: a notice after that is useless.
  */
-export async function approvalRequiredStatements(db: SqlDatabase, fact: PendingApprovalFact): Promise<SqlStatement[]> {
+export async function approvalRequiredEvent(db: SqlDatabase, fact: PendingApprovalFact): Promise<EventWrite> {
   const event: OutboxEvent = {
     id: await deriveEventId('approval.required', fact.owner, fact.id),
     owner: fact.owner,
@@ -106,10 +114,13 @@ export async function approvalRequiredStatements(db: SqlDatabase, fact: PendingA
     occurredAt: fact.createdAt,
     expiresAt: fact.expiresAt,
   };
-  return eventStatements(db, event, {
-    sql: "EXISTS (SELECT 1 FROM approvals WHERE id = ? AND owner = ? AND status = 'pending')",
-    values: [fact.id, fact.owner],
-  });
+  return {
+    eventId: event.id,
+    statements: eventStatements(db, event, {
+      sql: "EXISTS (SELECT 1 FROM approvals WHERE id = ? AND owner = ? AND status = 'pending')",
+      values: [fact.id, fact.owner],
+    }),
+  };
 }
 
 export interface ToolSchemaChange {
@@ -124,14 +135,14 @@ export interface ToolSchemaChange {
  * named tool now holds the new fingerprint. The id covers every (name, old, new) triple, so a
  * racing refresh that observed the same change records the same event.
  */
-export async function toolSchemaChangedStatements(
+export async function toolSchemaChangedEvent(
   db: SqlDatabase,
   owner: string,
   connectionId: string,
   changes: readonly ToolSchemaChange[],
   at: number,
-): Promise<SqlStatement[]> {
-  if (changes.length === 0) return [];
+): Promise<EventWrite | null> {
+  if (changes.length === 0) return null;
   const sorted = [...changes].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const first = sorted[0] as ToolSchemaChange;
   const event: OutboxEvent = {
@@ -154,9 +165,47 @@ export async function toolSchemaChangedStatements(
     occurredAt: at,
     expiresAt: at + DEFAULT_EVENT_TTL_MS,
   };
-  return eventStatements(db, event, {
-    sql: `EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)
-      AND EXISTS (SELECT 1 FROM catalog_tools WHERE owner = ? AND connection_id = ? AND name = ? AND fingerprint = ?)`,
-    values: [owner, connectionId, owner, connectionId, first.name, first.fingerprint],
-  });
+  return {
+    eventId: event.id,
+    statements: eventStatements(db, event, {
+      sql: `EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)
+        AND EXISTS (SELECT 1 FROM catalog_tools WHERE owner = ? AND connection_id = ? AND name = ? AND fingerprint = ?)`,
+      values: [owner, connectionId, owner, connectionId, first.name, first.fingerprint],
+    }),
+  };
+}
+
+/** A failure about to be recorded on a connection, for `mcp.server.disconnected`. */
+export interface ConnectionFailureFact {
+  owner: string;
+  connectionId: string;
+  status: 'auth_required' | 'error';
+  errorCode: string;
+  at: number;
+}
+
+/**
+ * `mcp.server.disconnected` for a failure about to be written to a connection. Unlike the other
+ * producers these statements run **before** the status update in the same batch: the guard reads
+ * the state the transaction starts from, so only a move away from `connected` records an event, and
+ * a second failure (already `error` or `auth_required`) records none. The batch then commits the
+ * new status with the event, or neither. The id covers the moment of the transition.
+ */
+export async function serverDisconnectedEvent(db: SqlDatabase, fact: ConnectionFailureFact): Promise<EventWrite> {
+  const event: OutboxEvent = {
+    id: await deriveEventId('mcp.server.disconnected', fact.owner, fact.connectionId, String(fact.at)),
+    owner: fact.owner,
+    type: 'mcp.server.disconnected',
+    subject: `connections/${fact.connectionId}`,
+    data: { connectionId: fact.connectionId, status: fact.status, errorCode: fact.errorCode },
+    occurredAt: fact.at,
+    expiresAt: fact.at + DEFAULT_EVENT_TTL_MS,
+  };
+  return {
+    eventId: event.id,
+    statements: eventStatements(db, event, {
+      sql: "EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ? AND status = 'connected')",
+      values: [fact.owner, fact.connectionId],
+    }),
+  };
 }

@@ -39,6 +39,14 @@ export const EVENT_TYPES = {
     subjectVisibleSql:
       "EXISTS (SELECT 1 FROM upstream_connections c WHERE c.owner = e.owner AND c.id = json_extract(e.data, '$.connectionId'))",
   },
+  'mcp.server.disconnected': {
+    version: EVENT_SCHEMA_VERSION,
+    description:
+      'An upstream connection that was connected failed: it now needs a new sign-in (`auth_required`) or reports an error',
+    dataFields: ['connectionId', 'status', 'errorCode'],
+    subjectVisibleSql:
+      "EXISTS (SELECT 1 FROM upstream_connections c WHERE c.owner = e.owner AND c.id = json_extract(e.data, '$.connectionId'))",
+  },
 } as const satisfies Record<string, EventTypeDefinition>;
 
 export type EventType = keyof typeof EVENT_TYPES;
@@ -58,6 +66,14 @@ export interface ToolSchemaChangedData {
   /** At most {@link MAX_TOOLS_PER_SCHEMA_EVENT} tools, by name. */
   tools: { name: string; fingerprint: string }[];
   changedCount: number;
+}
+
+export interface ServerDisconnectedData {
+  connectionId: string;
+  /** The status the connection moved to. */
+  status: 'auth_required' | 'error';
+  /** The gateway's own failure code (for example `auth_required`, `timeout`), never upstream text. */
+  errorCode: string;
 }
 
 /** The public catalog `GET /api/v1/events/types` answers with. */

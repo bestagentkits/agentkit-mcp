@@ -39,27 +39,39 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 3. **Behind `MCP_EVENTS_ENABLED`, off by default.** It needs the `gateway` module. Off means no
    `/api/v1/events` routes (404), no producer hooks, no outbox writes and no delivery step in the
    cron. Migration `0012_events_outbox` creates its three tables on every instance, empty when off.
-4. **Two producers, both from committed transitions.**
+4. **Three producers, all from committed transitions.**
    - `approval.required`: a pending approval was stored. Data: approval id, connection id, tool
      name, expiry. The event expires with the approval.
    - `mcp.tool.schema_changed`: a catalog refresh changed the fingerprint of existing tools. One
      event per refresh, at most 50 tool names with their new fingerprints, plus the changed count.
      Expires after 24 hours.
-
-   `mcp.server.disconnected` is deferred: a connection's failure is recorded by a single
-   connection-store update that has no batch to join, so it has no committed point to attach an
-   outbox row to without restructuring that store.
+   - `mcp.server.disconnected`: a `connected` upstream connection failed and moved to `error` or
+     `auth_required`. Data: connection id, the new status and the gateway's failure code (never
+     upstream text). A further failure while it is already failing records nothing; recovering and
+     failing again records a new event. Expires after 24 hours.
 5. **Durable outbox in the fact's transaction.** A producer appends two statements to the batch
    that commits the fact ([`outbox.ts`](../../packages/core/src/events/outbox.ts)): an
    `INSERT OR IGNORE` of the event, guarded by a SQL condition that holds only when the fact
    committed (the pending approval row exists; the connection exists and its tool holds the new
    fingerprint), and a fan-out into `event_deliveries` for the owner's active subscriptions to that
    type that were verified before the event occurred. The batch is one transaction on D1 and on
-   `node:sqlite`, so there is never an event without its fact or a fact without its event.
+   `node:sqlite`, so there is never an event without its fact or a fact without its event. A
+   connection failure goes through the connection store's `recordFailure`, which commits the outbox
+   statements and the status update in one batch; there the event statements run first, so their
+   guard (`status = 'connected'`) reads the state the transaction starts from.
 6. **Dedupe.** The event id is derived from the type, owner and fact (`evt_` + SHA-256 prefix), and
    deliveries are unique per (event, subscription), so the same fact committed twice, or two racing
    refreshes observing the same change, deliver once.
-7. **Delivery from the cron, at least once.** Each run claims due deliveries with a lease in one
+7. **Immediate delivery after the commit.** Once a producer's batch commits, the deliveries of the
+   new event are attempted right away (`deliverEvents`), kept alive past the response by the
+   runtime: `ctx.waitUntil` on Workers (for requests and cron runs alike), the in-flight tracker on
+   Node. The attempt uses the same claim and lease, access recheck, SSRF guard, signature and
+   outcome rules as the cron, and is bounded to 2 deliveries (the per-owner bound), 3 D1 queries and
+   at most 6 fetches. Whatever it leaves (more subscriptions, a failed attempt's retry, an attempt the
+   runtime stopped) stays `pending` for the cron. The lease keeps a concurrent cron run from sending
+   a delivery that is mid-attempt, and a settled delivery is no longer `pending`, so the cron never
+   sends it again. An embedder that gives no `background` hook gets cron delivery only.
+8. **The cron retries and recovers, at least once.** Each run claims due deliveries with a lease in one
    statement, at most 2 per owner and 5 per run by default (25 on Node), then loads them in one
    query and writes all results in one batch
    ([`webhook-delivery.ts`](../../packages/core/src/events/webhook-delivery.ts)). A failed attempt
@@ -67,38 +79,38 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
    failure, an expired event, a `410` or `413` answer, a refused destination or a redirect is a dead
    letter. Receivers deduplicate on `webhook-id`. A run adds 6 D1 queries and at most 15 fetches,
    inside the Workers Free budget next to the catalog refresh.
-8. **Access is checked again at every attempt.** In the same query that loads the delivery, the
+9. **Access is checked again at every attempt.** In the same query that loads the delivery, the
    subscription must still be active and owned by the event's owner, and the event's subject must
    still be visible to that owner (the approval or connection still exists). Otherwise the delivery
    is cancelled (`subscription_inactive`, `access_revoked`) and nothing is sent. Deleting a
    subscription cancels its waiting deliveries in the same batch.
-9. **Minimal payloads.** Ids, names, fingerprints and expiry only: never tool arguments, results,
-   descriptions, schemas or credentials. The receiver reads details through the management API with
-   its own token.
-10. **Who may subscribe.** `POST /api/v1/events/subscriptions` needs `mcp:manage` (the management
+10. **Minimal payloads.** Ids, names, fingerprints, statuses, gateway error codes and expiry only: never tool arguments, results,
+    descriptions, schemas or credentials. The receiver reads details through the management API with
+    its own token.
+11. **Who may subscribe.** `POST /api/v1/events/subscriptions` needs `mcp:manage` (the management
     gate) without `mcp:invoke` (separation of duties, [ADR 0005](0005-separation-of-duties.md)) and a
     token acting for a person: a token whose subject equals its client id (a client credentials
     token, RFC 9068) gets `403 human_principal_required`. Every subscription and delivery read,
     verification and deletion filters on the token's subject; another owner's subscription is a
     `404`.
-11. **Destinations.** `https` only, no credentials or fragment, at most 2048 characters, never this
+12. **Destinations.** `https` only, no credentials or fragment, at most 2048 characters, never this
     gateway's own host, and public addresses only, whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says.
     The URL is checked when stored and again on every request through the SSRF-safe fetch
     ([ADR 0003](0003-ssrf-safe-upstream-egress.md)) with redirects refused, so a DNS change to a
     private address after creation is refused at delivery. A request times out after 5 seconds.
-12. **Verification challenge.** A new subscription is `pending_verification` and receives nothing.
+13. **Verification challenge.** A new subscription is `pending_verification` and receives nothing.
     `POST .../{id}/verify` sends the signed control envelope `{"type":"verification","challenge"}`
     and activates the subscription only when the endpoint answers `2xx` with `{"challenge"}` echoed.
     A failure answers `422 challenge_failed` and records the code; an unverified subscription is
     deleted after 24 hours. Only events that occur after verification are delivered.
-13. **Secrets.** 32 random bytes as `whsec_<base64>`, sealed in the vault bound to the owner and
+14. **Secrets.** 32 random bytes as `whsec_<base64>`, sealed in the vault bound to the owner and
     subscription id under its own purpose, answered once in the `201` and never readable, logged or
     audited again. The receiver checks the signature and a timestamp window (5 minutes in the
     exported `verifyWebhook`) to refuse replays.
-14. **Quotas and retention.** At most 10 subscriptions per owner (`409 limit_reached`), at most 500
+15. **Quotas and retention.** At most 10 subscriptions per owner (`409 limit_reached`), at most 500
     pending deliveries per subscription (a new event beyond that is a `quota_exceeded` dead letter,
     visible in the diagnostics), and finished deliveries and their events are purged after 7 days.
-15. **Diagnostics.** `GET .../{id}/deliveries` lists ids, states, attempts, HTTP status and error
+16. **Diagnostics.** `GET .../{id}/deliveries` lists ids, states, attempts, HTTP status and error
     codes, never the payload or the response body. Audit records creation (host and types only,
     never the path, query or secret), verification and deletion.
 
@@ -126,22 +138,29 @@ writes to the gateway's store or posts to a future ingestion endpoint, must prov
 ## Consequences
 
 - Hosts without the Events extension, and any receiver with an `https` endpoint, can react to
-  approvals and tool drift without polling.
-- **Latency follows the maintenance schedule.** The Workers cron and the Node maintenance timer
-  both run every 15 minutes while an approval lives 10 minutes, so an `approval.required` event can
-  expire before its first attempt (a dead letter with `expired`). Staging must choose a shorter
-  cadence, a longer approval lifetime, or accept that this event type is best-effort.
+  approvals, tool drift and lost upstreams without polling.
+- **Latency.** A healthy receiver gets an event within seconds of the commit. Retries follow the
+  15-minute maintenance cadence (backoff rounded up to it), so a receiver that fails the immediate
+  attempt of an `approval.required` (10-minute lifetime) may get it only as a dead letter (`expired`).
 - **The person check is a heuristic.** Tokens carry no principal kind yet; `subject != clientId`
-  separates client credentials from user tokens. It is tightened once service principals land.
-- **Time of check on Workers.** The Workers runtime cannot pin a connection to the address the
-  DNS-over-HTTPS check resolved, so a rebinding between check and connect remains possible there,
-  as for upstreams. Node pins addresses at connect.
+  separates client credentials from user tokens. It switches to the principal kind once service
+  principals land.
+- **Accepted platform limitation: DNS rebinding on Workers.** Every attempt resolves the host again
+  over DNS-over-HTTPS and refuses a private, loopback, link-local or metadata answer
+  (`blocked_destination`, a dead letter), and redirects are never followed. The Workers runtime
+  offers no way to pin the connection to the checked address, so a resolver that answers publicly
+  to the check and privately to the platform's own lookup moments later is not caught there; the
+  same limitation applies to upstream egress ([ADR 0003](0003-ssrf-safe-upstream-egress.md)). The
+  Node adapter closes it: its egress pins every socket to an address the same policy allowed.
+  Accepted because a Worker runs on Cloudflare's network rather than beside the operator's internal
+  services, and the check still refuses every stable private answer.
 - **Turning the flag off** stops routes, producers and delivery; existing rows stay inert and are
   purged only while the flag is on. Rollback is unsetting `MCP_EVENTS_ENABLED`; the tables are
   harmless when empty.
 - Not tested against a real receiver or host yet; the in-process tests cover SSRF and redirect
-  refusal, verification, signatures (including the Standard Webhooks test vector), retry and
-  backoff, dead letters, dedupe, access revocation, tenant isolation and the flag
+  refusal, verification, signatures (including the Standard Webhooks test vector), immediate
+  delivery without a second send by the cron, retry and backoff, dead letters, dedupe, access
+  revocation, tenant isolation, the disconnection event and its atomic batch, and the flag
   ([`events-webhooks.test.ts`](../../packages/core/test/events/events-webhooks.test.ts)).
 
 ## Staging needs
@@ -152,4 +171,3 @@ writes to the gateway's store or posts to a future ingestion endpoint, must prov
 3. Real sign-in: `AUTH_MODE=required` and a person's token with `mcp:manage` and without
    `mcp:invoke`; anonymous callers cannot reach these routes.
 4. A public `https` receiver that verifies Standard Webhooks signatures and echoes the challenge.
-5. A decision on the delivery cadence or approval lifetime (see Consequences).

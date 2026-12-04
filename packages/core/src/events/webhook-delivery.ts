@@ -141,6 +141,9 @@ export interface EventDeliveryResult {
   purged: { deliveriesDeleted: number; eventsDeleted: number; subscriptionsDeleted: number };
 }
 
+/** The outcome of an immediate attempt at the deliveries of just-committed events. */
+export type EventDispatchResult = Omit<EventDeliveryResult, 'purged'>;
+
 interface DueRow {
   id: string;
   event_id: string;
@@ -231,9 +234,14 @@ export function createEventDelivery(options: EventsServiceOptions) {
     };
   }
 
-  /** Claim up to `limit` due deliveries, fairly across owners. One D1 query. */
-  async function claim(at: number, limit: number): Promise<string[]> {
+  /**
+   * Claim up to `limit` due deliveries, fairly across owners, optionally only those of `eventIds`.
+   * One D1 query. A claimed delivery holds a lease, so a concurrent run (the cron and an immediate
+   * dispatch) never attempts it twice, and a settled one is no longer `pending` for anyone.
+   */
+  async function claim(at: number, limit: number, eventIds?: readonly string[]): Promise<string[]> {
     const lease = at + limit * (WEBHOOK_TIMEOUT_MS * 2) + 60_000;
+    const only = eventIds ? ` AND event_id IN (${eventIds.map(() => '?').join(', ')})` : '';
     const { results } = await db
       .prepare(
         `UPDATE event_deliveries SET lease_until = ?, updated_at = ?
@@ -242,12 +250,12 @@ export function createEventDelivery(options: EventsServiceOptions) {
              SELECT id, next_attempt_at,
                ROW_NUMBER() OVER (PARTITION BY owner ORDER BY next_attempt_at, id) AS owner_rank
              FROM event_deliveries
-             WHERE status = 'pending' AND next_attempt_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
+             WHERE status = 'pending' AND next_attempt_at <= ? AND (lease_until IS NULL OR lease_until <= ?)${only}
            ) WHERE owner_rank <= ? ORDER BY owner_rank, next_attempt_at, id LIMIT ?
          ) AND status = 'pending' AND (lease_until IS NULL OR lease_until <= ?)
          RETURNING id`,
       )
-      .bind(lease, at, at, at, DELIVERIES_PER_OWNER_PER_RUN, limit, at)
+      .bind(lease, at, at, at, ...(eventIds ?? []), DELIVERIES_PER_OWNER_PER_RUN, limit, at)
       .all<{ id: string }>();
     return results.map((row) => row.id);
   }
@@ -389,21 +397,9 @@ export function createEventDelivery(options: EventsServiceOptions) {
     return statements;
   }
 
-  /**
-   * One scheduled delivery run: purge expired events data, claim due deliveries (at most
-   * {@link DELIVERIES_PER_OWNER_PER_RUN} per owner), attempt them one at a time and record every
-   * outcome in one batch. At-least-once: a run killed after a POST leaves the claim to expire and
-   * the delivery is sent again with the same `webhook-id`, which the receiver deduplicates.
-   */
-  async function deliverDue(run: { now: number; limit?: number }): Promise<EventDeliveryResult> {
-    const limit = run.limit ?? DEFAULT_DELIVERIES_PER_RUN;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_DELIVERIES_PER_RUN) {
-      throw new RangeError(`event delivery limit must be an integer from 1 to ${MAX_DELIVERIES_PER_RUN}`);
-    }
-    const purged = await purgeExpiredEvents(db, run.now);
-    const result: EventDeliveryResult = { claimed: 0, delivered: 0, retried: 0, dead: 0, cancelled: 0, purged };
-    const ids = await claim(run.now, limit);
-    result.claimed = ids.length;
+  /** Attempt claimed deliveries one at a time and record every outcome in one batch. */
+  async function runClaimed(ids: readonly string[], at: number): Promise<EventDispatchResult> {
+    const result: EventDispatchResult = { claimed: ids.length, delivered: 0, retried: 0, dead: 0, cancelled: 0 };
     if (ids.length === 0) return result;
     const statements: SqlStatement[] = [];
     const rows = await load(ids);
@@ -417,23 +413,53 @@ export function createEventDelivery(options: EventsServiceOptions) {
             `UPDATE event_deliveries SET status = 'cancelled', last_error_code = 'event_missing', lease_until = NULL,
                updated_at = ? WHERE id = ? AND status = 'pending'`,
           )
-          .bind(run.now, id),
+          .bind(at, id),
       );
     }
     for (const row of rows) {
-      const at = now();
-      const outcome = await attempt(row, at);
+      const attemptAt = now();
+      const outcome = await attempt(row, attemptAt);
       if (outcome.kind === 'delivered') result.delivered += 1;
       else if (outcome.kind === 'cancelled') result.cancelled += 1;
       else if (outcome.kind === 'retry' && row.attempts + 1 < MAX_DELIVERY_ATTEMPTS) result.retried += 1;
       else result.dead += 1;
-      statements.push(...resultStatements(row, outcome, at));
+      statements.push(...resultStatements(row, outcome, attemptAt));
     }
     await db.batch(statements);
     return result;
   }
 
-  return { verify, deliverDue, policy };
+  /**
+   * One scheduled delivery run: purge expired events data, claim due deliveries (at most
+   * {@link DELIVERIES_PER_OWNER_PER_RUN} per owner), attempt them one at a time and record every
+   * outcome in one batch. At-least-once: a run killed after a POST leaves the claim to expire and
+   * the delivery is sent again with the same `webhook-id`, which the receiver deduplicates.
+   */
+  async function deliverDue(run: { now: number; limit?: number }): Promise<EventDeliveryResult> {
+    const limit = run.limit ?? DEFAULT_DELIVERIES_PER_RUN;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_DELIVERIES_PER_RUN) {
+      throw new RangeError(`event delivery limit must be an integer from 1 to ${MAX_DELIVERIES_PER_RUN}`);
+    }
+    const purged = await purgeExpiredEvents(db, run.now);
+    const ids = await claim(run.now, limit);
+    return { ...(await runClaimed(ids, run.now)), purged };
+  }
+
+  /**
+   * Attempt the deliveries of events a request just committed, right away instead of at the next
+   * scheduled run. The same claim, access recheck, SSRF guard, signature and outcome rules apply;
+   * at most {@link DELIVERIES_PER_OWNER_PER_RUN} deliveries are attempted, and anything left (more
+   * subscriptions, a failed attempt's retry) waits for the scheduled run. Three D1 queries and at
+   * most 3 fetches per delivery.
+   */
+  async function deliverEvents(eventIds: readonly string[]): Promise<EventDispatchResult> {
+    const unique = [...new Set(eventIds)];
+    const at = now();
+    if (unique.length === 0) return runClaimed([], at);
+    return runClaimed(await claim(at, DELIVERIES_PER_OWNER_PER_RUN, unique), at);
+  }
+
+  return { verify, deliverDue, deliverEvents, policy };
 }
 
 export type EventDelivery = ReturnType<typeof createEventDelivery>;

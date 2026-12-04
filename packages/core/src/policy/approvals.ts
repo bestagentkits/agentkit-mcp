@@ -1,5 +1,5 @@
 import type { Principal } from '../auth/verifier.js';
-import type { SqlDatabase, SqlStatement } from '../store/sql.js';
+import type { BatchExtension, SqlDatabase } from '../store/sql.js';
 import { canonicalJson } from './canonical-json.js';
 
 export const DEFAULT_APPROVAL_TTL_MS = 10 * 60 * 1000;
@@ -54,7 +54,8 @@ export interface ApprovalServiceOptions {
   /**
    * Statements committed in the same batch as a newly stored pending approval (the MCP Events
    * outbox), after its insert. They must take effect only when that row exists, because the insert
-   * is skipped while a live pending approval for the same call already waits.
+   * is skipped while a live pending approval for the same call already waits. `afterCommit` runs
+   * only when this request stored the approval.
    */
   onPending?: (approval: {
     id: string;
@@ -63,7 +64,7 @@ export interface ApprovalServiceOptions {
     toolName: string;
     createdAt: number;
     expiresAt: number;
-  }) => Promise<SqlStatement[]>;
+  }) => Promise<BatchExtension>;
 }
 
 /** `sha256:<hex>` of the canonical JSON (sorted keys, no whitespace) of tool arguments. */
@@ -149,8 +150,8 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
             createdAt: at,
             expiresAt: at + ttlMs,
           })
-        : [];
-      if (also.length > 0) await db.batch([insert, ...also]);
+        : undefined;
+      if (also && also.statements.length > 0) await db.batch([insert, ...also.statements]);
       else await insert.run();
       const row = await db
         .prepare(
@@ -160,6 +161,7 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
         .bind(...tuple, at)
         .first<{ id: string }>();
       if (!row) throw new Error('Approval request was not stored');
+      if (row.id === id) also?.afterCommit?.();
       return row.id;
     },
 

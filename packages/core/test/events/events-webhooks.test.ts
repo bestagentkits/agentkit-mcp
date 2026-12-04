@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
 import { eventStatements, MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION } from '../../src/events/outbox.js';
@@ -6,6 +6,8 @@ import { MAX_DELIVERY_ATTEMPTS, RETRY_BASE_MS } from '../../src/events/webhook-d
 import { verifyWebhook } from '../../src/events/webhook-signature.js';
 import { createGatewayModule } from '../../src/modules/gateway/index.js';
 import type { ModuleServices } from '../../src/modules/module.js';
+import { createConnectionStore } from '../../src/upstream/connection-store.js';
+import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
 import { createGatewayHarness, KEYRING, type Payload, payload, stubResolver } from './../gateway/gateway-harness.js';
 import { ISSUER, RESOURCE } from '../helpers.js';
 
@@ -47,18 +49,31 @@ function createReceiver() {
   return { received, queue, handle, deliveries, echo };
 }
 
-async function setup(extraEnv: Record<string, string> = ENV) {
+/**
+ * `background: true` gives the request-serving module a runtime hook, as the Worker and Node adapters
+ * do, so committed events are delivered right away; `settle()` waits for those attempts.
+ */
+async function setup(extraEnv: Record<string, string> = ENV, options: { background?: boolean } = {}) {
   const clock = { now: T0 };
   const now = () => clock.now;
   const receiver = createReceiver();
+  const upstreamState = { down: false };
   let upstreamFetch: typeof fetch | undefined;
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname.endsWith('.example.com')) return receiver.handle(input, init);
+    if (upstreamState.down) throw new TypeError('connection refused');
     return (upstreamFetch as typeof fetch)(input, init);
   }) as typeof fetch;
   const moduleOptions = { fetch: fetchImpl, resolver: stubResolver, now };
-  const h = await createGatewayHarness(extraEnv, moduleOptions);
+  const inFlight: Promise<unknown>[] = [];
+  const h = await createGatewayHarness(extraEnv, {
+    ...moduleOptions,
+    ...(options.background ? { background: (work: Promise<unknown>) => void inFlight.push(work) } : {}),
+  });
+  const settle = async () => {
+    while (inFlight.length > 0) await Promise.all(inFlight.splice(0));
+  };
   upstreamFetch = h.upstream.fetch;
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const added = await h.addConnection(manager);
@@ -125,10 +140,21 @@ async function setup(extraEnv: Record<string, string> = ENV) {
     return (await h.db.prepare('SELECT * FROM event_outbox ORDER BY occurred_at, id').all<Payload>()).results;
   }
 
+  /** Run a connection health check; returns the connection's status afterwards. */
+  async function testConnection(bearer = manager, id = connectionId) {
+    const res = await h.api('POST', `/connections/${id}/test`, bearer);
+    expect(res.status).toBe(200);
+    return res.json.connection.status as string;
+  }
+
   return {
     ...h,
     clock,
     receiver,
+    upstreamState,
+    inFlight,
+    settle,
+    testConnection,
     manager,
     connectionId,
     run,
@@ -153,6 +179,9 @@ describe('MCP Events: feature flag', () => {
     await s.requestApproval();
     s.tools.current = s.tools.current.map((tool) => ({ ...tool, description: `${tool.description} v2` }));
     expect((await s.api('POST', `/connections/${s.connectionId}/refresh`, s.manager)).status).toBe(200);
+    expect(await s.testConnection()).toBe('connected');
+    s.upstreamState.down = true;
+    expect(await s.testConnection()).toBe('error');
     expect(await s.outboxRows()).toEqual([]);
     expect((await s.run()).events).toBeNull();
     expect(s.receiver.received).toEqual([]);
@@ -169,7 +198,11 @@ describe('MCP Events: subscriptions', () => {
   it('shows the secret once, never in reads or audit, and lists the catalog', async () => {
     const s = await setup();
     const types = await s.api('GET', '/events/types', s.manager);
-    expect(types.json.items.map((t: Payload) => t.type)).toEqual(['approval.required', 'mcp.tool.schema_changed']);
+    expect(types.json.items.map((t: Payload) => t.type)).toEqual([
+      'approval.required',
+      'mcp.tool.schema_changed',
+      'mcp.server.disconnected',
+    ]);
     const created = await s.api('POST', '/events/subscriptions', s.manager, {
       url: HOOK_URL,
       types: ['approval.required'],
@@ -575,5 +608,158 @@ describe('MCP Events: delivery', () => {
     const [delivery] = s.receiver.deliveries();
     expect(JSON.parse(delivery?.body ?? '{}')).toMatchObject({ name: 'mcp.tool.schema_changed' });
     expect(delivery?.headers['x-mcp-subscription-id']).toBe(sub.id);
+  });
+});
+
+describe('MCP Events: immediate delivery', () => {
+  it('delivers a committed approval.required before the cron, and the cron does not send it again', async () => {
+    const s = await setup(ENV, { background: true });
+    const sub = await s.subscribe();
+    s.clock.now += 1_000;
+    await s.requestApproval();
+    await s.settle();
+    const sent = s.receiver.deliveries();
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]?.body ?? '{}')).toMatchObject({ name: 'approval.required' });
+    expect(sent[0]?.headers['x-mcp-subscription-id']).toBe(sub.id);
+    expect((await s.deliveryRows())[0]).toMatchObject({ status: 'delivered', attempts: 1 });
+    expect((await s.run()).events).toMatchObject({ claimed: 0 });
+    expect(s.receiver.deliveries()).toHaveLength(1);
+  });
+
+  it('holds the claim while the attempt runs, so a concurrent cron run skips it', async () => {
+    const s = await setup(ENV, { background: true });
+    await s.subscribe();
+    let release: (response: Response) => void = () => undefined;
+    s.receiver.queue.push(() => new Promise<Response>((resolve) => (release = resolve)));
+    await s.requestApproval();
+    await vi.waitFor(() => expect(s.receiver.deliveries()).toHaveLength(1));
+    // The immediate attempt is mid-request: its lease keeps the cron away from the row.
+    expect((await s.run()).events).toMatchObject({ claimed: 0 });
+    release(new Response(null, { status: 204 }));
+    await s.settle();
+    expect((await s.deliveryRows())[0]).toMatchObject({ status: 'delivered', attempts: 1 });
+    expect((await s.run()).events).toMatchObject({ claimed: 0 });
+    expect(s.receiver.deliveries()).toHaveLength(1);
+  });
+
+  it('leaves a failed attempt and deliveries past the per-owner bound to the cron', async () => {
+    const s = await setup(ENV, { background: true });
+    for (const path of ['a', 'b', 'c']) await s.subscribe(s.manager, `https://hooks.example.com/${path}`);
+    s.receiver.queue.push(() => new Response('down', { status: 503 }));
+    await s.requestApproval();
+    await s.settle();
+    // Two attempts right away (one failed, one delivered); the third subscription waits.
+    expect(s.receiver.deliveries()).toHaveLength(2);
+    const rows = await s.deliveryRows();
+    expect(rows.map((row) => row.status).sort()).toEqual(['delivered', 'pending', 'pending']);
+    expect(
+      rows
+        .filter((row) => row.status === 'pending')
+        .map((row) => row.attempts)
+        .sort(),
+    ).toEqual([0, 1]);
+    expect((await s.run()).events).toMatchObject({ claimed: 1, delivered: 1 });
+    s.clock.now += RETRY_BASE_MS;
+    expect((await s.run()).events).toMatchObject({ claimed: 1, delivered: 1 });
+    expect((await s.deliveryRows()).every((row) => row.status === 'delivered')).toBe(true);
+    expect(s.receiver.deliveries()).toHaveLength(4);
+  });
+
+  it('applies the destination check and access recheck to immediate attempts', async () => {
+    const s = await setup(ENV, { background: true });
+    await s.subscribe(s.manager, 'https://rebind-later.example.com/hook');
+    await s.db.prepare("UPDATE event_subscriptions SET url = 'https://rebind.test/hook'").run();
+    await s.requestApproval();
+    await s.settle();
+    expect((await s.deliveryRows())[0]).toMatchObject({ status: 'dead', last_error_code: 'blocked_destination' });
+    expect(s.receiver.deliveries()).toEqual([]);
+  });
+
+  it('attempts nothing immediately when the runtime offers no background hook', async () => {
+    const s = await setup();
+    await s.subscribe();
+    await s.requestApproval();
+    expect(s.receiver.deliveries()).toEqual([]);
+    expect((await s.deliveryRows())[0]).toMatchObject({ status: 'pending', attempts: 0 });
+  });
+});
+
+describe('MCP Events: mcp.server.disconnected', () => {
+  it('records one event when a connected upstream fails, in the same batch as the status change', async () => {
+    const s = await setup(ENV, { background: true });
+    const sub = await s.subscribe(s.manager, HOOK_URL, ['mcp.server.disconnected']);
+    // A pending connection that never worked is not a disconnection.
+    await s.db.prepare("UPDATE upstream_connections SET status = 'pending'").run();
+    s.upstreamState.down = true;
+    expect(await s.testConnection()).toBe('error');
+    expect(await s.outboxRows()).toEqual([]);
+    s.upstreamState.down = false;
+    expect(await s.testConnection()).toBe('connected');
+
+    s.clock.now += 1_000;
+    s.upstreamState.down = true;
+    expect(await s.testConnection()).toBe('error');
+    // Still failing: already `error`, so no second event.
+    s.clock.now += 1_000;
+    expect(await s.testConnection()).toBe('error');
+    await s.settle();
+    const events = await s.outboxRows();
+    expect(events).toHaveLength(1);
+    expect(JSON.parse(events[0]?.data as string)).toEqual({
+      connectionId: s.connectionId,
+      status: 'error',
+      errorCode: 'transport_error',
+    });
+    expect(events[0]).toMatchObject({ type: 'mcp.server.disconnected', subject: `connections/${s.connectionId}` });
+    const [delivery] = s.receiver.deliveries();
+    expect(JSON.parse(delivery?.body ?? '{}')).toMatchObject({
+      name: 'mcp.server.disconnected',
+      data: { connectionId: s.connectionId, status: 'error' },
+    });
+    expect(delivery?.headers['x-mcp-subscription-id']).toBe(sub.id);
+    expect(delivery?.body).not.toContain('connection refused');
+
+    // Recovered, then lost again: a new transition, a new event.
+    s.upstreamState.down = false;
+    expect(await s.testConnection()).toBe('connected');
+    s.clock.now += 1_000;
+    s.upstreamState.down = true;
+    expect(await s.testConnection()).toBe('error');
+    await s.settle();
+    expect(await s.outboxRows()).toHaveLength(2);
+    expect(s.receiver.deliveries()).toHaveLength(2);
+    expect((await s.run()).events).toMatchObject({ claimed: 0 });
+  });
+
+  it('is delivered by the cron without a background hook and cancelled once the connection is deleted', async () => {
+    const s = await setup();
+    await s.subscribe(s.manager, HOOK_URL, ['mcp.server.disconnected']);
+    expect(await s.testConnection()).toBe('connected');
+    s.clock.now += 1_000;
+    s.upstreamState.down = true;
+    expect(await s.testConnection()).toBe('error');
+    expect(await s.deliveryRows()).toHaveLength(1);
+    expect((await s.api('DELETE', `/connections/${s.connectionId}`, s.manager)).status).toBe(204);
+    expect((await s.run()).events).toMatchObject({ claimed: 1, cancelled: 1 });
+    expect((await s.deliveryRows())[0]).toMatchObject({ status: 'cancelled', last_error_code: 'access_revoked' });
+    expect(s.receiver.deliveries()).toEqual([]);
+  });
+
+  it('commits the failure and its event together or not at all', async () => {
+    const s = await setup();
+    expect(await s.testConnection()).toBe('connected');
+    const vault = createCredentialVault(await parseKeyring(KEYRING));
+    const store = createConnectionStore(s.db, vault, () => s.clock.now, {
+      onFailure: async () => ({ statements: [s.db.prepare('INSERT INTO no_such_table VALUES (1)')] }),
+    });
+    await expect(
+      store.recordFailure('user-1', s.connectionId, {
+        status: 'error',
+        lastError: 'down',
+        lastErrorCode: 'transport_error',
+      }),
+    ).rejects.toThrow();
+    expect((await store.get('user-1', s.connectionId))?.status).toBe('connected');
   });
 });

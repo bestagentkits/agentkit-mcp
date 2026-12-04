@@ -14,13 +14,16 @@ export {
   MAX_TOOLS_PER_SCHEMA_EVENT,
 } from './event-types.js';
 export {
-  approvalRequiredStatements,
+  approvalRequiredEvent,
+  type ConnectionFailureFact,
   DEFAULT_EVENT_TTL_MS,
+  type EventWrite,
   eventStatements,
   MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION,
   type PendingApprovalFact,
+  serverDisconnectedEvent,
   type ToolSchemaChange,
-  toolSchemaChangedStatements,
+  toolSchemaChangedEvent,
 } from './outbox.js';
 export {
   DELIVERY_STATUSES,
@@ -38,6 +41,7 @@ export {
   DEFAULT_DELIVERIES_PER_RUN,
   DELIVERIES_PER_OWNER_PER_RUN,
   type EventDeliveryResult,
+  type EventDispatchResult,
   MAX_DELIVERIES_PER_RUN,
   MAX_DELIVERY_ATTEMPTS,
   MAX_WEBHOOK_URL_LENGTH,
@@ -76,7 +80,13 @@ export function createEventsService(deps: EventsServiceDeps) {
     source: deps.source,
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
   });
-  return { subscriptions, verify: delivery.verify, deliverDue: delivery.deliverDue, policy: delivery.policy };
+  return {
+    subscriptions,
+    verify: delivery.verify,
+    deliverDue: delivery.deliverDue,
+    deliverEvents: delivery.deliverEvents,
+    policy: delivery.policy,
+  };
 }
 
 export type EventsService = ReturnType<typeof createEventsService>;

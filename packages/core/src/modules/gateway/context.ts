@@ -2,16 +2,18 @@ import { type AuditSink, redactPayload, withoutPayloads } from '../../audit/audi
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { type GatewayConfig, isLoopback } from '../../config.js';
 import {
-  approvalRequiredStatements,
+  approvalRequiredEvent,
   createEventsService,
   type EventsService,
-  toolSchemaChangedStatements,
+  type EventWrite,
+  serverDisconnectedEvent,
+  toolSchemaChangedEvent,
 } from '../../events/index.js';
 import { DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from '../../net/destination-policy.js';
 import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
 import { type ApprovalService, createApprovalService } from '../../policy/approvals.js';
-import type { SqlDatabase } from '../../store/sql.js';
+import type { BatchExtension, SqlDatabase } from '../../store/sql.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
 import { credentialSecrets } from '../../upstream/credential.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
@@ -73,6 +75,13 @@ export interface GatewayModuleOptions {
    * Requests without a known address share one limit.
    */
   clientAddress?: (request: Request) => string | undefined;
+  /**
+   * Keeps work alive after the response that started it: on Workers the request's `ctx.waitUntil`,
+   * on Node the adapter's in-flight tracker. With `MCP_EVENTS_ENABLED`, the deliveries of an event
+   * a request commits are attempted right away through it; without it they wait for the scheduled
+   * run, which also retries and recovers every delivery either way.
+   */
+  background?: (work: Promise<unknown>) => void;
 }
 
 /** The default {@link GatewayModuleOptions.clientAddress}: Cloudflare's connecting address. */
@@ -165,12 +174,6 @@ async function build(
     publicOrigin: new URL(config.resourceUrl).origin,
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
-  const connections = createConnectionStore(db, vault, now, {
-    refreshOAuth: oauth.refresh,
-    revokeOAuth: oauth.revoke,
-    maxConnections: MAX_CONNECTIONS_PER_OWNER,
-    ...(options.sleep ? { sleep: options.sleep } : {}),
-  });
   // With events off nothing below writes to the outbox: no hooks are installed.
   const events = config.eventsEnabled
     ? createEventsService({
@@ -182,6 +185,14 @@ async function build(
         ...(options.fetch ? { fetch: options.fetch } : {}),
       })
     : undefined;
+  const outbox = events ? eventHooks(events, options.background) : undefined;
+  const connections = createConnectionStore(db, vault, now, {
+    refreshOAuth: oauth.refresh,
+    revokeOAuth: oauth.revoke,
+    maxConnections: MAX_CONNECTIONS_PER_OWNER,
+    ...(options.sleep ? { sleep: options.sleep } : {}),
+    ...(outbox ? { onFailure: async (failure) => outbox(await serverDisconnectedEvent(db, failure)) } : {}),
+  });
   return {
     db,
     config,
@@ -194,10 +205,12 @@ async function build(
     catalog: createCatalog(
       db,
       now,
-      events
+      outbox
         ? {
-            onSchemaChanged: (owner, connectionId, changes, at) =>
-              toolSchemaChangedStatements(db, owner, connectionId, changes, at),
+            onSchemaChanged: async (owner, connectionId, changes, at) => {
+              const write = await toolSchemaChangedEvent(db, owner, connectionId, changes, at);
+              return write ? outbox(write) : null;
+            },
           }
         : {},
     ),
@@ -205,7 +218,7 @@ async function build(
     approvals: createApprovalService(db, {
       now,
       ...(options.approvalTtlMs !== undefined ? { ttlMs: options.approvalTtlMs } : {}),
-      ...(events ? { onPending: (approval) => approvalRequiredStatements(db, approval) } : {}),
+      ...(outbox ? { onPending: async (approval) => outbox(await approvalRequiredEvent(db, approval)) } : {}),
     }),
     rateLimiter: createRateLimiter(db, { now, rules }),
     destinationPolicy,
@@ -220,6 +233,32 @@ async function build(
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
     ...(events ? { events } : {}),
   };
+}
+
+/**
+ * Turns an event write into the statements a producer commits, plus, when the runtime can keep work
+ * alive past the response, an immediate attempt at its deliveries once the batch committed. A
+ * failed attempt is logged by name only; the delivery stays pending for the scheduled run.
+ */
+function eventHooks(events: EventsService, background: GatewayModuleOptions['background']) {
+  return (write: EventWrite): BatchExtension => ({
+    statements: write.statements,
+    ...(background
+      ? {
+          afterCommit: () => {
+            const work = events.deliverEvents([write.eventId]).catch((error: unknown) => {
+              console.error('immediate event delivery failed', error instanceof Error ? error.name : 'unknown');
+            });
+            try {
+              background(work);
+            } catch {
+              // The request that would keep it alive already ended; the attempt still runs, and the
+              // scheduled run recovers its claim if the runtime stops it.
+            }
+          },
+        }
+      : {}),
+  });
 }
 
 /**
