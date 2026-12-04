@@ -10,6 +10,10 @@ import { DAY_MS, HOUR_MS } from './limits.js';
  * tenant is therefore recorded with its service owner and when it was last seen, which lets the
  * owner's clients share one budget and lets the scheduler first stop refreshing, then delete, the
  * tenant of a client that went quiet. User tenants are never recorded and never touched.
+ *
+ * Only a principal whose client ID is its own subject is recorded. The built-in verifier guarantees
+ * that for every service token, but an embedder's verifier could report a service principal whose
+ * subject is a person; such a tenant is never recorded, so it is never skipped or deleted either.
  */
 
 /** A tenant's last-seen time is rewritten at most this often per runtime. */
@@ -36,12 +40,21 @@ export function capHolder(principal: Principal): string {
 }
 
 /**
+ * Whether the principal's tenant is recorded as a service tenant: a service principal whose subject
+ * is its own client ID, so a verifier that labels a person's subject `service` never gets that
+ * person's tenant recorded, skipped by the refresh or deleted.
+ */
+export function isRecordableServiceTenant(principal: Principal): boolean {
+  return principal.kind === 'service' && principal.clientId === principal.subject;
+}
+
+/**
  * Record that a service principal was seen. One upsert at most per tenant and touch interval per
  * runtime, and none for any other principal. A failed write is logged and never fails the request:
  * the tenant's own rows still count toward its caps, and a later request writes again.
  */
 export async function touchServiceTenant(db: SqlDatabase, principal: Principal, now: number): Promise<void> {
-  if (principal.kind !== 'service') return;
+  if (!isRecordableServiceTenant(principal)) return;
   let memory = lastTouched.get(db);
   if (!memory) {
     memory = new Map();

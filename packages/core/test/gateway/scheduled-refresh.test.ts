@@ -883,6 +883,23 @@ describe('service principal tenants in scheduled maintenance', () => {
     ).toBe(1);
   });
 
+  it('never records, skips or deletes a service tenant whose client ID is not its subject', async () => {
+    const s = await setup();
+    // A custom verifier reporting a person's subject as a service principal.
+    const mislabelled: Principal = { ...service('user-5'), clientId: 'aksvc_other' };
+    const old = NOW - SERVICE_TENANT_PURGE_IDLE_MS - HOUR;
+    await touchServiceTenant(s.db, mislabelled, old);
+    expect((await s.db.prepare('SELECT COUNT(*) AS n FROM service_tenants').first<{ n: number }>())?.n).toBe(0);
+    const person = await s.addConnection('person', null, 'user-5');
+    // Unrecorded, its tenant is refreshed and kept like any user tenant, however long ago it was seen.
+    const result = await createGatewayModule(s.options).runScheduled(s.services, { now: NOW, limit: 5 });
+
+    expect(result).toMatchObject({ serviceTenantsPurged: 0, failed: [] });
+    expect(await s.ctx.connections.get('user-5', person.id)).not.toBeNull();
+    expect(await lastRefreshed(s.ctx, person.id, 'user-5')).toBe(NOW);
+    expect(await audit(s.db, 'gateway.service_tenant.purge')).toEqual([]);
+  });
+
   it('records only service principals, at most once per touch interval', async () => {
     const s = await setup();
     await touchServiceTenant(s.db, { ...service('user-3'), kind: 'user' }, NOW);
