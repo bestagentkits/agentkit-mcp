@@ -74,10 +74,20 @@ describe('validateArguments', () => {
   });
 });
 
+// CPU time of this process in milliseconds, not wall time: a busy host stretches wall time without
+// changing how much work the validator did, so the bounds below measure the work alone.
+type CpuUsage = { user: number; system: number };
+const cpuUsage = (globalThis as { process?: { cpuUsage?: (since?: CpuUsage) => CpuUsage } }).process?.cpuUsage;
 const elapsed = (run: () => unknown): number => {
-  const start = performance.now();
+  if (!cpuUsage) {
+    const start = performance.now();
+    run();
+    return performance.now() - start;
+  }
+  const start = cpuUsage();
   run();
-  return performance.now() - start;
+  const used = cpuUsage(start);
+  return (used.user + used.system) / 1_000;
 };
 
 describe('validateArguments: every reachable subschema is checked', () => {
