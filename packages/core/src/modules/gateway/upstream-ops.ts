@@ -29,7 +29,10 @@ export type RefreshOutcome =
   | { ok: true; connection: UpstreamConnection; summary: RefreshSummary }
   | { ok: false; connection: UpstreamConnection; error: OpFailure };
 
-/** Upstream target for one connection: stored credential and the SSRF-safe fetch. Never the caller's token. */
+/**
+ * Upstream target for one connection: stored credential, the SSRF-safe fetch and the revision the
+ * upstream last negotiated (its cached era). Never the caller's token.
+ */
 export async function targetFor(
   ctx: GatewayContext,
   connection: UpstreamConnection,
@@ -43,7 +46,7 @@ export async function targetFor(
   const fetch = budget
     ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: budget.maxRedirects }))
     : ctx.upstreamFetch(headerNames);
-  return { url: connection.url, credential, fetch };
+  return { url: connection.url, credential, fetch, protocolVersion: connection.negotiatedVersion };
 }
 
 /**
@@ -74,7 +77,9 @@ export interface RequestBudget {
  * a grant renewed while its connection was deleted one more (3 fetches): 42 at worst, inside the 50
  * external subrequests Workers Free allows one invocation. Every request counts, so a client that
  * sends one more (for example a version probe before the handshake) has its `tools/call` refused
- * and the call fails closed with `budget_exceeded`; it is never sent past the allowance.
+ * and the call fails closed with `budget_exceeded`; it is never sent past the allowance. A 2026-era
+ * upstream needs fewer: `server/discover` and the call, plus the refused handshake when its era is
+ * not yet stored, or a re-list and repeated call when the tool needs `Mcp-Param-*` headers.
  */
 export const CALL_MAX_REQUESTS = 4;
 export const CALL_MAX_REDIRECTS = 2;

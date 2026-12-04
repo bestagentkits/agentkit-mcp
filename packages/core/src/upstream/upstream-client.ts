@@ -1,6 +1,7 @@
 import {
   type CallToolResult,
   Client,
+  type ClientOptions,
   type CompleteRequest,
   type CompleteResult,
   type FetchLike,
@@ -11,12 +12,20 @@ import {
   type ReadResourceResult,
   type Resource,
   type ResourceTemplateType as ResourceTemplate,
+  SdkError,
+  SdkErrorCode,
   type ServerCapabilities,
   StreamableHTTPClientTransport,
   type Tool,
 } from '@modelcontextprotocol/client';
 import * as z from 'zod/v4';
 import { DEFAULT_UPSTREAM_MAX_RESULT_BYTES } from '../config.js';
+import {
+  type ProtocolEra,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  UPSTREAM_MODERN_VERSION,
+  upstreamEraOrder,
+} from '../protocol/eras.js';
 import { credentialSecrets, type UpstreamCredential } from './credential.js';
 import {
   classifyUpstreamError,
@@ -28,7 +37,8 @@ import {
 
 /**
  * Client for one upstream Streamable HTTP MCP server. Each operation opens a fresh session,
- * negotiates the protocol independently of the downstream side, and always closes the client.
+ * negotiates the protocol independently of the downstream side (in the upstream's own era, see
+ * {@link upstreamEraOrder}), and always closes the client.
  * Only the stored upstream credential's headers are sent; the gateway's own access token never is.
  * All network access goes through the injected `fetch` (the SSRF-safe fetch in production).
  */
@@ -38,6 +48,13 @@ export interface UpstreamTarget {
   fetch: FetchLike;
   /** Identity announced to the upstream. */
   clientInfo?: Implementation;
+  /**
+   * The revision this upstream last negotiated (stored on its connection), used as the cached era
+   * verdict: a modern revision makes the client open with the pinned modern era, anything else with
+   * the legacy handshake. Either way the other era is tried once when the first is refused as an era
+   * mismatch.
+   */
+  protocolVersion?: string | null;
 }
 
 export interface CallOptions {
@@ -252,6 +269,127 @@ function isResume(init: RequestInit | undefined): boolean {
   return (init?.method ?? 'GET').toUpperCase() === 'GET' && new Headers(init?.headers).has('last-event-id');
 }
 
+/** JSON-RPC `UnsupportedProtocolVersion`: the upstream refused the revision the client asked for. */
+const UNSUPPORTED_PROTOCOL_VERSION = -32022;
+/** Most of a refusal body read to find the revisions it names; the rest is never buffered. */
+const MAX_REFUSAL_BYTES = 16 * 1024;
+/** Revisions kept from one refusal, each a short token, so a hostile body cannot flood an error. */
+const MAX_REFUSAL_VERSIONS = 8;
+const VERSION_TOKEN = /^[\w.-]{1,32}$/;
+
+/** The revisions an upstream said it supports when it refused one (`-32022` with `data.supported`). */
+interface VersionRefusal {
+  supported: readonly string[];
+}
+
+/** The first `maxBytes` of a response body copy, decoded; the original body is left untouched. */
+async function readPrefix(response: Response, maxBytes: number): Promise<string> {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } finally {
+    reader.cancel().catch(() => undefined);
+  }
+  const bytes = new Uint8Array(Math.min(size, maxBytes));
+  let offset = 0;
+  for (const chunk of chunks) {
+    const part = chunk.subarray(0, bytes.length - offset);
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/**
+ * The version refusal a `400` answer carries, if any. Only well-formed `-32022` errors count, and
+ * only short revision tokens are kept: the body is untrusted and never shown as-is.
+ */
+async function versionRefusal(response: Response): Promise<VersionRefusal | undefined> {
+  let body: unknown;
+  try {
+    body = JSON.parse(await readPrefix(response, MAX_REFUSAL_BYTES));
+  } catch {
+    return undefined;
+  }
+  const error = (body as { error?: { code?: unknown; data?: { supported?: unknown } } } | null)?.error;
+  if (error?.code !== UNSUPPORTED_PROTOCOL_VERSION || !Array.isArray(error.data?.supported)) return undefined;
+  const supported = error.data.supported
+    .filter((version): version is string => typeof version === 'string' && VERSION_TOKEN.test(version))
+    .slice(0, MAX_REFUSAL_VERSIONS);
+  return { supported };
+}
+
+/**
+ * Whether the session that failed to open in `era` failed because the upstream speaks the other era:
+ * a legacy handshake refused with `-32022` naming the pinned modern revision, or a pinned modern
+ * discovery the upstream did not answer as a modern server (`EraNegotiationFailed`) or refused with
+ * `-32022`. Authentication, transport and timeout failures are not era mismatches and are reported
+ * as they are.
+ */
+function eraMismatch(era: ProtocolEra, error: unknown, refusal: VersionRefusal | undefined): boolean {
+  if (era === 'legacy') return refusal?.supported.includes(UPSTREAM_MODERN_VERSION) === true;
+  return refusal !== undefined || (SdkError.isInstance(error) && error.code === SdkErrorCode.EraNegotiationFailed);
+}
+
+/** The failure for an upstream whose refusal named no revision the gateway speaks, else undefined. */
+function noSharedVersion(refusal: VersionRefusal | undefined): UpstreamError | undefined {
+  if (!refusal || refusal.supported.some((version) => SUPPORTED_PROTOCOL_VERSIONS.includes(version))) return undefined;
+  const offered = refusal.supported.length > 0 ? refusal.supported.join(', ') : 'none';
+  return new UpstreamError(
+    'protocol_error',
+    `The upstream server supports MCP protocol versions ${offered}; the gateway speaks ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}. ` +
+      'Ask the server operator to enable one of these versions.',
+    UNSUPPORTED_PROTOCOL_VERSION,
+  );
+}
+
+/**
+ * Client options for one era. The gateway declares no client capabilities (no sampling, elicitation,
+ * roots or extensions), and a 2026 `input_required` answer is not fulfilled: it surfaces as an error
+ * instead of asking the gateway for input it has no way to obtain.
+ */
+function clientOptions(era: ProtocolEra): ClientOptions {
+  return {
+    capabilities: {},
+    inputRequired: { autoFulfill: false },
+    versionNegotiation: { mode: era === 'modern' ? { pin: UPSTREAM_MODERN_VERSION } : 'legacy' },
+  };
+}
+
+/** `_meta` keys the specification reserves outside the prefixed namespace. */
+const RESERVED_META_NAMES = new Set(['progressToken', 'traceparent', 'tracestate', 'baggage']);
+
+/**
+ * Whether a `_meta` key is reserved for the protocol: one of the unprefixed reserved names, or a
+ * prefix whose second label is `modelcontextprotocol` or `mcp` (`io.modelcontextprotocol/`,
+ * `dev.mcp/`). Such keys describe one protocol hop, so an upstream's never describe the gateway's.
+ */
+export function isReservedMetaKey(key: string): boolean {
+  if (RESERVED_META_NAMES.has(key)) return true;
+  const slash = key.indexOf('/');
+  if (slash <= 0) return false;
+  const second = key.slice(0, slash).split('.')[1];
+  return second === 'modelcontextprotocol' || second === 'mcp';
+}
+
+/** A tool result without the protocol-reserved `_meta` keys of the upstream hop; other keys stay. */
+function withoutHopMeta(result: CallToolResult): CallToolResult {
+  const meta = result._meta;
+  if (!meta || typeof meta !== 'object') return result;
+  const kept = Object.entries(meta).filter(([key]) => !isReservedMetaKey(key));
+  if (kept.length === Object.keys(meta).length) return result;
+  const { _meta: _dropped, ...rest } = result;
+  return kept.length > 0 ? { ...rest, _meta: Object.fromEntries(kept) } : rest;
+}
+
 async function withUpstream<T>(
   target: UpstreamTarget,
   options: CallOptions & {
@@ -276,6 +414,8 @@ async function withUpstream<T>(
   ];
   const signal = signals.length === 1 ? deadline : AbortSignal.any(signals);
   const observed: ResponseObservation = {};
+  /** While a session opens: the revisions an upstream named when it refused one (-32022). */
+  const connecting: { active: boolean; refusal: VersionRefusal | undefined } = { active: false, refusal: undefined };
   const upstreamFetch = target.fetch;
   const guardedFetch: FetchLike = async (input, init) => {
     let response: Response;
@@ -293,23 +433,43 @@ async function withUpstream<T>(
     }
     observed.status = response.status;
     observed.challenged = response.headers.has('www-authenticate');
+    if (connecting.active && response.status === 400) {
+      connecting.refusal = (await versionRefusal(response)) ?? connecting.refusal;
+    }
     return budget ? budget.cap(response) : response;
   };
   const headers = { ...(target.credential.type === 'none' ? {} : (target.credential.headers ?? {})) };
-  const transport = new StreamableHTTPClientTransport(new URL(target.url), {
-    fetch: guardedFetch,
-    requestInit: { headers },
-    redirectPolicy: 'same-origin',
-    onInsufficientScope: 'throw',
-  });
-  const client = new Client(target.clientInfo ?? DEFAULT_CLIENT_INFO, { capabilities: {} });
   const onToolListChanged = options.onToolListChanged;
-  if (onToolListChanged) client.setNotificationHandler('notifications/tools/list_changed', () => onToolListChanged());
+  const opened: Client[] = [];
   let toolCall = false;
   const remainingMs = () => Math.max(1, timeoutMs - (Date.now() - startedAt));
+  /** Open one session in `era`; every client opened is closed when the operation ends. */
+  const open = async (era: ProtocolEra): Promise<Client> => {
+    const transport = new StreamableHTTPClientTransport(new URL(target.url), {
+      fetch: guardedFetch,
+      requestInit: { headers },
+      redirectPolicy: 'same-origin',
+      onInsufficientScope: 'throw',
+    });
+    const client = new Client(target.clientInfo ?? DEFAULT_CLIENT_INFO, clientOptions(era));
+    opened.push(client);
+    if (onToolListChanged) client.setNotificationHandler('notifications/tools/list_changed', () => onToolListChanged());
+    await client.connect(transport, { signal, timeout: remainingMs() });
+    return client;
+  };
   try {
     signal.throwIfAborted();
-    await client.connect(transport, { signal, timeout: remainingMs() });
+    const [first, second] = upstreamEraOrder(target.protocolVersion);
+    let client: Client;
+    connecting.active = true;
+    try {
+      client = await open(first);
+    } catch (error) {
+      if (!eraMismatch(first, error, connecting.refusal)) throw error;
+      client = await open(second);
+    } finally {
+      connecting.active = false;
+    }
     const session: UpstreamSession = {
       negotiatedVersion: client.getNegotiatedProtocolVersion() ?? null,
       serverInfo: client.getServerVersion() ?? null,
@@ -325,6 +485,11 @@ async function withUpstream<T>(
       if (toolCall) noteToolCallFailure(capped);
       throw capped;
     }
+    const unsupported = noSharedVersion(connecting.refusal);
+    if (unsupported) {
+      failureSources.set(unsupported, error);
+      throw unsupported;
+    }
     // A request that ended because its stream could not be resumed failed with the resume's error.
     const failure = resume.failure !== undefined ? resume.failure : error;
     const classified = classifyUpstreamError(failure, {
@@ -339,7 +504,7 @@ async function withUpstream<T>(
     throw classified;
   } finally {
     // Closing is best effort: the result (or classified error) is already determined.
-    await client.close().catch(() => undefined);
+    await Promise.all(opened.map((client) => client.close().catch(() => undefined)));
   }
 }
 
@@ -537,7 +702,7 @@ export async function callTool(
         { signal: op.signal, timeout: op.remainingMs(), ...(relay ? { onprogress: relay.onprogress } : {}) },
       );
     });
-    return value;
+    return withoutHopMeta(value);
   } finally {
     relay?.settle();
   }
