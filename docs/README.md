@@ -3,14 +3,15 @@
 Code, tests and configuration own what the gateway does and how. These documents explain why and
 point to the owning source. Start with the root [README](../README.md) for what works today.
 
-| Question                                                  | Read                                                 |
-| --------------------------------------------------------- | ---------------------------------------------------- |
-| What can go wrong, what is mitigated, what is still open? | [Threat model](threat-model.md)                      |
-| Which token and scope does an operation need?             | [Auth contract and scope registry](auth-contract.md) |
-| What does the management API accept and answer?           | [OpenAPI 3.1 contract](openapi.yaml)                 |
-| Which hosts and clients are known to work?                | [Support matrix](support-matrix.md)                  |
-| Why is the architecture shaped this way?                  | [Architecture decisions](adr/)                       |
-| How do I report a vulnerability?                          | [SECURITY.md](../SECURITY.md)                        |
+| Question                                                  | Read                                                          |
+| --------------------------------------------------------- | ------------------------------------------------------------- |
+| What can go wrong, what is mitigated, what is still open? | [Threat model](threat-model.md)                               |
+| Which token and scope does an operation need?             | [Auth contract and scope registry](auth-contract.md)          |
+| What does the management API accept and answer?           | [OpenAPI 3.1 contract](openapi.yaml)                          |
+| Which hosts and clients are known to work?                | [Support matrix](support-matrix.md)                           |
+| Which extensions and protocol eras are bridged, tested?   | [Compatibility matrix](conformance/compatibility-matrix.json) |
+| Why is the architecture shaped this way?                  | [Architecture decisions](adr/)                                |
+| How do I report a vulnerability?                          | [SECURITY.md](../SECURITY.md)                                 |
 
 ## Records
 
