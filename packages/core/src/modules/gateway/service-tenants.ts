@@ -108,12 +108,13 @@ const TENANT_TABLES = [
   'policies',
   'exposure_profiles',
   'upstream_connections',
+  'jobs',
 ] as const;
 
 /**
  * Worst case of the work one run does on idle service tenants, past the selection: a credential
  * read for each grant it may revoke, then per tenant the deletion batch (each tenant table, the
- * change counters and the tenant row), the check and the audit row (16 by default), and each
+ * change counters and the tenant row), the check and the audit row (17 by default), and each
  * revocation's 2 requests with their two DNS lookups (12). Charged only when the run worked on a
  * tenant (or the step failed partway), but it must fit before the step starts.
  */
@@ -179,9 +180,9 @@ async function revokeGrant(gateway: GatewayContext, owner: string, connectionId:
  * a system action on the tenant.
  *
  * D1 cost per run, each statement of a batch counted as one query: the selection, then per tenant
- * one credential read per revoked grant and either the 12-statement deletion batch, a check and an
- * audit row (14), or one credential delete and an audit row (2). With the default bounds that is
- * at most 1 + 2 + 14 = 17 queries and 12 outbound fetches.
+ * one credential read per revoked grant and either the 13-statement deletion batch, a check and an
+ * audit row (15), or one credential delete and an audit row (2). With the default bounds that is
+ * at most 1 + 2 + 15 = 18 queries and 12 outbound fetches.
  */
 export async function purgeIdleServiceTenants(
   gateway: GatewayContext,

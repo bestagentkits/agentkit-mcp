@@ -335,7 +335,7 @@ only what the code in this repository does today.
     (a tenant, a connection, the job upkeep batch, an abandoned job) only while its worst case still
     fits, refreshes at least one connection when one fits, and leaves the rest pending for the next
     run (`deferred` in the run's log line); so on `free` a run refreshes at most 2 connections, 1
-    after deleting an idle service tenant (44 queries, 36 fetches). Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
+    after deleting an idle service tenant (45 queries, 36 fetches). Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
     queries count separately against D1's own limit of 50 queries per invocation on Free (and the
     1,000 internal-service subrequests), so the default fits both. A renewal the authorization
     server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;

@@ -53,7 +53,7 @@ const RUN_QUERIES = 11;
 /** Worst case of one connection, OAuth renewal under a held lease and a lost race included. */
 const CONNECTION_QUERIES = 17;
 /** Worst case of the work on one idle service tenant: revocations, the deletion batch, check, audit. */
-const TENANT_QUERIES = SERVICE_TENANT_REVOKE_LIMIT + 12 + 1 + 1;
+const TENANT_QUERIES = SERVICE_TENANT_REVOKE_LIMIT + 13 + 1 + 1;
 /** Each revocation sends at most 2 requests, each with its two DNS lookups. */
 const TENANT_FETCHES = SERVICE_TENANT_REVOKE_LIMIT * 2 * 3;
 
@@ -586,9 +586,9 @@ describe('scheduled maintenance budget', () => {
     const total = (f: typeof fetches) => f.upstream + f.doh;
     expect(total(fetches) - total(baseline.fetches)).toBe(TENANT_FETCHES);
     expectWithinFreeLimits(counter, fetches, result);
-    // With the connection's lost compare-and-swap rounds as well: 11 + 16 + 17 = 44 of 50 queries,
+    // With the connection's lost compare-and-swap rounds as well: 11 + 17 + 17 = 45 of 45 queries,
     // and 12 + 24 = 36 of 50 fetches.
-    expect(RUN_QUERIES + TENANT_QUERIES + CONNECTION_QUERIES).toBe(44);
+    expect(RUN_QUERIES + TENANT_QUERIES + CONNECTION_QUERIES).toBe(45);
     expect(TENANT_FETCHES + 3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1)).toBe(36);
   });
 
@@ -605,7 +605,7 @@ describe('scheduled maintenance budget', () => {
     expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
     expect(result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
     expectWithinFreeLimits(counter, fetches, result);
-    // At worst: 11 + 2 × 17 = 45 queries without tenant work, 11 + 16 + 17 = 44 with it.
+    // At worst: 11 + 2 × 17 = 45 queries without tenant work, 11 + 17 + 17 = 45 with it.
     expect(RUN_QUERIES + 2 * CONNECTION_QUERIES).toBe(45);
   });
 

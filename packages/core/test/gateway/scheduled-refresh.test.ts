@@ -872,6 +872,16 @@ describe('service principal tenants in scheduled maintenance', () => {
         "INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES ('p1', 'aksvc_gone', 'user', '*', 'invoke', 'deny', 1)",
       )
       .run();
+    // A settled job the tenant started, kept by its own expiry well past the tenant's last call.
+    await s.db
+      .prepare(
+        `INSERT INTO jobs (id, owner, client_id, required_scope, kind, params, request_digest, origin, status,
+           poll_interval_ms, created_at, updated_at, expires_at)
+         VALUES ('j1', 'aksvc_gone', 'aksvc_gone', 'gateway:write', 'catalog_refresh', '{}', 'd', 'mcp', 'completed',
+           1000, 1, 1, ?)`,
+      )
+      .bind(NOW + DAY)
+      .run();
     await touchServiceTenant(s.db, service('aksvc_kept'), NOW - SERVICE_TENANT_PURGE_IDLE_MS + HOUR);
     const kept = await s.addConnection('kept', NOW - 2 * DAY, 'aksvc_kept');
     // The tenant's writes left change counters behind, which the purge must not leave or recreate.
@@ -884,7 +894,7 @@ describe('service principal tenants in scheduled maintenance', () => {
     expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
     const count = async (table: string, owner: string) =>
       (await s.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE owner = ?`).bind(owner).first<{ n: number }>())?.n;
-    for (const table of ['upstream_connections', 'upstream_credentials', 'policies']) {
+    for (const table of ['upstream_connections', 'upstream_credentials', 'policies', 'jobs']) {
       expect(await count(table, 'aksvc_gone')).toBe(0);
     }
     expect(await s.db.prepare("SELECT 1 FROM service_tenants WHERE subject = 'aksvc_gone'").first()).toBeNull();

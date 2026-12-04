@@ -84,7 +84,7 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * worst case ({@link capRefreshLimit}), and none when not even one fits: the due connections stay
  * due for the next run. At the default `limit` of 1 a run makes at most 28 D1 queries and 24
  * fetches with the purge, even when its connection waits for a lease, renews under a race and
- * advertises every optional list, and at most 44 queries and 36 fetches after work on an idle
+ * advertises every optional list, and at most 45 queries and 36 fetches after work on an idle
  * service tenant. Throughput comes from the cron instead: every run takes the next due connection
  * in the fair rotation above, so the queue moves one connection per tick. A `limit` of 2 fits only
  * without tenant work (45 queries and 48 fetches); a larger `limit` takes effect only with a larger
