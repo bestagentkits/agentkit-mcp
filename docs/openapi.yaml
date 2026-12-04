@@ -3669,6 +3669,7 @@ components:
               description: "A listen stream completes after about this long; the client re-listens"
             maxStreamsPerOwner:
               type: integer
+              description: "Listen streams one owner may hold open in one runtime instance; not a global bound, since opening a stream is also rate limited per owner across instances"
           required:
             - listChanged
             - resourceSubscriptions
