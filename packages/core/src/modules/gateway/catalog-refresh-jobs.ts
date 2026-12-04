@@ -107,6 +107,12 @@ function auditPrincipal(job: Job): Principal {
   };
 }
 
+/** Whether a bounded attempt that failed with `code` is given back rather than settled. */
+function boundedDeferral(connection: UpstreamConnection, code: string): boolean {
+  if (code === BUDGET_EXCEEDED.code || code === SCHEDULED_TOO_LARGE.code) return true;
+  return code === 'auth_required' && connection.authType === 'oauth';
+}
+
 /**
  * One catalog refresh of the owner's connection, as `mcp_refresh_catalog` answers it: the refreshed
  * connection and catalog summary, or a tool error. The connection is looked up again on every call,
@@ -128,23 +134,21 @@ async function refreshCatalog(
       'List servers with mcp_list_servers.',
     );
   }
-  const outcome = await withRenewal(gateway, connection, (current) =>
-    refreshConnection(gateway, current, {
-      timeoutMs: REFRESH_UPSTREAM_TIMEOUT_MS,
-      ...(signal ? { signal } : {}),
-      // A bounded attempt (a scheduled run's recovery) keeps to the scheduled refresh's limits.
-      ...(bounded
-        ? { maxRequests: SCHEDULED_REFRESH_DEFAULTS.maxRequests, maxResponseBytes: SCHEDULED_MAX_RESPONSE_BYTES }
-        : {}),
-    }),
-  );
+  const options = { timeoutMs: REFRESH_UPSTREAM_TIMEOUT_MS, ...(signal ? { signal } : {}) };
+  // A bounded attempt (a scheduled run's recovery) refreshes once within the scheduled refresh's
+  // limits, as the scheduled refresh does: an upstream 401 is not renewed and retried within the
+  // run, since the retry would get a second request allowance and a second renewal.
+  const outcome = bounded
+    ? await refreshConnection(gateway, connection, {
+        ...options,
+        maxRequests: SCHEDULED_REFRESH_DEFAULTS.maxRequests,
+        maxResponseBytes: SCHEDULED_MAX_RESPONSE_BYTES,
+      })
+    : await withRenewal(gateway, connection, (current) => refreshConnection(gateway, current, options));
   await auditRefresh(gateway, principal, outcome);
-  if (
-    bounded &&
-    !outcome.ok &&
-    (outcome.error.code === BUDGET_EXCEEDED.code || outcome.error.code === SCHEDULED_TOO_LARGE.code)
-  ) {
-    // The scheduled limits, not the upstream, stopped it: give the job back for an unbounded poll.
+  if (bounded && !outcome.ok && boundedDeferral(connection, outcome.error.code)) {
+    // The scheduled limits stopped it, or its grant needs a renewal the run does not make: give the
+    // job back for the next poll, which renews and retries without those limits.
     throw new JobDeferred(outcome.error.message);
   }
   if (outcome.ok) {
@@ -164,9 +168,9 @@ async function refreshCatalog(
 
 /**
  * The catalog refresh as a job kind: idempotent (it replaces the catalog as a whole), so resumable.
- * A bounded attempt that the scheduled limits stop is deferred, not settled: the connection shows
- * the same `budget_exceeded` or `too_large` reason a scheduled refresh records, and the next status
- * poll resumes the job without those limits.
+ * A bounded attempt that the scheduled limits stop, or whose OAuth upstream answers 401, is
+ * deferred, not settled: the connection shows the reason a scheduled refresh records, and the next
+ * status poll resumes the job without those limits, renewing the grant first.
  */
 function catalogRefreshKind(gateway: GatewayContext): JobKind {
   return {

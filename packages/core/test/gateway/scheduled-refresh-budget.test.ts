@@ -94,6 +94,8 @@ async function worstCaseRun(
     abandonedJob?: boolean;
     /** Every connection was refreshed just now, so none is due. */
     fresh?: boolean;
+    /** The OAuth upstream answers its first request with 401, then accepts the token again. */
+    rejectOnce?: boolean;
   } = {},
 ) {
   const limit = contention.limit === undefined ? 2 : contention.limit;
@@ -110,10 +112,15 @@ async function worstCaseRun(
   });
   const oauth = createFakeOAuth({ now: NOW }, contention.content ? { content: {} } : {});
   const oauthHosts = new Set([new URL(OAUTH_UPSTREAM_URL).hostname, new URL(AS_ISSUER).hostname]);
+  let rejected = false;
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     fetches.upstream += 1;
     const request = new Request(input, init);
     const url = new URL(request.url);
+    if (contention.rejectOnce && !rejected && request.url.startsWith(OAUTH_UPSTREAM_URL)) {
+      rejected = true;
+      return new Response('expired', { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="upstream"' } });
+    }
     if (oauthHosts.has(url.hostname)) return oauth.fetch(request);
     // An ordinary same-origin trailing-slash redirect.
     if (redirecting.has(url.hostname) && url.pathname === '/mcp') {
@@ -752,6 +759,28 @@ describe('scheduled maintenance budget with an abandoned job', () => {
     const next = await run();
     expect(next.result.jobs).toMatchObject({ recovered: 1 });
     expect(await job(raw)).toMatchObject({ status: 'completed', attempts: 2 });
+  });
+
+  it('gives back a resumed job whose OAuth upstream answers 401, without a second renewal or retry', async () => {
+    const { raw, result, counter, fetches, oauth, run } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      limit: null,
+      abandonedJob: true,
+      fresh: true,
+      rejectOnce: true,
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(result.jobs).toMatchObject({ recovered: 0, deferred: 1 });
+    // Only the renewal before listing: the 401 is neither renewed nor retried within the run.
+    expect(oauth.tokenRequests).toHaveLength(1);
+    expectWithinFreeLimits(counter, fetches, result);
+    expect(await job(raw)).toMatchObject({ status: 'working', attempts: 2, lease_until: NOW });
+
+    // Not lost: the next run (or poll) finishes it.
+    const next = await run();
+    expect(next.result.jobs).toMatchObject({ recovered: 1, deferred: 0 });
+    expect(await job(raw)).toMatchObject({ status: 'completed', attempts: 3 });
   });
 
   it('gives back a resumed job whose upstream needs more than the scheduled limits', async () => {
