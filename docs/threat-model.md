@@ -38,7 +38,7 @@ Account and Contributor APIs.
 | Recorded call arguments (opt-in)                                            | `audit_payloads`, only when the embedder sets `recordAuditPayloads`; redacted and capped at 8 KiB ([`audit.ts`](../packages/core/src/audit/audit.ts))                                                                                                                                | The calling user (content), instance operator (retention) |
 | Rate limit counters                                                         | `rate_limit_counters`: owner, bucket, window and count, no request content; the bucket of a refusal-audit dedupe row holds the OAuth client ID and HTTP method ([`rate-limit.ts`](../packages/core/src/modules/gateway/rate-limit.ts))                                               | The instance operator                                     |
 | Bundled example skills                                                      | Built into the image ([`builtin-skills.ts`](../packages/core/src/skills/builtin-skills.ts))                                                                                                                                                                                          | This repository (Apache-2.0, public)                      |
-| SkillX packages                                                             | Fetched and verified per read ([`skillx/`](../packages/core/src/skillx/)); not wired into the Worker                                                                                                                                                                                 | SkillX registry and its signing key                       |
+| SkillX packages                                                             | Off unless `SKILLX_PACKAGES` pins them; fetched and verified per read ([`skillx/`](../packages/core/src/skillx/), [ADR 0011](adr/0011-skillx-packages-beside-built-in-skills.md))                                                                                                    | SkillX registry and its signing key                       |
 
 Every stored row is keyed by the token subject (`owner`). The schema migrates itself from
 [`store/sql.ts`](../packages/core/src/store/sql.ts).
@@ -76,7 +76,7 @@ Every stored row is keyed by the token subject (`owner`). The schema migrates it
 | B4a | Gateway to upstream authorization servers              | Discovery, registration, token, refresh and revocation requests ([`oauth-discovery.ts`](../packages/core/src/upstream/oauth-discovery.ts), [`oauth-client.ts`](../packages/core/src/upstream/oauth-client.ts)) through [`safe-fetch.ts`](../packages/core/src/net/safe-fetch.ts)                                                                                                                              |
 | B5  | Upstream content to the model                          | Meta-tool outputs, directly listed tool definitions, and federated resources, prompts and completions ([`federated-content.ts`](../packages/core/src/modules/gateway/federated-content.ts)) ([`views.ts`](../packages/core/src/modules/gateway/views.ts), [`invoke-tool.ts`](../packages/core/src/modules/gateway/invoke-tool.ts), [`direct-tools.ts`](../packages/core/src/modules/gateway/direct-tools.ts)) |
 | B6  | Gateway to storage and secrets                         | D1 binding, Worker secrets                                                                                                                                                                                                                                                                                                                                                                                    |
-| B7  | Gateway to SkillX                                      | [`skillx/http-transport.ts`](../packages/core/src/skillx/http-transport.ts) (code present, not wired)                                                                                                                                                                                                                                                                                                         |
+| B7  | Gateway to SkillX                                      | [`skillx/http-transport.ts`](../packages/core/src/skillx/http-transport.ts), only when `SKILLX_PACKAGES` is set                                                                                                                                                                                                                                                                                               |
 | B9  | Browser to the OAuth callback                          | `GET`/`POST` `/api/v1/oauth/callback[/{key}]`, no gateway token ([`rest-oauth.ts`](../packages/core/src/modules/gateway/rest-oauth.ts))                                                                                                                                                                                                                                                                       |
 | B8  | Operator to instance                                   | Deployment configuration and storage                                                                                                                                                                                                                                                                                                                                                                          |
 | B10 | Gateway to the telemetry collector                     | OTLP/HTTP trace export, off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set ([`otlp-exporter.ts`](../packages/core/src/telemetry/otlp-exporter.ts))                                                                                                                                                                                                                                                               |
@@ -235,9 +235,18 @@ The `account` and `contributor` modules add these rows for the Account and Contr
 The SkillX client verifies the manifest's canonical bytes, tree digest and Ed25519 signature
 against a trusted, unrevoked key, and checks each file's size and sha256 before serving it
 ([`verify.ts`](../packages/core/src/skillx/verify.ts), [`client.ts`](../packages/core/src/skillx/client.ts)).
-It is not wired into the Worker adapter. **Open:** per-caller entitlement. One shared SkillX token
-would expose entitled content to every caller of the instance, so paid content waits for signed
-entitlement leases ([`skillx-skill-provider.ts`](../packages/core/src/skillx/skillx-skill-provider.ts)).
+The Worker and Node adapters serve only the packages an operator pins in `SKILLX_PACKAGES`, each by
+exact version and release digest, after the built-in skills: a built-in wins any overlapping
+`skill://` URI, so a registry publisher cannot shadow a bundled skill, and a registry outage or a
+package that fails verification drops only SkillX entries while the built-ins keep serving
+([`composite-skill-provider.ts`](../packages/core/src/skills/composite-skill-provider.ts),
+[ADR 0011](adr/0011-skillx-packages-beside-built-in-skills.md)).
+
+**Open:** per-caller entitlement. One shared SkillX token would expose entitled content to every
+caller of the instance, so paid content waits for signed entitlement leases
+([`skillx-skill-provider.ts`](../packages/core/src/skillx/skillx-skill-provider.ts)); until then
+`SKILLX_TOKEN` is refused at startup without echoing its value
+([`config.ts`](../packages/core/src/config.ts)).
 
 ### B8: operator to instance
 
