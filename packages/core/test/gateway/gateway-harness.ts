@@ -3,7 +3,13 @@ import { createGatewayModule, type GatewayModuleOptions } from '../../src/module
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
 import { connectClient, createTestApp } from '../helpers.js';
-import { API_KEY, API_KEY_HEADER, createFakeUpstream, UPSTREAM_URL } from '../upstream/fake-upstream.js';
+import {
+  API_KEY,
+  API_KEY_HEADER,
+  createFakeUpstream,
+  type FakeUpstreamOptions,
+  UPSTREAM_URL,
+} from '../upstream/fake-upstream.js';
 
 export const KEYRING = JSON.stringify({ k1: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))) });
 export const CREDENTIAL = { type: 'api_key', headers: { [API_KEY_HEADER]: API_KEY } };
@@ -74,10 +80,11 @@ export const stubResolver = async (host: string) => (host === 'rebind.test' ? ['
 export async function createGatewayHarness(
   extraEnv: Record<string, string> = {},
   moduleOptions: GatewayModuleOptions = {},
+  upstreamOptions: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> = {},
 ) {
   const tools = { current: defaultTools() };
   const db = openNodeSqlite();
-  const upstream = createFakeUpstream({ requiredKey: API_KEY, tools: () => tools.current });
+  const upstream = createFakeUpstream({ ...upstreamOptions, requiredKey: API_KEY, tools: () => tools.current });
   const module = createGatewayModule({ fetch: upstream.fetch, resolver: stubResolver, ...moduleOptions });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },

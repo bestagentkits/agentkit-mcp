@@ -2,6 +2,7 @@ import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
 import { contextLoader, type GatewayModuleOptions } from './context.js';
 import { directToolSource } from './direct-tools.js';
 import {
@@ -158,7 +159,8 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
 /**
  * MCP over MCP: meta-tools to discover and invoke tools of the caller's connected upstream MCP
  * servers under policy and single-use approvals, upstream tools listed directly as the owner's
- * exposure profile selects, plus the `/api/v1` management API. Needs a
+ * exposure profile selects, the upstreams' resources and prompts under the same governance,
+ * read-only first-party resources and prompts, plus the `/api/v1` management API. Needs a
  * database and the `DATA_ENCRYPTION_KEYS` keyring.
  */
 export function createGatewayModule(options: GatewayModuleOptions = {}): GatewayModuleWithMaintenance {
@@ -189,6 +191,12 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       }
       return directToolSource(principal, () => load(services));
     },
+    dynamicContent(services, principal) {
+      // Returned for every caller so every caller sees the same capabilities; the source answers
+      // anonymous and under-scoped callers with empty lists, not-found or insufficient_scope.
+      return gatewayContentSource(principal, () => load(services));
+    },
+    scopeChallenge: gatewayScopeChallenge,
     registerRoutes(app, services) {
       registerGatewayRoutes(app, services, load);
     },

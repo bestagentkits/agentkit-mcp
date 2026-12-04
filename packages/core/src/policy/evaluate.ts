@@ -137,6 +137,37 @@ export function decide(input: EvaluateInput, userRules: readonly PolicyRule[]): 
   return riskDefault(tool);
 }
 
+/**
+ * Decision for an operation on a connection as a whole rather than on one tool: reading one of its
+ * resources, getting one of its prompts or completing an argument of either. Such an operation is
+ * read-only, so only user-level (`*`) and connection-level rules for the connection apply, with the
+ * same lattice as {@link decide}: an unrecognised effect or any `deny` denies, `discover` is
+ * otherwise allowed, and for `invoke` an `approve` rule requires approval (which these operations
+ * cannot obtain, so callers refuse it), an `allow` allows and the default is the read-only allow.
+ * Tool-level rules name a tool and never match.
+ */
+export function decideConnectionOperation(
+  action: PolicyAction,
+  connectionId: string,
+  userRules: readonly PolicyRule[],
+): Decision {
+  const rules = userRules.filter(
+    (rule) =>
+      rule.action === action &&
+      ((rule.level === 'user' && rule.target === '*') || (rule.level === 'connection' && rule.target === connectionId)),
+  );
+  const invalid = ids(rules.filter((rule) => !isEffect(rule.effect)));
+  if (invalid.length) return { effect: 'deny', reason: 'policy_invalid', matched: invalid };
+  const denies = ids(rules.filter((rule) => rule.effect === 'deny'));
+  if (denies.length) return { effect: 'deny', reason: 'policy_deny', matched: denies };
+  if (action === 'discover') return { effect: 'allow', reason: 'discover_allowed' };
+  const approves = ids(rules.filter((rule) => rule.effect === 'approve'));
+  if (approves.length) return { effect: 'approval_required', reason: 'policy_approve', matched: approves };
+  const allows = ids(rules.filter((rule) => rule.effect === 'allow'));
+  if (allows.length) return { effect: 'allow', reason: 'policy_allow', matched: allows };
+  return { effect: 'allow', reason: 'risk_read' };
+}
+
 /** The tool's risk: a valid stored `risk` column wins, else the annotation classifier. */
 export function toolRisk(tool: Pick<CatalogToolRow, 'risk' | 'annotations'>): { risk: ToolRisk; hinted: boolean } {
   const classified = classifyToolRisk(parseAnnotations(tool.annotations));
