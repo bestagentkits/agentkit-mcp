@@ -53,6 +53,14 @@ Columns:
   shown progress notifications or cancelled a call through a deployment, and cancellation of a
   plain JSON response on Workers depends on the `enable_request_signal` compatibility flag, which
   no deployed check exercises yet.
+- **Gateway resources, prompts and completions are verified in-process only.** First-party and
+  federated `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`,
+  `prompts/get` and `completion/complete`, their scope challenges and their Workers Free budgets are
+  covered by UNIT with the TypeScript SDK client and a synthetic upstream
+  ([`gateway-content.test.ts`](../packages/core/test/gateway/gateway-content.test.ts),
+  [`content-budget.test.ts`](../packages/core/test/gateway/content-budget.test.ts)). No host has
+  listed, read or attached a gateway resource or prompt through a deployment, and how a host shows
+  `agentkit-mcp://` URIs or expands a wrapped template is unverified.
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the
   gateway. Delivering a skill file is not proof that the host activates it.
 - **Node adapter without a host result.** The Node adapter (`apps/node`, Docker image) exists and

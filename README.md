@@ -180,6 +180,45 @@ only what the code in this repository does today.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
     quarantined until the owner approves the new version. Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
+  - **Resources, prompts and completions** ([ADR 0008](docs/adr/0008-federated-resources-and-prompts.md)): the server advertises `resources`, `prompts` (both
+    `listChanged: false`) and `completions`.
+    - First-party, read-only views of the caller's own gateway state need `mcp:discover`:
+      `agentkit-mcp://gateway/policy-summary` (the owner's rules with connection names and the
+      defaults), `agentkit-mcp://gateway/profiles/effective` and
+      `agentkit-mcp://gateway/connections/{id}/diagnostics` (listed per connection and as a
+      template), the same secret-free view `mcp_diagnose` returns. They never contact an upstream
+      and cost at most 2 D1 queries. Four static prompts (`gateway_connect_server`,
+      `gateway_diagnose_tool_call`, `gateway_review_approvals`, `gateway_find_tool`) walk a person
+      through the real tools, resources and management routes; an argument only fills in a name
+      (line breaks and hidden characters removed), and a prompt grants nothing.
+    - Federated upstream resources, resource templates and prompts need `mcp:discover` and
+      `mcp:invoke`. Prompts are named `<connection>__<prompt>` with the tool alias rules (the
+      first-party names are reserved); resources keep their upstream name the same way and their URI
+      becomes `agentkit-mcp://upstream/<connection>/<percent-encoded original URI>`, and a template
+      keeps its expressions with the literal text encoded, so a host expands it as usual. Lists come
+      from the catalog the refresh stored (at most 50 items per list per connection, descriptions
+      capped at 1000 characters and scrubbed), cost 4 D1 queries per page of 100 and never contact
+      an upstream. Only enabled connections in the effective profile that a `discover` and an
+      `invoke` rule both allow are listed.
+    - `resources/read` reaches the upstream only for a catalogued resource URI or an expansion of a
+      catalogued template, so nothing is fetched by guessing a URI. A read, `prompts/get` and a
+      federated `completion/complete` take the tool call path: the `tool_call` rate limit,
+      connection- and user-level `invoke` policy (a deny refuses, and so does an approve rule, since
+      these operations have no approval flow), prompt arguments checked against the catalogued ones
+      (at most 8,192 characters each), the 4-request budget, `UPSTREAM_MAX_RESULT_BYTES`,
+      cancellation and an audit event (`gateway.resource.read`, `gateway.prompt.get`,
+      `gateway.completion.complete`) with ids and timing only. Text that comes back has hidden
+      characters and the connection's credential removed; URIs in it are wrapped; it is still
+      upstream content, never instructions. Each costs 8 D1 queries and at most 36 fetches.
+    - Completions of first-party arguments (the `server` argument of `gateway_diagnose_tool_call`,
+      the diagnostics `id`) come from the caller's own connections in 1 D1 query; federated ones are
+      proxied with the original name or template. At most 100 single-line, scrubbed values; an
+      upstream without completions answers none.
+    - Errors use JSON-RPC: not found for an unknown or invisible item, `-32602` with
+      `data.error = "invalid_arguments"` for bad arguments, and `-32010` with `data.error` set to
+      the tool envelope's code (`policy_denied`, `rate_limited` with `retryAfter`, `too_large`,
+      `budget_exceeded`, `auth_required`, ...) for a refusal or upstream failure. A token missing a
+      scope gets the HTTP 403 scope challenge naming it.
   - Scheduled maintenance (a Worker cron every 15 minutes, and the same run on the Node adapter's
     15-minute timer) refreshes catalogs an hour old or marked stale by a failed refresh, through
     the same drift check, at most `SCHEDULED_REFRESH_LIMIT` per run (default 2), one connection at
@@ -198,8 +237,11 @@ only what the code in this repository does today.
     them, refuses redirects and does not re-seal an old-key credential. So whatever an upstream
     serves, a connection costs at most 7 D1 queries and 12 outbound fetches (each request plus its
     DNS-over-HTTPS A and AAAA lookups), and a run on a migrated database adds at most 10 D1 queries
-    (schema check, a bounded purge, cleanup, selection, summary). At the default limit of 2 a run
-    makes at most 24 D1 queries and 24 fetches. An `oauth` connection whose access token is expired
+    (schema check, a bounded purge, cleanup, selection, summary). An upstream that advertises
+    prompts or resources gets one more request for each list it advertises (`prompts/list`,
+    `resources/list`, `resources/templates/list`, first page only, at most 50 items each), written in
+    the same catalog batch: at most 7 requests and 21 fetches, with the same 7 D1 queries. At the
+    default limit of 2 a run makes at most 24 D1 queries and 42 fetches. An `oauth` connection whose access token is expired
     or about to expire is renewed first, outside the 4-request allowance: one token request to the
     grant's token endpoint (redirects refused, so 3 fetches with its DNS lookups) under the
     connection's refresh lease: one D1 write takes the lease and one stores the renewed grant and
@@ -207,8 +249,8 @@ only what the code in this repository does today.
     queries), then uses the grant that runtime stored, takes the free lease, or defers the
     connection to the next run without changing its status, error or backoff (`renewalBusy` in the
     run's totals); a re-authorization racing the store costs at most 4 more. So an
-    OAuth connection costs at most 17 D1 queries and 15 fetches, and at the default limit a run
-    makes at most 44 D1 queries and 30 fetches. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
+    OAuth connection costs at most 17 D1 queries and 24 fetches, and at the default limit a run
+    makes at most 44 D1 queries and 48 fetches. Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
     queries count separately against D1's own limit of 50 queries per invocation on Free (and the
     1,000 internal-service subrequests), so the default fits both. A renewal the authorization
     server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;
