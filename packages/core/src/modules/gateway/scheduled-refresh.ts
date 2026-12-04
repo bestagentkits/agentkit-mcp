@@ -326,7 +326,8 @@ async function refreshOne(
   const leaseUntil = claimedAt + connectionBudgetMs(run, connection) + LEASE_MARGIN_MS;
   // The claim re-checks ownership, enabled and auth state, so a connection the owner disabled,
   // removed or must re-authenticate since the selection is skipped without another read.
-  if (!(await claimCatalogRefresh(ctx.db, connection.owner, connection.id, claimedAt, leaseUntil))) return 'skipped';
+  if (!(await claimCatalogRefresh(ctx.db, connection.owner, connection.id, claimedAt, leaseUntil, priorAttemptedAt)))
+    return 'skipped';
   let outcome: Awaited<ReturnType<typeof refreshConnection>>;
   try {
     // The bookkeeping write inside releases the lease.

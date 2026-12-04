@@ -22,7 +22,7 @@ import {
 import { refreshConnection, SCHEDULED_TOO_LARGE, testUpstream } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
+import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import { parseCredential } from '../../src/upstream/credential.js';
 import { API_KEY, createFakeUpstream } from '../upstream/fake-upstream.js';
 import { CREDENTIAL, defaultTools, KEYRING, stubResolver, type ToolDef } from './gateway-harness.js';
@@ -38,6 +38,29 @@ afterEach(() => vi.restoreAllMocks());
  * A gateway context over SQLite with one in-process upstream per host: `<name>.test` routes to its
  * own fake upstream, `down.test` refuses every connection. Counts `tools/list` calls per host.
  */
+/**
+ * A database whose due-connection selection, once it has read its rows, signals `selected` and
+ * then waits for `resumed`, so a test can order an overlapping run's selection before another
+ * run's claims without depending on scheduling.
+ */
+function pauseAfterSelection(db: SqlDatabase, selected: () => void, resumed: Promise<void>): SqlDatabase {
+  const hold = (statement: SqlStatement): SqlStatement => ({
+    bind: (...values) => hold(statement.bind(...values)),
+    first: () => statement.first(),
+    run: () => statement.run(),
+    all: async <T>() => {
+      const rows = await statement.all<T>();
+      selected();
+      await resumed;
+      return rows;
+    },
+  });
+  return {
+    prepare: (sql) => (sql.includes('owner_rank') ? hold(db.prepare(sql)) : db.prepare(sql)),
+    batch: (statements) => db.batch(statements),
+  };
+}
+
 async function setup(env: Record<string, string> = {}) {
   const db = openNodeSqlite();
   await ensureSchema(db);
@@ -312,6 +335,26 @@ describe('refreshStaleCatalogs', () => {
       selected: 1,
       refreshed: 1,
     });
+  });
+
+  it('never refreshes a connection again when an overlapping run selected it before another run refreshed it', async () => {
+    const s = await setup();
+    for (const name of ['alpha', 'beta', 'gamma']) await s.addConnection(name, null);
+    // The late run reads all three as due, then waits until the other run has refreshed and released them.
+    let selected!: () => void;
+    const lateSelected = new Promise<void>((resolve) => {
+      selected = resolve;
+    });
+    let resume!: () => void;
+    const resumed = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const late = refreshStaleCatalogs({ ...s.ctx, db: pauseAfterSelection(s.db, selected, resumed) }, { limit: 10 });
+    await lateSelected;
+    expect(await refreshStaleCatalogs(s.ctx, { limit: 10 })).toMatchObject({ selected: 3, refreshed: 3 });
+    resume();
+    expect(await late).toMatchObject({ selected: 3, refreshed: 0, failed: 0, skipped: 3 });
+    for (const host of ['alpha.test', 'beta.test', 'gamma.test']) expect(s.listCalls.get(host)).toBe(1);
   });
 
   it('bounds each connection by the per-connection time budget', async () => {
