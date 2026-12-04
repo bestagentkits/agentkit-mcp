@@ -12,6 +12,7 @@ import {
   unwrapResourceUri,
   wrapResourceUri,
 } from '../../src/modules/gateway/resource-uris.js';
+import { isMatchableUriTemplate } from '../../src/modules/gateway/uri-template.js';
 
 const SECRET = 'synthetic-secret-value-01';
 
@@ -178,5 +179,32 @@ describe('catalog item sanitizing', () => {
     }
     const template = { uriTemplate: 'file:///{x}', name: 't' };
     expect(await itemFingerprint('resource_template', template)).not.toBe(await itemFingerprint('resource', template));
+  });
+});
+
+describe('template matchability', () => {
+  it('tells templates some expansion can match from those none can', () => {
+    const matchable = (template: string) => {
+      const parsed = parseUriTemplate(template);
+      return parsed !== null && isMatchableUriTemplate(parsed);
+    };
+    for (const template of [
+      'file:///repos/{owner}/{repo}/readme',
+      'big:{n}',
+      'https://api.example/x{?q,page}',
+      'https://{tenant}.example/x',
+      'file:///{+path}',
+    ]) {
+      expect(matchable(template), template).toBe(true);
+    }
+    for (const template of [
+      '{scheme}://docs.example/{page}',
+      '{+uri}',
+      'https://{+host}/x',
+      'https://{host}{+rest}',
+      'https://docs.example:{+port}/x',
+    ]) {
+      expect(matchable(template), template).toBe(false);
+    }
   });
 });

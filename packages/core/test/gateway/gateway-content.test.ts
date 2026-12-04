@@ -1,11 +1,12 @@
 import type { Client } from '@modelcontextprotocol/client';
 import type { ServerContext } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
+import { parseUriTemplate } from '../../src/catalog/catalog-items.js';
 import { GATEWAY_ERROR_CODE } from '../../src/modules/gateway/content-errors.js';
 import { gatewayContentSource } from '../../src/modules/gateway/content-source.js';
 import { presentCompletion } from '../../src/modules/gateway/federated-content.js';
 import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
-import { wrapResourceUri } from '../../src/modules/gateway/resource-uris.js';
+import { wrapResourceUri, wrapUriTemplate } from '../../src/modules/gateway/resource-uris.js';
 import { INSUFFICIENT_SCOPE_ERROR_CODE } from '../../src/skills/skill-provider.js';
 import type { SqlStatement } from '../../src/store/sql.js';
 import { RESOURCE, rpc } from '../helpers.js';
@@ -387,6 +388,43 @@ describe('gateway content: completions', () => {
     ).toMatchObject({ code: INVALID_PARAMS, data: { error: 'invalid_arguments' } });
   });
 
+  it('neither lists nor completes a template no expansion of which could ever be read', async () => {
+    // A template without a literal scheme is dropped at ingest; these pass ingest but put a reserved
+    // expansion in the authority, which no read may trust.
+    const unmatchable = ['https://{+host}/x', 'https://{host}{+rest}', 'https://docs.example:{+port}/x'];
+    const h = await setup({
+      content: {
+        templates: () => [
+          ...syntheticTemplates(),
+          ...unmatchable.map((uriTemplate, i) => ({ uriTemplate, name: `unmatchable_${i}` })),
+        ],
+      },
+    });
+    // Catalogued and active like any other template...
+    const stored = (await h.api('GET', '/resources', h.manager)).json.items as Array<{ key: string; state: string }>;
+    for (const template of unmatchable) {
+      expect(stored.find((item) => item.key === template)).toMatchObject({ state: 'active' });
+    }
+    // ...but never offered to a host.
+    const { resourceTemplates } = await h.agent.listResourceTemplates();
+    const names = resourceTemplates.map((template) => template.name);
+    expect(names).toEqual(expect.arrayContaining(['upstream__repo_readme', 'upstream__big']));
+    expect(names.filter((name) => name.includes('unmatchable'))).toEqual([]);
+    const sent = h.calls.length;
+    for (const template of unmatchable) {
+      const parsed = parseUriTemplate(template);
+      expect(parsed).not.toBeNull();
+      const uri = wrapUriTemplate('upstream', parsed as NonNullable<typeof parsed>);
+      const variable = parsed?.variables[0] ?? 'x';
+      expect(
+        await refusal(
+          h.agent.complete({ ref: { type: 'ref/resource', uri }, argument: { name: variable, value: '' } }),
+        ),
+      ).toMatchObject({ code: INVALID_PARAMS, data: { error: 'resource_template_not_found' } });
+    }
+    expect(h.calls.length).toBe(sent);
+  });
+
   it('answers empty values when the upstream does not support completions', async () => {
     const h = await setup({ content: { noCompletions: true } });
     const result = await h.agent.complete({
@@ -640,6 +678,14 @@ describe('gateway content: drift quarantine and management API', () => {
     expect(await refusal(h.agent.readResource({ uri: README }))).toMatchObject({ code: INVALID_PARAMS });
     const listed = await h.api('GET', '/resources', h.manager);
     expect(listed.json.items.every((item: { state: string }) => item.state === 'quarantined')).toBe(true);
+    // The connection's opt-in does not override the deployment.
+    expect(
+      (await h.api('PATCH', `/connections/${h.connectionId}`, h.manager, { autoApproveContent: true })).status,
+    ).toBe(200);
+    const [audit] = (await auditRows(h, 'gateway.connection.update')).slice(-1);
+    expect(audit?.detail).toEqual({ autoApproveContent: true });
+    const after = await h.api('GET', '/resources', h.manager);
+    expect(after.json.items.every((item: { state: string }) => item.state === 'quarantined')).toBe(true);
   });
 
   it('serves no new item until the owner approves it, unless the connection auto-approves content', async () => {
@@ -665,14 +711,42 @@ describe('gateway content: drift quarantine and management API', () => {
     expect(textOf(await h.agent.readResource({ uri: README }))).toContain('readme');
     expect(await refusal(h.agent.readResource({ uri: REPO_README }))).toMatchObject({ code: INVALID_PARAMS });
 
-    // Opting the connection in approves what still waits for its first approval at the next refresh.
+    // An approved template that then changes waits for a new approval.
+    const template = pending.find((item: { key: string }) => item.key === 'file:///repos/{owner}/{repo}/readme');
+    expect(
+      (
+        await h.api('POST', '/resources/approve', h.manager, {
+          connectionId: h.connectionId,
+          kind: 'resource_template',
+          key: template.key,
+          fingerprint: template.fingerprint,
+        })
+      ).status,
+    ).toBe(200);
+    h.templates.current = h.templates.current.map((entry) =>
+      entry.name === 'repo_readme' ? { ...entry, description: 'Changed' } : entry,
+    );
+    await h.refresh();
+    expect(await refusal(h.agent.readResource({ uri: REPO_README }))).toMatchObject({ code: INVALID_PARAMS });
+
+    // Opting the connection in approves, at once, what still waits for its first approval, and the
+    // audit counts them without naming any.
+    // Items whose current fingerprint is not approved: the backlog plus the changed template.
+    const unapproved = async () =>
+      [
+        ...(await h.api('GET', '/resources', h.manager)).json.items,
+        ...(await h.api('GET', '/prompts', h.manager)).json.items,
+      ].filter((item: { approved: boolean }) => !item.approved).length;
+    const backlog = (await unapproved()) - 1;
+    expect(backlog).toBeGreaterThan(1);
     const patched = await h.api('PATCH', `/connections/${h.connectionId}`, h.manager, { autoApproveContent: true });
     expect(patched.json.connection.autoApproveContent).toBe(true);
     const [audit] = (await auditRows(h, 'gateway.connection.update')).slice(-1);
-    expect(audit?.detail).toMatchObject({ autoApproveContent: true });
-    await h.refresh();
+    expect(audit?.detail).toEqual({ autoApproveContent: true, approvedPendingItems: backlog });
+    expect(await unapproved()).toBe(1);
     expect(await promptNames(h.agent)).toContain('upstream__summarize');
-    expect(textOf(await h.agent.readResource({ uri: REPO_README }))).toContain('readme');
+    // The changed template is not part of the backlog: it stays quarantined until reviewed.
+    expect(await refusal(h.agent.readResource({ uri: REPO_README }))).toMatchObject({ code: INVALID_PARAMS });
 
     // A definition changed after its approval is quarantined even so.
     h.prompts.current = h.prompts.current.map((prompt) =>
@@ -841,6 +915,53 @@ describe('gateway content: profiles, probes and completion limits', () => {
     ]);
     expect(await auditRows(h, 'gateway.completion.complete')).toEqual([
       { outcome: 'denied', target: h.connectionId, detail: { reason: 'resource_template_not_found' } },
+    ]);
+  });
+
+  it('charges each probe to the rate limit and stops auditing once it is spent', async () => {
+    const h = await setup({
+      module: {
+        rateLimits: {
+          tool_call: [{ windowMs: 60_000, limit: 2 }],
+          completion: [{ windowMs: 60_000, limit: 1 }],
+        },
+      },
+    });
+    const guessed = wrapResourceUri('upstream', 'file:///etc/passwd');
+    expect(await refusal(h.agent.readResource({ uri: guessed }))).toMatchObject({ code: INVALID_PARAMS });
+    expect(await refusal(h.agent.getPrompt({ name: 'upstream__nothing', arguments: {} }))).toMatchObject({
+      code: INVALID_PARAMS,
+    });
+    // The limit is spent: every further probe is refused as rate limited, whatever it names.
+    for (let i = 0; i < 5; i++) {
+      expect(await refusal(h.agent.readResource({ uri: guessed }))).toMatchObject({
+        code: GATEWAY_ERROR_CODE,
+        data: { error: 'rate_limited', retryAfter: expect.any(Number) },
+      });
+      expect(await refusal(h.agent.readResource({ uri: 'agentkit-mcp://gateway/nothing' }))).toMatchObject({
+        data: { error: 'rate_limited' },
+      });
+      expect(await refusal(h.agent.getPrompt({ name: 'upstream__nothing', arguments: {} }))).toMatchObject({
+        data: { error: 'rate_limited' },
+      });
+    }
+    const completeProbe = () =>
+      h.agent.complete({ ref: { type: 'ref/prompt', name: 'upstream__nothing' }, argument: { name: 'x', value: '' } });
+    expect(await refusal(completeProbe())).toMatchObject({ code: INVALID_PARAMS });
+    for (let i = 0; i < 5; i++) {
+      expect(await refusal(completeProbe())).toMatchObject({ data: { error: 'rate_limited' } });
+    }
+    // One denied row per probe that took a unit, and the refusal itself recorded once per window.
+    const reasons = async (action: string) =>
+      (await auditRows(h, action)).map((row) => [row.outcome, row.detail.reason]);
+    expect(await reasons('gateway.resource.read')).toEqual([
+      ['denied', 'resource_not_found'],
+      ['denied', 'rate_limited'],
+    ]);
+    expect(await reasons('gateway.prompt.get')).toEqual([['denied', 'prompt_not_found']]);
+    expect(await reasons('gateway.completion.complete')).toEqual([
+      ['denied', 'prompt_not_found'],
+      ['denied', 'rate_limited'],
     ]);
   });
 

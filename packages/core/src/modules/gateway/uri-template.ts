@@ -366,6 +366,15 @@ function authoritySuffix(segments: ReadonlyArray<{ literal: string } | Expressio
 }
 
 /**
+ * Whether any expansion of `template` can match: false for a template without a literal scheme
+ * first (`{scheme}://...`, `{+uri}`), with a reserved expression in the authority, or with an
+ * expression RFC 6570 does not define. Such a template is never listed or completed.
+ */
+export function isMatchableUriTemplate(template: ParsedUriTemplate): boolean {
+  return segmentsOf(template) !== null;
+}
+
+/**
  * The URI `template` produces for the values a host expanded into `text`, where `encodeLiteral`
  * gives the form literal text takes in `text` (percent-encoded in a wrapped template). Null when
  * `text` is not exactly such an expansion, a value breaks its expression's rules, or the URI would

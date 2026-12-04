@@ -20,8 +20,9 @@ export interface UpstreamConnection {
   trustAnnotations: boolean;
   /**
    * The owner lets resources, resource templates and prompts this upstream lists for the first time
-   * be served without approving each one. Off by default: a new item waits for approval. A changed
-   * item is quarantined either way.
+   * be served without approving each one. Off by default: a new item waits for approval. Turning it
+   * on approves the items already waiting for their first approval. A changed item is quarantined
+   * either way.
    */
   autoApproveContent: boolean;
   negotiatedVersion: string | null;

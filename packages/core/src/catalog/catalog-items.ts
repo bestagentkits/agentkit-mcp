@@ -384,9 +384,10 @@ export interface CatalogItemRow<T> extends CatalogItemPosition {
  * One page of the active stored items of one kind on `connectionIds` (the owner's connections the
  * caller may see), in (connection id, key) order, starting after `after` (one query, none when no
  * connection is given). Reads at most `limit + 1` rows through the `catalog_items_listing` index,
- * plus at most {@link MAX_CATALOG_ITEMS_PER_LIST} of the connection the page starts in, whatever the
- * owner's catalog holds: connections before `after` are left out of the query, and only the page's
- * rows are parsed. `more` tells whether another page follows; a corrupt row is skipped (the next
+ * whatever the owner's catalog holds, and parses only the page's rows. The position is compared in
+ * SQL only, by the row value `(connection_id, item_key)` in SQLite's BINARY (UTF-8 byte) order, the
+ * order the page is sorted in; filtering ids in JavaScript would compare UTF-16 code units, which
+ * disagree with it for some non-ASCII text and could skip a connection. `more` tells whether another page follows; a corrupt row is skipped (the next
  * refresh rewrites it) but still moves the position on.
  */
 export async function listCatalogItemPage<K extends CatalogItemKind>(
@@ -397,8 +398,7 @@ export async function listCatalogItemPage<K extends CatalogItemKind>(
   after: CatalogItemPosition | null,
   limit: number,
 ): Promise<{ rows: CatalogItemRow<CatalogItemDefinition<K>>[]; last: CatalogItemPosition | null; more: boolean }> {
-  const ids = after ? connectionIds.filter((id) => id >= after.connectionId) : [...connectionIds];
-  if (ids.length === 0 || limit <= 0) return { rows: [], last: null, more: false };
+  if (connectionIds.length === 0 || limit <= 0) return { rows: [], last: null, more: false };
   const { results } = await db
     .prepare(
       `SELECT connection_id, item_key, definition FROM catalog_items
@@ -406,7 +406,7 @@ export async function listCatalogItemPage<K extends CatalogItemKind>(
          AND (connection_id, item_key) > (?, ?)
        ORDER BY connection_id, item_key LIMIT ?`,
     )
-    .bind(owner, kind, JSON.stringify(ids), after?.connectionId ?? '', after?.key ?? '', limit + 1)
+    .bind(owner, kind, JSON.stringify(connectionIds), after?.connectionId ?? '', after?.key ?? '', limit + 1)
     .all<{ connection_id: string; item_key: string; definition: string }>();
   const page = results.slice(0, limit);
   const rows: CatalogItemRow<CatalogItemDefinition<K>>[] = [];
@@ -590,6 +590,28 @@ async function managedItem(
 export type CatalogItemApproval =
   | { ok: true; item: ManagedCatalogItem }
   | { ok: false; reason: 'not_found' | 'fingerprint_mismatch'; item?: ManagedCatalogItem };
+
+/**
+ * Approve, at their current fingerprint, every item of one connection that was never approved
+ * (one query), as turning on the connection's `autoApproveContent` does; a quarantined one becomes
+ * active. An item that was approved once and then changed keeps its approved fingerprint and stays
+ * quarantined. Returns how many items were approved.
+ */
+export async function approvePendingCatalogItems(
+  db: SqlDatabase,
+  owner: string,
+  connectionId: string,
+): Promise<number> {
+  const written = await db
+    .prepare(
+      `UPDATE catalog_items SET approved_fingerprint = fingerprint,
+         state = CASE WHEN state = 'quarantined' THEN 'active' ELSE state END
+       WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NULL`,
+    )
+    .bind(owner, connectionId)
+    .run();
+  return written.meta.changes;
+}
 
 /**
  * Approve the fingerprint a manager reviewed for one of the owner's items, clearing its quarantine

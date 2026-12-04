@@ -184,7 +184,7 @@ export const ConnectionView = z.object({
   autoApproveContent: z
     .boolean()
     .describe(
-      'Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way)',
+      'Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)',
     ),
   negotiatedVersion: z.string().nullable(),
   serverInfo: objectRecord().nullable(),

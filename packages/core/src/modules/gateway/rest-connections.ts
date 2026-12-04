@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { approvePendingCatalogItems } from '../../catalog/catalog-items.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
@@ -212,6 +213,12 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       });
       if (!connection) return refuse(c, action, missing, id);
     }
+    // Turning auto-approval on approves the backlog of items still waiting for their first approval
+    // now; the audit records how many, never which. A deployment that requires approval keeps them.
+    const approvedPendingItems =
+      autoApproveContent === true && !gateway.config.upstreamRequireToolApproval
+        ? await approvePendingCatalogItems(gateway.db, principal.subject, id)
+        : null;
     let revoked: boolean | null = null;
     if (credential) {
       const replacingGrant = connection.authType === 'oauth';
@@ -233,6 +240,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         ...(enabled !== undefined ? { enabled } : {}),
         ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
         ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
+        ...(approvedPendingItems !== null ? { approvedPendingItems } : {}),
         // Which kind of credential was stored, never its value.
         ...(credential ? { authReplaced: true, authType: credential.type } : {}),
         ...(revoked !== null ? { grantRevoked: revoked } : {}),

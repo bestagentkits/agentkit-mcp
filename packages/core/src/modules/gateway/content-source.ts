@@ -29,6 +29,7 @@ import {
 import type { GatewayContext } from './context.js';
 import { ALIAS_SEPARATOR } from './exposure.js';
 import {
+  auditProbe,
   checkCompletionRequest,
   completeFederated,
   type FederationScope,
@@ -323,13 +324,8 @@ export function gatewayContentSource(
         if (uri.startsWith(FIRST_PARTY_URI_PREFIX)) {
           const result = await readFirstParty(ctx, caller.subject, uri);
           if (!result) {
-            // A probe for a first-party resource the caller does not have is audited like a federated one.
-            await ctx.audit.record(caller, {
-              action: 'gateway.resource.read',
-              outcome: 'denied',
-              target: 'gateway',
-              detail: { reason: 'resource_not_found' },
-            });
+            // A probe for a first-party resource the caller does not have is limited and audited like a federated one.
+            await auditProbe(ctx, caller, 'gateway.resource.read', 'gateway', 'resource_not_found');
             throw resourceNotFound(uri);
           }
           return result;

@@ -17,6 +17,7 @@ import {
   connectionCatalogItems,
   listCatalogItemPage,
   MAX_ITEM_DESCRIPTION_CHARS,
+  type ParsedUriTemplate,
   type PromptDefinition,
   parseUriTemplate,
   promptCandidates,
@@ -62,6 +63,7 @@ import {
   requestBudget,
   targetFor,
 } from './upstream-ops.js';
+import { isMatchableUriTemplate } from './uri-template.js';
 
 /**
  * Federated upstream resources, resource templates and prompts. Listing reads the catalog the
@@ -145,11 +147,21 @@ export async function resourceEntry({
   };
 }
 
+/**
+ * A catalogued template the gateway can serve: one that parses and that some expansion can match
+ * (see `isMatchableUriTemplate`). Any other template is left out of listings and completions, since
+ * every read of it would answer not found.
+ */
+function servableTemplate(template: unknown): ParsedUriTemplate | null {
+  const parsed = typeof template === 'string' ? parseUriTemplate(template) : null;
+  return parsed && isMatchableUriTemplate(parsed) ? parsed : null;
+}
+
 export async function templateEntry({
   connectionName,
   definition,
 }: CatalogItem<ResourceTemplateDefinition>): Promise<ResourceTemplateType | null> {
-  const parsed = parseUriTemplate(definition.uriTemplate);
+  const parsed = servableTemplate(definition.uriTemplate);
   if (!parsed) return null;
   return {
     uriTemplate: wrapUriTemplate(connectionName, parsed),
@@ -323,6 +335,26 @@ interface FederatedOperation<T, R> {
 }
 
 /**
+ * Take one unit of the operation's per-owner rate limit, or throw `rate_limited` (the refusal is
+ * audited once per window, not per request). Completions arrive as the user types, so their own,
+ * more generous `completion` bucket keeps tool calls usable; reads and prompt gets take `tool_call`.
+ */
+async function consumeLimit(
+  ctx: GatewayContext,
+  principal: Principal,
+  action: FederatedAction,
+  target: string,
+): Promise<void> {
+  const bucket = action === 'gateway.completion.complete' ? 'completion' : 'tool_call';
+  const limit = await ctx.rateLimiter.checkAndConsume(principal.subject, bucket);
+  if (limit.ok) return;
+  await auditRateLimited(ctx.audit, principal, action, limit, target.slice(0, 128));
+  throw gatewayError('rate_limited', rateLimitMessage(limit), `Wait ${limit.retryAfter} seconds before trying again.`, {
+    retryAfter: limit.retryAfter,
+  });
+}
+
+/**
  * The governed path of one federated operation, in the order of a tool call: consume the per-owner
  * tool call limit (completions consume their own `completion` limit), decide connection-level `invoke` policy (a deny refuses, and so does an approve
  * rule: these read-only operations have no approval flow), check the arguments, then contact the
@@ -347,20 +379,7 @@ async function governed<T, R>(
       ...event,
       detail: { ...base, ...event.detail },
     });
-  // Completions arrive as the user types: their own, more generous bucket keeps tool calls usable.
-  const bucket = op.action === 'gateway.completion.complete' ? 'completion' : 'tool_call';
-  const limit = await ctx.rateLimiter.checkAndConsume(owner, bucket);
-  if (!limit.ok) {
-    await auditRateLimited(ctx.audit, principal, op.action, limit, connection.id);
-    throw gatewayError(
-      'rate_limited',
-      rateLimitMessage(limit),
-      `Wait ${limit.retryAfter} seconds before trying again.`,
-      {
-        retryAfter: limit.retryAfter,
-      },
-    );
-  }
+  await consumeLimit(ctx, principal, op.action, connection.id);
   const decision = decideConnectionOperation('invoke', connection.id, op.rules);
   if (decision.effect !== 'allow') {
     await audit({ outcome: 'denied', detail: { reason: decision.reason } });
@@ -434,15 +453,18 @@ async function governed<T, R>(
 /**
  * Audit a request for an item the caller cannot see as `denied`, the way a tool call for an unknown
  * server or tool is: the target is a connection id, or the name the caller gave (a well-formed
- * connection name, or a prompt alias cut to 128 characters), never a URI or argument value.
+ * connection name, or a prompt alias cut to 128 characters), never a URI or argument value. Like
+ * that tool call, the probe first takes a unit of the operation's rate limit, so a looping caller
+ * is refused with `rate_limited` instead of writing an audit row per guess.
  */
-async function auditProbe(
+export async function auditProbe(
   ctx: GatewayContext,
   principal: Principal,
   action: FederatedAction,
   target: string,
   reason: 'server_not_found' | 'resource_not_found' | 'resource_template_not_found' | 'prompt_not_found',
 ): Promise<void> {
+  await consumeLimit(ctx, principal, action, target);
   await ctx.audit.record(principal, { action, outcome: 'denied', target: target.slice(0, 128), detail: { reason } });
 }
 
@@ -543,7 +565,7 @@ function matchResource(
   for (const { kind, definition } of items) {
     if (kind !== 'resource_template') continue;
     const template = (definition as ResourceTemplateDefinition).uriTemplate;
-    const parsed = typeof template === 'string' ? parseUriTemplate(template) : null;
+    const parsed = servableTemplate(template);
     const expanded = parsed ? expandFromWrapped(rest, parsed) : null;
     if (expanded !== null) return { kind, key: template, original: expanded };
   }
@@ -785,7 +807,7 @@ export async function completeFederated(
   }
   for (const { definition } of items) {
     const template = (definition as ResourceTemplateDefinition).uriTemplate;
-    const parsed = typeof template === 'string' ? parseUriTemplate(template) : null;
+    const parsed = servableTemplate(template);
     if (!parsed || wrapUriTemplate(connection.name, parsed) !== wrapped) continue;
     return forward(
       connection,
