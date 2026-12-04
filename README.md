@@ -200,6 +200,15 @@ only what the code in this repository does today.
       capped at 1000 characters and scrubbed), cost 4 D1 queries per page of 100 and never contact
       an upstream. Only enabled connections in the effective profile that a `discover` and an
       `invoke` rule both allow are listed.
+    - Like tools, each item is fingerprinted over its full upstream definition. A changed resource,
+      template or prompt is quarantined (not listed, read, fetched or completed) until the owner
+      approves the new fingerprint, one no longer listed upstream becomes stale and keeps its
+      approval, and with `UPSTREAM_REQUIRE_TOOL_APPROVAL` new items start quarantined.
+      `GET /api/v1/resources` (resources and templates) and `GET /api/v1/prompts` list the stored
+      catalog in every state, paged and optionally filtered by `connectionId`;
+      `POST /api/v1/resources/approve` (`connectionId`, `kind`, `key`, `fingerprint`) and
+      `POST /api/v1/prompts/approve` (`connectionId`, `name`, `fingerprint`) approve a reviewed
+      fingerprint.
     - `resources/read` reaches the upstream only for a catalogued resource URI or an expansion of a
       catalogued template, so nothing is fetched by guessing a URI. A read, `prompts/get` and a
       federated `completion/complete` take the tool call path: the `tool_call` rate limit,
@@ -207,13 +216,14 @@ only what the code in this repository does today.
       these operations have no approval flow), prompt arguments checked against the catalogued ones
       (at most 8,192 characters each), the 4-request budget, `UPSTREAM_MAX_RESULT_BYTES`,
       cancellation and an audit event (`gateway.resource.read`, `gateway.prompt.get`,
-      `gateway.completion.complete`) with ids and timing only. Text that comes back has hidden
+      `gateway.completion.complete`) with ids, timing and `upstreamRequests` only. Text that comes back has hidden
       characters and the connection's credential removed; URIs in it are wrapped; it is still
       upstream content, never instructions. Each costs 8 D1 queries and at most 36 fetches.
     - Completions of first-party arguments (the `server` argument of `gateway_diagnose_tool_call`,
       the diagnostics `id`) come from the caller's own connections in 1 D1 query; federated ones are
-      proxied with the original name or template. At most 100 single-line, scrubbed values; an
-      upstream without completions answers none.
+      proxied with the original name or template. At most 100 single-line, scrubbed values: a
+      longer upstream answer is truncated and marked `hasMore`; an upstream without completions
+      answers none.
     - Errors use JSON-RPC: not found for an unknown or invisible item, `-32602` with
       `data.error = "invalid_arguments"` for bad arguments, and `-32010` with `data.error` set to
       the tool envelope's code (`policy_denied`, `rate_limited` with `retryAfter`, `too_large`,
@@ -274,7 +284,8 @@ only what the code in this repository does today.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
   `connections` (create, list, read, `PATCH` to enable or disable, to trust the upstream's annotations and to replace the credential,
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
-  `tools` with enable and approve), `approvals` (list, decide), `policies` (user, connection and
+  `tools` with enable and approve), `resources` and `prompts` (the stored upstream catalog, with
+  approve), `approvals` (list, decide), `policies` (user, connection and
   tool level allow, deny or approval rules) and `profiles` (exposure profiles: list with the
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which

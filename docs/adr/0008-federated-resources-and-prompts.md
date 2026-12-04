@@ -32,18 +32,24 @@ content, so they carry the same prompt-injection risk as tool descriptions and r
    `invoke` policy, argument checks, request budget, result cap, cancellation, scrubbing and audit.
    They have no approval flow, so an `approve` rule refuses them rather than letting them through,
    and listing leaves out connections such a rule would refuse.
-5. **No guessed URIs.** A read reaches an upstream only for a catalogued resource URI or an
+5. **Drift quarantine.** Each item is fingerprinted over its full upstream definition and keeps
+   the approved fingerprint, as tools do: a changed item is quarantined until the owner approves
+   it through the management API, and a removed one becomes stale with its approval kept.
+6. **No guessed URIs.** A read reaches an upstream only for a catalogued resource URI or an
    expansion of a catalogued template.
-6. **JSON-RPC errors.** Refusals and upstream failures use the server-defined code `-32010` with
+7. **JSON-RPC errors.** Refusals and upstream failures use the server-defined code `-32010` with
    `data.error` set to the tool envelope's code, so hosts and agents read one vocabulary.
 
 ## Consequences
 
-- An upstream resource or prompt changed since the last refresh is served as the upstream now
-  answers; there is no fingerprint or drift quarantine for these items yet.
+- Items are fingerprinted and drift-quarantined like tools, so a changed definition is served only
+  after the owner approves it through `/api/v1/resources` or `/api/v1/prompts`. Between refreshes,
+  a read or prompt get returns what the upstream answers now; the check covers definitions, not
+  content.
 - An upstream that implements a "read" with side effects is not stopped by the missing approval
   flow; a connection-level `deny` or `approve` rule is the owner's control.
 - A template whose expanded value contains the next literal's encoded text splits at the leftmost
   match, which still yields a URI matching the original template.
-- Federated operations count against the `tool_call` rate limit, and resources, prompts and
-  completions have no REST parity in `/api/v1`.
+- Federated operations count against the `tool_call` rate limit rather than a bucket of their own.
+- An upstream completion answer over the protocol's 100 values is read with a lenient schema and
+  truncated (marked `hasMore`) instead of failing.
