@@ -155,7 +155,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
 async function uploadPayload(session: DelegatedSession, input: z.infer<typeof uploadPayloadInputSchema>) {
   const bytes = decodeBase64(input.base64Content);
   if (!bytes) throw apiError('invalid_arguments', 'base64Content is not valid base64');
-  if (bytes.byteLength > MAX_PAYLOAD_BYTES) throw apiError('too_large', `Payload exceeds ${MAX_PAYLOAD_BYTES} bytes.`);
+  if (bytes.byteLength > MAX_PAYLOAD_BYTES)
+    throw apiError('too_large', `Payload exceeds ${MAX_PAYLOAD_BYTES} bytes.`, { legacyCode: 'PAYLOAD_TOO_LARGE' });
   const intent = await session.call({
     method: 'POST',
     path: '/media/upload-intent',
@@ -173,6 +174,7 @@ async function uploadPayload(session: DelegatedSession, input: z.infer<typeof up
     throw apiError(
       'too_large',
       `File size (${bytes.byteLength} bytes) exceeds maximum allowed size (${intent.maxByteSize} bytes) for ${input.kind}.`,
+      { legacyCode: 'FILE_TOO_LARGE' },
     );
   }
   await session.upload(intent.presignedUrl, bytes, input.mimeType);
@@ -312,7 +314,7 @@ const TOOLS = [
           code: 'invalid_arguments',
           message: `Unknown template "${templateId}".`,
           remediation: 'List the templates with build_with_ak_list_templates.',
-          extra: {},
+          extra: { legacyCode: 'UNKNOWN_TEMPLATE' },
         });
       }
       return okResult({ blocks: instantiateTemplate(templateId, metadata) });

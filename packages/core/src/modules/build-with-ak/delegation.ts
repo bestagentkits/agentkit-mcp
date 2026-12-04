@@ -204,15 +204,16 @@ async function presignedPut(
       signal,
     });
   } catch (error) {
-    if (signal.aborted) throw apiError('cancelled', 'The media upload was cancelled');
+    if (signal.aborted) throw apiError('cancelled', 'The media upload was cancelled', { legacyCode: 'TIMEOUT' });
     // The guard's messages name at most scheme://host, never the presigned query.
     const reason = error instanceof SafeFetchError ? ` (${error.code}: ${error.message})` : '';
-    throw apiError('upload_failed', `The media upload to storage failed${reason}`);
+    throw apiError('upload_failed', `The media upload to storage failed${reason}`, { legacyCode: 'R2_UPLOAD_FAILED' });
   }
   await response.body?.cancel().catch(() => undefined);
   if (!response.ok) {
     throw apiError('upload_failed', `Storage rejected the media upload (HTTP ${response.status})`, {
       status: response.status,
+      legacyCode: 'R2_UPLOAD_REJECTED',
     });
   }
 }

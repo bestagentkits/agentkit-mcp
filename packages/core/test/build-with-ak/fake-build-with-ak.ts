@@ -47,6 +47,8 @@ export interface FakeOptions {
   metadata?: Record<string, unknown> | undefined;
   /** Delegated token lifetime in seconds. */
   expiresIn?: number;
+  /** Status the storage answers a presigned PUT with (200 unless set). */
+  storageStatus?: number;
 }
 
 /** The unverified claims of a JWT (the fake trusts the gateway's verified subject token). */
@@ -147,7 +149,11 @@ export function createFakeBuildWithAk(options: FakeOptions = {}) {
       return json({ error: 'Additional Build with AK permission is required', code: 'insufficient_scope' }, 403);
     }
     const subject = grant.subject;
-    const listingId = url.searchParams.get('listingId');
+    // Submit names its listing in the body, every other listing route in the query, as the API does.
+    const listingId =
+      request.method === 'POST' && path === '/listing/submit'
+        ? String(body?.listingId ?? '')
+        : url.searchParams.get('listingId');
     const route = `${request.method} ${path}`;
     if (route === 'GET /listings') {
       const mine = listings.filter((listing) => listing.owner === subject);
@@ -217,6 +223,10 @@ export function createFakeBuildWithAk(options: FakeOptions = {}) {
       if (body.expectedDraftRevisionId && body.expectedDraftRevisionId !== listing.draftRevisionId) {
         return json({ error: 'The draft changed since you read it', code: 'STALE_REVISION' }, 409);
       }
+      // Like the API's moderation state machine: a listing already in review cannot be submitted again.
+      if (listing.status === 'pending_review') {
+        return json({ error: 'Illegal state transition: pending_review -> pending_review' }, 400);
+      }
       listing.status = 'pending_review';
       listing.submittedRevisionId = listing.draftRevisionId;
       return json({
@@ -264,7 +274,7 @@ export function createFakeBuildWithAk(options: FakeOptions = {}) {
     state.counts.storage += 1;
     const bytes = (await request.arrayBuffer()).byteLength;
     state.storagePuts.push({ headers: Object.fromEntries(request.headers), bytes });
-    return new Response(null, { status: request.method === 'PUT' ? 200 : 405 });
+    return new Response(null, { status: request.method === 'PUT' ? (state.options.storageStatus ?? 200) : 405 });
   }
 
   const fetchImpl = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -285,5 +295,10 @@ export function createFakeBuildWithAk(options: FakeOptions = {}) {
     return json({ error: 'unexpected host' }, 599);
   };
 
-  return { fetch: fetchImpl as typeof fetch, state, seed, listings, delegated };
+  /** Revoke every delegated token issued for `subject`, as revoking the grant behind them does. */
+  function revoke(subject: string): void {
+    for (const [token, grant] of delegated) if (grant.subject === subject) delegated.delete(token);
+  }
+
+  return { fetch: fetchImpl as typeof fetch, state, seed, listings, delegated, revoke };
 }
