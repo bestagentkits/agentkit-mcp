@@ -41,15 +41,16 @@ A bearer token is accepted only when all of these hold
 ([`verifier.ts`](../packages/core/src/auth/verifier.ts),
 [`hardening.test.ts`](../packages/core/test/hardening.test.ts)):
 
-| Rule            | Value                                                                                      |
-| --------------- | ------------------------------------------------------------------------------------------ |
-| Transport       | `Authorization: Bearer` header only (`bearer_methods_supported: ["header"]`)               |
-| Signature       | ES256 against the issuer JWKS (`OAUTH_JWKS_URL`, default `<issuer>/.well-known/jwks.json`) |
-| Type            | JOSE `typ` `at+jwt` (RFC 9068)                                                             |
-| Issuer          | Exactly `OAUTH_ISSUER`                                                                     |
-| Audience        | Exactly `MCP_RESOURCE_URL` (RFC 8707); no wildcard, no prefix match                        |
-| Required claims | `sub`, `exp`; 5 s clock tolerance                                                          |
-| Optional claims | `scope` (space separated), `client_id`, `grant_id`                                         |
+| Rule            | Value                                                                                                                                        |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Transport       | `Authorization: Bearer` header only (`bearer_methods_supported: ["header"]`)                                                                 |
+| Signature       | ES256 against the issuer JWKS (`OAUTH_JWKS_URL`, default `<issuer>/.well-known/jwks.json`)                                                   |
+| Type            | JOSE `typ` `at+jwt` (RFC 9068)                                                                                                               |
+| Issuer          | Exactly `OAUTH_ISSUER`                                                                                                                       |
+| Audience        | Exactly `MCP_RESOURCE_URL` (RFC 8707); no wildcard, no prefix match                                                                          |
+| Required claims | `sub`, `exp`; 5 s clock tolerance                                                                                                            |
+| Optional claims | `scope` (space separated), `client_id`, `grant_id`, `act`, and on a service token `principal_type`, `owner_type`, `owner_id`                 |
+| Principal shape | The token must classify as one [principal kind](#principals); a malformed `act` or service token, or an unknown `principal_type`, is refused |
 
 Failures answer `401` with a `WWW-Authenticate` challenge naming the RFC 9728 metadata URL. An
 unreachable JWKS answers `503` with `Retry-After`, so hosts retry instead of re-running sign-in.
@@ -104,12 +105,88 @@ before the pin is set, because afterwards their tokens are refused.
   is itself an OAuth client of that upstream's authorization server (see
   [Upstream OAuth](#upstream-oauth)); that grant belongs to the connection, not to the caller.
 
-### Principal
+### Principals
 
-The verified token yields the principal ([`verifier.ts`](../packages/core/src/auth/verifier.ts)
-`principalOf`): `subject` from `sub`, `clientId` from `client_id` (falling back to `sub`),
-`scopes`, optional `grantId`, and `expiresAt`. All stored data is keyed by `subject`. No route or
-tool accepts a caller-supplied user id. `clientId` is what separation of duties compares.
+The verified token yields the principal ([`principal.ts`](../packages/core/src/auth/principal.ts),
+[`verifier.ts`](../packages/core/src/auth/verifier.ts) `principalOf`): `subject` from `sub`,
+`clientId` from `client_id` (falling back to `sub`), the effective `scopes`, optional `grantId`,
+`expiresAt` and a `kind`. All stored data is keyed by `subject`. No route or tool accepts a
+caller-supplied user id. `clientId` is what separation of duties compares. `server_info` reports
+`principal.kind` and the effective scopes.
+
+| Kind        | Recognized by                                                                                                 | `subject`             | Effective scopes                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------ |
+| `user`      | Any other valid token: a person acting through the OAuth client named by `client_id`                          | The user id           | The token's scopes                                                       |
+| `delegated` | A well-formed RFC 8693 `act` claim (`{sub, act?}`, at most four levels); `actors` is the chain, nearest first | The user id           | The token's scopes                                                       |
+| `service`   | `principal_type: service`, or a token whose `sub` equals its `client_id`                                      | The service client ID | Token scopes ∩ `skills:read`, `mcp:discover`, `mcp:invoke`, `mcp:manage` |
+
+A fourth kind, `system`, marks the gateway itself (catalog scheduler, upstream OAuth callback) in
+audit events; no token produces it.
+
+#### Service principals (OAuth client credentials)
+
+The AgentKit authorization server issues client credentials tokens (RFC 6749 section 4.4,
+`client_secret_post` at its token endpoint, `resource` naming one audience) to service clients an
+account creates for itself or for a team it owns. The gateway consumes that token contract without
+any browser step. A service token for this gateway must carry exactly this shape, or it is refused
+as `invalid_token`:
+
+- `sub` and `client_id` both the service client ID, `principal_type: service`;
+- `owner_type` `user` or `team` and a non-empty `owner_id` naming the owning account or team;
+- no `grant_id` and no `act`;
+- an `iat` not in the future and a lifetime (`exp - iat`) of at most 60 seconds
+  (`SERVICE_TOKEN_MAX_LIFETIME_SECONDS`), the lifetime the authorization server issues.
+
+A token from an issuer that does not mark service tokens, whose `sub` equals its `client_id`, is
+also a service principal (with no owner), so it never gets a person's rights by omission.
+
+What a service principal may do:
+
+- **Its own tenant.** Its `subject` is its client ID, so it reads and writes only its own
+  connections, catalogs, policies, profiles and approvals. It never sees its owner's rows, and the
+  owner (`serviceOwner`) is recorded, never adopted.
+- **Gateway scopes only.** Its effective scopes are the token's scopes narrowed to `skills:read`,
+  `mcp:discover`, `mcp:invoke` and `mcp:manage`. A leaked or misissued `account:*`,
+  `contributor:*`, `build-with-ak:*` or `events:read` on its token is dropped before any check,
+  including the HTTP scope challenge. The authorization server itself never issues those on this
+  audience to a service client.
+- **Modules opt in.** A module serves service principals only when it sets `servicePrincipals`
+  ([`module.ts`](../packages/core/src/modules/module.ts)); otherwise it registers no tools,
+  content or scope challenge for one and its routes answer `403 principal_not_allowed`. Only the
+  `gateway` module and the skills opt in. `account`, `contributor` and `build_with_ak` act on a
+  person's data through delegated exchange and stay closed. The capability registry reports
+  `servicePrincipals` per module.
+- **No paid or admin inheritance.** The gateway grants nothing from the owner: no kits, licenses,
+  entitlement claims or admin rights reach a service principal through this gateway. Paid or
+  private content stays behind the backend's own entitlement decision.
+- **No human approval.** A call that needs approval answers `approval_unavailable` at once and
+  stores no pending approval, because no person signs in as the service tenant. A service principal
+  can never decide an approval (`403 principal_not_allowed`), its own or anyone's, and cannot add an
+  `allow` policy (`403 principal_not_allowed`): it can mint a manage-only and an invoke-only token
+  for itself, so separation of duties alone could not stop it lifting its own controls. It may add
+  `deny` and `approve` rules. In practice it invokes read-risk tools only.
+
+#### Effective rights
+
+A request is allowed only when every layer agrees: the effective scopes above, the module's
+principal rule, the operation's own scope check, and for upstream tools the owner's policies,
+exposure profile and approvals. No layer can widen another.
+
+#### Revocation, rotation and lifetime
+
+Verification is offline; the gateway does not introspect. A revoked service client, a rotated
+secret, a revoked grant or a removed scope takes effect here when the token already issued expires:
+at most 60 seconds for a service token, and the authorization server's access token lifetime for
+this resource for a person's token. Rotating a service client's secret stops new tokens at once but
+does not end tokens already issued.
+
+#### Audit identity
+
+Every audit event records `subject`, `client_id` and, since migration `0008_audit_actor_identity`,
+`principal_kind`, `actor_chain` (a delegated principal's actors as a JSON array) and
+`service_owner` (`user:<id>` or `team:<id>`) ([`audit.ts`](../packages/core/src/audit/audit.ts)).
+A service principal's events therefore name its client ID in both `subject` and `client_id`. No
+token, client secret or assertion is ever recorded.
 
 ## Auth modes
 
@@ -196,7 +273,8 @@ Read routes (GET) work with any `mcp:manage` token. Change routes (POST, PATCH, 
 | Approvals and policies | [`rest-approvals.ts`](../packages/core/src/modules/gateway/rest-approvals.ts): list and decide approvals; list, create and delete policies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Exposure profiles      | [`rest-profiles.ts`](../packages/core/src/modules/gateway/rest-profiles.ts): `GET /profiles` (with the `effective` profile, the built-in hybrid default while none is stored), `POST /profiles`, `GET`, `PATCH` and `DELETE /profiles/{id}`; `isDefault: true` moves the owner's single default; deleting the default or demoting it with `isDefault: false` returns the owner to the built-in default, which reaches every connection, so removing a restrictive default widens reach                                                                                                                                                                                                                                                                   |
 
-Approval decisions add one more check: the deciding client must differ from the requesting client
+Approval decisions add two more checks: the decider must be a `user` principal (never a service
+principal or delegated actor), and the deciding client must differ from the requesting client
 ([`approvals.ts`](../packages/core/src/policy/approvals.ts)).
 
 ### Public routes
@@ -312,6 +390,7 @@ with these differences ([ADR 0010](adr/0010-first-party-account-and-contributor-
 | 403    | `insufficient_scope`                                                                                                      | Management route without `mcp:manage`, or a skills read on `/mcp` without `skills:read`; `WWW-Authenticate` names the scope (and, on `/mcp`, `resource_metadata`). Where a challenge is impossible, `/mcp` answers JSON-RPC error `-32003`                                           |
 | 403    | `separation_of_duties`                                                                                                    | Change attempted with a token that also holds `mcp:invoke`                                                                                                                                                                                                                           |
 | 403    | `self_approval`                                                                                                           | Approval decided by the client that requested it                                                                                                                                                                                                                                     |
+| 403    | `principal_not_allowed`                                                                                                   | A service principal or delegated actor tried to decide an approval, a service principal tried to add an `allow` policy, or a service principal called a route of a module that does not serve service principals                                                                     |
 | 403    | `forbidden_host`, `forbidden_origin`                                                                                      | Host or Origin not allowed (on `/mcp` the SDK's Origin validator may shape the body)                                                                                                                                                                                                 |
 | 400    | `invalid_request`, `invalid_config`, `invalid_target`, `invalid_credential`, `invalid_name`, `invalid_url`                | Body or query failed validation (the message names fields, never values); an import config, policy target, credential, connection name or URL is unusable                                                                                                                            |
 | 400    | `invalid_name`                                                                                                            | `profiles`: the name must start with a lowercase letter and use only `a-z`, `0-9`, `_` and `-` (at most 32 characters)                                                                                                                                                               |
@@ -392,8 +471,8 @@ neither a catalogued resource nor an expansion of a catalogued template); `-3260
 `data.error = "invalid_arguments"` for an unknown, missing or oversized argument (prompt values at
 most 8,192 characters, completion values 1,024); `-32003` with `data.error = "insufficient_scope"`
 where no challenge answered; and `-32010` with `data.error` set to the code the tool envelope uses
-(`policy_denied`, `rate_limited` with `retryAfter`, `too_large`, `budget_exceeded`,
-`auth_required`, `renewal_busy` with `retryable` and `retryAfterSeconds`, `gateway_unavailable`,
+(`policy_denied`, `approval_unavailable` for a service principal's call that needs approval,
+`rate_limited` with `retryAfter`, `too_large`, `budget_exceeded`, `auth_required`, `renewal_busy` with `retryable` and `retryAfterSeconds`, `gateway_unavailable`,
 `internal_error`, ...) plus `remediation` where one applies. Federated reads, gets and completions
 count against the `mcp_call_tool` limit.
 
@@ -433,9 +512,14 @@ version 0.
    the authorization server. Not implemented. Until then, `GATEWAY_OWNER_SUBJECT`
    ([owner pin](#owner-pin)) keeps a personal instance from accepting another account's tokens
    for its audience.
-6. **Client credentials and service principals.** Which extension to accept, and how a principal
-   records actor, subject and delegation chain. Not implemented.
-7. **Revocation timing.** Tokens are verified locally until `exp`; decide whether to add
-   introspection or rely on short lifetimes, and document the bound.
+6. **Client credentials and service principals.** The gateway accepts the AgentKit authorization
+   server's client credentials tokens ([service principals](#service-principals-oauth-client-credentials),
+   [ADR 0011](adr/0011-service-principals-and-machine-identity.md)). Still open: private-key JWT
+   client authentication, administration of service clients through this gateway's API or the `ak`
+   CLI, service tokens for self-hosted audiences, and a way for a person to approve or allow a
+   service principal's write calls.
+7. **Revocation timing.** Tokens are verified locally until `exp`, and the gateway relies on short
+   lifetimes: at most 60 seconds for service tokens (enforced here), and the issuer's lifetime for
+   this resource for a person's token. Introspection is not used.
 8. **Approval continuation.** Binding a human approval into the MCP request flow (instead of a
    separate management client) is not implemented.

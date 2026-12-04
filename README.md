@@ -38,6 +38,15 @@ only what the code in this repository does today.
   public skills. The authorization server must issue `skills:read` before an instance requires real
   tokens; until it does, every signed-in host gets the challenge on skills requests. Embedders of `@agentkit-mcp/core` get the same rule: `createSkillsExtension` wraps
   its provider in the exported `requireSkillsRead` guard.
+- **Service principals** (OAuth client credentials, no browser): a client credentials token the
+  AgentKit authorization server issues for this gateway is accepted as its own principal, keyed by
+  its client ID. It never sees its owner's connections or inherits the owner's kits or admin rights,
+  holds at most `skills:read` and the `mcp:*` scopes (any other scope on its token is ignored),
+  reaches only modules that opt in (the gateway; never `account`, `contributor` or `build_with_ak`),
+  cannot decide approvals or add `allow` policies, and gets `approval_unavailable` for a call that
+  needs approval. Audit events name the principal kind, the delegation chain and the service owner.
+  See the [auth contract](docs/auth-contract.md#service-principals-oauth-client-credentials) and
+  [ADR 0011](docs/adr/0011-service-principals-and-machine-identity.md).
 - **MCP over MCP gateway** (`MODULES=gateway`, on in staging): each signed-in user connects their own
   upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
