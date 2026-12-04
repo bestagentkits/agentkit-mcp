@@ -37,7 +37,9 @@ Workers Free, so each call must fit 50 external subrequests and 50 D1 queries pe
 6. **No retried writes.** The API has no idempotency keys, so the gateway never retries a write;
    `expectedDraftRevisionId` and the frozen submitted revision guard concurrent edits.
 7. **Gateway error envelope.** Failures use the gateway's typed tool error
-   (`{error: {code, message, remediation, ...}}`), keeping the API's error code in `apiCode`.
+   (`{error: {code, message, remediation, ...}}`), keeping the API's error code in `apiCode` and
+   the code the standalone server would return in `legacyCode`, so a migrating client keeps its
+   error handling without the gateway adopting the standalone `{error, code}` shape.
 
 ## Consequences
 
@@ -51,7 +53,9 @@ Workers Free, so each call must fit 50 external subrequests and 50 D1 queries pe
   upload 7. Each call writes one audit event. All fit Workers Free.
 - A cached delegated token lives at most 5 minutes, but the Build with AK API checks on every
   request that the grant behind it is still live, so revoking the grant takes effect at once.
-- Error bodies differ from the standalone server's `{error, code}` shape, and slug availability and
-  media listing now call the API instead of always failing as the standalone remote server did.
+- Error bodies differ from the standalone server's `{error, code}` shape (its code survives as
+  `legacyCode`), and slug availability and media listing now call the API instead of always failing
+  as the standalone remote server did. The
+  [compatibility matrix](../build-with-ak-compatibility.md) lists every difference.
 - The gateway now holds a client secret; it is a Worker secret, never enumerable in the parsed
   config and never logged.

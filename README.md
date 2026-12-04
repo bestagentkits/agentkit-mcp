@@ -527,8 +527,12 @@ only what the code in this repository does today.
     caller's token. See the [auth contract](docs/auth-contract.md#build-with-ak-token-exchange) and
     [ADR 0009](docs/adr/0009-first-party-build-with-ak-module-and-token-exchange.md).
   - Results are capped at 1 MiB from the API and token-scrubbed; failures use the typed error
-    envelope `{"error": {"code", "message", "remediation", ...}}`. Writes are never retried; the API
-    has no idempotency keys, so concurrent edits rely on `expectedDraftRevisionId`.
+    envelope `{"error": {"code", "message", "remediation", ...}}`, with `legacyCode` carrying the
+    standalone server's error code where it has one. Writes are never retried; the API has no
+    idempotency keys, so concurrent edits rely on `expectedDraftRevisionId`.
+  - The [compatibility matrix](docs/build-with-ak-compatibility.md) compares every tool, prompt and
+    resource with the standalone server and covers coexistence, fresh consent, migration and
+    rollback; the standalone endpoint keeps working and is never redirected.
   - Per call on Workers Free: a cold read makes 3 external subrequests (metadata, exchange, API), a
     cached one 1; `build_with_ak_upload_media_payload` makes 7 (with 2 DNS-over-HTTPS lookups for
     the presigned URL), plus one trace export when tracing is on; each call writes 1 audit event
