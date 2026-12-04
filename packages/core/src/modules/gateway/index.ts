@@ -25,7 +25,7 @@ import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { purgeExpiredRateLimits } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
-import { affordableUnits, createRunBudget, type RunCost, WORKERS_FREE_RUN_BUDGET } from './run-budget.js';
+import { affordableUnits, createRunBudget, type RunCost, runBudgetFor } from './run-budget.js';
 import {
   refreshStaleCatalogs,
   type ScheduledRefreshOptions,
@@ -73,8 +73,10 @@ export {
   createRunBudget,
   type RunBudget,
   type RunCost,
+  runBudgetFor,
   UNBOUNDED_RUN_BUDGET,
   WORKERS_FREE_RUN_BUDGET,
+  WORKERS_PAID_RUN_BUDGET,
 } from './run-budget.js';
 export {
   SCHEDULED_REFRESH_DEFAULTS,
@@ -145,8 +147,9 @@ export interface GatewayMaintenanceOptions extends ScheduledRefreshOptions {
   eventDeliveryLimit?: number;
   /**
    * The run's per-invocation budget: D1 queries (each batched statement counted) and external
-   * fetches. Defaults to `WORKERS_FREE_RUN_BUDGET` (45 queries, 50 fetches); a runtime without
-   * per-invocation limits (Node) passes `UNBOUNDED_RUN_BUDGET`.
+   * fetches. Defaults to the configured `SCHEDULED_RUN_BUDGET` plan (`free`: 45 queries and 50
+   * fetches; `paid`: 900 and 900); a runtime without per-invocation limits (Node) passes
+   * `UNBOUNDED_RUN_BUDGET`.
    */
   runBudget?: RunCost;
   /**
@@ -263,7 +266,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         maintenance;
       const auditRounds = purgeRounds('purgeAuditRounds', purgeAuditRounds, SCHEDULED_PURGE_AUDIT_ROUNDS);
       const counterRounds = purgeRounds('purgeCounterRounds', purgeCounterRounds, SCHEDULED_PURGE_COUNTER_ROUNDS);
-      const budget = createRunBudget(runBudget ?? WORKERS_FREE_RUN_BUDGET);
+      const budget = createRunBudget(runBudget ?? runBudgetFor(services.config.scheduledRunBudget));
       const result: GatewayMaintenanceResult = {
         refresh: null,
         purge: null,

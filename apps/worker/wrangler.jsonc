@@ -15,8 +15,9 @@
   // Every 15 minutes: purge expired audit events and rate limit counters, then refresh due upstream
   // catalogs (the `scheduled` handler in src/index.ts). `triggers` is inheritable, but each
   // environment repeats it so a deployed schedule is explicit and changes in one reviewed place.
-  // Each run holds a budget sized for Workers Free (45 D1 queries, 50 fetches), so it refreshes at
-  // most 2 catalogs whatever the `SCHEDULED_REFRESH_LIMIT` var says (see README).
+  // Each run holds a budget sized for Workers Free by default (45 D1 queries, 50 fetches), so it
+  // refreshes at most 2 catalogs; on Workers Paid set `SCHEDULED_RUN_BUDGET` to `paid` and raise
+  // `SCHEDULED_REFRESH_LIMIT` (1 to 100) to refresh more per run (see README).
   "triggers": { "crons": ["*/15 * * * *"] },
   "vars": {
     "MCP_RESOURCE_URL": "http://127.0.0.1:8787/mcp",

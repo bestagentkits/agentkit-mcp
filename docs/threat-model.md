@@ -559,7 +559,7 @@ takes it and one stores the grant and releases it. A run that finds the lease he
 twice for 1 s, each after a refused lease write and a re-read (4 D1 queries), and a
 re-authorization racing the race-safe store costs at most 4 more. An OAuth connection therefore
 costs at most 17 D1 queries and 24 fetches, and the default run at most 28 D1 queries and 24
-fetches, about half of each limit. Each Worker run holds one run budget
+fetches, about half of each limit. Each Worker run holds one run budget, `free` by default (`SCHEDULED_RUN_BUDGET`)
 ([`run-budget.ts`](../packages/core/src/modules/gateway/run-budget.ts)) of 45 of the 50 D1
 queries, leaving 5 for a cold-start migration check and anything uncounted, and all 50 fetches.
 The purge is charged first; then the idle tenant purge, the refresh and the MCP Events delivery each
@@ -593,10 +593,11 @@ does not apply to it. A scheduled claim counts as a failure until it settles, so
 mid-refresh still backs the connection off. A connection is started only while its 10-second
 budget (27 seconds for an OAuth connection, allowing 17 seconds for the refresh lease waits and
 the renewal, which its catalog lease also covers) fits before the run's 5-minute deadline, and the rest are deferred unclaimed.
-The purge runs first and is bounded, so retention does not depend on the refresh fitting. The
-Worker's run budget is sized for Workers Free on every plan, so raising `SCHEDULED_REFRESH_LIMIT`
-shortens the bound on Node (unbudgeted) and for embedders passing their own `runBudget`, not on
-Workers, where a run refreshes at most 2 connections. Free cron runs also
+The purge runs first and is bounded, so retention does not depend on the refresh fitting.
+Operators on Workers Paid set `SCHEDULED_RUN_BUDGET=paid` (900 D1 queries and 900 fetches, under
+the Paid limit of 1,000 queries per invocation) and raise `SCHEDULED_REFRESH_LIMIT` (up to 100) to
+shorten the bound; an unknown plan is refused at startup. On the default `free` budget a Worker run
+refreshes at most 2 connections whatever the limit; Node runs unbudgeted. Free cron runs also
 have a 10 ms CPU limit, which has not been measured on workerd; the 1 MiB cap bounds the parsing
 and fingerprinting one catalog can cost, and sequential refresh confines a kill to one connection.
 

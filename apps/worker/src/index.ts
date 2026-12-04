@@ -39,10 +39,12 @@ export interface Env {
   SKILLX_TOKEN?: string;
   /**
    * Most upstream catalogs one cron run refreshes (1 to 100). Unset keeps the gateway default,
-   * which fits the Workers Free per-invocation budget. The run budget, sized for Workers Free,
-   * refreshes at most 2 per run whatever this says.
+   * which fits the Workers Free per-invocation budget. The run budget (`SCHEDULED_RUN_BUDGET`) may
+   * refresh fewer: on `free` at most 2 per run.
    */
   SCHEDULED_REFRESH_LIMIT?: string;
+  /** `free` (default: 45 D1 queries, 50 fetches per cron run) or `paid` (900 and 900) on Workers Paid. */
+  SCHEDULED_RUN_BUDGET?: string;
   /** OTLP/HTTP base URL; set to export traces (off by default). */
   OTEL_EXPORTER_OTLP_ENDPOINT?: string;
   /** Secret: `key=value` export headers such as a collector API key. Never logged. */

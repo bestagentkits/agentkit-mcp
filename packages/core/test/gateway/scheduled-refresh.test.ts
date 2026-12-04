@@ -10,6 +10,7 @@ import {
   type GatewayModuleOptions,
   UNBOUNDED_RUN_BUDGET,
   WORKERS_FREE_RUN_BUDGET,
+  WORKERS_PAID_RUN_BUDGET,
 } from '../../src/modules/gateway/index.js';
 import {
   refreshStaleCatalogs,
@@ -780,6 +781,24 @@ describe('gateway module scheduled run', () => {
     s.clock.now = NOW + 2;
     const run = await module.runScheduled(s.services, { now: NOW + 2, runBudget: UNBOUNDED_RUN_BUDGET });
     expect(run.refresh).toMatchObject({ selected: 3 });
+  });
+
+  it('applies the configured SCHEDULED_REFRESH_LIMIT in full on the paid run budget', async () => {
+    const s = await setup({ SCHEDULED_REFRESH_LIMIT: '3', SCHEDULED_RUN_BUDGET: 'paid' });
+    for (const name of ['a', 'b', 'c', 'd']) await s.addConnection(name, null);
+    const run = await createGatewayModule(s.options).runScheduled(s.services, { now: NOW });
+    expect(run.refresh).toMatchObject({ selected: 3, refreshed: 3 });
+    // Charged against 900 queries and 900 fetches, not the free 45 and 50.
+    expect(run.budgetRemaining.queries).toBeGreaterThan(WORKERS_FREE_RUN_BUDGET.queries);
+    expect(WORKERS_PAID_RUN_BUDGET.queries - run.budgetRemaining.queries).toBe(7 + 1 + 3 + 3 * 17);
+  });
+
+  it('keeps the free run budget when SCHEDULED_RUN_BUDGET says free', async () => {
+    const s = await setup({ SCHEDULED_REFRESH_LIMIT: '3', SCHEDULED_RUN_BUDGET: 'free' });
+    for (const name of ['a', 'b', 'c', 'd']) await s.addConnection(name, null);
+    const run = await createGatewayModule(s.options).runScheduled(s.services, { now: NOW });
+    expect(run.refresh).toMatchObject({ selected: 2 });
+    expect(run.budgetRemaining).toEqual({ queries: 0, fetches: WORKERS_FREE_RUN_BUDGET.fetches - 2 * 24 });
   });
 
   it('purges up to the requested rounds and refuses out-of-range purge rounds', async () => {

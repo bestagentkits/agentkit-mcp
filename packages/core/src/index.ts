@@ -51,6 +51,8 @@ export {
   isLoopback,
   MAX_SCHEDULED_REFRESH_LIMIT,
   parseConfig,
+  SCHEDULED_RUN_BUDGET_PLANS,
+  type ScheduledRunBudgetPlan,
   type SkillxConfig,
 } from './config.js';
 export {
@@ -139,6 +141,7 @@ export {
   toolAlias,
   UNBOUNDED_RUN_BUDGET,
   WORKERS_FREE_RUN_BUDGET,
+  WORKERS_PAID_RUN_BUDGET,
 } from './modules/gateway/index.js';
 export {
   type DynamicToolSource,

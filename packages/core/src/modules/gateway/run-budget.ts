@@ -27,6 +27,17 @@ export interface RunBudget {
  */
 export const WORKERS_FREE_RUN_BUDGET: RunCost = { queries: 45, fetches: 50 };
 
+/**
+ * The Workers Paid ceiling: 900 D1 queries and 900 external subrequests, under the Paid limit of
+ * 1,000 queries per invocation.
+ */
+export const WORKERS_PAID_RUN_BUDGET: RunCost = { queries: 900, fetches: 900 };
+
+/** The budget a `SCHEDULED_RUN_BUDGET` plan names; absent means `free`. */
+export function runBudgetFor(plan: 'free' | 'paid' | undefined): RunCost {
+  return plan === 'paid' ? WORKERS_PAID_RUN_BUDGET : WORKERS_FREE_RUN_BUDGET;
+}
+
 /** No ceiling, for a runtime without per-invocation limits (Node). */
 export const UNBOUNDED_RUN_BUDGET: RunCost = {
   queries: Number.POSITIVE_INFINITY,

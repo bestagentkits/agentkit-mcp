@@ -88,8 +88,10 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
    **Run budget.** One budget object is created at the start of each scheduled run
    ([`run-budget.ts`](../../packages/core/src/modules/gateway/run-budget.ts):
    `createRunBudget({ queries, fetches })` with `canAfford`, `charge` and `remaining`). On Workers
-   its ceiling is 45 of the 50 D1 queries per invocation, leaving 5 for a cold-start migration
-   check and anything uncounted, and the 50 external subrequests; Node runs unbudgeted. The purge
+   the `SCHEDULED_RUN_BUDGET` var picks its ceiling: `free` (the default) is 45 of the 50 D1 queries
+   per invocation, leaving 5 for a cold-start migration check and anything uncounted, and the 50
+   external subrequests; `paid` is 900 queries and 900 fetches, under the Paid limit of 1,000
+   queries per invocation. Another value is refused at startup. Node runs unbudgeted. The purge
    is charged first. Each later step, in order the idle service tenant purge, the catalog refresh
    (with at least one connection whenever the budget covers one) and event delivery, declares the
    worst-case cost of one unit of its work and starts the unit only while the budget still covers
@@ -119,8 +121,10 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
    | Events on, default limit or limit 2 | 1         | 5          | 11 + 19 + 4 + 5 = 39 | 24 + 15 = 39 |
    | Events on, tenant work              | 1         | waits      | 11 + 15 + 19 = 45    | 36           |
 
-   With events on, a limit of 2 refreshes 1 connection (a second would need 49 queries); the other
-   stays due for the next run.
+   These are the `free` figures. With events on, a limit of 2 refreshes 1 connection (a second
+   would need 49 queries); the other stays due for the next run. A run with idle tenant work and
+   events on skips the events step, purge included, until the next run: accepted, since tenant work
+   happens only once a service tenant has been idle for 30 days.
 9. **Access is checked again at every attempt.** In the same query that loads the delivery, the
    subscription must still be active and owned by the event's owner, and the event's subject must
    still be visible to that owner (the approval or connection still exists). Otherwise the delivery
