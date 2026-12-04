@@ -11,7 +11,7 @@ import { KEYRING } from './gateway/gateway-harness.js';
 import { connectClient, createTestApp, ISSUER, RESOURCE } from './helpers.js';
 
 const URL_CAPABILITIES = 'https://gw.test/api/v1/capabilities';
-const COLLECTOR_KEY = 'synthetic-collector-secret-1234';
+const COLLECTOR_KEY = `collector-${crypto.randomUUID()}`;
 
 const brokenDb = {
   prepare: () => {

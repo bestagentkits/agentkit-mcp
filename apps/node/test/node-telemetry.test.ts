@@ -13,7 +13,7 @@ const BASE_ENV = {
   DATABASE_PATH: ':memory:',
 };
 
-const COLLECTOR_KEY = 'synthetic-collector-key-5678';
+const COLLECTOR_KEY = `collector-${crypto.randomUUID()}`;
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
   await Promise.all(closers.splice(0).map((close) => close()));

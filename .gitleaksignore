@@ -1,7 +1,13 @@
 # A synthetic fixture test key (never a real credential), since replaced by a random value per run.
 dc2663a89542f8ff20bcb10eb2fc9979055248fd:apps/fixture-upstream/test/fixture.test.ts:generic-api-key:5
+eaf50df09034ca2a9e3670114eada3b3c19dbd7d:apps/fixture-upstream/test/fixture.test.ts:generic-api-key:5
 # Synthetic audit-redaction test values (never real credentials), since built at runtime instead.
 68d652d0b46df4a629f9ec709512242c58541247:packages/core/test/audit-retention.test.ts:generic-api-key:246
 68d652d0b46df4a629f9ec709512242c58541247:packages/core/test/audit-retention.test.ts:generic-api-key:254
 # A synthetic stdio env value in the config import test (never a real credential), since built at runtime instead.
 f8f88d9ef7fb6500af36a16328bfdda7ced948f3:packages/core/test/gateway/gateway-import.test.ts:generic-api-key:12
+# Synthetic OTLP collector keys and a span-redaction argument in telemetry and capability tests (never real credentials), since built at runtime instead.
+4695b36151ff9035747a07b7f7685b7aa3efb099:packages/core/test/capabilities.test.ts:generic-api-key:16
+5de94da1def828d31177b19cab1a00bc30d71ad8:apps/node/test/node-telemetry.test.ts:generic-api-key:16
+5de94da1def828d31177b19cab1a00bc30d71ad8:packages/core/test/telemetry.test.ts:generic-api-key:11
+5de94da1def828d31177b19cab1a00bc30d71ad8:packages/core/test/telemetry.test.ts:generic-api-key:250

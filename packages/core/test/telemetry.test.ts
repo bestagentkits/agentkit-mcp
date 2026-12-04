@@ -8,7 +8,7 @@ import { API_KEY } from './upstream/fake-upstream.js';
 
 const BASE_ENV = { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER };
 const ENDPOINT = 'https://otel.test';
-const COLLECTOR_KEY = 'synthetic-collector-key-1234';
+const COLLECTOR_KEY = `collector-${crypto.randomUUID()}`;
 
 interface OtlpAttribute {
   key: string;
@@ -247,7 +247,7 @@ describe('OTLP/HTTP JSON exporter', () => {
 });
 
 describe('gateway tracing', () => {
-  const SECRET_ARGUMENT = 'synthetic-secret-argument-9876';
+  const SECRET_ARGUMENT = `argument-${crypto.randomUUID()}`;
   const CLIENT_IP = '203.0.113.77';
 
   async function traced(respond?: () => Promise<Response>) {
