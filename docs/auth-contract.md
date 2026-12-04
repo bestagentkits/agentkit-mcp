@@ -24,9 +24,16 @@ code disagree, the code is current and this document is a bug.
 
 ## Roles
 
-The gateway is an OAuth 2.0 **resource server only**. It never issues tokens and never forwards
-an inbound token anywhere ([ADR 0001](adr/0001-portable-stateless-gateway.md)). The AgentKit
+The gateway is an OAuth 2.0 **resource server**. It never issues tokens and never forwards an
+inbound token to another resource ([ADR 0001](adr/0001-portable-stateless-gateway.md)). The AgentKit
 authorization server (`OAUTH_ISSUER`) owns sign-in, consent, scope grants and revocation.
+
+With `AGENTKIT_MCP_GATEWAY_CLIENT_ID` and `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET` set, the gateway is
+also a confidential OAuth client of that same authorization server, used only for RFC 8693 token
+exchange on behalf of the caller ([Build with AK token exchange](#build-with-ak-token-exchange),
+[ADR 0009](adr/0009-first-party-build-with-ak-module-and-token-exchange.md)). The inbound token then
+goes to exactly one place besides this gateway: the issuer's own token endpoint, as the subject
+token.
 
 ## Token acceptance rules
 
@@ -90,6 +97,9 @@ Module routes under `/api/v1/` always require a valid token, whatever the mode
 | `mcp:invoke`   | Call an enabled, discoverable upstream tool under the caller's policies and approvals                                      | `mcp_call_tool` registered only when held, direct tools served only with `mcp:discover` too; policy and approval checks in [`invoke-tool.ts`](../packages/core/src/modules/gateway/invoke-tool.ts)                                                                                                                                                                                   | Enforced |
 | `mcp:manage`   | Read and change the caller's connections, tool enablement and approval, policies, exposure profiles and approval decisions | Every `/api/v1` route ([`rest-routes.ts`](../packages/core/src/modules/gateway/rest-routes.ts)); changes also need a token **without** `mcp:invoke`                                                                                                                                                                                                                                  | Enforced |
 
+| `build-with-ak:read` | Read the caller's own Build with AK listings, blocks, media, slug availability and analytics; use the local validation and template tools, prompts and resources | Tools registered per request only with `build-with-ak:read` or `build-with-ak:write` and checked again on each call; a call without its scope gets the 403 scope challenge before dispatch ([`modules/build-with-ak/`](../packages/core/src/modules/build-with-ak/)). The delegated API token carries only this scope, and the Build with AK API enforces it again | Enforced |
+| `build-with-ak:write` | Create, edit and submit the caller's own listings, patch and reorder blocks, and upload media | Same; the delegated API token carries only this scope | Enforced |
+
 `mcp:manage` is never a default scope. Holding `mcp:invoke` together with `mcp:manage` reduces the
 management API to read only ([ADR 0005](adr/0005-separation-of-duties.md)).
 
@@ -97,18 +107,21 @@ management API to read only ([ADR 0005](adr/0005-separation-of-duties.md)).
 
 ### MCP endpoint (`/mcp`)
 
-| Operation                                                                                                                                       | Scope needed                    | Notes                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `server_info`, `server_health`                                                                                                                  | None                            | Diagnostics ([`diagnostics-tools.ts`](../packages/core/src/tools/diagnostics-tools.ts))                                                                                                                                                                                                                                                                                                                      |
-| `skills/list`, `skills/get`, `resources/read` on `skill://`                                                                                     | `skills:read`                   | Native Skills over MCP ([`skill-provider.ts`](../packages/core/src/skills/skill-provider.ts))                                                                                                                                                                                                                                                                                                                |
-| `skills_search`, `skills_list_available`, `skills_read`                                                                                         | `skills:read`                   | Compatibility tools ([`skill-compat-tools.ts`](../packages/core/src/tools/skill-compat-tools.ts))                                                                                                                                                                                                                                                                                                            |
-| `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`, `mcp_get_tool`                                                                        | `mcp:discover`                  | [`meta-discovery-tools.ts`](../packages/core/src/modules/gateway/meta-discovery-tools.ts)                                                                                                                                                                                                                                                                                                                    |
-| `mcp_diagnose`                                                                                                                                  | `mcp:discover`                  | Read-only health of one connection, without the free-text error and with only the number of OAuth scopes ([`meta-diagnose-tool.ts`](../packages/core/src/modules/gateway/meta-diagnose-tool.ts))                                                                                                                                                                                                             |
-| `mcp_call_tool`                                                                                                                                 | `mcp:invoke`                    | Plus policy, fingerprint and single-use approval checks                                                                                                                                                                                                                                                                                                                                                      |
-| Direct tools `<connection>__<tool>` in `tools/list` and `tools/call`                                                                            | `mcp:discover` and `mcp:invoke` | Listed per the owner's default exposure profile and called through the same checks as `mcp_call_tool` ([`direct-tools.ts`](../packages/core/src/modules/gateway/direct-tools.ts), [ADR 0007](adr/0007-exposure-profiles-and-modes.md)); with either scope missing, none is listed or callable                                                                                                                |
-| `resources/list`, `resources/templates/list`, `prompts/list`                                                                                    | None (entries need scopes)      | First-party entries listed with `mcp:discover`, federated ones with `mcp:discover` and `mcp:invoke`; without them the gateway adds nothing, and no list is challenged ([`content-source.ts`](../packages/core/src/modules/gateway/content-source.ts))                                                                                                                                                        |
-| `resources/read` on `agentkit-mcp://gateway/...`, first-party `prompts/get` and `completion/complete`                                           | `mcp:discover`                  | Read-only views of the caller's own effective profile and connection diagnostics, and static prompts; the policy summary (`agentkit-mcp://gateway/policy-summary`) also needs `mcp:manage` and is listed only with it ([`first-party-resources.ts`](../packages/core/src/modules/gateway/first-party-resources.ts), [`first-party-prompts.ts`](../packages/core/src/modules/gateway/first-party-prompts.ts)) |
-| `resources/read` on `agentkit-mcp://upstream/...`, `prompts/get` and `completion/complete` for `<connection>__<prompt>` or a federated template | `mcp:discover` and `mcp:invoke` | Proxied through the tool call checks: rate limit (completions use their own `completion` bucket), profile coverage, `invoke` policy (an approve rule refuses), approved fingerprint, argument checks, template expansion checks, request budget, result cap, scrubbing and audit ([`federated-content.ts`](../packages/core/src/modules/gateway/federated-content.ts))                                       |
+| Operation                                                                                                                                                                                                        | Scope needed                    | Notes                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `server_info`, `server_health`                                                                                                                                                                                   | None                            | Diagnostics ([`diagnostics-tools.ts`](../packages/core/src/tools/diagnostics-tools.ts))                                                                                                                                                                                                                                                                                                                      |
+| `skills/list`, `skills/get`, `resources/read` on `skill://`                                                                                                                                                      | `skills:read`                   | Native Skills over MCP ([`skill-provider.ts`](../packages/core/src/skills/skill-provider.ts))                                                                                                                                                                                                                                                                                                                |
+| `skills_search`, `skills_list_available`, `skills_read`                                                                                                                                                          | `skills:read`                   | Compatibility tools ([`skill-compat-tools.ts`](../packages/core/src/tools/skill-compat-tools.ts))                                                                                                                                                                                                                                                                                                            |
+| `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`, `mcp_get_tool`                                                                                                                                         | `mcp:discover`                  | [`meta-discovery-tools.ts`](../packages/core/src/modules/gateway/meta-discovery-tools.ts)                                                                                                                                                                                                                                                                                                                    |
+| `mcp_diagnose`                                                                                                                                                                                                   | `mcp:discover`                  | Read-only health of one connection, without the free-text error and with only the number of OAuth scopes ([`meta-diagnose-tool.ts`](../packages/core/src/modules/gateway/meta-diagnose-tool.ts))                                                                                                                                                                                                             |
+| `mcp_call_tool`                                                                                                                                                                                                  | `mcp:invoke`                    | Plus policy, fingerprint and single-use approval checks                                                                                                                                                                                                                                                                                                                                                      |
+| Direct tools `<connection>__<tool>` in `tools/list` and `tools/call`                                                                                                                                             | `mcp:discover` and `mcp:invoke` | Listed per the owner's default exposure profile and called through the same checks as `mcp_call_tool` ([`direct-tools.ts`](../packages/core/src/modules/gateway/direct-tools.ts), [ADR 0007](adr/0007-exposure-profiles-and-modes.md)); with either scope missing, none is listed or callable                                                                                                                |
+| `build_with_ak_*` reads (`get_analytics`, `list_listings`, `get_listing`, `get_blocks`, `check_slug_availability`, `list_media_assets`) and local tools (`validate_listing`, `list_templates`, `apply_template`) | `build-with-ak:read`            | Remote reads exchange the caller's token for a delegated `build-with-ak:read` API token ([`tools.ts`](../packages/core/src/modules/build-with-ak/tools.ts)); local tools make no request                                                                                                                                                                                                                     |
+| `build_with_ak_*` writes (`create_listing`, `update_listing`, `submit_listing`, `patch_block`, `reorder_blocks`, `create_upload_intent`, `finalize_media`, `upload_media_payload`)                               | `build-with-ak:write`           | The delegated API token holds only `build-with-ak:write`; writes are never retried                                                                                                                                                                                                                                                                                                                           |
+| `resources/read` on `build-with-ak://...`, the Build with AK `prompts/get` and `completion/complete`                                                                                                             | `build-with-ak:read`            | Listed only with the scope; `remote/listing` and `remote/analytics` read through the API ([`content.ts`](../packages/core/src/modules/build-with-ak/content.ts))                                                                                                                                                                                                                                             |
+| `resources/list`, `resources/templates/list`, `prompts/list`                                                                                                                                                     | None (entries need scopes)      | First-party entries listed with `mcp:discover`, federated ones with `mcp:discover` and `mcp:invoke`; without them the gateway adds nothing, and no list is challenged ([`content-source.ts`](../packages/core/src/modules/gateway/content-source.ts))                                                                                                                                                        |
+| `resources/read` on `agentkit-mcp://gateway/...`, first-party `prompts/get` and `completion/complete`                                                                                                            | `mcp:discover`                  | Read-only views of the caller's own effective profile and connection diagnostics, and static prompts; the policy summary (`agentkit-mcp://gateway/policy-summary`) also needs `mcp:manage` and is listed only with it ([`first-party-resources.ts`](../packages/core/src/modules/gateway/first-party-resources.ts), [`first-party-prompts.ts`](../packages/core/src/modules/gateway/first-party-prompts.ts)) |
+| `resources/read` on `agentkit-mcp://upstream/...`, `prompts/get` and `completion/complete` for `<connection>__<prompt>` or a federated template                                                                  | `mcp:discover` and `mcp:invoke` | Proxied through the tool call checks: rate limit (completions use their own `completion` bucket), profile coverage, `invoke` policy (an approve rule refuses), approved fingerprint, argument checks, template expansion checks, request budget, result cap, scrubbing and audit ([`federated-content.ts`](../packages/core/src/modules/gateway/federated-content.ts))                                       |
 
 Anonymous callers hold no scope, so they never see a gateway tool. The owner's default exposure
 profile also scopes the discovery tools and `mcp_call_tool`: a connection or tool it leaves out
@@ -186,6 +199,42 @@ shown by the health route and `mcp_diagnose`: `authorization_denied` when the pe
 the authorization server answered with an error) at the authorization server, or one of the flow
 codes below.
 
+### Build with AK token exchange
+
+The `build_with_ak` module never sends the caller's token to the Build with AK API. Each remote call
+([`token-exchange.ts`](../packages/core/src/auth/token-exchange.ts),
+[`delegation.ts`](../packages/core/src/modules/build-with-ak/delegation.ts)):
+
+1. Checks the verified principal holds the scope the call needs (`build-with-ak:read` or
+   `build-with-ak:write`); otherwise `insufficient_scope` before any request.
+2. Discovers the token endpoint from RFC 8414 metadata at
+   `<issuer>/.well-known/oauth-authorization-server`, cached for an hour. The metadata `issuer`
+   must equal `OAUTH_ISSUER`, the token endpoint must be HTTPS on the issuer's origin, and
+   `grant_types_supported`, when present, must list token exchange; otherwise the client secret is
+   never sent.
+3. Posts `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with `client_id` and
+   `client_secret` (`client_secret_post`), `subject_token` (the caller's AgentKit MCP token),
+   `subject_token_type` and `requested_token_type` both
+   `urn:ietf:params:oauth:token-type:access_token`, `resource` = `BUILD_WITH_AK_AUDIENCE` (no
+   default: the module is unavailable until it is set) and `scope` = exactly the one scope
+   the call needs. Redirects are refused, the response is capped at 64 KiB and the request times
+   out after 10 seconds.
+4. Accepts only a `Bearer` access token with a positive `expires_in`, no refresh token, an
+   `issued_token_type` of access token when present, a token different from the subject token and
+   a `scope` that does not widen the request.
+5. Caches the delegated token in memory, keyed by subject, client, grant, audience and sorted
+   scopes, until the earliest of its `expires_in`, 5 minutes and the subject token's `exp`, and
+   reuses it only with 5 seconds left. At most 1,000 entries per isolate; concurrent calls with the
+   same key share one exchange. Failures are never cached.
+6. Calls the API with the delegated token, redirects refused, a 30 second timeout and a 1 MiB
+   response cap; both tokens are scrubbed from anything returned.
+
+Token-exchange refusals map to tool error codes: `exchange_not_configured` (no client configured),
+`auth_required` (`invalid_grant`, `invalid_token`: sign in again), `insufficient_scope`
+(`invalid_scope`), `access_denied`, and `exchange_unavailable` (client or audience not accepted, bad
+metadata or response, retryable on a 5xx). Neither token nor the secret is ever logged; a failure
+logs only the reason, the HTTP status and the OAuth error code.
+
 ## Errors
 
 | Status | Body code                                                                                                                 | Meaning                                                                                                                                                                                                                                                                              |
@@ -258,6 +307,14 @@ lookups, one call makes at most 36 outbound fetches, and 42 in the worst case wh
 an expiring OAuth grant and revokes a refused one. A client that probes protocol versions and so
 needs a fifth request gets `budget_exceeded` rather than a partial call.
 
+Build with AK tool results use the same envelope: `{error: {code, message, remediation, status?,
+apiCode?, details?, retryable?, retryAfterSeconds?}}` with the token-exchange codes above or the
+API mapping `invalid_arguments` (400, 422), `auth_required` (401), `forbidden` or
+`insufficient_scope` (403), `not_found` (404), `conflict` (409, for example `STALE_REVISION` or
+`LISTING_QUOTA_EXCEEDED` in `apiCode`, with `details`), `too_large` (413 or an oversized response),
+`rate_limited` (429, retryable), `upstream_unavailable` (5xx, retryable), `protocol_error`,
+`transport_error`, `timeout`, `cancelled`, `upload_failed` and `internal_error`.
+
 Gateway `resources/read`, `prompts/get` and `completion/complete` answer with JSON-RPC errors
 ([`content-errors.ts`](../packages/core/src/modules/gateway/content-errors.ts)): the protocol's
 resource-not-found error, or `-32602` `Prompt <name> not found`, for an item that does not exist or
@@ -286,17 +343,20 @@ not only the ones its mode lists. An alias two tools share answers `tool_not_fou
 These need an owner decision or work outside this repository. Until settled, the contract stays at
 version 0.
 
-1. **Final scope names.** The proposed matrix (`skills:install`, `skills:toggle`,
-   `build-with-ak:*`, `contributor:*`, `account:*` and finer `account:*` splits) is not
-   implemented. Names stay provisional until the authorization server issues them.
+1. **Final scope names.** `build-with-ak:read` and `build-with-ak:write` are implemented. The rest
+   of the proposed matrix (`skills:install`, `skills:toggle`, `contributor:*`, `account:*` and finer
+   `account:*` splits) is not implemented. Names stay provisional until the authorization server issues them.
 2. **Splitting high-risk scopes.** Candidates: split `mcp:invoke` by tool risk class (read versus
    write or destructive); split `mcp:manage` so changing connections and deciding approvals need
    different grants; a dedicated approval scope that only a human-operated client receives.
 3. **Separation of duties versus management meta-tools.** Settled: no management meta-tools
    ([ADR 0007](adr/0007-exposure-profiles-and-modes.md)); profiles, policies, connections and
    approvals change only through the management API.
-4. **Delegated backend credentials.** First-party backend calls need a token exchange for a
-   short-lived, recipient-bound credential. Not implemented.
+4. **Delegated backend credentials.** Implemented for Build with AK through RFC 8693 token
+   exchange ([Build with AK token exchange](#build-with-ak-token-exchange)). The authorization
+   server must let the gateway client exchange for the Build with AK audience, issue
+   `build-with-ak:*` on this instance's audience, and the Build with AK API must accept the
+   gateway as the delegated actor; until then the module stays off.
 5. **Self-hosted instance registration.** Verified resource registration and de-registration at
    the authorization server. Not implemented.
 6. **Client credentials and service principals.** Which extension to accept, and how a principal

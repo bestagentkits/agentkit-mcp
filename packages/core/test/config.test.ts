@@ -156,4 +156,64 @@ describe('parseConfig SkillX settings', () => {
       /SKILLX_PACKAGES is empty/,
     );
   });
+
+  describe('token-exchange client and Build with AK API', () => {
+    const SECRET = 's'.repeat(40);
+    const client = {
+      AGENTKIT_MCP_GATEWAY_CLIENT_ID: 'agentkit-mcp-gateway',
+      AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: SECRET,
+    };
+
+    it('leaves the client unconfigured when neither variable is set', () => {
+      expect(parseConfig(base, { version: '1' }).gatewayClient).toBeUndefined();
+      expect(
+        parseConfig(
+          { ...base, AGENTKIT_MCP_GATEWAY_CLIENT_ID: '', AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: '' },
+          { version: '1' },
+        ).gatewayClient,
+      ).toBeUndefined();
+    });
+
+    it('parses the client and keeps the secret out of serialization', () => {
+      const config = parseConfig({ ...base, ...client }, { version: '1' });
+      expect(config.gatewayClient?.clientId).toBe('agentkit-mcp-gateway');
+      expect(config.gatewayClient?.clientSecret).toBe(SECRET);
+      expect(JSON.stringify(config)).not.toContain(SECRET);
+      expect(Object.keys(config.gatewayClient ?? {})).toEqual(['clientId']);
+    });
+
+    it.each([
+      [{ AGENTKIT_MCP_GATEWAY_CLIENT_ID: 'agentkit-mcp-gateway' }, /CLIENT_SECRET is missing/],
+      [{ AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: SECRET }, /CLIENT_ID is missing/],
+      [{ ...client, AGENTKIT_MCP_GATEWAY_CLIENT_ID: 'bad id' }, /CLIENT_ID must be/],
+    ])('refuses a partial or malformed client %#', (env, message) => {
+      expect(() => parseConfig({ ...base, ...env }, { version: '1' })).toThrow(message);
+    });
+
+    it.each(['short-secret-value', `${'s'.repeat(20)} ${'s'.repeat(20)}`, 's'.repeat(513)])(
+      'refuses a weak secret without echoing it %#',
+      (secret) => {
+        let message = '';
+        try {
+          parseConfig({ ...base, ...client, AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: secret }, { version: '1' });
+        } catch (error) {
+          message = (error as Error).message;
+        }
+        expect(message).toMatch(/must be 32 to 512 characters without whitespace/);
+        expect(message).not.toContain(secret);
+      },
+    );
+
+    it('defaults the Build with AK API to the issuer, leaves the audience unset and accepts overrides', () => {
+      const defaults = parseConfig(base, { version: '1' });
+      expect(defaults.buildWithAkApiUrl).toBe('https://staging.agentkit.best/api/build-with-ak');
+      expect(defaults.buildWithAkAudience).toBeUndefined();
+      const overridden = parseConfig(
+        { ...base, BUILD_WITH_AK_AUDIENCE: 'https://agentkit.best/api/build-with-ak' },
+        { version: '1' },
+      );
+      expect(overridden.buildWithAkApiUrl).toBe('https://staging.agentkit.best/api/build-with-ak');
+      expect(overridden.buildWithAkAudience).toBe('https://agentkit.best/api/build-with-ak');
+    });
+  });
 });

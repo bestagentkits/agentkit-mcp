@@ -45,6 +45,14 @@ export interface Env {
   OTEL_EXPORTER_OTLP_HEADERS?: string;
   /** Fraction, 0 to 1, of unauthenticated requests whose traces are exported; defaults to 0 (none). */
   OTEL_UNAUTHENTICATED_SAMPLE_RATIO?: string;
+  /** The gateway's OAuth client for RFC 8693 token exchange (needed by the build_with_ak module). */
+  AGENTKIT_MCP_GATEWAY_CLIENT_ID?: string;
+  /** Secret: the token-exchange client secret. Never logged. */
+  AGENTKIT_MCP_GATEWAY_CLIENT_SECRET?: string;
+  /** Build with AK REST API base URL; defaults to `${OAUTH_ISSUER}/api/build-with-ak`. */
+  BUILD_WITH_AK_API_URL?: string;
+  /** Resource indicator the delegated Build with AK token is requested for; the module stays off without it. */
+  BUILD_WITH_AK_AUDIENCE?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -98,6 +106,11 @@ function appFor(env: Env): Promise<App> {
     env.OTEL_EXPORTER_OTLP_ENDPOINT,
     env.OTEL_EXPORTER_OTLP_HEADERS,
     env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO,
+    // Kept in memory only, like the keyring, so a rotated secret rebuilds the app.
+    env.AGENTKIT_MCP_GATEWAY_CLIENT_ID,
+    env.AGENTKIT_MCP_GATEWAY_CLIENT_SECRET,
+    env.BUILD_WITH_AK_API_URL,
+    env.BUILD_WITH_AK_AUDIENCE,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;

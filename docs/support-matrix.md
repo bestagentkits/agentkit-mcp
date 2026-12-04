@@ -90,6 +90,15 @@ capabilities the MCP server advertises.
   [`content-budget.test.ts`](../packages/core/test/gateway/content-budget.test.ts)). No host has
   listed, read or attached a gateway resource or prompt through a deployment, and how a host shows
   `agentkit-mcp://` URIs or expands a wrapped template is unverified.
+- **Build with AK is verified in-process only.** The `build_with_ak` tools, prompts, resources,
+  scope challenges, token exchange and per-call budgets are covered by UNIT against a fake
+  authorization server and a fake Build with AK API
+  ([`build-with-ak.test.ts`](../packages/core/test/build-with-ak/build-with-ak.test.ts),
+  [`build-with-ak-budget.test.ts`](../packages/core/test/build-with-ak/build-with-ak-budget.test.ts),
+  [`token-exchange.test.ts`](../packages/core/test/auth/token-exchange.test.ts)). No deployment
+  enables the module yet: the authorization server must first let the gateway client exchange
+  tokens for the Build with AK audience, so no host has called a Build with AK tool through the
+  gateway.
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the
   gateway. Delivering a skill file is not proof that the host activates it.
 - **Node adapter without a host result.** The Node adapter (`apps/node`, Docker image) exists and

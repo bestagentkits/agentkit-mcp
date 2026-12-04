@@ -3,6 +3,11 @@ import { hasScope, SCOPES } from '../src/auth/scopes.js';
 import { CapabilitiesDocument, describeCapabilities, SKILLS_EXTENSION_ID } from '../src/capabilities.js';
 import { parseConfig } from '../src/config.js';
 import { resolveRuntime } from '../src/http-app.js';
+import {
+  BUILD_WITH_AK_TOOL_NAMES,
+  BUILD_WITH_AK_TOOL_SCOPES,
+  createBuildWithAkModule,
+} from '../src/modules/build-with-ak/index.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
 import type { GatewayModule } from '../src/modules/module.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
@@ -62,11 +67,38 @@ describe('capability registry', () => {
     expect(parsed.modules).toEqual([
       { id: 'skills', enabled: true, status: 'native Skills over MCP plus compatibility tools' },
       { id: 'gateway', enabled: false, status: 'not enabled on this instance' },
+      { id: 'build_with_ak', enabled: false, status: 'not enabled on this instance' },
     ]);
     expect(parsed.tools.map((tool) => tool.name)).not.toContain('mcp_call_tool');
     expect(parsed.upstream).toBeNull();
     expect(parsed.content).toEqual({ resources: true, prompts: false, completions: false, modules: [] });
     expect(parsed.telemetry).toEqual({ traces: false, protocol: null });
+  });
+
+  it('records the scope each Build with AK tool needs and the module as a content source', async () => {
+    const built = await createTestApp(
+      {
+        MODULES: 'build_with_ak',
+        AGENTKIT_MCP_GATEWAY_CLIENT_ID: 'gateway-client',
+        AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: 'x'.repeat(32),
+        BUILD_WITH_AK_AUDIENCE: 'https://agentkit.best/api/build-with-ak',
+      },
+      { modules: [createBuildWithAkModule()] },
+    );
+    const { parsed } = await capabilitiesOf(built);
+    expect(parsed.modules.find((entry) => entry.id === 'build_with_ak')?.enabled).toBe(true);
+    const recorded = parsed.tools.filter((tool) => tool.module === 'build_with_ak');
+    expect(recorded.map((tool) => tool.name).sort()).toEqual([...BUILD_WITH_AK_TOOL_NAMES].sort());
+    for (const tool of recorded) {
+      expect(tool).toEqual({
+        name: tool.name,
+        module: 'build_with_ak',
+        scopes: [BUILD_WITH_AK_TOOL_SCOPES[tool.name]],
+      });
+    }
+    expect(parsed.content).toEqual({ resources: true, prompts: true, completions: true, modules: ['build_with_ak'] });
+    expect(parsed.auth.scopesSupported).toEqual(expect.arrayContaining(['build-with-ak:read', 'build-with-ak:write']));
+    expect(parsed.upstream).toBeNull();
   });
 
   it('lists exactly the tools a caller holding every advertised scope sees over MCP', async () => {

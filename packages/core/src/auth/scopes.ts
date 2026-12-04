@@ -16,6 +16,13 @@ export const SCOPES = {
    * also holds `mcp:invoke` can only read the management API: separation of duties.
    */
   mcpManage: 'mcp:manage',
+  /**
+   * Read the caller's Build with AK listings, blocks, media and analytics through the
+   * `build_with_ak` module. Exchanged for a Build with AK API token, never forwarded.
+   */
+  buildWithAkRead: 'build-with-ak:read',
+  /** Create and change Build with AK listings, blocks and media, and submit a listing for review. */
+  buildWithAkWrite: 'build-with-ak:write',
 } as const;
 
 export type Scope = (typeof SCOPES)[keyof typeof SCOPES];
