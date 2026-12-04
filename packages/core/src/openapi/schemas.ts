@@ -1,9 +1,9 @@
 import * as z from 'zod/v4';
+import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
 import type { ConnectionStoreErrorCode } from '../upstream/connection-model.js';
 import type { OAuthFlowErrorCode } from '../upstream/oauth-http.js';
 import type { UpstreamErrorCode } from '../upstream/upstream-error.js';
-import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 
 /**
  * Response and documentation schemas of the `/api/v1` management API. Request bodies are the zod

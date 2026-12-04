@@ -377,10 +377,12 @@ only what the code in this repository does today.
 
   New connections start `pending`; check each with `.../test`.
 
-- Diagnostics tools: `server_info`, `server_health`.
+- Diagnostics tools: `server_info` (which embeds the same capability registry as
+  `GET /api/v1/capabilities`), `server_health`.
 - Cloudflare Workers adapter and a Node 22.13+ adapter (SQLite storage, Docker image); one portable core
   (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
-  against both.
+  against both, including header handling in both protocol eras (MCP-Protocol-Version, Origin and
+  CORS, Accept, body size and methods).
 
 ## Connect a host
 
@@ -390,7 +392,8 @@ Add the endpoint as a remote MCP server (Streamable HTTP). For example, in Claud
 claude mcp add --transport http agentkit https://staging.mcp.agentkit.best/mcp
 ```
 
-Then call `server_info` to see the protocol versions, enabled modules and your granted scopes.
+Then call `server_info` to see the protocol versions, enabled modules, the capability registry and
+your granted scopes.
 
 ## Repository layout
 

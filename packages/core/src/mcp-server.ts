@@ -1,6 +1,7 @@
 import type { AuthInfo, CallToolResult, ListToolsResult, ServerContext } from '@modelcontextprotocol/server';
 import { McpServer } from '@modelcontextprotocol/server';
 import { principalOf } from './auth/verifier.js';
+import type { Capabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
 import type { DynamicToolSource, GatewayModule, ModuleServices } from './modules/module.js';
 import {
@@ -42,6 +43,8 @@ export interface ModuleState {
 export interface ResolvedRuntime {
   services: ModuleServices;
   modules: ModuleState[];
+  /** The capability registry, shared by `server_info` and `GET /api/v1/capabilities`. */
+  capabilities: Capabilities;
 }
 
 /** Context the HTTP handler passes to the per-request factory. */
@@ -72,7 +75,7 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // compatibility tools with their own scopeChallenge, keeps the SDK's routing.
   const sdkChallenge = server.resolveScopeChallenge;
   server.resolveScopeChallenge = (context) => skillsScopeChallenge(context) ?? sdkChallenge(context);
-  registerDiagnosticsTools(server, { config: deps.config, principal, modules: runtime.modules });
+  registerDiagnosticsTools(server, { capabilities: runtime.capabilities, principal });
   registerSkillCompatTools(server, { skills, principal });
   const dynamic: DynamicToolSource[] = [];
   for (const state of runtime.modules) {

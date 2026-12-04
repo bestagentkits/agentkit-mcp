@@ -2969,11 +2969,18 @@ components:
             properties:
               name:
                 type: string
-              scope:
-                description: "Scope an authenticated caller needs to use the tool"
+              module:
                 type: string
+                description: "`skills` for the always-on tools, else the module that registers it"
+              scopes:
+                type: array
+                items:
+                  type: string
+                description: "Scopes an authenticated caller needs to use the tool (all of them)"
             required:
               - name
+              - module
+              - scopes
             additionalProperties: false
           description: "Tools this instance serves to a caller holding every listed scope"
         auth:
@@ -3016,10 +3023,48 @@ components:
                   description: "Newly discovered upstream tools stay quarantined until approved"
                 maxResultBytes:
                   type: integer
+                exposure:
+                  type: object
+                  properties:
+                    modes:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - on_demand
+                          - direct
+                          - hybrid
+                    defaultMode:
+                      type: string
+                      enum:
+                        - on_demand
+                        - direct
+                        - hybrid
+                    defaultHybridLimit:
+                      type: integer
+                    maxHybridLimit:
+                      type: integer
+                    maxDirectTools:
+                      type: integer
+                    directToolScopes:
+                      type: array
+                      items:
+                        type: string
+                      description: "Scopes a caller needs before upstream tools are listed as direct tools"
+                  required:
+                    - modes
+                    - defaultMode
+                    - defaultHybridLimit
+                    - maxHybridLimit
+                    - maxDirectTools
+                    - directToolScopes
+                  additionalProperties: false
+                  description: "How a caller's upstream tools are exposed; chosen per owner with an exposure profile"
               required:
                 - oauth
                 - toolApprovalRequired
                 - maxResultBytes
+                - exposure
               additionalProperties: false
             - type: "null"
           description: "Upstream gateway features, or null when the gateway module is not running"

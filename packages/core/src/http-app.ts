@@ -68,7 +68,14 @@ export function resolveRuntime(
       ? { module, enabled: true, status: module.description }
       : { module, enabled: false, status: `unavailable: ${availability.reason}` };
   });
-  return { services, modules };
+  const capabilities = describeCapabilities({
+    config,
+    modules,
+    services,
+    scopes: advertisedScopesOf(modules),
+    protectedResourceMetadata: protectedResourceMetadataUrl(config),
+  });
+  return { services, modules, capabilities };
 }
 
 /**
@@ -88,6 +95,11 @@ export function isAllowedHost(request: Request, allowedHosts: readonly string[])
 
 /** Scopes enforced with every module disabled. */
 export const SUPPORTED_SCOPES = [SCOPES.skillsRead] as const;
+
+/** Scopes advertised in protected resource metadata: the base ones plus every running module's. */
+function advertisedScopesOf(modules: readonly ModuleState[]): string[] {
+  return [...new Set([...SUPPORTED_SCOPES, ...modules.filter((m) => m.enabled).flatMap((m) => m.module.scopes)])];
+}
 
 const MCP_CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
@@ -197,9 +209,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   }
   const mcpPath = new URL(config.resourceUrl).pathname;
   const runtime = resolveRuntime(deps, authenticateRoute);
-  const advertisedScopes = [
-    ...new Set([...SUPPORTED_SCOPES, ...runtime.modules.filter((m) => m.enabled).flatMap((m) => m.module.scopes)]),
-  ];
+  const advertisedScopes = runtime.capabilities.auth.scopesSupported;
   // Without a ready schema, module tools are left out of that request; skills still work.
   const degraded: ResolvedRuntime = {
     ...runtime,
@@ -332,12 +342,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   }
 
   // Public and read-only, so it is answered before the storage guard and the module routes' auth.
-  const capabilities = describeCapabilities({
-    config,
-    modules: runtime.modules,
-    scopes: advertisedScopes,
-    protectedResourceMetadata: resourceMetadataUrl,
-  });
+  const { capabilities } = runtime;
   app.get(`${MODULE_ROUTE_PREFIX}capabilities`, (c) => {
     c.header('Access-Control-Allow-Origin', '*');
     c.header('Cache-Control', 'public, max-age=300');

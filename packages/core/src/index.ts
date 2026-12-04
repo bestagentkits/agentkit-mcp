@@ -15,7 +15,7 @@ export {
   CapabilitiesDocument,
   type CapabilityInputs,
   describeCapabilities,
-  GATEWAY_META_TOOLS,
+  moduleTools,
   SKILLS_EXTENSION_ID,
 } from './capabilities.js';
 export * from './catalog/index.js';

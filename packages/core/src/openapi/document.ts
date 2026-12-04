@@ -133,10 +133,7 @@ function merge(...tables: Record<number, readonly string[]>[]): Record<number, s
 
 /** Profile store refusals by status, restricted to the ones an operation can meet. */
 const profileFailures = (only: readonly (keyof typeof PROFILE_WRITE_FAILURES)[]) =>
-  byStatus(
-    Object.fromEntries(Object.entries(PROFILE_WRITE_FAILURES).map(([code, [status]]) => [code, status])),
-    only,
-  );
+  byStatus(Object.fromEntries(Object.entries(PROFILE_WRITE_FAILURES).map(([code, [status]]) => [code, status])), only);
 
 const UPSTREAM_502 = S.UPSTREAM_CODES.filter((code) => code !== 'renewal_busy');
 

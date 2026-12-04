@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import {
-  CapabilitiesDocument,
-  describeCapabilities,
-  GATEWAY_META_TOOLS,
-  SKILLS_EXTENSION_ID,
-} from '../src/capabilities.js';
+import { hasScope, SCOPES } from '../src/auth/scopes.js';
+import { CapabilitiesDocument, describeCapabilities, SKILLS_EXTENSION_ID } from '../src/capabilities.js';
 import { parseConfig } from '../src/config.js';
+import { resolveRuntime } from '../src/http-app.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
+import type { GatewayModule } from '../src/modules/module.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '../src/tools/diagnostics-tools.js';
 import { KEYRING } from './gateway/gateway-harness.js';
@@ -84,15 +82,31 @@ describe('capability registry', () => {
     const served = (await client.listTools()).tools.map((tool) => tool.name).sort();
     await client.close();
     expect(parsed.tools.map((tool) => tool.name).sort()).toEqual(served);
-    for (const { name, scope } of GATEWAY_META_TOOLS) expect(parsed.tools).toContainEqual({ name, scope });
+    const scopesOf = Object.fromEntries(parsed.tools.map((tool) => [tool.name, tool.scopes]));
+    expect(scopesOf).toMatchObject({
+      server_info: [],
+      skills_read: ['skills:read'],
+      mcp_list_servers: ['mcp:discover'],
+      mcp_search_tools: ['mcp:discover'],
+      mcp_diagnose: ['mcp:discover'],
+      mcp_call_tool: ['mcp:invoke'],
+    });
     expect(parsed.upstream).toEqual({
       oauth: true,
       toolApprovalRequired: true,
       maxResultBytes: built.config.upstreamMaxResultBytes,
+      exposure: {
+        modes: ['on_demand', 'direct', 'hybrid'],
+        defaultMode: 'hybrid',
+        defaultHybridLimit: 20,
+        maxHybridLimit: 50,
+        maxDirectTools: 200,
+        directToolScopes: ['mcp:discover', 'mcp:invoke'],
+      },
     });
   });
 
-  it('hides gateway tools from a caller without their scope, matching the scope it names', async () => {
+  it('hides gateway tools from a caller without their scope, matching the scopes it names', async () => {
     const built = await createTestApp(
       { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
       { db: openNodeSqlite(), modules: [createGatewayModule()] },
@@ -103,7 +117,7 @@ describe('capability registry', () => {
     const served = (await client.listTools()).tools.map((tool) => tool.name).sort();
     await client.close();
     const expected = parsed.tools
-      .filter((tool) => tool.scope === undefined || ['skills:read', 'mcp:discover'].includes(tool.scope))
+      .filter((tool) => tool.scopes.every((scope) => ['skills:read', 'mcp:discover'].includes(scope)))
       .map((tool) => tool.name)
       .sort();
     expect(served).toEqual(expected);
@@ -146,12 +160,68 @@ describe('capability registry', () => {
     expect(text).not.toContain(JSON.parse(KEYRING).k1);
   });
 
+  it('serves the same document through server_info', async () => {
+    const built = await createTestApp(
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { db: openNodeSqlite(), modules: [createGatewayModule()] },
+    );
+    const { body } = await capabilitiesOf(built);
+    const client = await connectClient(built.fetchApp, await built.issuer.sign({ scope: 'skills:read' }));
+    const info = (await client.callTool({ name: 'server_info', arguments: {} })).structuredContent as Record<
+      string,
+      unknown
+    >;
+    await client.close();
+    expect(info.capabilities).toEqual(body);
+    expect(info).toMatchObject({
+      name: body.server.name,
+      version: body.server.version,
+      environment: body.server.environment,
+      resource: body.auth.resource,
+      authorizationServer: body.auth.authorizationServers[0],
+      authMode: body.auth.mode,
+      protocolVersions: body.protocol.versions,
+      modules: body.modules,
+    });
+  });
+
+  it("reads a module's tools and their scopes from the module itself", () => {
+    const probe: GatewayModule = {
+      id: 'probe',
+      description: 'probe module',
+      scopes: [SCOPES.mcpDiscover, SCOPES.mcpInvoke],
+      available: () => ({ ok: true }),
+      registerTools(server, _services, principal) {
+        const tool = (name: string) => server.registerTool(name, { description: name }, async () => ({ content: [] }));
+        if (hasScope(principal, SCOPES.mcpDiscover)) tool('probe_look');
+        if (hasScope(principal, SCOPES.mcpDiscover) && hasScope(principal, SCOPES.mcpInvoke)) tool('probe_act');
+      },
+    };
+    const config = parseConfig(
+      { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, DEPLOY_ENV: 'test', MODULES: 'probe' },
+      { version: '1.2.3' },
+    );
+    const { capabilities } = resolveRuntime({ config, skills: undefined as never, modules: [probe] });
+    expect(capabilities.tools.filter((tool) => tool.module === 'probe')).toEqual([
+      { name: 'probe_look', module: 'probe', scopes: ['mcp:discover'] },
+      { name: 'probe_act', module: 'probe', scopes: ['mcp:discover', 'mcp:invoke'] },
+    ]);
+    expect(capabilities.upstream).toBeNull();
+  });
+
   it('is a pure function of configuration and module state', () => {
     const config = parseConfig(
       { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, DEPLOY_ENV: 'test', APP_COMMIT: 'abc1234' },
       { version: '1.2.3' },
     );
-    const inputs = { config, modules: [], scopes: ['skills:read'], protectedResourceMetadata: 'https://gw.test/m' };
+    const { services, modules } = resolveRuntime({ config, skills: undefined as never });
+    const inputs = {
+      config,
+      modules,
+      services,
+      scopes: ['skills:read'],
+      protectedResourceMetadata: 'https://gw.test/m',
+    };
     const document = describeCapabilities(inputs);
     expect(describeCapabilities(inputs)).toEqual(document);
     expect(document.server).toEqual({ name: 'agentkit-mcp', version: '1.2.3', environment: 'test', commit: 'abc1234' });
