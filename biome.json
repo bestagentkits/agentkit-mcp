@@ -1,6 +1,8 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
-  "files": { "includes": ["**", "!**/node_modules", "!**/.wrangler", "!**/coverage", "!**/dist"] },
+  "files": {
+    "includes": ["**", "!**/node_modules", "!**/.wrangler", "!**/coverage", "!**/dist", "!docs/openapi.yaml"]
+  },
   "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
   "javascript": { "formatter": { "quoteStyle": "single" } },
   "linter": { "rules": { "preset": "recommended" } }

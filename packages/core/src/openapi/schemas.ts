@@ -1,0 +1,395 @@
+import * as z from 'zod/v4';
+import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
+import type { ApprovalFailure } from '../policy/approvals.js';
+import type { ConnectionStoreErrorCode } from '../upstream/connection-model.js';
+import type { OAuthFlowErrorCode } from '../upstream/oauth-http.js';
+import type { UpstreamErrorCode } from '../upstream/upstream-error.js';
+
+/**
+ * Response and documentation schemas of the `/api/v1` management API. Request bodies are the zod
+ * schemas the routes validate with (exported from `modules/gateway/rest-*.ts`); responses are built
+ * by the view functions in `modules/gateway/views.ts`, and `test/openapi.test.ts` checks at compile
+ * time that each view and its schema here have the same fields. Response objects stay open
+ * (additional properties allowed) so adding a field is not a breaking change for clients.
+ */
+
+const timestamp = () => z.number().int().describe('Unix time in milliseconds');
+const objectRecord = () => z.record(z.string(), z.unknown());
+
+/** Every value `{ "error": <code> }` of a management API error envelope can carry. */
+const exhaustive =
+  <T extends string>() =>
+  <const L extends readonly T[]>(list: L & ([Exclude<T, L[number]>] extends [never] ? unknown : never)) =>
+    list;
+
+/** Codes a connection store refusal answers with. */
+export const CONNECTION_STORE_CODES = exhaustive<ConnectionStoreErrorCode>()([
+  'invalid_name',
+  'invalid_url',
+  'invalid_update',
+  'name_taken',
+  'limit_reached',
+  'not_found',
+]);
+/** Codes of the upstream OAuth flow (start, callback, complete). */
+export const OAUTH_FLOW_CODES = exhaustive<OAuthFlowErrorCode>()([
+  'discovery_failed',
+  'unsupported_server',
+  'client_registration_failed',
+  'client_required',
+  'invalid_state',
+  'issuer_mismatch',
+  'authorization_denied',
+  'token_request_failed',
+  'invalid_grant',
+  'invalid_client',
+  'unauthorized_client',
+  'too_many_pending',
+  'blocked_destination',
+]);
+/** Codes of a failed upstream operation (test, refresh). */
+export const UPSTREAM_CODES = exhaustive<UpstreamErrorCode>()([
+  'auth_required',
+  'blocked_destination',
+  'transport_error',
+  'timeout',
+  'renewal_busy',
+  'cancelled',
+  'protocol_error',
+  'too_large',
+  'tool_error',
+]);
+/** Codes an approval decision is refused with. */
+export const APPROVAL_FAILURE_CODES = exhaustive<ApprovalFailure>()([
+  'not_found',
+  'self_approval',
+  'not_pending',
+  'not_approved',
+  'expired',
+  'mismatch',
+]);
+/** Destination checks run on a new connection's URL before it is stored. */
+export const DESTINATION_CODES = ['blocked_destination', 'insecure_scheme', 'dns_failed'] as const;
+
+/** Every machine-readable error code the management API and its gate answer with. */
+export const API_ERROR_CODES = [
+  ...new Set([
+    // Authentication, authorization and request gate.
+    'invalid_token',
+    'insufficient_scope',
+    'separation_of_duties',
+    'forbidden_host',
+    'forbidden_origin',
+    'temporarily_unavailable',
+    // Request validation.
+    'invalid_request',
+    'payload_too_large',
+    'not_found',
+    'invalid_config',
+    'invalid_target',
+    'invalid_credential',
+    'fingerprint_required',
+    'fingerprint_mismatch',
+    // Limits.
+    'limit_reached',
+    'rate_limited',
+    // Exposure profiles.
+    'invalid_name',
+    ...Object.keys(PROFILE_WRITE_FAILURES),
+    // Domain refusals.
+    ...CONNECTION_STORE_CODES,
+    ...DESTINATION_CODES,
+    ...APPROVAL_FAILURE_CODES,
+    ...OAUTH_FLOW_CODES,
+    ...UPSTREAM_CODES,
+    // Server side.
+    'renewal_busy',
+    'import_failed',
+    'gateway_unavailable',
+    'storage_unavailable',
+    'internal_error',
+    'unavailable',
+  ]),
+].sort();
+
+export const ErrorCode = z
+  .enum(API_ERROR_CODES as [string, ...string[]])
+  .describe('Machine-readable error code; the operation lists the codes it can answer with in x-error-codes');
+
+export const ErrorEnvelope = z
+  .object({
+    error: ErrorCode,
+    message: z.string().describe('Gateway-written explanation and next step; never carries a credential'),
+    retryAfter: z
+      .number()
+      .int()
+      .optional()
+      .describe('Seconds to wait before retrying (with `rate_limited`, next to the Retry-After header)'),
+  })
+  .describe('Management API error envelope');
+
+export const OAuthErrorBody = z
+  .object({ error: z.string(), error_description: z.string().optional() })
+  .describe(
+    'RFC 6750 error from the bearer-token gate: `invalid_token` (401) or `temporarily_unavailable` (503, issuer keys unreachable)',
+  );
+
+export const GatewayErrorBody = z
+  .object({ error: z.object({ code: ErrorCode, message: z.string().optional() }) })
+  .describe(
+    'Error from the shared HTTP gate, outside the management API envelope: `forbidden_host`, `forbidden_origin`, `storage_unavailable`, `unavailable`',
+  );
+
+export const CredentialInput = z
+  .discriminatedUnion('type', [
+    z.object({ type: z.literal('none') }).strict(),
+    z
+      .object({
+        type: z.literal('api_key'),
+        headers: z
+          .record(z.string().max(64), z.string().max(4096))
+          .describe('Exactly one header, for example {"Authorization": "Bearer ..."}'),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal('headers'),
+        headers: z.record(z.string().max(64), z.string().max(4096)).describe('1 to 16 headers, 8 KiB in total'),
+      })
+      .strict(),
+  ])
+  .describe(
+    'Upstream credential, sealed at rest and never returned. `oauth` credentials are created only by the OAuth flow',
+  );
+
+export const RefreshSummary = z.object({
+  total: z.number().int(),
+  added: z.number().int(),
+  changed: z.number().int().describe('Tools whose fingerprint changed'),
+  quarantined: z.number().int().describe('Tools quarantined after this refresh'),
+  removed: z.number().int().describe('Tools no longer listed upstream, now stale'),
+  skipped: z.number().int().describe('Definitions skipped for an invalid or duplicate name'),
+});
+
+export const ConnectionView = z.object({
+  id: z.string(),
+  name: z.string(),
+  url: z.string().describe('Stored URL, with credential-like query values redacted'),
+  authType: z.enum(['none', 'api_key', 'headers', 'oauth']),
+  status: z.enum(['pending', 'connected', 'auth_required', 'error']),
+  enabled: z.boolean(),
+  trustAnnotations: z
+    .boolean()
+    .describe("The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"),
+  autoApproveContent: z
+    .boolean()
+    .describe(
+      'Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)',
+    ),
+  negotiatedVersion: z.string().nullable(),
+  serverInfo: objectRecord().nullable(),
+  lastError: z.string().nullable(),
+  lastRefreshedAt: timestamp().nullable(),
+  createdAt: timestamp(),
+  updatedAt: timestamp(),
+});
+
+export const OAuthGrantSummary = z.object({
+  issuer: z.string(),
+  resource: z.string(),
+  scope: z.string().nullable(),
+  expiresAt: timestamp().nullable(),
+  refreshable: z.boolean(),
+  registration: z.enum(['preregistered', 'metadata_document', 'dynamic']),
+  obtainedAt: timestamp(),
+});
+
+export const ConnectionHealth = z.object({
+  status: ConnectionView.shape.status,
+  enabled: z.boolean(),
+  lastSuccessAt: timestamp().nullable(),
+  lastErrorAt: timestamp().nullable(),
+  lastErrorCode: z.string().nullable(),
+  lastError: z.string().nullable(),
+  lastRefreshedAt: timestamp().nullable(),
+  negotiatedVersion: z.string().nullable(),
+  auth: z.object({ type: ConnectionView.shape.authType, oauth: OAuthGrantSummary.optional() }),
+  hint: z.string().nullable().describe('Next step, naming the exact route when one applies'),
+});
+
+export const ToolDetail = z.object({
+  connectionId: z.string(),
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  inputSchema: objectRecord(),
+  outputSchema: objectRecord().nullable(),
+  annotations: objectRecord().nullable(),
+  fingerprint: z.string(),
+  approvedFingerprint: z.string().nullable(),
+  revision: z.number().int(),
+  risk: z.string(),
+  state: z.string(),
+  enabled: z.boolean(),
+  discoveredAt: timestamp(),
+});
+
+const ResourceDefinition = z.object({
+  uri: z.string(),
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  mimeType: z.string().nullable(),
+  size: z.number().int().nullable(),
+});
+
+const ResourceTemplateDefinition = z.object({
+  uriTemplate: z.string(),
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  mimeType: z.string().nullable(),
+});
+
+const PromptDefinition = z.object({
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  arguments: z.array(z.object({ name: z.string(), description: z.string().nullable(), required: z.boolean() })),
+});
+
+export const CatalogItemView = z.object({
+  connectionId: z.string(),
+  connection: z.string().describe('Name of the connection'),
+  kind: z.enum(['resource', 'resource_template', 'prompt']),
+  key: z.string().describe('The resource URI, the URI template or the prompt name, as the upstream lists it'),
+  state: z
+    .enum(['active', 'quarantined', 'stale'])
+    .describe('`quarantined` until its current fingerprint is approved; `stale` once the upstream stops listing it'),
+  fingerprint: z.string(),
+  approved: z.boolean().describe('Whether the current fingerprint is the approved one'),
+  definition: z
+    .union([ResourceDefinition, ResourceTemplateDefinition, PromptDefinition])
+    .describe('The sanitized definition the gateway stores (credential values removed)'),
+  discoveredAt: timestamp(),
+});
+
+export const ApprovalView = z.object({
+  id: z.string(),
+  status: z.enum(['pending', 'approved', 'denied', 'consumed', 'expired']),
+  connectionId: z.string(),
+  toolName: z.string(),
+  fingerprint: z.string(),
+  argsDigest: z.string(),
+  requesterClientId: z.string(),
+  decidedByClientId: z.string().nullable(),
+  createdAt: timestamp(),
+  expiresAt: timestamp(),
+  decidedAt: timestamp().nullable(),
+  consumedAt: timestamp().nullable(),
+});
+
+export const PolicyView = z.object({
+  id: z.string(),
+  level: z.enum(['user', 'connection', 'tool']),
+  target: z.string(),
+  action: z.enum(['discover', 'invoke']),
+  effect: z.enum(['allow', 'deny', 'approve']),
+  createdAt: timestamp(),
+});
+
+export const ProfileView = z.object({
+  id: z.string().nullable().describe('Null for the built-in default profile'),
+  name: z.string(),
+  builtIn: z.boolean().describe('The built-in default, used while the owner stores no default'),
+  isDefault: z.boolean(),
+  mode: z.enum(['on_demand', 'direct', 'hybrid']),
+  hybridLimit: z.number().int(),
+  connections: z.array(z.string()).nullable().describe('Connection ids in scope, or null for every connection'),
+  tools: z.array(z.string()).nullable().describe('`<connectionId>/<toolName>` allow list, or null for every tool'),
+  pinned: z.array(z.string()).describe('`<connectionId>/<toolName>` tools hybrid mode always exposes'),
+  createdAt: timestamp().nullable(),
+  updatedAt: timestamp().nullable(),
+});
+
+const nextOffset = () => z.number().int().nullable().describe('Offset of the next page, or null on the last page');
+
+export const ConnectionList = z.object({
+  items: z.array(ConnectionView),
+  total: z.number().int(),
+  nextOffset: nextOffset(),
+});
+export const ConnectionEnvelope = z.object({ connection: ConnectionView });
+export const HealthEnvelope = z.object({ health: ConnectionHealth });
+export const OperationFailure = z.object({ code: z.string(), message: z.string() });
+export const ConnectionSetupResult = z
+  .object({
+    connection: ConnectionView,
+    catalog: RefreshSummary.optional().describe('Present when the test and the catalog refresh succeeded'),
+    error: OperationFailure.optional().describe('Present when the test or the refresh failed'),
+  })
+  .describe('A stored connection with the outcome of its test and catalog refresh');
+export const ConnectionTestResult = z.object({
+  ok: z.boolean(),
+  connection: ConnectionView,
+  health: ConnectionHealth,
+  error: z.string().optional(),
+  message: z.string().optional(),
+});
+export const RefreshResult = z.object({ connection: ConnectionView, catalog: RefreshSummary });
+
+export const ImportItem = z.object({
+  source: z.string().describe("The entry's key in the submitted config"),
+  name: z.string().nullable(),
+  action: z.enum(['create', 'skip', 'refuse']),
+  reason: z.string().optional(),
+  message: z.string().optional(),
+  url: z.string().optional(),
+  credential: z.object({ type: ConnectionView.shape.authType, headerNames: z.array(z.string()) }).optional(),
+  warnings: z.array(z.string()),
+  id: z.string().optional().describe('Set by apply for a created connection'),
+});
+export const ImportSummary = z.object({ create: z.number().int(), skip: z.number().int(), refuse: z.number().int() });
+export const ImportPreview = z.object({ items: z.array(ImportItem), summary: ImportSummary });
+export const ImportApplyResult = z.object({ items: z.array(ImportItem), summary: ImportSummary, next: z.string() });
+export const ImportFailed = z.object({
+  error: z.literal('import_failed'),
+  message: z.string(),
+  items: z.array(ImportItem),
+  summary: ImportSummary,
+});
+
+export const OAuthStartResult = z.object({
+  authorizationUrl: z.string(),
+  expiresAt: timestamp(),
+  issuer: z.string(),
+  resource: z.string(),
+  scope: z.string().nullable(),
+  registration: OAuthGrantSummary.shape.registration,
+  redirectUri: z.string(),
+  next: z.string(),
+});
+export const OAuthCompleteResult = z.object({
+  connection: ConnectionView,
+  catalog: RefreshSummary.optional(),
+  error: z.string().optional(),
+  message: z.string().optional(),
+});
+
+export const ToolList = z.object({ items: z.array(ToolDetail), nextOffset: nextOffset() });
+export const ToolEnvelope = z.object({ tool: ToolDetail });
+export const CatalogItemList = z.object({ items: z.array(CatalogItemView), nextOffset: nextOffset() });
+export const CatalogItemEnvelope = z.object({ item: CatalogItemView });
+export const ApprovalList = z.object({ items: z.array(ApprovalView), nextOffset: nextOffset() });
+export const ApprovalEnvelope = z.object({ approval: ApprovalView });
+export const PolicyList = z.object({ items: z.array(PolicyView), nextOffset: nextOffset() });
+export const PolicyEnvelope = z.object({ policy: PolicyView });
+export const ProfileList = z.object({
+  items: z.array(ProfileView),
+  nextOffset: nextOffset(),
+  effective: ProfileView.describe('The profile MCP requests use now: the stored default, or the built-in one'),
+});
+export const ProfileEnvelope = z.object({ profile: ProfileView });
+export const ClientMetadataDocument = objectRecord().describe(
+  'OAuth client ID metadata document of this gateway (its client_id is this URL)',
+);

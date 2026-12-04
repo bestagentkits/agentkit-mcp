@@ -42,11 +42,32 @@ describe('Origin validation and CORS on the MCP endpoint', () => {
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get('access-control-allow-origin')).toBe('https://app.example');
     expect(preflight.headers.get('access-control-allow-headers')).toMatch(/Authorization/);
+    // Stateless serving has no session or stream resumption to offer.
+    expect(preflight.headers.get('access-control-allow-headers')).not.toMatch(/Mcp-Session-Id|Last-Event-ID/i);
 
     const challenged = await fetchApp(RESOURCE, modern('tools/list', {}, { origin: 'https://app.example' }));
     expect(challenged.status).toBe(401);
     expect(challenged.headers.get('access-control-allow-origin')).toBe('https://app.example');
     expect(challenged.headers.get('access-control-expose-headers')).toMatch(/WWW-Authenticate/);
+    expect(challenged.headers.get('access-control-expose-headers')).not.toMatch(/Mcp-Session-Id/i);
+  });
+
+  it('offers browsers only the methods the stateless transport serves', async () => {
+    const { fetchApp } = await createTestApp({ AUTH_MODE: 'optional', ALLOWED_ORIGINS: 'https://app.example' });
+    const preflight = await fetchApp(RESOURCE, {
+      method: 'OPTIONS',
+      headers: { host: 'gw.test', origin: 'https://app.example', 'access-control-request-method': 'DELETE' },
+    });
+    expect(preflight.headers.get('access-control-allow-methods')).toBe('POST, OPTIONS');
+    for (const method of ['GET', 'DELETE']) {
+      const res = await fetchApp(RESOURCE, {
+        method,
+        headers: { host: 'gw.test', origin: 'https://app.example', accept: 'application/json, text/event-stream' },
+      });
+      expect(res.status, method).toBe(405);
+      expect(res.headers.get('allow'), method).toBe('POST');
+      expect(res.headers.get('access-control-allow-methods'), method).toBe('POST, OPTIONS');
+    }
   });
 
   it('matches scheme and port, so another localhost port is a foreign origin', async () => {

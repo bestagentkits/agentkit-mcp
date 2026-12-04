@@ -1,9 +1,11 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { approvePendingCatalogItems } from '../../catalog/catalog-items.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
+import { traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { ConnectionStoreError } from '../../upstream/connection-model.js';
 import { CredentialError, parseCredential, type UpstreamCredential } from '../../upstream/credential.js';
@@ -24,7 +26,7 @@ import {
 } from './upstream-ops.js';
 import { connectionView } from './views.js';
 
-const NewConnectionBody = z
+export const NewConnectionBody = z
   .object({
     name: z.string().max(32),
     url: z.string().max(2048),
@@ -32,17 +34,23 @@ const NewConnectionBody = z
     credential: z.unknown().default({ type: 'none' }),
   })
   .strict();
-const ConnectionPatch = z
+export const ConnectionPatch = z
   .object({
     enabled: z.boolean().optional(),
     // The owner vouches for the upstream's tool annotations (hybrid auto-fill only).
     trustAnnotations: z.boolean().optional(),
+    // New resources, resource templates and prompts of this upstream are served without approval.
+    autoApproveContent: z.boolean().optional(),
     // Replaces the stored credential; validated by parseCredential like POST, never echoed.
     credential: z.unknown().optional(),
   })
   .strict()
   .refine(
-    (body) => body.enabled !== undefined || body.trustAnnotations !== undefined || body.credential !== undefined,
+    (body) =>
+      body.enabled !== undefined ||
+      body.trustAnnotations !== undefined ||
+      body.autoApproveContent !== undefined ||
+      body.credential !== undefined,
     'nothing to update',
   );
 
@@ -116,9 +124,10 @@ async function withRenewal<T extends TestOutcome | RefreshOutcome>(
 /** Test the connection with its stored credential and, when that works, refresh its catalog. */
 async function testAndRefresh(c: ApiContext, connection: UpstreamConnection) {
   const { gateway, principal } = c.var;
-  const test = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current));
+  const trace = traceOf(c.req.raw);
+  const test = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current, trace));
   if (!test.ok) return { connection: connectionView(test.connection), error: test.error };
-  const refreshed = await refreshConnection(gateway, test.connection);
+  const refreshed = await refreshConnection(gateway, test.connection, { trace });
   await auditRefresh(gateway, principal, refreshed);
   return refreshed.ok
     ? { connection: connectionView(refreshed.connection), catalog: refreshed.summary }
@@ -195,14 +204,21 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const missing = { status: 404, error: 'not_found', message: 'No such connection' } as const;
     let connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(c, action, missing, id);
-    const { enabled, trustAnnotations } = body.data;
-    if (enabled !== undefined || trustAnnotations !== undefined) {
+    const { enabled, trustAnnotations, autoApproveContent } = body.data;
+    if (enabled !== undefined || trustAnnotations !== undefined || autoApproveContent !== undefined) {
       connection = await gateway.connections.update(principal.subject, id, {
         ...(enabled !== undefined ? { enabled } : {}),
         ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
+        ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
       });
       if (!connection) return refuse(c, action, missing, id);
     }
+    // Turning auto-approval on approves the backlog of items still waiting for their first approval
+    // now; the audit records how many, never which. A deployment that requires approval keeps them.
+    const approvedPendingItems =
+      autoApproveContent === true && !gateway.config.upstreamRequireToolApproval
+        ? await approvePendingCatalogItems(gateway.db, principal.subject, id)
+        : null;
     let revoked: boolean | null = null;
     if (credential) {
       const replacingGrant = connection.authType === 'oauth';
@@ -223,6 +239,8 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       detail: {
         ...(enabled !== undefined ? { enabled } : {}),
         ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
+        ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
+        ...(approvedPendingItems !== null ? { approvedPendingItems } : {}),
         // Which kind of credential was stored, never its value.
         ...(credential ? { authReplaced: true, authType: credential.type } : {}),
         ...(revoked !== null ? { grantRevoked: revoked } : {}),
@@ -263,7 +281,8 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
     const startedAt = gateway.now();
-    const outcome = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current));
+    const trace = traceOf(c.req.raw);
+    const outcome = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current, trace));
     await gateway.audit.record(principal, {
       action: 'gateway.connection.test',
       outcome: outcome.ok ? 'success' : 'error',
@@ -283,7 +302,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
     const outcome = await withRenewal(c.var.gateway, connection, (current) =>
-      refreshConnection(c.var.gateway, current),
+      refreshConnection(c.var.gateway, current, { trace: traceOf(c.req.raw) }),
     );
     await auditRefresh(c.var.gateway, c.var.principal, outcome);
     if (outcome.ok) return c.json({ connection: connectionView(outcome.connection), catalog: outcome.summary });

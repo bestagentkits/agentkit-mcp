@@ -15,6 +15,7 @@
     "test:changed": "node scripts/test-changed.mjs",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
+    "openapi": "node scripts/openapi.mjs",
     "build": "pnpm -r build",
     "deploy:staging": "node scripts/deploy-staging.mjs",
     "smoke:staging": "node scripts/smoke.mjs https://staging.mcp.agentkit.best/mcp"

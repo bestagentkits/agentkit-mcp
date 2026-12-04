@@ -1,0 +1,123 @@
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import type * as z from 'zod/v4';
+import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
+import { createGatewayModule } from '../src/modules/gateway/index.js';
+import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
+import type { approvalView, connectionView, toolDetail } from '../src/modules/gateway/views.js';
+import { buildOpenApiDocument, documentedOperations } from '../src/openapi/document.js';
+import type * as S from '../src/openapi/schemas.js';
+import { API_ERROR_CODES } from '../src/openapi/schemas.js';
+import { toYaml } from '../src/openapi/yaml.js';
+import { openNodeSqlite } from '../src/store/node-sqlite.js';
+import { KEYRING } from './gateway/gateway-harness.js';
+import { createTestApp } from './helpers.js';
+
+const DOC_PATH = fileURLToPath(new URL('../../../docs/openapi.yaml', import.meta.url));
+const AUTH_CONTRACT = fileURLToPath(new URL('../../../docs/auth-contract.md', import.meta.url));
+const GATEWAY_SRC = fileURLToPath(new URL('../src/modules/gateway/', import.meta.url));
+
+/** Compile-time drift check: a view and its documented schema have exactly the same fields. */
+type SameKeys<A, B> = [Exclude<keyof A, keyof B>, Exclude<keyof B, keyof A>] extends [never, never] ? true : false;
+type Assignable<A, B> = A extends B ? true : false;
+const viewChecks: [
+  SameKeys<ReturnType<typeof connectionView>, z.infer<typeof S.ConnectionView>>,
+  Assignable<ReturnType<typeof connectionView>, z.infer<typeof S.ConnectionView>>,
+  SameKeys<Awaited<ReturnType<typeof connectionHealth>>, z.infer<typeof S.ConnectionHealth>>,
+  Assignable<Awaited<ReturnType<typeof connectionHealth>>, z.infer<typeof S.ConnectionHealth>>,
+  SameKeys<ReturnType<typeof toolDetail>, z.infer<typeof S.ToolDetail>>,
+  Assignable<ReturnType<typeof toolDetail>, z.infer<typeof S.ToolDetail>>,
+  SameKeys<ReturnType<typeof approvalView>, z.infer<typeof S.ApprovalView>>,
+  Assignable<ReturnType<typeof approvalView>, z.infer<typeof S.ApprovalView>>,
+  SameKeys<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
+  Assignable<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
+] = [true, true, true, true, true, true, true, true, true, true];
+
+describe('OpenAPI contract', () => {
+  const yaml = toYaml(buildOpenApiDocument());
+
+  it('matches the committed docs/openapi.yaml (run `pnpm openapi` after changing the API)', () => {
+    if (process.env.OPENAPI_WRITE === '1') writeFileSync(DOC_PATH, yaml);
+    const committed = readFileSync(DOC_PATH, 'utf8');
+    expect(committed === yaml, 'docs/openapi.yaml is stale: run `pnpm openapi` and commit the result').toBe(true);
+    expect(viewChecks.every(Boolean)).toBe(true);
+  });
+
+  it('is deterministic', () => {
+    expect(toYaml(buildOpenApiDocument())).toBe(yaml);
+  });
+
+  it('documents exactly the routes the gateway mounts under /api/v1', async () => {
+    const built = await createTestApp(
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { db: openNodeSqlite(), modules: [createGatewayModule()] },
+    );
+    const mounted = new Set(
+      built.app.routes
+        .filter((route) => route.method !== 'ALL' && route.path.startsWith('/api/v1/'))
+        .map((route) => `${route.method} ${route.path.slice('/api/v1'.length).replace(/:(\w+)/g, '{$1}')}`),
+    );
+    expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
+  });
+
+  it('declares bearer auth with mcp:manage on every management operation and none on public ones', () => {
+    const doc = buildOpenApiDocument();
+    for (const [path, item] of Object.entries(doc.paths)) {
+      for (const [method, op] of Object.entries(item) as [string, Record<string, unknown>][]) {
+        const tags = op.tags as string[];
+        if (tags.includes('oauth-public') || tags.includes('capabilities')) {
+          expect(op.security, `${method} ${path}`).toEqual([]);
+          continue;
+        }
+        expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: ['mcp:manage'] }]);
+        const shared = doc.components.responses as Record<string, { 'x-error-codes'?: string[] }>;
+        const responses = Object.fromEntries(
+          Object.entries(op.responses as Record<string, { $ref?: string; 'x-error-codes'?: string[] }>).map(
+            ([status, response]) => [status, response.$ref ? shared[response.$ref.split('/').at(-1) ?? ''] : response],
+          ),
+        );
+        expect(responses['401']?.['x-error-codes']).toEqual(['invalid_token']);
+        expect(responses['403']?.['x-error-codes']).toContain('insufficient_scope');
+        if (method !== 'get') {
+          expect(op['x-forbidden-scopes']).toEqual(['mcp:invoke']);
+          expect(responses['403']?.['x-error-codes']).toContain('separation_of_duties');
+          expect(responses['429']?.['x-error-codes']).toContain('rate_limited');
+        }
+      }
+    }
+  });
+
+  it('lists every error code of docs/auth-contract.md in the ErrorCode enum', () => {
+    const errors = readFileSync(AUTH_CONTRACT, 'utf8').split('\n## Errors\n')[1]?.split('\n## ')[0] ?? '';
+    const rows = errors.split('\n').filter((line) => /^\|\s*\d{3}\s*\|/.test(line));
+    const codes = rows.flatMap((row) => [...(row.split('|')[2] ?? '').matchAll(/`([a-z_]+)`/g)].map((m) => m[1]));
+    expect(codes.length).toBeGreaterThan(20);
+    expect(codes.filter((code) => !API_ERROR_CODES.includes(code as string))).toEqual([]);
+  });
+
+  it('lists every error code the management routes answer with', () => {
+    const emitted = new Set<string>();
+    for (const file of readdirSync(GATEWAY_SRC).filter((name) => name.startsWith('rest-'))) {
+      const source = readFileSync(`${GATEWAY_SRC}${file}`, 'utf8');
+      for (const match of source.matchAll(/apiError\(\s*c,\s*\d{3},\s*'([a-z_]+)'/g)) emitted.add(match[1] as string);
+      for (const match of source.matchAll(/error: '([a-z_]+)'/g)) emitted.add(match[1] as string);
+    }
+    expect(emitted.size).toBeGreaterThan(10);
+    expect([...emitted].filter((code) => !API_ERROR_CODES.includes(code))).toEqual([]);
+  });
+
+  it('keeps request bodies strict, so the CLI learns about refused unknown fields', () => {
+    const schemas = buildOpenApiDocument().components.schemas as Record<string, { additionalProperties?: boolean }>;
+    for (const name of [
+      'NewConnectionRequest',
+      'ConnectionPatchRequest',
+      'ImportRequest',
+      'PolicyRequest',
+      'ResourceApprovalRequest',
+      'PromptApprovalRequest',
+    ]) {
+      expect(schemas[name]?.additionalProperties, name).toBe(false);
+    }
+  });
+});

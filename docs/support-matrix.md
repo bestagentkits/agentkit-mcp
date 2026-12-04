@@ -36,6 +36,35 @@ Columns:
 | VS Code                   | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
 | ChatGPT                   | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
 
+## Capability registry
+
+What one deployment serves is published at `GET /api/v1/capabilities`: public (no token, CORS `*`,
+cached for 5 minutes) and read-only, on every instance whatever `MODULES` says. The `server_info`
+tool embeds the same document as its `capabilities` field and reads its summary fields from it. It is
+built once per instance by [`capabilities.ts`](../packages/core/src/capabilities.ts) from
+configuration and module state, and its shape is the `CapabilitiesDocument` schema in
+[`openapi.yaml`](openapi.yaml). Module tools are not listed by hand: each running module is asked to
+register its tools for a caller holding every scope it enforces, and a scope is listed for a tool when
+the tool disappears without it.
+
+| Field        | What it states                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server`     | Name, version, build commit when known, deployment environment                                                                                                                                                                                                                                                                                                                                                                     |
+| `protocol`   | MCP revisions served (newest first), Streamable HTTP, the endpoint, and that the 2025 era is served statelessly                                                                                                                                                                                                                                                                                                                    |
+| `extensions` | `io.modelcontextprotocol/skills` and the compatibility tools that cover hosts without it                                                                                                                                                                                                                                                                                                                                           |
+| `modules`    | Each module, whether it runs here, and why not                                                                                                                                                                                                                                                                                                                                                                                     |
+| `tools`      | Every tool this instance can serve, the module that registers it and the scopes an authenticated caller needs for it; module tools only while their module runs                                                                                                                                                                                                                                                                    |
+| `content`    | Whether resources, prompts and completions are served (resources always, for the skills) and the running modules that serve them                                                                                                                                                                                                                                                                                                   |
+| `auth`       | `AUTH_MODE`, the resource, the authorization server, the protected resource metadata URL and the advertised scopes                                                                                                                                                                                                                                                                                                                 |
+| `upstream`   | While the gateway runs: upstream OAuth, approval of new tools, resources and prompts, the result size cap, `exposure` (the exposure modes, the default mode, the hybrid and direct tool limits, and the scopes direct tools need) and `content` (the gateway's own prompts, the scopes gateway and upstream content need, the list page size, the items stored per connection and kind, and the completion value cap); else `null` |
+| `telemetry`  | Whether OpenTelemetry traces are exported (`OTEL_EXPORTER_OTLP_ENDPOINT` set), never the collector or its headers                                                                                                                                                                                                                                                                                                                  |
+
+It describes the deployment, not a host: a capability listed there is served by the gateway, and
+whether a host uses it is what the matrix above records. Tests in
+[`capabilities.test.ts`](../packages/core/test/capabilities.test.ts) hold the `tools` list equal to
+what `tools/list` returns for a caller with every advertised scope, and `content` equal to the
+capabilities the MCP server advertises.
+
 ## Known limits on the evidence
 
 - **No real sign-in yet.** Staging runs `AUTH_MODE=optional` because the staging authorization

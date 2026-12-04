@@ -504,6 +504,15 @@ function hybridScopes(
 /** Why a direct call names no tool: no exposable tool has that alias, or more than one does. */
 export type DirectCallMiss = 'not_found' | 'ambiguous';
 
+/**
+ * For a hashed alias, the `<connection>__` names it could start with and the name hash it ends with
+ * (see {@link toolAlias}); null for a plain alias, which names its connection and item exactly.
+ */
+export function hashedAliasParts(alias: string): { connectionNames: string[]; nameHash: string } | null {
+  if (!HASHED_TAIL.test(alias)) return null;
+  return { connectionNames: connectionNamesIn(alias), nameHash: alias.slice(-HASH_CHARS) };
+}
+
 /** The `<connection>__` prefixes of an alias that could be connection names. */
 function connectionNamesIn(alias: string): string[] {
   const names: string[] = [];

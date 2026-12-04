@@ -33,6 +33,13 @@ export const DAY_MS = 24 * HOUR_MS;
 export const TOOL_CALLS_PER_MINUTE = 60;
 /** Daily call budget: most `mcp_call_tool` calls one owner may start per UTC day. */
 export const TOOL_CALLS_PER_DAY = 5_000;
+/**
+ * Largest number of federated completions (`completion/complete` proxied to an upstream) one owner
+ * may start per minute. Hosts send one per keystroke, so it is generous and separate from tool calls.
+ */
+export const COMPLETIONS_PER_MINUTE = 300;
+/** Daily budget of federated completions per owner. */
+export const COMPLETIONS_PER_DAY = 20_000;
 /** Largest number of management API changes (any method but GET/HEAD) one owner may make per minute. */
 export const API_MUTATIONS_PER_MINUTE = 30;
 /** Upstream OAuth authorizations one owner may start per hour; each start may contact a third party. */

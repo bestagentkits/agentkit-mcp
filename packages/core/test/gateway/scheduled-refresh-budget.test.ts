@@ -45,8 +45,16 @@ type Upstream = 'healthy' | 'paginating' | 'redirecting' | 'oauth' | 'oauth_revo
  */
 async function worstCaseRun(
   owner0: Upstream,
-  contention: { owner1?: Upstream; leaseHeld?: boolean; leaseKept?: boolean; content?: boolean } = {},
+  contention: {
+    owner1?: Upstream;
+    leaseHeld?: boolean;
+    leaseKept?: boolean;
+    content?: boolean;
+    /** Connections the run refreshes: 2 (one per owner) unless given; null runs the default. */
+    limit?: number | null;
+  } = {},
 ) {
+  const limit = contention.limit === undefined ? 2 : contention.limit;
   const raw = openNodeSqlite();
   await ensureSchema(raw);
   const fetches = { upstream: 0, doh: 0 };
@@ -166,7 +174,10 @@ async function worstCaseRun(
   // A fresh services object, as each cron invocation builds, so schema checks are counted too.
   const { db, counter } = countingDatabase(raw);
   const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate };
-  const result = await createGatewayModule(options).runScheduled(services, { now: NOW });
+  const result = await createGatewayModule(options).runScheduled(services, {
+    now: NOW,
+    ...(limit === null ? {} : { limit }),
+  });
   return { raw, setup, ids, result, counter, fetches, oauth, pauses: () => pauses };
 }
 
@@ -294,7 +305,7 @@ describe('scheduled maintenance budget', () => {
   });
 
   it('keeps the default run within the Workers Free per-invocation D1 query and subrequest limits', async () => {
-    const { result, counter, fetches } = await worstCaseRun('healthy');
+    const { result, counter, fetches } = await worstCaseRun('healthy', { limit: null });
 
     expect(result.failed).toEqual([]);
     expect(result.refresh).toMatchObject({
@@ -329,9 +340,9 @@ describe('scheduled maintenance budget', () => {
     // in the catalog batch, so the D1 count does not change.
     const requests = SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3;
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 10 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit,
-      upstream: requests * SCHEDULED_REFRESH_DEFAULTS.limit,
-      doh: 2 * requests * SCHEDULED_REFRESH_DEFAULTS.limit,
+      d1: 10 + 7 * 2,
+      upstream: requests * 2,
+      doh: 2 * requests * 2,
     });
     expectWithinFreeLimits(counter, fetches);
     const stored = await raw.prepare('SELECT kind, COUNT(*) AS n FROM catalog_items GROUP BY kind ORDER BY kind').all();
@@ -353,6 +364,25 @@ describe('scheduled maintenance budget', () => {
     expectWithinFreeLimits(counter, fetches);
     // Per connection: 7 upstream requests and one token request, each with two DNS lookups.
     expect(fetches.upstream + fetches.doh).toBe(2 * 3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1));
+  });
+
+  it('leaves real headroom in the default run even in its worst case', async () => {
+    // Whichever connection the rotation picks is OAuth, waits for a held lease, renews and lists
+    // every optional catalog.
+    const { result, counter, fetches } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      leaseHeld: true,
+      content: true,
+      limit: null,
+    });
+    expect(SCHEDULED_REFRESH_DEFAULTS.limit).toBe(1);
+    expect(result.refresh).toMatchObject({ selected: 1, refreshed: 1, failed: 0 });
+    // 7 upstream requests and one token request, each with two DNS lookups: 24 of 50 subrequests.
+    expect(fetches.upstream + fetches.doh).toBe(3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1));
+    expect(FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION - (fetches.upstream + fetches.doh)).toBeGreaterThanOrEqual(25);
+    // The run's own 10 queries plus at most 17 for the connection: 27 of 50.
+    expect(counter.calls).toBeLessThanOrEqual(10 + 17);
+    expect(FREE_D1_QUERIES_PER_INVOCATION - counter.calls).toBeGreaterThanOrEqual(23);
   });
 
   for (const kind of ['paginating', 'redirecting'] as const) {

@@ -21,6 +21,14 @@ export {
   type TokenExchangerOptions,
 } from './auth/token-exchange.js';
 export { createTokenVerifier, type Principal, principalOf } from './auth/verifier.js';
+export {
+  type Capabilities,
+  CapabilitiesDocument,
+  type CapabilityInputs,
+  describeCapabilities,
+  moduleTools,
+  SKILLS_EXTENSION_ID,
+} from './capabilities.js';
 export * from './catalog/index.js';
 export {
   type AuthMode,

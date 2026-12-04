@@ -79,7 +79,9 @@ async function budgetHarness(connections: readonly string[], extraResources = 0)
     const added = await api('POST', '/connections', { name, url: `https://${name}.test/mcp`, credential: CREDENTIAL });
     expect(added.status).toBe(201);
     ids.push(added.json.connection.id);
-    expect((await api('POST', `/connections/${added.json.connection.id}/refresh`)).status).toBe(200);
+    const id = added.json.connection.id as string;
+    expect((await api('PATCH', `/connections/${id}`, { autoApproveContent: true })).status).toBe(200);
+    expect((await api('POST', `/connections/${id}/refresh`)).status).toBe(200);
   }
 
   /** One stateless MCP request (one invocation), with the D1 queries and external subrequests it made. */
@@ -127,9 +129,10 @@ describe('content budget', () => {
     } while (cursor);
     expect(costs.filter((d1) => d1 > 0).length).toBeGreaterThanOrEqual(2);
     expect(costs.every((d1) => d1 === 0 || d1 === 4)).toBe(true);
-    // Two first-party summaries, one diagnostics view per connection, and every catalogued resource.
+    // The effective profile (the policy summary needs mcp:manage), one diagnostics view per
+    // connection, and every catalogued resource.
     expect(seen.filter((uri) => uri.startsWith('agentkit-mcp://'))).toHaveLength(
-      2 + 3 + 3 * MAX_CATALOG_ITEMS_PER_LIST,
+      1 + 3 + 3 * MAX_CATALOG_ITEMS_PER_LIST,
     );
     expect(new Set(seen).size).toBe(seen.length);
 
@@ -149,7 +152,6 @@ describe('content budget', () => {
   it('reads first-party resources and gets first-party prompts with at most 2 queries and no fetch', async () => {
     const h = await budgetHarness(['alpha']);
     for (const uri of [
-      'agentkit-mcp://gateway/policy-summary',
       'agentkit-mcp://gateway/profiles/effective',
       `agentkit-mcp://gateway/connections/${h.ids[0]}/diagnostics`,
     ]) {

@@ -61,7 +61,7 @@ const PROMPTS: readonly FirstPartyPrompt[] = [
         `A tool call through the AgentKit gateway is failing on the server "${args.server}"${args.tool ? `, tool "${args.tool}"` : ''}. Diagnose it without changing anything:`,
         `1. Call mcp_diagnose with {"server": "${args.server}"} and read status, lastErrorCode and hint (the same view is the resource ${DIAGNOSTICS_URI_TEMPLATE}).`,
         `2. ${args.tool ? `Call mcp_get_tool with {"server": "${args.server}", "tool": "${args.tool}"}` : 'Find the tool with mcp_search_tools, then inspect it with mcp_get_tool'} and compare the arguments with its input schema.`,
-        `3. Read ${POLICY_SUMMARY_URI} to see whether a policy denies the tool or requires approval.`,
+        `3. To see whether a policy denies the tool or requires approval, read ${POLICY_SUMMARY_URI} if your token holds mcp:manage; otherwise ask the person who manages the gateway.`,
         '4. Explain the error code from the failing call: invalid_arguments and schema_unsupported mean the arguments or schema; approval_required and approval_invalid mean a person must approve the exact call; policy_denied means a policy; auth_required means the connection needs a new credential or authorization; budget_exceeded, too_large and timeout mean the upstream needed more than one call allows; rate_limited means wait for retryAfter seconds.',
         'Fixes to connections, policies and approvals are made by a person through the management API, never by you.',
       ].join('\n'),

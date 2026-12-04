@@ -211,7 +211,7 @@ describe('refreshStaleCatalogs', () => {
       return update(owner, id, patch);
     });
 
-    expect(await refreshStaleCatalogs(s.ctx)).toMatchObject({ refreshed: 1, failed: 1 });
+    expect(await refreshStaleCatalogs(s.ctx, { limit: 2 })).toMatchObject({ refreshed: 1, failed: 1 });
     expect(await s.ctx.connections.get(OWNER, b.id)).toMatchObject({ lastRefreshedAt: NOW });
     // The claim is released even though the refresh threw, so the next run can retry it.
     const lease = await s.db

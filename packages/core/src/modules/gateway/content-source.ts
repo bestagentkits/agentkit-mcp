@@ -11,7 +11,13 @@ import type {
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { hasScope, SCOPES, type Scope } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
-import { listCatalogItems } from '../../catalog/catalog-items.js';
+import {
+  type CatalogItem,
+  type CatalogItemDefinition,
+  type CatalogItemPosition,
+  listCatalogItemPage,
+  MAX_RESOURCE_URI_CHARS,
+} from '../../catalog/catalog-items.js';
 import type { DynamicContentSource, ScopeChallenge, ScopeChallengeContext } from '../module.js';
 import {
   guardedContent,
@@ -23,13 +29,16 @@ import {
 import type { GatewayContext } from './context.js';
 import { ALIAS_SEPARATOR } from './exposure.js';
 import {
-  aliasedPrompts,
+  auditProbe,
   checkCompletionRequest,
   completeFederated,
+  type FederationScope,
   federationScope,
   getFederatedPrompt,
+  itemOf,
   MAX_COMPLETION_VALUES,
   promptEntry,
+  promptPage,
   readFederatedResource,
   resourceEntry,
   templateEntry,
@@ -45,6 +54,7 @@ import {
   DIAGNOSTICS_VARIABLE,
   firstPartyResources,
   firstPartyTemplates,
+  POLICY_SUMMARY_URI,
   readFirstParty,
 } from './first-party-resources.js';
 import { FIRST_PARTY_URI_PREFIX, isGatewayUri, UPSTREAM_URI_PREFIX } from './resource-uris.js';
@@ -52,11 +62,24 @@ import { FIRST_PARTY_URI_PREFIX, isGatewayUri, UPSTREAM_URI_PREFIX } from './res
 /** Entries in one page of a gateway resource, template or prompt list. */
 export const CONTENT_PAGE_SIZE = 100;
 
-const DISCOVER: readonly Scope[] = [SCOPES.mcpDiscover];
-const DISCOVER_INVOKE: readonly Scope[] = [SCOPES.mcpDiscover, SCOPES.mcpInvoke];
+/** Scopes a first-party (gateway-authored) resource or prompt needs. */
+export const FIRST_PARTY_CONTENT_SCOPES: readonly Scope[] = [SCOPES.mcpDiscover];
+/**
+ * Scopes the policy summary resource needs: it shows the owner's whole rule set, which the
+ * management API (`/api/v1/policies`) shows only to `mcp:manage`, so it needs that scope too.
+ */
+export const POLICY_SUMMARY_SCOPES: readonly Scope[] = [SCOPES.mcpManage];
+/** Scopes a federated (upstream) resource, prompt or completion needs: it contacts the upstream. */
+export const FEDERATED_CONTENT_SCOPES: readonly Scope[] = [SCOPES.mcpDiscover, SCOPES.mcpInvoke];
+const DISCOVER = FIRST_PARTY_CONTENT_SCOPES;
+const DISCOVER_INVOKE = FEDERATED_CONTENT_SCOPES;
 
-/** The scopes reading a gateway resource URI needs: discover, plus invoke for an upstream one. */
+/**
+ * The scopes reading a gateway resource URI needs: discover, plus invoke for an upstream one, and
+ * manage for the policy summary.
+ */
 function uriScopes(uri: string): readonly Scope[] {
+  if (uri === POLICY_SUMMARY_URI) return POLICY_SUMMARY_SCOPES;
   return uri.startsWith(UPSTREAM_URI_PREFIX) ? DISCOVER_INVOKE : DISCOVER;
 }
 
@@ -71,7 +94,8 @@ const str = (value: unknown): string | undefined => (typeof value === 'string' ?
 /**
  * The scopes one content request needs, or null when the gateway does not serve it. Lists need none
  * here: without `mcp:discover` they are simply empty. First-party resources and prompts need
- * `mcp:discover`; federated ones contact an upstream and need `mcp:invoke` as well.
+ * `mcp:discover` (the policy summary `mcp:manage` instead); federated ones contact an upstream and
+ * need `mcp:invoke` as well.
  */
 export function contentScopes(method: string, params: Record<string, unknown> | undefined): readonly Scope[] | null {
   switch (method) {
@@ -122,15 +146,86 @@ function requireScopes(principal: Principal | undefined, scopes: readonly Scope[
   return principal;
 }
 
-/** One page of an in-memory list, by a decimal offset cursor. */
-function page<T>(items: readonly T[], cursor: string | undefined): { items: T[]; nextCursor?: string } {
-  const start = cursor === undefined ? 0 : /^\d{1,9}$/.test(cursor) ? Number(cursor) : Number.NaN;
-  if (!Number.isInteger(start) || start > items.length) {
-    throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid cursor; restart listing without one');
+const invalidCursor = () =>
+  new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid cursor; restart listing without one');
+
+/**
+ * Where a list page starts: an offset into the first-party entries (`f/<n>`), or the position after
+ * a federated item (`u/<connection id>/<key>`, both percent-encoded; `u` alone is the first one).
+ */
+type Cursor = { firstParty: number } | { after: CatalogItemPosition | null };
+
+const MAX_CURSOR_CHARS = 4 * MAX_RESOURCE_URI_CHARS;
+
+function parseCursor(cursor: string | undefined): Cursor {
+  if (cursor === undefined) return { firstParty: 0 };
+  if (cursor.length > MAX_CURSOR_CHARS) throw invalidCursor();
+  const offset = /^f\/(\d{1,4})$/.exec(cursor);
+  if (offset) return { firstParty: Number(offset[1]) };
+  if (cursor === 'u') return { after: null };
+  const position = /^u\/([^/]{1,192})\/([^/]+)$/.exec(cursor);
+  if (!position) throw invalidCursor();
+  try {
+    return {
+      after: { connectionId: decodeURIComponent(position[1] ?? ''), key: decodeURIComponent(position[2] ?? '') },
+    };
+  } catch {
+    throw invalidCursor();
   }
-  const next = start + CONTENT_PAGE_SIZE;
-  const slice = items.slice(start, next);
-  return next < items.length ? { items: slice, nextCursor: String(next) } : { items: slice };
+}
+
+const cursorAfter = (position: CatalogItemPosition) =>
+  `u/${encodeURIComponent(position.connectionId)}/${encodeURIComponent(position.key)}`;
+
+/** One page of federated entries read from D1: the entries, the last position read, and whether more follow. */
+interface FederatedPage<T> {
+  entries: T[];
+  last: CatalogItemPosition | null;
+  more: boolean;
+}
+
+/**
+ * One page of a gateway list: the first-party entries first (in memory, a handful), then the
+ * federated ones, read one page at a time from D1 by keyset (`federated` reads at most `limit`
+ * entries after a position; null when the caller sees none). A first-party offset past the end, or
+ * a malformed cursor, is refused.
+ */
+async function contentPage<T>(
+  own: readonly T[],
+  cursor: string | undefined,
+  federated: ((after: CatalogItemPosition | null, limit: number) => Promise<FederatedPage<T>>) | null,
+): Promise<{ items: T[]; nextCursor?: string }> {
+  const at = parseCursor(cursor);
+  const items: T[] = [];
+  let after: CatalogItemPosition | null = null;
+  if ('firstParty' in at) {
+    if (at.firstParty > own.length) throw invalidCursor();
+    const next = at.firstParty + CONTENT_PAGE_SIZE;
+    items.push(...own.slice(at.firstParty, next));
+    if (next < own.length) return { items, nextCursor: `f/${next}` };
+  } else {
+    after = at.after;
+  }
+  if (!federated) return { items };
+  const room = CONTENT_PAGE_SIZE - items.length;
+  if (room === 0) return { items, nextCursor: after ? cursorAfter(after) : 'u' };
+  const page = await federated(after, room);
+  items.push(...page.entries);
+  return page.more && page.last ? { items, nextCursor: cursorAfter(page.last) } : { items };
+}
+
+/** A reader of one page of the scope's active items of one kind, shaped by `entry` (null drops one). */
+function federatedReader<K extends 'resource' | 'resource_template', T>(
+  load: { ctx: GatewayContext; owner: string; scope: FederationScope },
+  kind: K,
+  entry: (item: CatalogItem<CatalogItemDefinition<K>>) => Promise<T | null>,
+) {
+  const names = new Map(load.scope.federated.map((connection) => [connection.id, connection.name]));
+  return async (after: CatalogItemPosition | null, limit: number): Promise<FederatedPage<T>> => {
+    const page = await listCatalogItemPage(load.ctx.db, load.owner, kind, [...names.keys()], after, limit);
+    const entries = await Promise.all(page.rows.map((row) => entry(itemOf(row, names.get(row.connectionId) ?? ''))));
+    return { entries: entries.filter((value) => value !== null), last: page.last, more: page.more };
+  };
 }
 
 const withCursor = (nextCursor: string | undefined) => (nextCursor === undefined ? {} : { nextCursor });
@@ -197,32 +292,27 @@ export function gatewayContentSource(
 
   return {
     async listResources(cursor): Promise<ListResourcesResult> {
-      const resources = await guardedContent(async (): Promise<Resource[]> => {
+      const { items, nextCursor } = await guardedContent(async () => {
         const loaded = await scope();
-        if (!loaded) return [];
-        const own = firstPartyResources(loaded.scope.all);
-        if (!federates) return own;
-        const ids = loaded.scope.federated.map((connection) => connection.id);
-        const items = await listCatalogItems(loaded.ctx.db, loaded.owner, 'resource', ids);
-        return [...own, ...(await Promise.all(items.map(resourceEntry)))];
+        if (!loaded) return contentPage<Resource>([], cursor, null);
+        // The policy summary is listed only to a caller that may read it.
+        const own = firstPartyResources(loaded.scope.all).filter(
+          (resource) => resource.uri !== POLICY_SUMMARY_URI || hasScope(principal, SCOPES.mcpManage),
+        );
+        const federated = federates ? federatedReader(loaded, 'resource', resourceEntry) : null;
+        return contentPage(own, cursor, federated);
       });
-      const { items, nextCursor } = page(resources, cursor);
       return { resources: items, ...withCursor(nextCursor) };
     },
 
     async listResourceTemplates(cursor): Promise<ListResourceTemplatesResult> {
-      const templates = await guardedContent(async (): Promise<ResourceTemplateType[]> => {
-        if (!discover || owner === undefined) return [];
+      const { items, nextCursor } = await guardedContent(async () => {
+        if (!discover || owner === undefined) return contentPage<ResourceTemplateType>([], cursor, null);
         const own = firstPartyTemplates();
-        if (!federates) return own;
-        const loaded = await scope();
-        if (!loaded) return own;
-        const ids = loaded.scope.federated.map((connection) => connection.id);
-        const items = await listCatalogItems(loaded.ctx.db, loaded.owner, 'resource_template', ids);
-        const entries = await Promise.all(items.map(templateEntry));
-        return [...own, ...entries.filter((entry): entry is ResourceTemplateType => entry !== null)];
+        const loaded = federates ? await scope() : null;
+        const federated = loaded ? federatedReader(loaded, 'resource_template', templateEntry) : null;
+        return contentPage(own, cursor, federated);
       });
-      const { items, nextCursor } = page(templates, cursor);
       return { resourceTemplates: items, ...withCursor(nextCursor) };
     },
 
@@ -233,7 +323,11 @@ export function gatewayContentSource(
         const ctx = await load();
         if (uri.startsWith(FIRST_PARTY_URI_PREFIX)) {
           const result = await readFirstParty(ctx, caller.subject, uri);
-          if (!result) throw resourceNotFound(uri);
+          if (!result) {
+            // A probe for a first-party resource the caller does not have is limited and audited like a federated one.
+            await auditProbe(ctx, caller, 'gateway.resource.read', 'gateway', 'resource_not_found');
+            throw resourceNotFound(uri);
+          }
           return result;
         }
         return readFederatedResource(ctx, caller, uri, request);
@@ -241,16 +335,18 @@ export function gatewayContentSource(
     },
 
     async listPrompts(cursor): Promise<ListPromptsResult> {
-      const prompts = await guardedContent(async (): Promise<Prompt[]> => {
-        if (!discover || owner === undefined) return [];
+      const { items, nextCursor } = await guardedContent(async () => {
+        if (!discover || owner === undefined) return contentPage<Prompt>([], cursor, null);
         const own = firstPartyPrompts();
-        if (!federates) return own;
-        const loaded = await scope();
-        if (!loaded) return own;
-        const federated = await aliasedPrompts(loaded.ctx, loaded.owner, loaded.scope);
-        return [...own, ...federated.map(promptEntry)];
+        const loaded = federates ? await scope() : null;
+        const federated = loaded
+          ? async (after: CatalogItemPosition | null, limit: number) => {
+              const page = await promptPage(loaded.ctx, loaded.owner, loaded.scope, after, limit);
+              return { entries: page.prompts.map(promptEntry), last: page.last, more: page.more };
+            }
+          : null;
+        return contentPage(own, cursor, federated);
       });
-      const { items, nextCursor } = page(prompts, cursor);
       return { prompts: items, ...withCursor(nextCursor) };
     },
 

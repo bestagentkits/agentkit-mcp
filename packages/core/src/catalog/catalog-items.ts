@@ -2,6 +2,7 @@ import { canonicalJson } from '../policy/canonical-json.js';
 import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 import { scrubUpstreamContent } from '../upstream/upstream-error.js';
 import { capText, MAX_TITLE_CHARS, TOOL_NAME } from './catalog-model.js';
+import { toolNameHash } from './fingerprint.js';
 
 /**
  * Upstream resources, resource templates and prompts cached per owner's connection in
@@ -14,8 +15,9 @@ import { capText, MAX_TITLE_CHARS, TOOL_NAME } from './catalog-model.js';
  * and stripped of hidden characters and of the connection's own credential values on the way in.
  *
  * Like tools, every item is fingerprinted over its full model-visible upstream definition (see
- * {@link itemFingerprint}) and keeps the fingerprint its owner approved. A new item is approved as
- * first seen, unless the deployment requires approval of new upstream definitions
+ * {@link itemFingerprint}) and keeps the fingerprint its owner approved. A new item starts
+ * `quarantined` (pending its first approval) unless the owner turned on the connection's
+ * `autoApproveContent` and the deployment does not require approval of new upstream definitions
  * (`UPSTREAM_REQUIRE_TOOL_APPROVAL`); a changed one is `quarantined` until a manager approves the new
  * fingerprint through the management API; one no longer listed becomes `stale` and keeps its
  * approval, so coming back changed still quarantines it. Only `active` items are listed, read,
@@ -245,6 +247,8 @@ interface KeyedDefinition {
   key: string;
   definition: object;
   fingerprint: string;
+  /** The hash ending a prompt's hashed alias (see `toolAlias`), so a listing page can check it is unique. */
+  nameHash: string | null;
 }
 
 async function keyed<T extends object>(
@@ -260,7 +264,12 @@ async function keyed<T extends object>(
     const definition = sanitize(value, secrets);
     if (!definition || seen.has(key(definition))) continue;
     seen.add(key(definition));
-    items.push({ key: key(definition), definition, fingerprint: await itemFingerprint(kind, value) });
+    items.push({
+      key: key(definition),
+      definition,
+      fingerprint: await itemFingerprint(kind, value),
+      nameHash: kind === 'prompt' ? await toolNameHash(key(definition)) : null,
+    });
   }
   return items;
 }
@@ -270,7 +279,9 @@ async function keyed<T extends object>(
  * catalog refresh to run in its own batch: each listed item is upserted (keeping its stored
  * approval, with the state computed from it) and every other item of that kind becomes `stale`.
  * `secrets` are the connection's credential values, removed from every stored text. With
- * `requireApproval`, an item never seen before starts quarantined.
+ * `requireApproval`, an item never seen before starts quarantined, waiting for its first approval;
+ * without it, an item never approved (new, or still waiting for its first approval) is approved as
+ * listed. An item approved once keeps its approval, so a changed one is quarantined either way.
  */
 export async function catalogItemStatements(
   db: SqlDatabase,
@@ -317,13 +328,14 @@ export async function catalogItemStatements(
         db
           .prepare(
             `INSERT INTO catalog_items (connection_id, owner, kind, item_key, definition, fingerprint,
-               approved_fingerprint, state, discovered_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               approved_fingerprint, state, discovered_at, name_hash)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (connection_id, kind, item_key) DO UPDATE
                SET definition = excluded.definition, fingerprint = excluded.fingerprint,
-                 state = CASE WHEN catalog_items.approved_fingerprint IS excluded.fingerprint
-                   THEN 'active' ELSE 'quarantined' END,
-                 discovered_at = excluded.discovered_at
+                 approved_fingerprint = COALESCE(catalog_items.approved_fingerprint, excluded.approved_fingerprint),
+                 state = CASE WHEN COALESCE(catalog_items.approved_fingerprint, excluded.approved_fingerprint)
+                   IS excluded.fingerprint THEN 'active' ELSE 'quarantined' END,
+                 discovered_at = excluded.discovered_at, name_hash = excluded.name_hash
              WHERE catalog_items.owner = excluded.owner`,
           )
           .bind(
@@ -336,6 +348,7 @@ export async function catalogItemStatements(
             approved,
             approved === null ? 'quarantined' : 'active',
             at,
+            item.nameHash,
           ),
       );
     }
@@ -356,49 +369,103 @@ export type CatalogItemDefinition<K extends CatalogItemKind> = K extends 'resour
     ? ResourceTemplateDefinition
     : PromptDefinition;
 
-interface ItemRow {
-  connection_id: string;
-  connection_name: string;
-  definition: string;
+/** Where a listing page ends: the last item it read, in (connection id, key) order. */
+export interface CatalogItemPosition {
+  connectionId: string;
+  key: string;
 }
 
-function parseRows<K extends CatalogItemKind>(rows: ItemRow[]): CatalogItem<CatalogItemDefinition<K>>[] {
-  const items: CatalogItem<CatalogItemDefinition<K>>[] = [];
-  for (const row of rows) {
-    try {
-      const definition = JSON.parse(row.definition) as CatalogItemDefinition<K>;
-      items.push({ connectionId: row.connection_id, connectionName: row.connection_name, definition });
-    } catch {
-      // A corrupt row is skipped; the next refresh rewrites it.
-    }
-  }
-  return items;
+/** One active stored item as a listing page reads it: its position and parsed definition. */
+export interface CatalogItemRow<T> extends CatalogItemPosition {
+  definition: T;
 }
 
 /**
- * Active stored items of one kind on the owner's enabled connections among `connectionIds`, ordered
- * by connection name and key, one page at a time (one query; none when no connection is allowed).
+ * One page of the active stored items of one kind on `connectionIds` (the owner's connections the
+ * caller may see), in (connection id, key) order, starting after `after` (one query, none when no
+ * connection is given). Reads at most `limit + 1` rows through the `catalog_items_listing` index,
+ * whatever the owner's catalog holds, and parses only the page's rows. The position is compared in
+ * SQL only, by the row value `(connection_id, item_key)` in SQLite's BINARY (UTF-8 byte) order, the
+ * order the page is sorted in; filtering ids in JavaScript would compare UTF-16 code units, which
+ * disagree with it for some non-ASCII text and could skip a connection. `more` tells whether another page follows; a corrupt row is skipped (the next
+ * refresh rewrites it) but still moves the position on.
  */
-export async function listCatalogItems<K extends CatalogItemKind>(
+export async function listCatalogItemPage<K extends CatalogItemKind>(
   db: SqlDatabase,
   owner: string,
   kind: K,
   connectionIds: readonly string[],
-  page?: { limit: number; offset: number },
-): Promise<CatalogItem<CatalogItemDefinition<K>>[]> {
-  if (connectionIds.length === 0) return [];
-  const placeholders = connectionIds.map(() => '?').join(', ');
-  const paging = page ? ' LIMIT ? OFFSET ?' : '';
+  after: CatalogItemPosition | null,
+  limit: number,
+): Promise<{ rows: CatalogItemRow<CatalogItemDefinition<K>>[]; last: CatalogItemPosition | null; more: boolean }> {
+  if (connectionIds.length === 0 || limit <= 0) return { rows: [], last: null, more: false };
   const { results } = await db
     .prepare(
-      `SELECT i.connection_id, c.name AS connection_name, i.definition FROM catalog_items i
-       JOIN upstream_connections c ON c.id = i.connection_id AND c.owner = i.owner
-       WHERE i.owner = ? AND i.kind = ? AND i.state = 'active' AND c.enabled = 1 AND i.connection_id IN (${placeholders})
-       ORDER BY c.name, i.item_key${paging}`,
+      `SELECT connection_id, item_key, definition FROM catalog_items
+       WHERE owner = ? AND kind = ? AND state = 'active' AND connection_id IN (SELECT value FROM json_each(?))
+         AND (connection_id, item_key) > (?, ?)
+       ORDER BY connection_id, item_key LIMIT ?`,
     )
-    .bind(owner, kind, ...connectionIds, ...(page ? [page.limit, page.offset] : []))
-    .all<ItemRow>();
-  return parseRows<K>(results);
+    .bind(owner, kind, JSON.stringify(connectionIds), after?.connectionId ?? '', after?.key ?? '', limit + 1)
+    .all<{ connection_id: string; item_key: string; definition: string }>();
+  const page = results.slice(0, limit);
+  const rows: CatalogItemRow<CatalogItemDefinition<K>>[] = [];
+  for (const row of page) {
+    try {
+      const definition = JSON.parse(row.definition) as CatalogItemDefinition<K>;
+      rows.push({ connectionId: row.connection_id, key: row.item_key, definition });
+    } catch {
+      // A corrupt row is skipped; the next refresh rewrites it.
+    }
+  }
+  const end = page.at(-1);
+  return {
+    rows,
+    last: end ? { connectionId: end.connection_id, key: end.item_key } : null,
+    more: results.length > limit,
+  };
+}
+
+/**
+ * The active stored prompts that could carry a prompt alias: by name on each of `byName`'s
+ * connections, and by stored name hash (or a row written before name hashes were stored) on each of
+ * `byHash`'s (one query; none when both are empty). Each lookup reads at most one connection's
+ * prompts through the primary key, so the rows read are bounded by the lookups, not the catalog.
+ */
+export async function promptCandidates(
+  db: SqlDatabase,
+  owner: string,
+  byName: ReadonlyArray<readonly [connectionId: string, name: string]>,
+  byHash: ReadonlyArray<readonly [connectionId: string, nameHash: string]>,
+): Promise<CatalogItemRow<PromptDefinition>[]> {
+  if (byName.length === 0 && byHash.length === 0) return [];
+  const { results } = await db
+    .prepare(
+      `SELECT i.connection_id, i.item_key, i.definition FROM json_each(?) j
+       JOIN catalog_items i ON i.connection_id = json_extract(j.value, '$[0]') AND i.kind = 'prompt'
+         AND i.item_key = json_extract(j.value, '$[1]')
+       WHERE i.owner = ? AND i.state = 'active'
+       UNION
+       SELECT i.connection_id, i.item_key, i.definition FROM json_each(?) j
+       JOIN catalog_items i ON i.connection_id = json_extract(j.value, '$[0]') AND i.kind = 'prompt'
+       WHERE i.owner = ? AND i.state = 'active'
+         AND (i.name_hash = json_extract(j.value, '$[1]') OR i.name_hash IS NULL)`,
+    )
+    .bind(JSON.stringify(byName), owner, JSON.stringify(byHash), owner)
+    .all<{ connection_id: string; item_key: string; definition: string }>();
+  const rows: CatalogItemRow<PromptDefinition>[] = [];
+  for (const row of results) {
+    try {
+      rows.push({
+        connectionId: row.connection_id,
+        key: row.item_key,
+        definition: JSON.parse(row.definition) as PromptDefinition,
+      });
+    } catch {
+      // Skipped like in listing.
+    }
+  }
+  return rows;
 }
 
 /** Every active stored item of the given kinds on one of the owner's connections (one query). */
@@ -522,12 +589,36 @@ async function managedItem(
 
 export type CatalogItemApproval =
   | { ok: true; item: ManagedCatalogItem }
-  | { ok: false; reason: 'not_found' | 'fingerprint_mismatch' };
+  | { ok: false; reason: 'not_found' | 'fingerprint_mismatch'; item?: ManagedCatalogItem };
+
+/**
+ * Approve, at their current fingerprint, every item of one connection that was never approved
+ * (one query), as turning on the connection's `autoApproveContent` does; a quarantined one becomes
+ * active. An item that was approved once and then changed keeps its approved fingerprint and stays
+ * quarantined. Returns how many items were approved.
+ */
+export async function approvePendingCatalogItems(
+  db: SqlDatabase,
+  owner: string,
+  connectionId: string,
+): Promise<number> {
+  const written = await db
+    .prepare(
+      `UPDATE catalog_items SET approved_fingerprint = fingerprint,
+         state = CASE WHEN state = 'quarantined' THEN 'active' ELSE state END
+       WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NULL`,
+    )
+    .bind(owner, connectionId)
+    .run();
+  return written.meta.changes;
+}
 
 /**
  * Approve the fingerprint a manager reviewed for one of the owner's items, clearing its quarantine
  * (3 queries). A different current fingerprint is refused, and the write itself is bound to the
- * reviewed one, so a refresh racing the approval is never approved blindly.
+ * reviewed one, so a refresh racing the approval is never approved blindly: when the write changed
+ * no row, the item changed (or left) between the read and the write, and the approval is refused
+ * with `fingerprint_mismatch` (or `not_found`) like a stale review.
  */
 export async function approveCatalogItem(
   db: SqlDatabase,
@@ -540,7 +631,7 @@ export async function approveCatalogItem(
   const current = await managedItem(db, owner, connectionId, kind, key);
   if (!current) return { ok: false, reason: 'not_found' };
   if (current.fingerprint !== expectedFingerprint) return { ok: false, reason: 'fingerprint_mismatch' };
-  await db
+  const written = await db
     .prepare(
       `UPDATE catalog_items SET approved_fingerprint = fingerprint,
          state = CASE WHEN state = 'quarantined' THEN 'active' ELSE state END
@@ -549,5 +640,7 @@ export async function approveCatalogItem(
     .bind(owner, connectionId, kind, key, expectedFingerprint)
     .run();
   const item = await managedItem(db, owner, connectionId, kind, key);
-  return item ? { ok: true, item } : { ok: false, reason: 'not_found' };
+  if (!item) return { ok: false, reason: 'not_found' };
+  if (written.meta.changes === 0) return { ok: false, reason: 'fingerprint_mismatch', item };
+  return { ok: true, item };
 }
