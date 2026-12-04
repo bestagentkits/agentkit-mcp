@@ -56,6 +56,8 @@ jobs:
         run: pnpm typecheck && pnpm test
       - name: Bundle the Worker
         run: pnpm --filter @agentkit-mcp/worker exec wrangler deploy --dry-run --env staging --outdir ${{ runner.temp }}/worker
+      - name: Start the bundled Worker in workerd
+        run: node scripts/worker-bundle-smoke.mjs ${{ runner.temp }}/worker
 
   secret-scan:
     runs-on: ubuntu-latest
