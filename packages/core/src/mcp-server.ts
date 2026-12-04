@@ -19,12 +19,8 @@ import {
   type ModuleServices,
   moduleServes,
 } from './modules/module.js';
-import {
-  createSkillsExtension,
-  requireSkillsRead,
-  type SkillProvider,
-  skillsScopeChallenge,
-} from './skills/skill-provider.js';
+import { attachExtensions } from './protocol/extensions.js';
+import { requireSkillsRead, type SkillProvider, skillsScopeChallenge } from './skills/skill-provider.js';
 import { registerDiagnosticsTools } from './tools/diagnostics-tools.js';
 import { registerSkillCompatTools } from './tools/skill-compat-tools.js';
 
@@ -151,7 +147,9 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   if (deps.trackWork) trackToolCalls(server, deps.trackWork);
   // Every skills path below reads through this one scope-checking provider.
   const skills = requireSkillsRead(deps.skills);
-  createSkillsExtension(skills, principalFromContext).attach(server);
+  // The extension registry decides what lands in capabilities.extensions for this era, and refuses
+  // an advertisement it does not declare.
+  attachExtensions(server, ctx.era, { skills, principalFromContext });
   // Answer a missing skills:read with the HTTP 403 scope challenge before dispatch. The SDK routes
   // only tools, resources and prompts through per-registration challenges, and the skills
   // extension registers none, so native skills/* methods and skill resources need this server-level
