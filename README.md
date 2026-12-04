@@ -381,11 +381,12 @@ only what the code in this repository does today.
     most one job per run, only when the run budget still affords it at its worst case (21 D1
     queries and 24 fetches, so not in a run that refreshed a catalog on `free`), and within the
     scheduled refresh's request and byte limits: a job that needs more is paused, not failed, for
-    the next poll to finish without those limits, and the cron never takes a job's last attempt. On `free`, an instance with a catalog due on
-    every run therefore resumes jobs only through status polls, and a job nobody polls expires
-    after its hour; set `SCHEDULED_RUN_BUDGET=paid` on Workers Paid to let the cron resume jobs in
-    every run (with `SCHEDULED_REFRESH_LIMIT` at 36 or below, where its 900 fetches still fit
-    tenant work, 36 connections and a resumed job). A job kind that is
+    the next poll to resume without those caps (on Workers still within the poll request's
+    subrequest limit, 50 on Free), and the cron never takes a job's last attempt. On `free`, an
+    instance with a catalog due on every run therefore resumes jobs only through status polls, and
+    a job nobody polls expires after its hour; set `SCHEDULED_RUN_BUDGET=paid` on Workers Paid to
+    let the cron resume jobs in every run (with `SCHEDULED_REFRESH_LIMIT` at 36 or below, where
+    its 900 fetches still fit tenant work, 36 connections and a resumed job). A job kind that is
     not safe to repeat is never retried after an interrupted attempt: it fails with
     `outcome_unknown`. Each owner may hold 5 running jobs.
   - Cancellation is cooperative and only stops the attempt in flight; it never undoes work already

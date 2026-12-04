@@ -79,7 +79,12 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
    3 + 21 = 664 queries; a 37th connection would leave the resumed job no fetches. A job resumed
    by the cron runs bounded by the scheduled refresh's request,
    redirect and byte limits; when they stop it, the job is paused, not failed: its lease ends at
-   once and the attempt counts, so the next poll finishes it without those limits. The cron never
+   once and the attempt counts, so the next poll resumes it without those scheduled caps. A
+   poll-started attempt is not unbounded, though: on Workers it runs in the poll request's
+   `waitUntil` and shares that invocation's subrequest limit (50 on Workers Free, the poll's own
+   requests included), so an upstream that needs more than remains is refused by the platform and
+   the attempt ends with that failure instead of pausing; the Node runtime has no such limit. The
+   cron never
    takes a job's last attempt (it skips a job whose attempts already reach its limit less one), so
    a pause can never stop a job; that attempt is left to a poll.
 8. **Opt-in advertisement.** `MCP_TASKS_ENABLED` (default off; staging turns it on) gates the extension capability, the
@@ -107,8 +112,8 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
   normalization); the extension's result type allows extra fields, so declaring clients are not
   affected. Should the SDK gain a Tasks runtime, the handlers in
   [`mcp-tasks.ts`](../../packages/core/src/tasks/mcp-tasks.ts) are the single place to switch.
-- On Workers an attempt runs in `waitUntil`; one that outlives it is resumed by a poll or the cron
-  after its lease. On Node a REST-started attempt is not tracked by the graceful shutdown, and the
+- On Workers an attempt runs in `waitUntil`, under the subrequest limit of the request that
+  started it; one that outlives it is resumed by a poll or the cron after its lease. On Node a REST-started attempt is not tracked by the graceful shutdown, and the
   same recovery covers it.
 - A new job kind must state whether it is idempotent, re-validate its target on every attempt, and
   define its visibility rule, or its results could outlive their source.
