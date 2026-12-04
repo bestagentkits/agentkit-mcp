@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
 import { eventStatements, MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION } from '../../src/events/outbox.js';
-import { MAX_DELIVERY_ATTEMPTS, RETRY_BASE_MS } from '../../src/events/webhook-delivery.js';
+import { IMMEDIATE_RETRY_DELAY_MS, MAX_DELIVERY_ATTEMPTS, RETRY_BASE_MS } from '../../src/events/webhook-delivery.js';
 import { verifyWebhook } from '../../src/events/webhook-signature.js';
 import { createGatewayModule } from '../../src/modules/gateway/index.js';
 import type { ModuleServices } from '../../src/modules/module.js';
@@ -65,7 +65,13 @@ async function setup(extraEnv: Record<string, string> = ENV, options: { backgrou
     if (upstreamState.down) throw new TypeError('connection refused');
     return (upstreamFetch as typeof fetch)(input, init);
   }) as typeof fetch;
-  const moduleOptions = { fetch: fetchImpl, resolver: stubResolver, now };
+  const sleeps: number[] = [];
+  // Waits pass on the test clock: the immediate retry finds its delivery due.
+  const sleep = async (ms: number) => {
+    sleeps.push(ms);
+    clock.now += ms;
+  };
+  const moduleOptions = { fetch: fetchImpl, resolver: stubResolver, now, sleep };
   const inFlight: Promise<unknown>[] = [];
   const h = await createGatewayHarness(extraEnv, {
     ...moduleOptions,
@@ -152,6 +158,7 @@ async function setup(extraEnv: Record<string, string> = ENV, options: { backgrou
     clock,
     receiver,
     upstreamState,
+    sleeps,
     inFlight,
     settle,
     testConnection,
@@ -664,27 +671,63 @@ describe('MCP Events: immediate delivery', () => {
     expect(s.receiver.deliveries()).toHaveLength(1);
   });
 
-  it('leaves a failed attempt and deliveries past the per-owner bound to the cron', async () => {
+  it('retries a failed immediate attempt once after a short pause, then leaves it to the cron', async () => {
     const s = await setup(ENV, { background: true });
-    for (const path of ['a', 'b', 'c']) await s.subscribe(s.manager, `https://hooks.example.com/${path}`);
+    await s.subscribe();
     s.receiver.queue.push(() => new Response('down', { status: 503 }));
     await s.requestApproval();
     await s.settle();
-    // Two attempts right away (one failed, one delivered); the third subscription waits.
+    // The second attempt, after the pause, is delivered: same webhook-id, one delivery row.
+    expect(s.sleeps).toEqual([IMMEDIATE_RETRY_DELAY_MS]);
+    const sent = s.receiver.deliveries();
+    expect(sent).toHaveLength(2);
+    expect(new Set(sent.map((r) => r.headers['webhook-id'])).size).toBe(1);
+    expect((await s.deliveryRows())[0]).toMatchObject({ status: 'delivered', attempts: 2 });
+    expect((await s.run()).events).toMatchObject({ claimed: 0 });
+
+    const twice = await setup(ENV, { background: true });
+    await twice.subscribe();
+    twice.receiver.queue.push(
+      () => new Response('down', { status: 503 }),
+      () => {
+        throw new TypeError('connection reset');
+      },
+    );
+    await twice.requestApproval();
+    await twice.settle();
+    // Two failed immediate attempts: the scheduled backoff takes over (2 minutes after attempt 2).
+    let [row] = await twice.deliveryRows();
+    expect(row).toMatchObject({ status: 'pending', attempts: 2, last_error_code: 'transport_error' });
+    expect(row?.next_attempt_at).toBe(twice.clock.now + 2 * RETRY_BASE_MS);
+    expect((await twice.run()).events).toMatchObject({ claimed: 0 });
+    twice.clock.now += 2 * RETRY_BASE_MS;
+    expect((await twice.run()).events).toMatchObject({ claimed: 1, delivered: 1 });
+    [row] = await twice.deliveryRows();
+    expect(row).toMatchObject({ status: 'delivered', attempts: 3 });
+    expect(twice.receiver.deliveries()).toHaveLength(3);
+  });
+
+  it('does not retry an immediate attempt the endpoint refused for good', async () => {
+    const s = await setup(ENV, { background: true });
+    await s.subscribe();
+    s.receiver.queue.push(() => new Response(null, { status: 410 }));
+    await s.requestApproval();
+    await s.settle();
+    expect(s.sleeps).toEqual([]);
+    expect((await s.deliveryRows())[0]).toMatchObject({ status: 'dead', attempts: 1, last_error_code: 'http_410' });
+  });
+
+  it('leaves deliveries past the per-owner bound to the cron', async () => {
+    const s = await setup(ENV, { background: true });
+    for (const path of ['a', 'b', 'c']) await s.subscribe(s.manager, `https://hooks.example.com/${path}`);
+    await s.requestApproval();
+    await s.settle();
+    // Two attempts right away; the third subscription waits for the scheduled run.
     expect(s.receiver.deliveries()).toHaveLength(2);
-    const rows = await s.deliveryRows();
-    expect(rows.map((row) => row.status).sort()).toEqual(['delivered', 'pending', 'pending']);
-    expect(
-      rows
-        .filter((row) => row.status === 'pending')
-        .map((row) => row.attempts)
-        .sort(),
-    ).toEqual([0, 1]);
-    expect((await s.run()).events).toMatchObject({ claimed: 1, delivered: 1 });
-    s.clock.now += RETRY_BASE_MS;
+    expect((await s.deliveryRows()).map((row) => row.status).sort()).toEqual(['delivered', 'delivered', 'pending']);
     expect((await s.run()).events).toMatchObject({ claimed: 1, delivered: 1 });
     expect((await s.deliveryRows()).every((row) => row.status === 'delivered')).toBe(true);
-    expect(s.receiver.deliveries()).toHaveLength(4);
+    expect(s.receiver.deliveries()).toHaveLength(3);
   });
 
   it('applies the destination check and access recheck to immediate attempts', async () => {

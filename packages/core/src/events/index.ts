@@ -42,6 +42,7 @@ export {
   DELIVERIES_PER_OWNER_PER_RUN,
   type EventDeliveryResult,
   type EventDispatchResult,
+  IMMEDIATE_RETRY_DELAY_MS,
   MAX_DELIVERIES_PER_RUN,
   MAX_DELIVERY_ATTEMPTS,
   MAX_WEBHOOK_URL_LENGTH,
@@ -67,6 +68,8 @@ export interface EventsServiceDeps {
   now: () => number;
   /** This instance's public origin, named as `source` in every envelope. */
   source: string;
+  /** Waits before an immediate retry; defaults to a timer. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** The MCP Events webhook gateway of one runtime: subscriptions, verification and delivery. */
@@ -79,6 +82,7 @@ export function createEventsService(deps: EventsServiceDeps) {
     now: deps.now,
     source: deps.source,
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
+    ...(deps.sleep ? { sleep: deps.sleep } : {}),
   });
   return {
     subscriptions,

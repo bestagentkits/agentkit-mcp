@@ -3,7 +3,13 @@ import { SafeFetchError } from '../net/errors.js';
 import { createSafeFetch } from '../net/safe-fetch.js';
 import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 import { EVENT_TYPE_NAMES, EVENT_TYPES } from './event-types.js';
-import { purgeExpiredEvents, type SubscriptionRow, type SubscriptionStore } from './subscription-store.js';
+import {
+  EVENT_PURGE_TABLES,
+  type EventPurgeTable,
+  purgeExpiredEvents,
+  type SubscriptionRow,
+  type SubscriptionStore,
+} from './subscription-store.js';
 import { constantTimeEqual, signWebhook } from './webhook-signature.js';
 
 /** Longest accepted webhook URL. */
@@ -17,15 +23,22 @@ export const MAX_RETRY_DELAY_MS = 6 * 60 * 60_000;
 export const WEBHOOK_TIMEOUT_MS = 5_000;
 /**
  * Default deliveries one scheduled run attempts. Each costs at most 3 outbound fetches (the POST and
- * its DNS-over-HTTPS A and AAAA lookups); the run costs 3 D1 queries for delivery plus 3 for the
- * events purge, so 5 deliveries add 15 fetches and 6 queries on top of the catalog refresh and stay
- * inside the Workers Free per-invocation budget.
+ * its DNS-over-HTTPS A and AAAA lookups) and one D1 statement; a run adds the purge of one table,
+ * the claim, the load and one subscription update, so 5 deliveries cost 9 D1 queries and 15 fetches
+ * (see `scheduled-events-budget.test.ts` for the whole run).
  */
 export const DEFAULT_DELIVERIES_PER_RUN = 5;
+/**
+ * Pause before the second immediate attempt of a delivery whose first attempt failed in a way worth
+ * retrying; after that the scheduled backoff applies.
+ */
+export const IMMEDIATE_RETRY_DELAY_MS = 3_000;
 export const MAX_DELIVERIES_PER_RUN = 100;
 /** Most deliveries of one owner a run attempts, so one busy tenant cannot starve the others. */
 export const DELIVERIES_PER_OWNER_PER_RUN = 2;
 const CHALLENGE_RESPONSE_BYTES = 4096;
+/** A scheduled run purges one events table; the turn moves on every maintenance interval. */
+const PURGE_ROTATION_MS = 15 * 60_000;
 const USER_AGENT = 'agentkit-mcp-events/1';
 
 export type WebhookUrlError = 'invalid_url' | 'insecure_scheme' | 'blocked_destination' | 'dns_failed';
@@ -177,6 +190,8 @@ export interface EventsServiceOptions {
   now: () => number;
   /** `source` named in every envelope: this instance's public origin. */
   source: string;
+  /** Waits before the immediate retry; defaults to a timer. Tests inject one that does not wait. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /**
@@ -185,6 +200,7 @@ export interface EventsServiceOptions {
  */
 export function createEventDelivery(options: EventsServiceOptions) {
   const { db, subscriptions, now } = options;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const policy = webhookPolicy(options.policy);
   const guarded = (maxResponseBytes: number) =>
     createSafeFetch({
@@ -235,13 +251,18 @@ export function createEventDelivery(options: EventsServiceOptions) {
   }
 
   /**
-   * Claim up to `limit` due deliveries, fairly across owners, optionally only those of `eventIds`.
+   * Claim up to `limit` due deliveries, fairly across owners, optionally only those of some events
+   * or some delivery ids.
    * One D1 query. A claimed delivery holds a lease, so a concurrent run (the cron and an immediate
    * dispatch) never attempts it twice, and a settled one is no longer `pending` for anyone.
    */
-  async function claim(at: number, limit: number, eventIds?: readonly string[]): Promise<string[]> {
+  async function claim(
+    at: number,
+    limit: number,
+    filter?: { column: 'event_id' | 'id'; values: readonly string[] },
+  ): Promise<string[]> {
     const lease = at + limit * (WEBHOOK_TIMEOUT_MS * 2) + 60_000;
-    const only = eventIds ? ` AND event_id IN (${eventIds.map(() => '?').join(', ')})` : '';
+    const only = filter ? ` AND ${filter.column} IN (${filter.values.map(() => '?').join(', ')})` : '';
     const { results } = await db
       .prepare(
         `UPDATE event_deliveries SET lease_until = ?, updated_at = ?
@@ -255,7 +276,7 @@ export function createEventDelivery(options: EventsServiceOptions) {
          ) AND status = 'pending' AND (lease_until IS NULL OR lease_until <= ?)
          RETURNING id`,
       )
-      .bind(lease, at, at, at, ...(eventIds ?? []), DELIVERIES_PER_OWNER_PER_RUN, limit, at)
+      .bind(lease, at, at, at, ...(filter?.values ?? []), DELIVERIES_PER_OWNER_PER_RUN, limit, at)
       .all<{ id: string }>();
     return results.map((row) => row.id);
   }
@@ -350,56 +371,70 @@ export function createEventDelivery(options: EventsServiceOptions) {
     return { kind: 'retry', status: response.status, code: `http_${response.status}`, sent: true };
   }
 
-  function resultStatements(row: DueRow, outcome: Outcome, at: number): SqlStatement[] {
+  /**
+   * The delivery's new state. `retryDelayMs` replaces the backoff of a retried attempt (the short
+   * pause before the second immediate attempt).
+   */
+  function resultStatement(row: DueRow, outcome: Outcome, at: number, retryDelayMs?: number): SqlStatement {
     const attempts = row.attempts + (outcome.sent ? 1 : 0);
-    const statements: SqlStatement[] = [];
     if (outcome.kind === 'delivered') {
-      statements.push(
-        db
-          .prepare(
-            `UPDATE event_deliveries SET status = 'delivered', attempts = ?, last_status = ?, last_error_code = NULL,
-               delivered_at = ?, lease_until = NULL, updated_at = ? WHERE id = ? AND status = 'pending'`,
-          )
-          .bind(attempts, outcome.status, at, at, row.id),
-      );
-    } else if (outcome.kind === 'retry' && attempts < MAX_DELIVERY_ATTEMPTS) {
-      const delay = Math.min(RETRY_BASE_MS * 2 ** (attempts - 1), MAX_RETRY_DELAY_MS);
-      statements.push(
-        db
-          .prepare(
-            `UPDATE event_deliveries SET attempts = ?, next_attempt_at = ?, last_status = ?, last_error_code = ?,
-               lease_until = NULL, updated_at = ? WHERE id = ? AND status = 'pending'`,
-          )
-          .bind(attempts, at + delay, outcome.status, outcome.code, at, row.id),
-      );
-    } else {
-      const status = outcome.kind === 'retry' ? 'dead' : outcome.kind;
-      const code = outcome.kind === 'retry' ? 'max_attempts' : outcome.code;
-      statements.push(
-        db
-          .prepare(
-            `UPDATE event_deliveries SET status = ?, attempts = ?, last_status = ?, last_error_code = ?,
-               lease_until = NULL, updated_at = ? WHERE id = ? AND status = 'pending'`,
-          )
-          .bind(status, attempts, outcome.status, code, at, row.id),
-      );
+      return db
+        .prepare(
+          `UPDATE event_deliveries SET status = 'delivered', attempts = ?, last_status = ?, last_error_code = NULL,
+             delivered_at = ?, lease_until = NULL, updated_at = ? WHERE id = ? AND status = 'pending'`,
+        )
+        .bind(attempts, outcome.status, at, at, row.id);
     }
-    if (row.sub_id !== null && outcome.kind !== 'cancelled') {
-      statements.push(
-        db
-          .prepare(
-            `UPDATE event_subscriptions SET last_delivery_at = ?, last_error_code = ?, updated_at = ?
-             WHERE owner = ? AND id = ?`,
-          )
-          .bind(at, outcome.kind === 'delivered' ? null : outcome.code, at, row.owner, row.sub_id),
-      );
+    if (outcome.kind === 'retry' && attempts < MAX_DELIVERY_ATTEMPTS) {
+      const delay = retryDelayMs ?? Math.min(RETRY_BASE_MS * 2 ** (attempts - 1), MAX_RETRY_DELAY_MS);
+      return db
+        .prepare(
+          `UPDATE event_deliveries SET attempts = ?, next_attempt_at = ?, last_status = ?, last_error_code = ?,
+             lease_until = NULL, updated_at = ? WHERE id = ? AND status = 'pending'`,
+        )
+        .bind(attempts, at + delay, outcome.status, outcome.code, at, row.id);
     }
-    return statements;
+    const status = outcome.kind === 'retry' ? 'dead' : outcome.kind;
+    const code = outcome.kind === 'retry' ? 'max_attempts' : outcome.code;
+    return db
+      .prepare(
+        `UPDATE event_deliveries SET status = ?, attempts = ?, last_status = ?, last_error_code = ?,
+           lease_until = NULL, updated_at = ? WHERE id = ? AND status = 'pending'`,
+      )
+      .bind(status, attempts, outcome.status, code, at, row.id);
   }
 
-  /** Attempt claimed deliveries one at a time and record every outcome in one batch. */
-  async function runClaimed(ids: readonly string[], at: number): Promise<EventDispatchResult> {
-    const result: EventDispatchResult = { claimed: ids.length, delivered: 0, retried: 0, dead: 0, cancelled: 0 };
+  /**
+   * One statement recording, per touched subscription, when it last had an attempt and its error
+   * code (null after a success), whatever the number of deliveries in the run.
+   */
+  function subscriptionStatement(latest: Map<string, { owner: string; code: string | null }>, at: number) {
+    const entries = [...latest];
+    const codes = entries.map(() => 'WHEN ? THEN ?').join(' ');
+    const match = entries.map(() => '(owner = ? AND id = ?)').join(' OR ');
+    return db
+      .prepare(
+        `UPDATE event_subscriptions SET last_delivery_at = ?, updated_at = ?, last_error_code = CASE id ${codes} END
+         WHERE ${match}`,
+      )
+      .bind(
+        at,
+        at,
+        ...entries.flatMap(([id, entry]) => [id, entry.code]),
+        ...entries.flatMap(([id, entry]) => [entry.owner, id]),
+      );
+  }
+
+  /**
+   * Attempt claimed deliveries one at a time and record every outcome in one batch. Returns the
+   * counts and the ids whose attempt failed in a way worth retrying.
+   */
+  async function runClaimed(
+    ids: readonly string[],
+    at: number,
+    retryDelayMs?: number,
+  ): Promise<EventDispatchResult & { retriable: string[] }> {
+    const result = { claimed: ids.length, delivered: 0, retried: 0, dead: 0, cancelled: 0, retriable: [] as string[] };
     if (ids.length === 0) return result;
     const statements: SqlStatement[] = [];
     const rows = await load(ids);
@@ -416,47 +451,86 @@ export function createEventDelivery(options: EventsServiceOptions) {
           .bind(at, id),
       );
     }
+    const latest = new Map<string, { owner: string; code: string | null }>();
+    let lastAt = at;
     for (const row of rows) {
       const attemptAt = now();
+      lastAt = attemptAt;
       const outcome = await attempt(row, attemptAt);
       if (outcome.kind === 'delivered') result.delivered += 1;
       else if (outcome.kind === 'cancelled') result.cancelled += 1;
-      else if (outcome.kind === 'retry' && row.attempts + 1 < MAX_DELIVERY_ATTEMPTS) result.retried += 1;
-      else result.dead += 1;
-      statements.push(...resultStatements(row, outcome, attemptAt));
+      else if (outcome.kind === 'retry' && row.attempts + 1 < MAX_DELIVERY_ATTEMPTS) {
+        result.retried += 1;
+        result.retriable.push(row.id);
+      } else result.dead += 1;
+      statements.push(resultStatement(row, outcome, attemptAt, retryDelayMs));
+      if (row.sub_id !== null && outcome.kind !== 'cancelled') {
+        latest.set(row.sub_id, { owner: row.owner, code: outcome.kind === 'delivered' ? null : outcome.code });
+      }
     }
+    if (latest.size > 0) statements.push(subscriptionStatement(latest, lastAt));
     await db.batch(statements);
     return result;
   }
 
   /**
-   * One scheduled delivery run: purge expired events data, claim due deliveries (at most
-   * {@link DELIVERIES_PER_OWNER_PER_RUN} per owner), attempt them one at a time and record every
-   * outcome in one batch. At-least-once: a run killed after a POST leaves the claim to expire and
-   * the delivery is sent again with the same `webhook-id`, which the receiver deduplicates.
+   * One scheduled delivery run: purge expired events data (`purge`: every table, or by default the
+   * one table whose turn it is, so each table is cleaned every third run), claim due deliveries (at
+   * most {@link DELIVERIES_PER_OWNER_PER_RUN} per owner, at most `limit`; 0 claims none), attempt them
+   * one at a time and record every outcome in one batch. At-least-once: a run killed after a POST
+   * leaves the claim to expire and the delivery is sent again with the same `webhook-id`, which the
+   * receiver deduplicates.
    */
-  async function deliverDue(run: { now: number; limit?: number }): Promise<EventDeliveryResult> {
+  async function deliverDue(run: {
+    now: number;
+    limit?: number;
+    purge?: 'all' | 'rotate';
+  }): Promise<EventDeliveryResult> {
     const limit = run.limit ?? DEFAULT_DELIVERIES_PER_RUN;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_DELIVERIES_PER_RUN) {
-      throw new RangeError(`event delivery limit must be an integer from 1 to ${MAX_DELIVERIES_PER_RUN}`);
+    if (!Number.isSafeInteger(limit) || limit < 0 || limit > MAX_DELIVERIES_PER_RUN) {
+      throw new RangeError(`event delivery limit must be an integer from 0 to ${MAX_DELIVERIES_PER_RUN}`);
     }
-    const purged = await purgeExpiredEvents(db, run.now);
-    const ids = await claim(run.now, limit);
-    return { ...(await runClaimed(ids, run.now)), purged };
+    const tables: readonly EventPurgeTable[] =
+      run.purge === 'all'
+        ? EVENT_PURGE_TABLES
+        : [EVENT_PURGE_TABLES[Math.floor(run.now / PURGE_ROTATION_MS) % EVENT_PURGE_TABLES.length] as EventPurgeTable];
+    const purged = await purgeExpiredEvents(db, run.now, 500, tables);
+    const ids = limit === 0 ? [] : await claim(run.now, limit);
+    const { retriable: _retriable, ...counts } = await runClaimed(ids, run.now);
+    return { ...counts, purged };
   }
 
   /**
    * Attempt the deliveries of events a request just committed, right away instead of at the next
-   * scheduled run. The same claim, access recheck, SSRF guard, signature and outcome rules apply;
-   * at most {@link DELIVERIES_PER_OWNER_PER_RUN} deliveries are attempted, and anything left (more
-   * subscriptions, a failed attempt's retry) waits for the scheduled run. Three D1 queries and at
-   * most 3 fetches per delivery.
+   * scheduled run. The same claim, access recheck, SSRF guard, signature and outcome rules apply; at
+   * most {@link DELIVERIES_PER_OWNER_PER_RUN} deliveries are attempted. A delivery whose attempt failed
+   * in a way worth retrying is attempted once more after {@link IMMEDIATE_RETRY_DELAY_MS}; anything
+   * left after that (more subscriptions, a second failure) waits for the scheduled backoff. At most 6
+   * D1 calls (10 statements) and 12 fetches.
    */
   async function deliverEvents(eventIds: readonly string[]): Promise<EventDispatchResult> {
     const unique = [...new Set(eventIds)];
-    const at = now();
-    if (unique.length === 0) return runClaimed([], at);
-    return runClaimed(await claim(at, DELIVERIES_PER_OWNER_PER_RUN, unique), at);
+    const total: EventDispatchResult = { claimed: 0, delivered: 0, retried: 0, dead: 0, cancelled: 0 };
+    if (unique.length === 0) return total;
+    const add = (part: EventDispatchResult) => {
+      for (const key of Object.keys(total) as (keyof EventDispatchResult)[]) total[key] += part[key];
+    };
+    const first = await runClaimed(
+      await claim(now(), DELIVERIES_PER_OWNER_PER_RUN, { column: 'event_id', values: unique }),
+      now(),
+      IMMEDIATE_RETRY_DELAY_MS,
+    );
+    const { retriable, ...firstCounts } = first;
+    add(firstCounts);
+    if (retriable.length === 0) return total;
+    await sleep(IMMEDIATE_RETRY_DELAY_MS);
+    const ids = await claim(now(), retriable.length, { column: 'id', values: retriable });
+    const { retriable: _left, ...second } = await runClaimed(ids, now());
+    // A retried delivery counts once, by its final outcome.
+    total.retried -= second.claimed;
+    total.claimed -= second.claimed;
+    add(second);
+    return total;
   }
 
   return { verify, deliverDue, deliverEvents, policy };

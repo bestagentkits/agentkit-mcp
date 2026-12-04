@@ -129,6 +129,7 @@ export async function createNodeGateway(
                 purgeAuditRounds: PURGE_AUDIT_ROUNDS,
                 purgeCounterRounds: PURGE_COUNTER_ROUNDS,
                 eventDeliveryLimit: NODE_EVENT_DELIVERIES_PER_RUN,
+                eventPurge: 'all',
               }),
           }
         : {}),

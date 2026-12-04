@@ -1,7 +1,7 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
-import type { EventDeliveryResult } from '../../events/index.js';
+import { DEFAULT_DELIVERIES_PER_RUN, type EventDeliveryResult } from '../../events/index.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
@@ -23,6 +23,7 @@ import { registerGatewayRoutes } from './rest-routes.js';
 import {
   refreshLimitAfterTenantWork,
   refreshStaleCatalogs,
+  SCHEDULED_REFRESH_DEFAULTS,
   type ScheduledRefreshOptions,
   type ScheduledRefreshResult,
   schedulerPrincipal,
@@ -126,10 +127,30 @@ export interface GatewayMaintenanceOptions extends ScheduledRefreshOptions {
   /** Rate limit counter purge rounds (up to 500 counters each); defaults to {@link SCHEDULED_PURGE_COUNTER_ROUNDS}. */
   purgeCounterRounds?: number;
   /**
-   * MCP Events webhook deliveries one run attempts (with `MCP_EVENTS_ENABLED`); defaults to
-   * `DEFAULT_DELIVERIES_PER_RUN`, sized for Workers Free next to the catalog refresh.
+   * MCP Events webhook deliveries one run attempts (with `MCP_EVENTS_ENABLED`), used as given; a
+   * runtime without per-invocation limits (Node) passes its own. Unset, the run sizes it for Workers
+   * Free with {@link eventLimitAfterWork}.
    */
   eventDeliveryLimit?: number;
+  /**
+   * Events tables the run purges: `rotate` (default) cleans one table per run, sized for Workers
+   * Free; `all` cleans all three.
+   */
+  eventPurge?: 'all' | 'rotate';
+}
+
+/**
+ * Deliveries a Workers Free sized run attempts after its other work: `DEFAULT_DELIVERIES_PER_RUN`
+ * normally, 1 after idle service tenant work (which already costs the refresh one connection), and
+ * none after a refresh of two connections at a refresh limit of at most 2, whose worst case leaves
+ * no D1 query and 2 subrequests, fewer than one delivery needs. Due deliveries then wait for the
+ * next run. The whole run's worst cases (at most 50 of 50 D1 queries) are held under the Workers Free
+ * limits by `scheduled-refresh-budget.test.ts`.
+ */
+export function eventLimitAfterWork(work: { tenantWork: boolean; refreshed: number; refreshLimit: number }): number {
+  if (work.refreshLimit <= 2 && work.refreshed >= 2) return 0;
+  if (work.tenantWork) return 1;
+  return DEFAULT_DELIVERIES_PER_RUN;
 }
 
 /** Most purge rounds of either kind one scheduled run accepts. */
@@ -161,9 +182,9 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
   /**
    * One scheduled maintenance run for a runtime timer (the Workers cron trigger, or a Node
    * interval): purge expired audit events and rate limit counters whenever a database is bound,
-   * then, when the module is enabled and available on this instance, deliver due MCP Events
-   * webhooks (only with `MCP_EVENTS_ENABLED`), delete idle service principal tenants and refresh due
-   * catalogs, up to the
+   * then, when the module is enabled and available on this instance, delete idle service principal
+   * tenants, refresh due catalogs and deliver due MCP Events webhooks (only with
+   * `MCP_EVENTS_ENABLED`), up to the
    * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it. The purge is bounded
    * to the Workers Free rounds unless `options` sets more. A failing step never skips the others;
    * out-of-range purge-round options throw before either runs, while an out-of-range refresh option
@@ -229,7 +250,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), auditRetentionDays });
     },
     async runScheduled(services, maintenance = {}) {
-      const { purgeAuditRounds, purgeCounterRounds, eventDeliveryLimit, ...runOptions } = maintenance;
+      const { purgeAuditRounds, purgeCounterRounds, eventDeliveryLimit, eventPurge, ...runOptions } = maintenance;
       const auditRounds = purgeRounds('purgeAuditRounds', purgeAuditRounds, SCHEDULED_PURGE_AUDIT_ROUNDS);
       const counterRounds = purgeRounds('purgeCounterRounds', purgeCounterRounds, SCHEDULED_PURGE_COUNTER_ROUNDS);
       const result: GatewayMaintenanceResult = {
@@ -256,26 +277,11 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.failed.push('purge');
       }
       const ready = services.config.enabledModules.includes(module.id) && module.available(services).ok;
-      // Events before the refresh: bounded deliveries whose latency matters more than a catalog.
-      if (ready && services.config.eventsEnabled) {
-        try {
-          await ensureSchema(db);
-          const events = (await load(services)).events;
-          if (events) {
-            result.events = await events.deliverDue({
-              now,
-              ...(eventDeliveryLimit !== undefined ? { limit: eventDeliveryLimit } : {}),
-            });
-          }
-        } catch (error) {
-          console.error('scheduled event delivery failed', error instanceof Error ? error.name : 'unknown');
-          result.failed.push('events');
-        }
-      }
       if (ready) {
         // Before the refresh, so a deleted tenant's connections are never refreshed in the same run.
         // A run that worked on an idle tenant (or failed partway) refreshes one connection fewer.
         let tenantWork = false;
+        const refreshLimit = runOptions.limit ?? services.config.scheduledRefreshLimit;
         try {
           await ensureSchema(db);
           const purged = await purgeIdleServiceTenants(await load(services), schedulerPrincipal, now);
@@ -288,15 +294,35 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         }
         try {
           await ensureSchema(db);
-          const limit = runOptions.limit ?? services.config.scheduledRefreshLimit;
           result.refresh = await refreshStaleCatalogs(await load(services), {
             ...runOptions,
-            limit: tenantWork ? refreshLimitAfterTenantWork(limit) : limit,
+            limit: tenantWork ? refreshLimitAfterTenantWork(refreshLimit) : refreshLimit,
             now,
           });
         } catch (error) {
           console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
           result.failed.push('refresh');
+        }
+        // After the refresh, so events it committed (tool drift, a lost upstream) go out in this run;
+        // requests deliver their own events right after committing them.
+        if (services.config.eventsEnabled) {
+          try {
+            await ensureSchema(db);
+            const events = (await load(services)).events;
+            if (events) {
+              const limit =
+                eventDeliveryLimit ??
+                eventLimitAfterWork({
+                  tenantWork,
+                  refreshed: result.refresh?.selected ?? 0,
+                  refreshLimit: refreshLimit ?? SCHEDULED_REFRESH_DEFAULTS.limit,
+                });
+              result.events = await events.deliverDue({ now, limit, purge: eventPurge ?? 'rotate' });
+            }
+          } catch (error) {
+            console.error('scheduled event delivery failed', error instanceof Error ? error.name : 'unknown');
+            result.failed.push('events');
+          }
         }
       }
       return result;

@@ -64,8 +64,9 @@ export interface GatewayModuleOptions {
    */
   recordAuditPayloads?: boolean;
   /**
-   * Waits between checks while another runtime renews a connection's OAuth grant; defaults to a
-   * timer. Tests inject one that does not wait.
+   * Waits between checks while another runtime renews a connection's OAuth grant, and before the
+   * immediate retry of an MCP Events delivery; defaults to a timer. Tests inject one that does not
+   * wait.
    */
   sleep?: (ms: number) => Promise<void>;
   /**
@@ -183,6 +184,7 @@ async function build(
         now,
         source: new URL(config.resourceUrl).origin,
         ...(options.fetch ? { fetch: options.fetch } : {}),
+        ...(options.sleep ? { sleep: options.sleep } : {}),
       })
     : undefined;
   const outbox = events ? eventHooks(events, options.background) : undefined;

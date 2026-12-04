@@ -477,9 +477,10 @@ only what the code in this repository does today.
   `mcp.server.disconnected` under `/api/v1/events/subscriptions`. The signing secret is answered
   once; the endpoint receives nothing until it echoes a signed verification challenge. Events are
   written to a durable outbox in the same transaction as the change they describe, delivered right
-  after that commit and retried by the cron, at least once, signed with Standard Webhooks
-  HMAC-SHA256, with backoff, expiry, dead letters and per-owner quotas; access is checked again
-  before every attempt. The wire format follows the SEP-3415 webhook delivery mode,
+  after that commit (once more 3 seconds later if that attempt fails) and retried by the cron, at
+  least once, signed with Standard Webhooks HMAC-SHA256, with backoff, expiry, dead letters and
+  per-owner quotas; access is checked again before every attempt. An `approval.required` notice is
+  best effort: treat `GET /api/v1/approvals` as the source of truth. The wire format follows the SEP-3415 webhook delivery mode,
   but the native `io.modelcontextprotocol/events` extension is not advertised
   ([ADR 0015](docs/adr/0015-mcp-events-webhook-gateway.md)).
 

@@ -228,37 +228,53 @@ export function createSubscriptionStore(db: SqlDatabase, vault: CredentialVault,
 
 export type SubscriptionStore = ReturnType<typeof createSubscriptionStore>;
 
+/** The tables {@link purgeExpiredEvents} cleans; a scheduled run may clean one per run. */
+export type EventPurgeTable = 'deliveries' | 'events' | 'subscriptions';
+export const EVENT_PURGE_TABLES: readonly EventPurgeTable[] = ['deliveries', 'events', 'subscriptions'];
+
 /**
- * Delete expired events data, one bounded statement each: finished deliveries and events older
+ * Delete expired events data, one bounded statement per table: finished deliveries and events older
  * than {@link EVENT_RETENTION_MS} (an event only once no delivery of it is pending), and
- * subscriptions left unverified past {@link PENDING_SUBSCRIPTION_TTL_MS}. Three D1 queries.
+ * subscriptions left unverified past {@link PENDING_SUBSCRIPTION_TTL_MS}. `tables` limits the run to
+ * some of them (one D1 query each).
  */
-export async function purgeExpiredEvents(db: SqlDatabase, now: number, batch = 500) {
+export async function purgeExpiredEvents(
+  db: SqlDatabase,
+  now: number,
+  batch = 500,
+  tables: readonly EventPurgeTable[] = EVENT_PURGE_TABLES,
+) {
   const cutoff = now - EVENT_RETENTION_MS;
-  const deliveries = await db
-    .prepare(
-      `DELETE FROM event_deliveries WHERE id IN (SELECT id FROM event_deliveries
-         WHERE status IN ('delivered', 'dead', 'cancelled') AND updated_at < ? LIMIT ?)`,
-    )
-    .bind(cutoff, batch)
-    .run();
-  const events = await db
-    .prepare(
-      `DELETE FROM event_outbox WHERE id IN (SELECT o.id FROM event_outbox o WHERE o.occurred_at < ?
-         AND NOT EXISTS (SELECT 1 FROM event_deliveries d WHERE d.event_id = o.id AND d.status = 'pending') LIMIT ?)`,
-    )
-    .bind(cutoff, batch)
-    .run();
-  const subscriptions = await db
-    .prepare(
-      `DELETE FROM event_subscriptions WHERE id IN (SELECT id FROM event_subscriptions
-         WHERE status = 'pending_verification' AND created_at < ? LIMIT ?)`,
-    )
-    .bind(now - PENDING_SUBSCRIPTION_TTL_MS, batch)
-    .run();
-  return {
-    deliveriesDeleted: deliveries.meta.changes,
-    eventsDeleted: events.meta.changes,
-    subscriptionsDeleted: subscriptions.meta.changes,
-  };
+  const result = { deliveriesDeleted: 0, eventsDeleted: 0, subscriptionsDeleted: 0 };
+  if (tables.includes('deliveries')) {
+    const deliveries = await db
+      .prepare(
+        `DELETE FROM event_deliveries WHERE id IN (SELECT id FROM event_deliveries
+           WHERE status IN ('delivered', 'dead', 'cancelled') AND updated_at < ? LIMIT ?)`,
+      )
+      .bind(cutoff, batch)
+      .run();
+    result.deliveriesDeleted = deliveries.meta.changes;
+  }
+  if (tables.includes('events')) {
+    const events = await db
+      .prepare(
+        `DELETE FROM event_outbox WHERE id IN (SELECT o.id FROM event_outbox o WHERE o.occurred_at < ?
+           AND NOT EXISTS (SELECT 1 FROM event_deliveries d WHERE d.event_id = o.id AND d.status = 'pending') LIMIT ?)`,
+      )
+      .bind(cutoff, batch)
+      .run();
+    result.eventsDeleted = events.meta.changes;
+  }
+  if (tables.includes('subscriptions')) {
+    const subscriptions = await db
+      .prepare(
+        `DELETE FROM event_subscriptions WHERE id IN (SELECT id FROM event_subscriptions
+           WHERE status = 'pending_verification' AND created_at < ? LIMIT ?)`,
+      )
+      .bind(now - PENDING_SUBSCRIPTION_TTL_MS, batch)
+      .run();
+    result.subscriptionsDeleted = subscriptions.meta.changes;
+  }
+  return result;
 }

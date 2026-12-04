@@ -6,6 +6,7 @@ import {
   createStaticSkillProvider,
   DEFAULT_MODULES,
   type GatewayConfig,
+  gatewayModule,
   type ModuleServices,
   parseConfig,
   type SkillProvider,
@@ -90,10 +91,11 @@ type ExecutionContextLike = Parameters<App['fetch']>[2];
 let liveContext: WaitUntil | undefined;
 
 /**
- * The gateway module of requests and cron runs: an event a request or a scheduled refresh commits is
- * delivered right away under that invocation's `waitUntil` (the most recent live context, as for
- * SkillX refreshes). Without a live context the attempt still runs, and the cron recovers it if the
- * isolate stops first.
+ * The gateway module of requests: an event a request commits is delivered right away under that
+ * request's `waitUntil` (the most recent live context, as for SkillX refreshes). Without a live
+ * context the attempt still runs, and the cron recovers it if the isolate stops first. Cron runs use
+ * the plain module: their own delivery step, after the refresh, sends the events the run commits
+ * within the run's Workers Free budget.
  */
 const workerGatewayModule = createGatewayModule({ background: (work) => liveContext?.waitUntil(work) });
 const workerModules = DEFAULT_MODULES.map((module) =>
@@ -203,7 +205,7 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
     throw new Error('Scheduled maintenance could not parse the configuration');
   }
   const services: ModuleServices = { config, db: env.DB, audit: sqlAuditSink(env.DB), authenticate: noRequestAuth };
-  const result = await workerGatewayModule.runScheduled(services, { now: scheduledTime });
+  const result = await gatewayModule.runScheduled(services, { now: scheduledTime });
   console.log(
     JSON.stringify({
       type: 'scheduled_maintenance',
@@ -219,8 +221,7 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
 export default {
   // Awaited rather than handed to waitUntil, so a failed run rejects the handler itself and the
   // invocation is unambiguously marked failed.
-  async scheduled(event: ScheduledEvent, env: Env, ctx?: WaitUntil): Promise<void> {
-    liveContext = ctx;
+  async scheduled(event: ScheduledEvent, env: Env): Promise<void> {
     await runMaintenance(env, event.scheduledTime);
   },
 

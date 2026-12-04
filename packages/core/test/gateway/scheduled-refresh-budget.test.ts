@@ -2,9 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
 import { parseConfig } from '../../src/config.js';
+import { DEFAULT_DELIVERIES_PER_RUN } from '../../src/events/index.js';
+import { eventStatements } from '../../src/events/outbox.js';
 import { diagnosticHint } from '../../src/modules/gateway/connection-health.js';
 import { contextLoader } from '../../src/modules/gateway/context.js';
-import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import {
+  createGatewayModule,
+  eventLimitAfterWork,
+  type GatewayModuleOptions,
+} from '../../src/modules/gateway/index.js';
 import { SCHEDULED_REFRESH_DEFAULTS } from '../../src/modules/gateway/scheduled-refresh.js';
 import {
   SERVICE_TENANT_PURGE_IDLE_MS,
@@ -15,6 +21,7 @@ import { BUDGET_EXCEEDED } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import type { SqlStatement } from '../../src/store/sql.js';
 import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
 import { OAUTH_LEASE_WAITS } from '../../src/upstream/connection-store.js';
 import { parseCredential } from '../../src/upstream/credential.js';
@@ -43,6 +50,19 @@ const CONNECTION_QUERIES = 17;
 const TENANT_QUERIES = SERVICE_TENANT_REVOKE_LIMIT + 11 + 1 + 1;
 /** Each revocation sends at most 2 requests, each with its two DNS lookups. */
 const TENANT_FETCHES = SERVICE_TENANT_REVOKE_LIMIT * 2 * 3;
+/** Owners with an active webhook subscription and more due deliveries than one run claims for them. */
+const LISTENERS = 3;
+/** The webhook receiver of every listener; it accepts each delivery. */
+const WEBHOOK_URL = 'https://hooks.example.com/agentkit';
+/**
+ * The events step at an allowance of `deliveries`, all due: the purge of one table, then the claim,
+ * the load and one outcome batch of n + 1 statements. An allowance of 0 claims nothing.
+ */
+const eventQueries = (deliveries: number) => 1 + (deliveries > 0 ? 3 + deliveries : 0);
+/** Each delivery is one POST with its two DNS lookups. */
+const eventFetches = (deliveries: number) => deliveries * 3;
+/** Worst-case fetches of one connection: 7 upstream requests and a token request, each with two lookups. */
+const CONNECTION_FETCHES = 3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1);
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -77,12 +97,23 @@ async function worstCaseRun(
     revocationDown?: boolean;
     /** Idle tenant credentials sealed under a key the keyring no longer holds. */
     unreadableGrants?: number;
+    /**
+     * `MCP_EVENTS_ENABLED`, with {@link LISTENERS} owners each holding an active subscription and
+     * three due deliveries; `connected` also marks every refreshed connection connected, so a failed
+     * refresh records `mcp.server.disconnected` in its failure batch; `drift` gives every refreshed
+     * connection a stored catalog whose tools the refresh redefines, so a successful refresh records
+     * `mcp.tool.schema_changed` in its catalog batch.
+     */
+    events?: { connected?: boolean; drift?: boolean };
+    /** The OAuth upstream refuses every connection, so a refresh fails after renewing its grant. */
+    upstreamDown?: boolean;
   } = {},
 ) {
   const limit = contention.limit === undefined ? 2 : contention.limit;
   const raw = openNodeSqlite();
   await ensureSchema(raw);
   const fetches = { upstream: 0, doh: 0 };
+  const webhooks: string[] = [];
   const upstreams = new Map<string, ReturnType<typeof createFakeUpstream>>();
   const redirecting = new Set<string>();
   const resolver = createDohResolver({
@@ -97,7 +128,14 @@ async function worstCaseRun(
     fetches.upstream += 1;
     const request = new Request(input, init);
     const url = new URL(request.url);
+    if (contention.upstreamDown && url.hostname === new URL(OAUTH_UPSTREAM_URL).hostname) {
+      throw new TypeError('connection refused');
+    }
     if (oauthHosts.has(url.hostname)) return oauth.fetch(request);
+    if (url.hostname === new URL(WEBHOOK_URL).hostname) {
+      webhooks.push(request.headers.get('webhook-id') ?? '');
+      return new Response(null, { status: 204 });
+    }
     // An ordinary same-origin trailing-slash redirect.
     if (redirecting.has(url.hostname) && url.pathname === '/mcp') {
       return new Response(null, { status: 307, headers: { location: `${url.origin}/mcp/` } });
@@ -127,6 +165,7 @@ async function worstCaseRun(
       OAUTH_ISSUER: 'https://as.test',
       MODULES: 'gateway',
       DATA_ENCRYPTION_KEYS: KEYRING,
+      ...(contention.events ? { MCP_EVENTS_ENABLED: 'true' } : {}),
     },
     { version: '0.0.0-test' },
   );
@@ -215,6 +254,52 @@ async function worstCaseRun(
       .bind(IDLE_CLIENT, contention.unreadableGrants)
       .run();
   }
+  if (contention.events) {
+    const events = setup.events;
+    if (!events) throw new Error('events service missing with MCP_EVENTS_ENABLED');
+    if (contention.events.connected) await raw.prepare("UPDATE upstream_connections SET status = 'connected'").run();
+    if (contention.events.drift) {
+      const stored = raw.prepare(
+        `INSERT INTO catalog_tools (connection_id, owner, name, revision, input_schema, fingerprint, approved_fingerprint,
+           risk, state, enabled, discovered_at)
+         VALUES (?, ?, ?, 1, '{}', 'previous', 'previous', 'unknown', 'active', 1, ?)`,
+      );
+      await raw.batch(
+        [...ids].flatMap(([id, owner]) =>
+          ['whoami', ...defaultTools().map((tool) => tool.name)].map((name) => stored.bind(id, owner, name, NOW - DAY)),
+        ),
+      );
+    }
+    const statements: SqlStatement[] = [];
+    for (let l = 0; l < LISTENERS; l++) {
+      const owner = `listener-${l}`;
+      // A disabled connection the events are about: their subject stays visible, and it is never refreshed.
+      const watched = await setup.connections.add(owner, {
+        name: 'watched',
+        url: `https://w${l}.example/mcp`,
+        credential: parseCredential(CREDENTIAL),
+      });
+      await raw.prepare('UPDATE upstream_connections SET enabled = 0 WHERE id = ?').bind(watched.id).run();
+      const created = await events.subscriptions.create(owner, 'console', WEBHOOK_URL, ['mcp.server.disconnected']);
+      if (!created || !(await events.subscriptions.activate(owner, created.row.id))) {
+        throw new Error('subscription not stored');
+      }
+      for (let e = 0; e < 3; e++) {
+        statements.push(
+          ...eventStatements(raw, {
+            id: `evt_${l}_${e}`,
+            owner,
+            type: 'mcp.server.disconnected',
+            subject: `connections/${watched.id}`,
+            data: { connectionId: watched.id, status: 'error', errorCode: 'transport_error' },
+            occurredAt: NOW,
+            expiresAt: NOW + DAY,
+          }),
+        );
+      }
+    }
+    await raw.batch(statements);
+  }
   if (owner0 === 'oauth_revoked') oauth.revokeAllRefreshTokens();
   if (contention.leaseHeld) {
     await raw
@@ -248,7 +333,7 @@ async function worstCaseRun(
     return { result, counter };
   };
   const { result, counter } = await run();
-  return { raw, setup, ids, result, counter, fetches, oauth, pauses: () => pauses, run };
+  return { raw, setup, ids, result, counter, fetches, webhooks, oauth, pauses: () => pauses, run };
 }
 
 type Counter = ReturnType<typeof countingDatabase>['counter'];
@@ -256,12 +341,13 @@ type Counter = ReturnType<typeof countingDatabase>['counter'];
 /**
  * D1 queries with every statement of a batch counted as one query, except the catalog batch, whose
  * statement count follows the upstream's catalog and which counts as one call (the documented D1
- * rule for `db.batch()`).
+ * rule for `db.batch()`). Event statements a producer adds to the catalog batch still count each.
  */
 function queries(counter: Counter): number {
+  const isEvent = (sql: string) => /^INSERT OR IGNORE INTO event_(outbox|deliveries)\b/.test(sql);
   const catalogExtra = counter.batches
     .filter((batch) => batch.some((sql) => /^(INSERT INTO|UPDATE) catalog_(tools|items)\b/.test(sql)))
-    .reduce((sum, batch) => sum + batch.length - 1, 0);
+    .reduce((sum, batch) => sum + batch.length - 1 - batch.filter(isEvent).length, 0);
   return counter.executed - catalogExtra;
 }
 
@@ -639,4 +725,108 @@ describe('scheduled maintenance budget', () => {
       expect(results).toEqual([{ owner: 'owner-0', failures: 1 }]);
     });
   }
+});
+
+describe('scheduled maintenance budget with MCP Events', () => {
+  // The worst connection: OAuth, waits for a held lease, renews and lists every optional catalog.
+  const worst = { owner1: 'oauth', leaseHeld: true, content: true } as const;
+  // Every refreshed connection redefines its tools, so the catalog batch also records an event.
+  const events = { connected: true, drift: true } as const;
+  const total = (f: { upstream: number; doh: number }) => f.upstream + f.doh;
+  /** A schema-changed event adds its two statements to the catalog batch of a connection. */
+  const EVENT_CONNECTION_QUERIES = CONNECTION_QUERIES + 2;
+
+  it('sizes the delivery allowance by the work the run already did', () => {
+    expect(eventLimitAfterWork({ tenantWork: false, refreshed: 1, refreshLimit: 1 })).toBe(DEFAULT_DELIVERIES_PER_RUN);
+    expect(eventLimitAfterWork({ tenantWork: false, refreshed: 1, refreshLimit: 2 })).toBe(DEFAULT_DELIVERIES_PER_RUN);
+    expect(eventLimitAfterWork({ tenantWork: true, refreshed: 1, refreshLimit: 1 })).toBe(1);
+    expect(eventLimitAfterWork({ tenantWork: true, refreshed: 1, refreshLimit: 2 })).toBe(1);
+    expect(eventLimitAfterWork({ tenantWork: false, refreshed: 2, refreshLimit: 2 })).toBe(0);
+  });
+
+  it('delivers due webhooks after the refresh at the default limit within the budget', async () => {
+    const baseline = await worstCaseRun('oauth', { ...worst, limit: null });
+    const { result, counter, fetches, webhooks } = await worstCaseRun('oauth', { ...worst, limit: null, events });
+
+    expect(result.failed).toEqual([]);
+    expect(result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
+    expect(result.events).toMatchObject({ claimed: DEFAULT_DELIVERIES_PER_RUN, delivered: DEFAULT_DELIVERIES_PER_RUN });
+    expect(webhooks).toHaveLength(DEFAULT_DELIVERIES_PER_RUN);
+    // The event the refresh recorded, then the events step: purge, claim, load, outcome batch.
+    expect(queries(counter) - queries(baseline.counter)).toBe(2 + eventQueries(DEFAULT_DELIVERIES_PER_RUN));
+    expect(total(fetches) - total(baseline.fetches)).toBe(eventFetches(DEFAULT_DELIVERIES_PER_RUN));
+    expectWithinFreeLimits(counter, fetches);
+    // The claim follows the refresh, so an event it records can go out in the same run.
+    const refreshAt = counter.statements.findIndex((sql) => sql.startsWith('INSERT INTO catalog_refresh_state'));
+    const claimAt = counter.statements.findIndex((sql) => sql.startsWith('UPDATE event_deliveries SET lease_until'));
+    expect(refreshAt).toBeGreaterThanOrEqual(0);
+    expect(claimAt).toBeGreaterThan(refreshAt);
+    // At worst, with the lost compare-and-swap rounds: 11 + 19 + 9 = 39 of 50 queries, 24 + 15 = 39 fetches.
+    expect(RUN_QUERIES + EVENT_CONNECTION_QUERIES + eventQueries(DEFAULT_DELIVERIES_PER_RUN)).toBe(39);
+    expect(CONNECTION_FETCHES + eventFetches(DEFAULT_DELIVERIES_PER_RUN)).toBe(39);
+  });
+
+  for (const limit of [null, 2] as const) {
+    it(`delivers one webhook after idle tenant work at refresh limit ${limit ?? 'default'} within the budget`, async () => {
+      const contention = { ...worst, limit, idleTenantGrants: SERVICE_TENANT_REVOKE_LIMIT };
+      const baseline = await worstCaseRun('oauth', contention);
+      const { result, counter, fetches, webhooks } = await worstCaseRun('oauth', { ...contention, events });
+
+      expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
+      expect(result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
+      expect(result.events).toMatchObject({ claimed: 1, delivered: 1 });
+      expect(webhooks).toHaveLength(1);
+      expect(queries(counter) - queries(baseline.counter)).toBe(2 + eventQueries(1));
+      expect(total(fetches) - total(baseline.fetches)).toBe(eventFetches(1));
+      expectWithinFreeLimits(counter, fetches);
+      // At worst: 11 + 15 + 19 + 5 = 50 of 50 queries, and 12 + 24 + 3 = 39 fetches.
+      expect(RUN_QUERIES + TENANT_QUERIES + EVENT_CONNECTION_QUERIES + eventQueries(1)).toBe(
+        FREE_D1_QUERIES_PER_INVOCATION,
+      );
+      expect(TENANT_FETCHES + CONNECTION_FETCHES + eventFetches(1)).toBe(39);
+    });
+  }
+
+  it('leaves due webhooks to the next run after refreshing two connections at limit 2', async () => {
+    const baseline = await worstCaseRun('oauth', { ...worst, limit: 2 });
+    const { raw, result, counter, fetches, webhooks } = await worstCaseRun('oauth', { ...worst, limit: 2, events });
+
+    expect(result.failed).toEqual([]);
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2 });
+    expect(result.events).toMatchObject({ claimed: 0 });
+    expect(webhooks).toHaveLength(0);
+    // Two refresh events and the purge; nothing is claimed.
+    expect(queries(counter) - queries(baseline.counter)).toBe(2 * 2 + eventQueries(0));
+    expect(total(fetches)).toBe(total(baseline.fetches));
+    expectWithinFreeLimits(counter, fetches);
+    const pending = await raw
+      .prepare("SELECT COUNT(*) AS n FROM event_deliveries WHERE status = 'pending' AND lease_until IS NULL")
+      .first<{ n: number }>();
+    expect(pending?.n).toBe(LISTENERS * 3);
+    // At worst: 11 + 2 × 19 + 1 = 50 of 50 queries, and 2 × 24 = 48 fetches: no room for a delivery.
+    expect(RUN_QUERIES + 2 * EVENT_CONNECTION_QUERIES + eventQueries(0)).toBe(FREE_D1_QUERIES_PER_INVOCATION);
+    expect(2 * CONNECTION_FETCHES).toBe(48);
+  });
+
+  it('records mcp.server.disconnected for failed refreshes for less than a drifted catalog costs', async () => {
+    const drifted = await worstCaseRun('oauth', { ...worst, limit: 2, events });
+    const { raw, result, counter, fetches } = await worstCaseRun('oauth', {
+      ...worst,
+      limit: 2,
+      upstreamDown: true,
+      events: { connected: true },
+    });
+
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 0, failed: 2 });
+    const { results } = await raw
+      .prepare("SELECT type, owner FROM event_outbox WHERE owner NOT LIKE 'listener-%' ORDER BY owner")
+      .all<{ type: string; owner: string }>();
+    expect(results).toEqual([
+      { type: 'mcp.server.disconnected', owner: 'owner-0' },
+      { type: 'mcp.server.disconnected', owner: 'owner-1' },
+    ]);
+    expectWithinFreeLimits(counter, fetches);
+    // A failure after the renewal records its event in the failure batch: within the drifted bound.
+    expect(queries(counter)).toBeLessThanOrEqual(queries(drifted.counter));
+  });
 });

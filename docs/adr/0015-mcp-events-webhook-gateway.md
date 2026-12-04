@@ -62,23 +62,50 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 6. **Dedupe.** The event id is derived from the type, owner and fact (`evt_` + SHA-256 prefix), and
    deliveries are unique per (event, subscription), so the same fact committed twice, or two racing
    refreshes observing the same change, deliver once.
-7. **Immediate delivery after the commit.** Once a producer's batch commits, the deliveries of the
+7. **Immediate delivery after the commit.** Once a request's batch commits, the deliveries of the
    new event are attempted right away (`deliverEvents`), kept alive past the response by the
-   runtime: `ctx.waitUntil` on Workers (for requests and cron runs alike), the in-flight tracker on
-   Node. The attempt uses the same claim and lease, access recheck, SSRF guard, signature and
-   outcome rules as the cron, and is bounded to 2 deliveries (the per-owner bound), 3 D1 queries and
-   at most 6 fetches. Whatever it leaves (more subscriptions, a failed attempt's retry, an attempt the
-   runtime stopped) stays `pending` for the cron. The lease keeps a concurrent cron run from sending
-   a delivery that is mid-attempt, and a settled delivery is no longer `pending`, so the cron never
-   sends it again. An embedder that gives no `background` hook gets cron delivery only.
-8. **The cron retries and recovers, at least once.** Each run claims due deliveries with a lease in one
-   statement, at most 2 per owner and 5 per run by default (25 on Node), then loads them in one
+   runtime: `ctx.waitUntil` on Workers, the in-flight tracker on Node. A Worker cron run has no such
+   hook: it delivers what its own refresh committed in its events step (item 8), inside its budget.
+   The attempt uses the same claim and lease, access recheck, SSRF guard, signature and outcome
+   rules as the cron, and is bounded to 2 deliveries (the per-owner bound). An attempt that fails in
+   a way worth retrying (a timeout, a network error, or any answer but `2xx`, `410` and `413`) is tried once more after
+   3 seconds, inside the same `waitUntil` or in-flight work; a second failure waits for the cron's
+   backoff. Both attempts together cost at most 6 D1 calls (10 statements) and 12 fetches. Whatever
+   is left (more subscriptions, a second failure, an attempt the runtime stopped) stays `pending`
+   for the cron. The lease keeps a concurrent cron run from sending a delivery that is mid-attempt,
+   and a settled delivery is no longer `pending`, so the cron never sends it again. An embedder that
+   gives no `background` hook gets cron delivery only.
+8. **The cron retries and recovers, at least once.** The events step runs after the idle service
+   tenant purge and the catalog refresh, so an event the refresh records goes out in the same run.
+   It purges one events table (each in turn, so each is cleaned every third run; all three on Node),
+   claims due deliveries with a lease in one statement, at most 2 per owner, then loads them in one
    query and writes all results in one batch
    ([`webhook-delivery.ts`](../../packages/core/src/events/webhook-delivery.ts)). A failed attempt
    retries after 1, 2, 4 and 8 minutes (capped at 6 hours, rounded up to the cron cadence); the 5th
    failure, an expired event, a `410` or `413` answer, a refused destination or a redirect is a dead
-   letter. Receivers deduplicate on `webhook-id`. A run adds 6 D1 queries and at most 15 fetches,
-   inside the Workers Free budget next to the catalog refresh.
+   letter. Receivers deduplicate on `webhook-id`. Node attempts 25 deliveries per run. On Workers
+   the allowance follows the work the run already did (`eventLimitAfterWork`): 5 deliveries
+   normally, 1 after idle service tenant work, and none after refreshing two connections at a refresh
+   limit of 2, when the deliveries wait for the next run. The step costs 1 D1 query, plus 3 + n
+   for n deliveries, and 3 fetches per delivery (a POST and two DNS-over-HTTPS lookups).
+   With events on, a refreshed connection can also record `mcp.tool.schema_changed` in its catalog
+   batch (2 statements), and a failed one `mcp.server.disconnected` in its failure batch, which
+   stays within that. Counting every batched statement as a query (the catalog writes as one, as
+   the refresh budget does), the whole run's worst cases on Workers Free (50 D1 queries, 50 external
+   subrequests per invocation), held by
+   [`scheduled-refresh-budget.test.ts`](../../packages/core/test/gateway/scheduled-refresh-budget.test.ts):
+
+   | Run                                                      | D1 queries            | Fetches          |
+   | -------------------------------------------------------- | --------------------- | ---------------- |
+   | Default limit (1 connection), 5 deliveries               | 11 + 19 + 9 = 39      | 24 + 15 = 39     |
+   | Default limit with idle tenant work, 1 delivery          | 11 + 15 + 19 + 5 = 50 | 12 + 24 + 3 = 39 |
+   | Limit 2 with idle tenant work (1 connection), 1 delivery | 11 + 15 + 19 + 5 = 50 | 12 + 24 + 3 = 39 |
+   | Limit 2, two connections, no delivery                    | 11 + 2 × 19 + 1 = 50  | 2 × 24 = 48      |
+
+   A connection's 19 is the refresh budget's 17 (an OAuth renewal under a held lease with lost
+   compare-and-swap rounds and every optional catalog) plus the schema-changed event. The default
+   run leaves 11 queries and 11 subrequests of headroom; the others reach the query limit exactly,
+   which is why the allowance drops to 1 and to 0 there.
 9. **Access is checked again at every attempt.** In the same query that loads the delivery, the
    subscription must still be active and owned by the event's owner, and the event's subject must
    still be visible to that owner (the approval or connection still exists). Otherwise the delivery
@@ -140,9 +167,13 @@ writes to the gateway's store or posts to a future ingestion endpoint, must prov
 
 - Hosts without the Events extension, and any receiver with an `https` endpoint, can react to
   approvals, tool drift and lost upstreams without polling.
-- **Latency.** A healthy receiver gets an event within seconds of the commit. Retries follow the
-  15-minute maintenance cadence (backoff rounded up to it), so a receiver that fails the immediate
-  attempt of an `approval.required` (10-minute lifetime) may get it only as a dead letter (`expired`).
+- **Latency, and `approval.required` is best effort.** A healthy receiver gets an event within
+  seconds of the commit, and a briefly failing one gets a second attempt 3 seconds later. After
+  that, retries follow the 15-minute maintenance cadence (backoff rounded up to it), so an
+  `approval.required` (10-minute lifetime) whose two immediate attempts both failed may never arrive
+  and end as a dead letter (`expired`). Receivers must treat the approvals API
+  (`GET /api/v1/approvals`) as the source of truth and a webhook as a hint to look there, never as
+  the only signal that an approval waits.
 - **Accepted platform limitation: DNS rebinding on Workers.** Every attempt resolves the host again
   over DNS-over-HTTPS and refuses a private, loopback, link-local or metadata answer
   (`blocked_destination`, a dead letter), and redirects are never followed. The Workers runtime
