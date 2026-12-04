@@ -111,9 +111,10 @@ only what the code in this repository does today.
     - Request budget: one call makes at most 4 upstream HTTP requests (the MCP handshake, its
       notification, the SDK's stream GET and the call), each following at most 2 redirects. With
       the DNS-over-HTTPS lookups that is at most 36 outbound fetches, plus 3 to renew an expiring
-      OAuth grant, inside the 50 external subrequests Workers Free allows one invocation. An
-      upstream that needs more answers `budget_exceeded`; the refused request is never sent and
-      nothing is recorded on the connection.
+      OAuth grant and 3 to revoke a refused one: 42 in the worst case, inside the 50 external
+      subrequests Workers Free allows one invocation. An upstream that needs more (including a
+      client that probes protocol versions and needs a fifth request) answers `budget_exceeded`;
+      the refused request is never sent and nothing is recorded on the connection.
     - Cancellation: when the caller's HTTP request is closed or aborted, the upstream request is
       aborted too, for streamed (SSE) and plain JSON responses alike; the Worker enables
       `enable_request_signal` so a disconnect reaches the request signal. Because serving is
@@ -129,11 +130,11 @@ only what the code in this repository does today.
   - **Exposure profiles** ([ADR 0007](docs/adr/0007-exposure-profiles-and-modes.md)): the owner's
     default profile chooses which connections and tools are exposed, and how.
     - `on_demand` lists only the meta-tools.
-    - `direct` also lists every exposable tool, pinned tools first and the rest by name, at most
-      200.
+    - `direct` also lists every exposable tool, pinned tools first and the rest by connection and
+      name, at most 200.
     - `hybrid` is the default. It also lists at most `hybridLimit` tools (default 20, at most 50):
-      the pinned tools of any risk first, then the read-only tools the owner has used through the
-      gateway, most used first. Without a stored profile every owner gets this built-in hybrid
+      the pinned tools of any risk first, then, most used first, tools the owner has used through
+      the gateway that the gateway rates `read` and the owner's policy runs without approval. Without a stored profile every owner gets this built-in hybrid
       default (all connections, no pins), so a new owner sees only the meta-tools until a tool has
       been used.
     - A tool is listed only while it is in the profile, enabled, neither quarantined nor stale,
@@ -142,20 +143,29 @@ only what the code in this repository does today.
       `mcp_get_tool` and `mcp_call_tool`; a left-out tool answers like a missing one.
     - Listed tools need both `mcp:discover` and `mcp:invoke`. Each is named
       `<connection>__<tool>`, for example `github__search_issues`. A name with characters outside
-      `[A-Za-z0-9_-]`, longer than 64 characters, ambiguous at the `__` split or colliding with
-      another tool is cut and gets a stable 8-hex-digit hash suffix, so aliases never collide and
-      never shadow a gateway tool.
-    - A listed definition carries the gateway's risk view as annotations (`readOnlyHint` only for a
-      read), never the upstream's, and its description starts with a sentence naming the tool and
-      its connection.
-    - A call to a listed tool runs exactly the `mcp_call_tool` path: rate limit, profile and
+      `[A-Za-z0-9_-]`, longer than 64 characters, ambiguous at the `__` split or already ending in
+      `_` plus 8 hex digits is cut and gets an 8-hex-digit hash of the tool name. An alias depends
+      only on the connection and tool names, never on order, pins or usage. Two tools that still
+      share an alias, or an alias equal to a gateway tool name, are both left out of the listing
+      and reachable through `mcp_call_tool`, so a listed tool never shadows another.
+    - A listed definition always says `readOnlyHint: false` and passes through only the upstream's
+      cautionary `destructiveHint: true` and `openWorldHint: true`. Its description starts with a
+      sentence naming the tool and its connection. Its title, description and the `title`,
+      `description` and `$comment` text inside its input schema are stripped of hidden characters
+      and capped (500 characters in the schema). A definition over 32 KiB is left out, and the
+      listing stops at 256 KiB of direct definitions; a left-out tool stays callable.
+    - A call by alias resolves any exposable tool of the effective profile, not only the listed
+      ones, and counts against the call rate limit first, even for an unknown alias. It runs
+      exactly the `mcp_call_tool` path: rate limit, profile and
       discoverability checks, fingerprint, policy, argument validation, approvals, result cap,
       cancellation, scrubbing and audit (marked `via: "direct"`). It is pinned to the fingerprint
       the gateway resolves, or to the one the host echoes in `_meta["best.agentkit/fingerprint"]`.
       To repeat an `approval_required` call, use `mcp_call_tool` with the `approvalId`, or the alias
       with `_meta["best.agentkit/approvalId"]`.
-    - The list is computed per request: 1 D1 query in `on_demand` and 3 otherwise (profile,
-      catalog, policies), with no outbound fetch at any catalog size.
+    - The list is computed per request: 1 D1 query in `on_demand`, 4 in `direct` and 5 with pins or
+      in `hybrid` (profile, connections, policies, pins, catalog). Each catalog read is a bounded,
+      index-ordered query, so the rows read track the rows listed, with no outbound fetch at any
+      catalog size. A call reads only its own tool by index.
     - The server advertises `tools.listChanged: false`. Serving is stateless, so hosts see a
       changed list the next time they list tools.
     - A call that reached the upstream counts as one use of the tool for hybrid ranking.
@@ -217,7 +227,8 @@ only what the code in this repository does today.
   `tools` with enable and approve), `approvals` (list, decide), `policies` (user, connection and
   tool level allow, deny or approval rules) and `profiles` (exposure profiles: list with the
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
-  and deleting the default returns the owner to the built-in hybrid default).
+  and deleting or demoting the default returns the owner to the built-in hybrid default, which
+  reaches every connection, so removing a restrictive default widens what agents can reach).
   - Approving a tool requires the `fingerprint` you reviewed (`400 fingerprint_required` without it,
     `409 fingerprint_mismatch` if the tool changed since).
   - Separation of duties: a token that also holds `mcp:invoke` can read but not change anything
