@@ -1,4 +1,5 @@
 import type { Client } from '@modelcontextprotocol/client';
+import type { GatewayAppDeps } from '../../src/http-app.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
@@ -80,15 +81,18 @@ export const stubResolver = async (host: string) => (host === 'rebind.test' ? ['
 export async function createGatewayHarness(
   extraEnv: Record<string, string> = {},
   moduleOptions: GatewayModuleOptions = {},
-  upstreamOptions: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> = {},
+  // Fake-upstream options plus the app dependencies a test may inject (the OTLP export fetch).
+  extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> & Pick<GatewayAppDeps, 'otlpFetch'> = {},
 ) {
+  const { otlpFetch, ...upstreamOptions } = extra;
+  const appDeps: Pick<GatewayAppDeps, 'otlpFetch'> = otlpFetch ? { otlpFetch } : {};
   const tools = { current: defaultTools() };
   const db = openNodeSqlite();
   const upstream = createFakeUpstream({ ...upstreamOptions, requiredKey: API_KEY, tools: () => tools.current });
   const module = createGatewayModule({ fetch: upstream.fetch, resolver: stubResolver, ...moduleOptions });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
-    { db, modules: [module] },
+    { db, modules: [module], ...appDeps },
   );
   const token = (scope: string, sub = 'user-1', clientId = 'client-1') =>
     issuer.sign({ scope, sub, client_id: clientId });

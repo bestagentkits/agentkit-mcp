@@ -5,6 +5,10 @@ import type { Principal } from '../auth/verifier.js';
 import { requireSkillsReadChallenge, type SkillEntry, type SkillProvider } from '../skills/skill-provider.js';
 import { jsonResult, toolError } from './tool-results.js';
 
+/** The skills compatibility tools, for hosts without native Skills over MCP; each needs `skills:read`. */
+export const SKILL_COMPAT_TOOL_NAMES = ['skills_search', 'skills_list_available', 'skills_read'] as const;
+const [SKILLS_SEARCH, SKILLS_LIST_AVAILABLE, SKILLS_READ] = SKILL_COMPAT_TOOL_NAMES;
+
 const MAX_READ_BYTES = 256 * 1024;
 
 const SkillSummary = z.object({
@@ -62,7 +66,7 @@ export function registerSkillCompatTools(
 ) {
   const { skills, principal } = deps;
   server.registerTool(
-    'skills_search',
+    SKILLS_SEARCH,
     {
       title: 'Search skills',
       // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
@@ -92,7 +96,7 @@ export function registerSkillCompatTools(
   );
 
   server.registerTool(
-    'skills_list_available',
+    SKILLS_LIST_AVAILABLE,
     {
       title: 'List available skills',
       // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
@@ -106,7 +110,7 @@ export function registerSkillCompatTools(
   );
 
   server.registerTool(
-    'skills_read',
+    SKILLS_READ,
     {
       title: 'Read a skill file',
       // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.

@@ -31,7 +31,7 @@ import { type ApiEnv, apiError, parseBody } from './rest-helpers.js';
 export const MAX_IMPORT_ENTRIES = 20;
 const MAX_SOURCE_NAME = 100;
 
-const ImportBody = z
+export const ImportBody = z
   .object({
     // Kept opaque here so schema errors never echo header values.
     config: z.unknown(),

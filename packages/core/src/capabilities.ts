@@ -1,0 +1,296 @@
+import { McpServer } from '@modelcontextprotocol/server';
+import * as z from 'zod/v4';
+import { SCOPES } from './auth/scopes.js';
+import type { Principal } from './auth/verifier.js';
+import type { GatewayConfig } from './config.js';
+import type { ModuleState } from './mcp-server.js';
+import {
+  DEFAULT_EXPOSURE_MODE,
+  DEFAULT_HYBRID_LIMIT,
+  EXPOSURE_MODES,
+  MAX_DIRECT_TOOLS,
+  MAX_HYBRID_LIMIT,
+} from './modules/gateway/profile-store.js';
+import type { GatewayModule, ModuleServices } from './modules/module.js';
+import { DIAGNOSTICS_TOOL_NAMES, SUPPORTED_PROTOCOL_VERSIONS } from './tools/diagnostics-tools.js';
+import { SKILL_COMPAT_TOOL_NAMES } from './tools/skill-compat-tools.js';
+
+/**
+ * The capability registry: one description of what this instance serves (protocol versions,
+ * extensions, tools, OAuth, telemetry), built from its configuration and resolved module state.
+ * `GET /api/v1/capabilities` serves it publicly and `server_info` embeds it, so it holds labels and
+ * booleans only: never a secret, a key, a collector URL or header, a caller identity or per-user data.
+ * Module tools are read from the modules themselves (see {@link moduleTools}), not from a list kept
+ * here, so the registry cannot drift from what `tools/list` serves.
+ */
+
+/** The Skills over MCP extension identifier. */
+export const SKILLS_EXTENSION_ID = 'io.modelcontextprotocol/skills';
+
+const GATEWAY_MODULE_ID = 'gateway';
+
+const ScopeSets = z
+  .array(z.array(z.string()))
+  .describe('Present when several scope sets each suffice: holding any one of them is enough');
+
+const ToolRef = z.object({
+  name: z.string(),
+  module: z.string().describe('`skills` for the always-on tools, else the module that registers it'),
+  scopes: z
+    .array(z.string())
+    .describe(
+      'Scopes an authenticated caller needs to use the tool (all of them; with scopesAnyOf, those every set shares)',
+    ),
+  scopesAnyOf: ScopeSets.optional(),
+});
+
+export const CapabilitiesDocument = z
+  .object({
+    server: z.object({
+      name: z.string(),
+      version: z.string(),
+      commit: z.string().optional(),
+      environment: z.string(),
+    }),
+    protocol: z.object({
+      versions: z.array(z.string()).describe('MCP revisions served, newest first'),
+      transport: z.literal('streamable-http'),
+      endpoint: z.string().describe('The MCP endpoint (the OAuth resource)'),
+      sessions: z.literal('stateless').describe('No Mcp-Session-Id; the 2025 initialize era is served statelessly'),
+    }),
+    extensions: z.array(
+      z.object({
+        id: z.string(),
+        enabled: z.boolean(),
+        compatibilityTools: z.array(z.string()).describe('Tools offering the same capability to hosts without it'),
+      }),
+    ),
+    modules: z.array(z.object({ id: z.string(), enabled: z.boolean(), status: z.string() })),
+    tools: z.array(ToolRef).describe('Tools this instance serves to a caller holding every listed scope'),
+    auth: z.object({
+      mode: z.enum(['required', 'optional', 'disabled']),
+      resource: z.string(),
+      authorizationServers: z.array(z.string()),
+      protectedResourceMetadata: z.string(),
+      scopesSupported: z.array(z.string()),
+    }),
+    upstream: z
+      .object({
+        oauth: z.boolean().describe('Connections can authorize at their upstream authorization server'),
+        toolApprovalRequired: z.boolean().describe('Newly discovered upstream tools stay quarantined until approved'),
+        maxResultBytes: z.number().int(),
+        exposure: z
+          .object({
+            modes: z.array(z.enum(['on_demand', 'direct', 'hybrid'])),
+            defaultMode: z.enum(['on_demand', 'direct', 'hybrid']),
+            defaultHybridLimit: z.number().int(),
+            maxHybridLimit: z.number().int(),
+            maxDirectTools: z.number().int(),
+            directToolScopes: z
+              .array(z.string())
+              .describe('Scopes a caller needs before upstream tools are listed as direct tools'),
+            directToolScopesAnyOf: ScopeSets.optional(),
+          })
+          .describe("How a caller's upstream tools are exposed; chosen per owner with an exposure profile"),
+      })
+      .nullable()
+      .describe('Upstream gateway features, or null when the gateway module is not running'),
+    telemetry: z.object({
+      traces: z.boolean().describe('Whether this instance exports OpenTelemetry traces'),
+      protocol: z.literal('otlp/http-json').nullable(),
+    }),
+  })
+  .describe('What this gateway instance serves; public, no secrets');
+
+export type Capabilities = z.infer<typeof CapabilitiesDocument>;
+
+export interface CapabilityInputs {
+  config: GatewayConfig;
+  modules: readonly ModuleState[];
+  /** The services modules run with; module tools are recorded against them without any I/O. */
+  services: ModuleServices;
+  /** Scopes advertised in the protected resource metadata. */
+  scopes: readonly string[];
+  /** The protected resource metadata URL. */
+  protectedResourceMetadata: string;
+}
+
+type ToolRecord = Capabilities['tools'][number];
+
+/** What a caller must hold: `scopes` (all of them), or, when present, any one set of `scopesAnyOf`. */
+interface ScopeRequirement {
+  scopes: string[];
+  scopesAnyOf?: string[][];
+}
+
+/**
+ * Most scopes one module may enforce: the probe tries every subset of them, so this bounds it to
+ * 256 registrations per module at app construction.
+ */
+const MAX_PROBED_SCOPES = 8;
+
+/** A synthetic principal holding exactly `scopes`, used only to ask a module what it would register. */
+const probePrincipal = (scopes: readonly string[]): Principal => ({
+  subject: 'capability-probe',
+  clientId: 'capability-probe',
+  scopes: [...scopes],
+  expiresAt: 0,
+});
+
+/** Every subset of `scopes`, smallest first, each in declaration order. */
+function scopeSubsets(scopes: readonly string[]): string[][] {
+  if (scopes.length > MAX_PROBED_SCOPES) {
+    throw new RangeError(`a module enforcing more than ${MAX_PROBED_SCOPES} scopes cannot be probed`);
+  }
+  const subsets: string[][] = [];
+  for (let mask = 0; mask < 1 << scopes.length; mask++) {
+    subsets.push(scopes.filter((_, index) => (mask & (1 << index)) !== 0));
+  }
+  return subsets.sort((a, b) => a.length - b.length);
+}
+
+/**
+ * The scope requirement read from the minimal subsets with which `present` holds: one minimal set
+ * is a plain list, several are alternatives (a tool offered to a caller holding A or B).
+ */
+function scopeRequirement(
+  subsets: readonly string[][],
+  present: (held: readonly string[]) => boolean,
+): ScopeRequirement {
+  const minimal: string[][] = [];
+  for (const subset of subsets) {
+    if (present(subset) && !minimal.some((smaller) => smaller.every((scope) => subset.includes(scope)))) {
+      minimal.push(subset);
+    }
+  }
+  const [first = [], ...others] = minimal;
+  if (others.length === 0) return { scopes: first };
+  return { scopes: first.filter((scope) => others.every((set) => set.includes(scope))), scopesAnyOf: minimal };
+}
+
+/**
+ * Names of the tools `module` registers for a caller holding `scopes`. The module contract makes
+ * registration synchronous and free of I/O; one that returns a promise breaks it and is refused.
+ */
+function registeredTools(module: GatewayModule, services: ModuleServices, scopes: readonly string[]): Set<string> {
+  const server = new McpServer({ name: 'capability-probe', version: '0' });
+  const names = new Set<string>();
+  const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
+  server.registerTool = ((...args: unknown[]) => {
+    if (typeof args[0] === 'string') names.add(args[0]);
+    return register(...args);
+  }) as typeof server.registerTool;
+  const result: unknown = module.registerTools?.(server, services, probePrincipal(scopes));
+  if (result instanceof Promise) {
+    result.catch(() => undefined);
+    throw new TypeError('registerTools returned a promise; it must register synchronously');
+  }
+  return names;
+}
+
+/**
+ * The static tools an enabled module registers, each with the scopes it needs: the module is asked
+ * what it registers for a caller holding each subset of the scopes it enforces, and a tool needs the
+ * smallest subsets that list it. Throws when the module's registration fails.
+ */
+export function moduleTools(module: GatewayModule, services: ModuleServices): ToolRecord[] {
+  const subsets = scopeSubsets(module.scopes);
+  const listed = new Map(subsets.map((subset) => [subset.join(' '), registeredTools(module, services, subset)]));
+  const toolsFor = (held: readonly string[]) => listed.get(held.join(' ')) ?? new Set<string>();
+  return [...toolsFor(module.scopes)].map((name) => ({
+    name,
+    module: module.id,
+    ...scopeRequirement(subsets, (held) => toolsFor(held).has(name)),
+  }));
+}
+
+/** Scopes without which the module serves no direct (dynamic) tools, or null when it has none. */
+function directToolScopes(module: GatewayModule, services: ModuleServices): ScopeRequirement | null {
+  if (!module.dynamicTools) return null;
+  const serves = (held: readonly string[]) => module.dynamicTools?.(services, probePrincipal(held)) !== undefined;
+  return serves(module.scopes) ? scopeRequirement(scopeSubsets(module.scopes), serves) : null;
+}
+
+interface ModuleContribution {
+  tools: ToolRecord[];
+  direct: ScopeRequirement | null;
+}
+
+/**
+ * Ask one running module for its tools. A module whose registration throws (or breaks the contract)
+ * contributes none instead of failing app construction: it is logged by module id and error name
+ * only, and its registry entry says its tools could not be listed.
+ */
+function contributionOf(module: GatewayModule, services: ModuleServices): ModuleContribution | undefined {
+  try {
+    return { tools: moduleTools(module, services), direct: directToolScopes(module, services) };
+  } catch (error) {
+    console.error('capability probe failed', module.id, error instanceof Error ? error.name : 'unknown');
+    return undefined;
+  }
+}
+
+/** Shown in place of a module's tools when its probe failed. */
+export const PROBE_FAILED_STATUS = 'its tools could not be listed';
+
+/** Build the registry for one instance. The same inputs give the same document. */
+export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
+  const { config, modules, services } = inputs;
+  const running = modules.filter((state) => state.enabled);
+  const contributions = new Map(running.map((state) => [state.module, contributionOf(state.module, services)]));
+  const gateway = running.find((state) => state.module.id === GATEWAY_MODULE_ID)?.module;
+  const direct = gateway ? contributions.get(gateway)?.direct : null;
+  return {
+    server: {
+      name: 'agentkit-mcp',
+      version: config.version,
+      ...(config.commit ? { commit: config.commit } : {}),
+      environment: config.environment,
+    },
+    protocol: {
+      versions: [...SUPPORTED_PROTOCOL_VERSIONS],
+      transport: 'streamable-http',
+      endpoint: config.resourceUrl,
+      sessions: 'stateless',
+    },
+    extensions: [{ id: SKILLS_EXTENSION_ID, enabled: true, compatibilityTools: [...SKILL_COMPAT_TOOL_NAMES] }],
+    modules: [
+      { id: 'skills', enabled: true, status: 'native Skills over MCP plus compatibility tools' },
+      ...modules.map((state) => ({
+        id: state.module.id,
+        enabled: state.enabled,
+        status:
+          state.enabled && !contributions.get(state.module) ? `${state.status}; ${PROBE_FAILED_STATUS}` : state.status,
+      })),
+    ],
+    tools: [
+      ...DIAGNOSTICS_TOOL_NAMES.map((name) => ({ name, module: 'skills', scopes: [] })),
+      ...SKILL_COMPAT_TOOL_NAMES.map((name) => ({ name, module: 'skills', scopes: [SCOPES.skillsRead] })),
+      ...running.flatMap((state) => contributions.get(state.module)?.tools ?? []),
+    ],
+    auth: {
+      mode: config.authMode,
+      resource: config.resourceUrl,
+      authorizationServers: [config.issuer],
+      protectedResourceMetadata: inputs.protectedResourceMetadata,
+      scopesSupported: [...inputs.scopes],
+    },
+    upstream: gateway
+      ? {
+          oauth: true,
+          toolApprovalRequired: config.upstreamRequireToolApproval,
+          maxResultBytes: config.upstreamMaxResultBytes,
+          exposure: {
+            modes: [...EXPOSURE_MODES],
+            defaultMode: DEFAULT_EXPOSURE_MODE,
+            defaultHybridLimit: DEFAULT_HYBRID_LIMIT,
+            maxHybridLimit: MAX_HYBRID_LIMIT,
+            maxDirectTools: MAX_DIRECT_TOOLS,
+            directToolScopes: direct?.scopes ?? [],
+            ...(direct?.scopesAnyOf ? { directToolScopesAnyOf: direct.scopesAnyOf } : {}),
+          },
+        }
+      : null,
+    telemetry: config.otlp ? { traces: true, protocol: 'otlp/http-json' } : { traces: false, protocol: null },
+  };
+}

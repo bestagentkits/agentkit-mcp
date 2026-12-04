@@ -1,0 +1,792 @@
+import * as z from 'zod/v4';
+import { SCOPES } from '../auth/scopes.js';
+import { CapabilitiesDocument } from '../capabilities.js';
+import { MAX_CATALOG_ITEMS_PER_LIST } from '../catalog/catalog-items.js';
+import {
+  MAX_CONNECTIONS_PER_OWNER,
+  MAX_PENDING_APPROVALS_PER_OWNER,
+  MAX_POLICIES_PER_OWNER,
+} from '../modules/gateway/limits.js';
+import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
+import { APPROVAL_STATUSES, DECISION_FAILURES, DecisionBody, PolicyBody } from '../modules/gateway/rest-approvals.js';
+import {
+  CATALOG_ITEM_FAILURES,
+  PromptApprovalBody,
+  ResourceApprovalBody,
+} from '../modules/gateway/rest-catalog-items.js';
+import { ConnectionPatch, NewConnectionBody } from '../modules/gateway/rest-connections.js';
+import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
+import { ImportBody } from '../modules/gateway/rest-import.js';
+import { CompleteBody, FLOW_STATUS, StartBody } from '../modules/gateway/rest-oauth.js';
+import { NewProfileBody, PROFILE_WRITE_FAILURES, ProfilePatch } from '../modules/gateway/rest-profiles.js';
+import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
+import * as S from './schemas.js';
+
+/**
+ * The OpenAPI 3.1 contract of `/api/v1`, generated from the zod schemas the routes validate with
+ * and the response schemas in `schemas.ts`. `pnpm openapi` writes it to `docs/openapi.yaml`, and
+ * `test/openapi.test.ts` fails when the committed file is stale or a route is undocumented.
+ */
+
+type Method = 'get' | 'post' | 'patch' | 'delete';
+type Access = 'manage' | 'public';
+
+interface Operation {
+  method: Method;
+  /** OpenAPI path relative to `/api/v1`, with `{param}` placeholders. */
+  path: string;
+  operationId: string;
+  tag: string;
+  summary: string;
+  description?: string;
+  access: Access;
+  query?: readonly string[];
+  /** Name of the request body component. */
+  body?: string;
+  /** Success responses: status to component name, `null` for no body, or `html` for a page. */
+  ok: Record<number, string | null | 'html'>;
+  /** Operation-specific error codes by status, on top of the shared gate errors. */
+  errors?: Record<number, readonly string[]>;
+  /** Rate limit buckets the operation is charged against, besides `api_mutation` for changes. */
+  buckets?: readonly string[];
+}
+
+const COMPONENT_PREFIX = '#/components/schemas/';
+const ref = (name: string) => ({ $ref: `${COMPONENT_PREFIX}${name}` });
+
+/** Request bodies: the route validators themselves, with documentation-only refinements. */
+const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
+  CredentialInput: S.CredentialInput,
+  NewConnectionRequest: NewConnectionBody.safeExtend({ credential: S.CredentialInput.optional() }),
+  ConnectionPatchRequest: ConnectionPatch.safeExtend({ credential: S.CredentialInput.optional() }),
+  ImportRequest: ImportBody.safeExtend({
+    config: z
+      .union([z.record(z.string(), z.unknown()), z.string()])
+      .describe('MCP client config: {"mcpServers": {...}} or VS Code {"servers": {...}}, as an object or JSON text'),
+  }),
+  OAuthStartRequest: StartBody,
+  OAuthCompleteRequest: CompleteBody,
+  ToolPatchRequest: ToolPatch,
+  ResourceApprovalRequest: ResourceApprovalBody,
+  PromptApprovalRequest: PromptApprovalBody,
+  ApprovalDecisionRequest: DecisionBody,
+  PolicyRequest: PolicyBody,
+  NewProfileRequest: NewProfileBody,
+  ProfilePatchRequest: ProfilePatch,
+};
+
+const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
+  ErrorCode: S.ErrorCode,
+  ErrorEnvelope: S.ErrorEnvelope,
+  OAuthErrorBody: S.OAuthErrorBody,
+  GatewayErrorBody: S.GatewayErrorBody,
+  RefreshSummary: S.RefreshSummary,
+  OperationFailure: S.OperationFailure,
+  ConnectionView: S.ConnectionView,
+  OAuthGrantSummary: S.OAuthGrantSummary,
+  ConnectionHealth: S.ConnectionHealth,
+  ToolDetail: S.ToolDetail,
+  ApprovalView: S.ApprovalView,
+  PolicyView: S.PolicyView,
+  ConnectionList: S.ConnectionList,
+  ConnectionEnvelope: S.ConnectionEnvelope,
+  HealthEnvelope: S.HealthEnvelope,
+  ConnectionSetupResult: S.ConnectionSetupResult,
+  ConnectionTestResult: S.ConnectionTestResult,
+  RefreshResult: S.RefreshResult,
+  ImportItem: S.ImportItem,
+  ImportSummary: S.ImportSummary,
+  ImportPreview: S.ImportPreview,
+  ImportApplyResult: S.ImportApplyResult,
+  ImportFailed: S.ImportFailed,
+  OAuthStartResult: S.OAuthStartResult,
+  OAuthCompleteResult: S.OAuthCompleteResult,
+  ToolList: S.ToolList,
+  ToolEnvelope: S.ToolEnvelope,
+  CatalogItemView: S.CatalogItemView,
+  CatalogItemList: S.CatalogItemList,
+  CatalogItemEnvelope: S.CatalogItemEnvelope,
+  ApprovalList: S.ApprovalList,
+  ApprovalEnvelope: S.ApprovalEnvelope,
+  PolicyList: S.PolicyList,
+  PolicyEnvelope: S.PolicyEnvelope,
+  ProfileView: S.ProfileView,
+  ProfileList: S.ProfileList,
+  ProfileEnvelope: S.ProfileEnvelope,
+  ClientMetadataDocument: S.ClientMetadataDocument,
+  CapabilitiesDocument,
+};
+
+/** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
+function byStatus(table: Record<string, number>, only?: readonly string[]): Record<number, string[]> {
+  const out: Record<number, string[]> = {};
+  for (const [code, status] of Object.entries(table)) {
+    if (only && !only.includes(code)) continue;
+    out[status] ??= [];
+    out[status].push(code);
+  }
+  return out;
+}
+
+const fromFailures = (table: Record<string, readonly [number, string]>) =>
+  byStatus(Object.fromEntries(Object.entries(table).map(([code, [status]]) => [code, status])));
+
+function merge(...tables: Record<number, readonly string[]>[]): Record<number, string[]> {
+  const out: Record<number, string[]> = {};
+  for (const table of tables) {
+    for (const [status, codes] of Object.entries(table)) {
+      const key = Number(status);
+      out[key] = [...new Set([...(out[key] ?? []), ...codes])];
+    }
+  }
+  return out;
+}
+
+/** Profile store refusals by status, restricted to the ones an operation can meet. */
+const profileFailures = (only: readonly (keyof typeof PROFILE_WRITE_FAILURES)[]) =>
+  byStatus(Object.fromEntries(Object.entries(PROFILE_WRITE_FAILURES).map(([code, [status]]) => [code, status])), only);
+
+const UPSTREAM_502 = S.UPSTREAM_CODES.filter((code) => code !== 'renewal_busy');
+
+const OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/capabilities',
+    operationId: 'getCapabilities',
+    tag: 'capabilities',
+    summary: 'What this instance serves: protocol versions, extensions, tools, OAuth and telemetry',
+    description:
+      'Public and read-only; answered on every instance, whatever modules are enabled. Holds no secret and no per-caller data.',
+    access: 'public',
+    ok: { 200: 'CapabilitiesDocument' },
+  },
+  {
+    method: 'get',
+    path: '/connections',
+    operationId: 'listConnections',
+    tag: 'connections',
+    summary: "List the caller's upstream connections",
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'ConnectionList' },
+  },
+  {
+    method: 'post',
+    path: '/connections',
+    operationId: 'createConnection',
+    tag: 'connections',
+    summary: 'Add an upstream MCP server, then test it and read its tool catalog',
+    description: `At most ${MAX_CONNECTIONS_PER_OWNER} connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned.`,
+    access: 'manage',
+    body: 'NewConnectionRequest',
+    ok: { 201: 'ConnectionSetupResult' },
+    errors: {
+      400: ['invalid_credential', 'invalid_name', 'invalid_url', ...S.DESTINATION_CODES],
+      409: ['limit_reached', 'name_taken'],
+    },
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}',
+    operationId: 'getConnection',
+    tag: 'connections',
+    summary: 'Read one connection',
+    access: 'manage',
+    ok: { 200: 'ConnectionEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'patch',
+    path: '/connections/{id}',
+    operationId: 'updateConnection',
+    tag: 'connections',
+    summary:
+      "Enable or disable a connection, trust its upstream's tool annotations, or replace its credential (which re-tests it)",
+    description:
+      'Without a credential the response is `{connection}`; with one it adds the test and refresh outcome (`catalog` or `error`).',
+    access: 'manage',
+    body: 'ConnectionPatchRequest',
+    ok: { 200: 'ConnectionSetupResult' },
+    errors: { 400: ['invalid_credential'], 404: ['not_found'] },
+  },
+  {
+    method: 'delete',
+    path: '/connections/{id}',
+    operationId: 'deleteConnection',
+    tag: 'connections',
+    summary: 'Delete a connection with its credential, catalog, policies and approvals',
+    description: 'An OAuth grant is revoked at its authorization server first, best effort (RFC 7009).',
+    access: 'manage',
+    ok: { 204: null },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/health',
+    operationId: 'getConnectionHealth',
+    tag: 'connections',
+    summary: 'Secret-free health of one connection; never contacts the upstream',
+    access: 'manage',
+    ok: { 200: 'HealthEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/test',
+    operationId: 'testConnection',
+    tag: 'connections',
+    summary: 'Health check: initialize plus one tools/list page; never calls a tool or changes the catalog',
+    description: 'An upstream failure answers 200 with `ok: false` and its code in `error`.',
+    access: 'manage',
+    ok: { 200: 'ConnectionTestResult' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/refresh',
+    operationId: 'refreshConnection',
+    tag: 'connections',
+    summary:
+      "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined",
+    access: 'manage',
+    ok: { 200: 'RefreshResult' },
+    errors: { 404: ['not_found'], 502: [...UPSTREAM_502, 'internal_error'], 503: ['renewal_busy'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/import/preview',
+    operationId: 'previewImport',
+    tag: 'import',
+    summary: 'Plan an import of an MCP client config without changing anything',
+    access: 'manage',
+    body: 'ImportRequest',
+    ok: { 200: 'ImportPreview' },
+    errors: { 400: ['invalid_config'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/import/apply',
+    operationId: 'applyImport',
+    tag: 'import',
+    summary: 'Re-plan the import on the server and create the planned connections',
+    description: 'A failed write answers 503 with the `ImportFailed` body, whose items say which connections exist.',
+    access: 'manage',
+    body: 'ImportRequest',
+    ok: { 200: 'ImportApplyResult' },
+    errors: { 400: ['invalid_config'], 503: ['import_failed'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/oauth/start',
+    operationId: 'startConnectionOAuth',
+    tag: 'oauth',
+    summary: "Discover the upstream's authorization server and return the URL to open in a browser",
+    access: 'manage',
+    body: 'OAuthStartRequest',
+    ok: { 200: 'OAuthStartResult' },
+    errors: merge(
+      byStatus(FLOW_STATUS, [
+        'blocked_destination',
+        'client_required',
+        'unsupported_server',
+        'too_many_pending',
+        'invalid_client',
+        'unauthorized_client',
+        'discovery_failed',
+        'client_registration_failed',
+        'issuer_mismatch',
+      ]),
+      { 404: ['not_found'], 429: ['rate_limited'] },
+    ),
+    buckets: ['oauth_start'],
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/oauth/complete',
+    operationId: 'completeConnectionOAuth',
+    tag: 'oauth',
+    summary: 'Redeem the confirmation code from the callback page, store the grant and test the connection',
+    access: 'manage',
+    body: 'OAuthCompleteRequest',
+    ok: { 200: 'OAuthCompleteResult' },
+    errors: merge(
+      byStatus(FLOW_STATUS, [
+        'invalid_state',
+        'authorization_denied',
+        'token_request_failed',
+        'invalid_grant',
+        'invalid_client',
+        'unauthorized_client',
+        'issuer_mismatch',
+      ]),
+      { 404: ['not_found'] },
+    ),
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/tools',
+    operationId: 'listConnectionTools',
+    tag: 'tools',
+    summary: "List a connection's catalogued tools",
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'ToolList' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'patch',
+    path: '/connections/{id}/tools/{name}',
+    operationId: 'updateConnectionTool',
+    tag: 'tools',
+    summary: 'Enable or disable a tool, or approve the fingerprint you reviewed',
+    access: 'manage',
+    body: 'ToolPatchRequest',
+    ok: { 200: 'ToolEnvelope' },
+    errors: fromFailures(UPDATE_FAILURES),
+  },
+  {
+    method: 'get',
+    path: '/resources',
+    operationId: 'listCatalogResources',
+    tag: 'resources',
+    summary: "List the stored resources and resource templates of the caller's connections, in every state",
+    description: `\`connectionId\` limits the list to one of the caller's connections (404 when it is not one). A refresh stores at most ${MAX_CATALOG_ITEMS_PER_LIST} items per connection and kind.`,
+    access: 'manage',
+    query: ['connectionId', 'limit', 'offset'],
+    ok: { 200: 'CatalogItemList' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/resources/approve',
+    operationId: 'approveCatalogResource',
+    tag: 'resources',
+    summary: 'Approve the fingerprint you reviewed for one resource or resource template, clearing its quarantine',
+    access: 'manage',
+    body: 'ResourceApprovalRequest',
+    ok: { 200: 'CatalogItemEnvelope' },
+    errors: fromFailures(CATALOG_ITEM_FAILURES),
+  },
+  {
+    method: 'get',
+    path: '/prompts',
+    operationId: 'listCatalogPrompts',
+    tag: 'prompts',
+    summary: "List the stored prompts of the caller's connections, in every state",
+    description: `\`connectionId\` limits the list to one of the caller's connections (404 when it is not one). A refresh stores at most ${MAX_CATALOG_ITEMS_PER_LIST} prompts per connection.`,
+    access: 'manage',
+    query: ['connectionId', 'limit', 'offset'],
+    ok: { 200: 'CatalogItemList' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/prompts/approve',
+    operationId: 'approveCatalogPrompt',
+    tag: 'prompts',
+    summary: 'Approve the fingerprint you reviewed for one prompt, clearing its quarantine',
+    access: 'manage',
+    body: 'PromptApprovalRequest',
+    ok: { 200: 'CatalogItemEnvelope' },
+    errors: fromFailures(CATALOG_ITEM_FAILURES),
+  },
+  {
+    method: 'get',
+    path: '/approvals',
+    operationId: 'listApprovals',
+    tag: 'approvals',
+    summary: "List the caller's approval requests",
+    description: `At most ${MAX_PENDING_APPROVALS_PER_OWNER} approvals wait for a decision per owner.`,
+    access: 'manage',
+    query: ['status', 'limit', 'offset'],
+    ok: { 200: 'ApprovalList' },
+  },
+  {
+    method: 'post',
+    path: '/approvals/{id}/decision',
+    operationId: 'decideApproval',
+    tag: 'approvals',
+    summary: 'Approve or deny one exact tool call, from a client other than the one that asked',
+    access: 'manage',
+    body: 'ApprovalDecisionRequest',
+    ok: { 200: 'ApprovalEnvelope' },
+    errors: fromFailures(DECISION_FAILURES),
+  },
+  {
+    method: 'get',
+    path: '/policies',
+    operationId: 'listPolicies',
+    tag: 'policies',
+    summary: "List the caller's policy rules",
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'PolicyList' },
+  },
+  {
+    method: 'post',
+    path: '/policies',
+    operationId: 'createPolicy',
+    tag: 'policies',
+    summary: 'Add a user, connection or tool level allow, deny or approve rule',
+    description: `At most ${MAX_POLICIES_PER_OWNER} policies per owner.`,
+    access: 'manage',
+    body: 'PolicyRequest',
+    ok: { 201: 'PolicyEnvelope' },
+    errors: { 400: ['invalid_target'], 409: ['limit_reached'] },
+  },
+  {
+    method: 'delete',
+    path: '/policies/{id}',
+    operationId: 'deletePolicy',
+    tag: 'policies',
+    summary: 'Delete a policy rule',
+    access: 'manage',
+    ok: { 204: null },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/profiles',
+    operationId: 'listProfiles',
+    tag: 'profiles',
+    summary: "List the caller's exposure profiles and the one MCP requests use now",
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'ProfileList' },
+  },
+  {
+    method: 'post',
+    path: '/profiles',
+    operationId: 'createProfile',
+    tag: 'profiles',
+    summary: 'Add an exposure profile; `isDefault: true` makes it the one default',
+    description: `At most ${MAX_PROFILES_PER_OWNER} profiles per owner. A refused create never moves the default.`,
+    access: 'manage',
+    body: 'NewProfileRequest',
+    ok: { 201: 'ProfileEnvelope' },
+    errors: merge({ 400: ['invalid_name', 'invalid_target'] }, profileFailures(['name_taken', 'limit_reached'])),
+  },
+  {
+    method: 'get',
+    path: '/profiles/{id}',
+    operationId: 'getProfile',
+    tag: 'profiles',
+    summary: 'Read one exposure profile',
+    access: 'manage',
+    ok: { 200: 'ProfileEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'patch',
+    path: '/profiles/{id}',
+    operationId: 'updateProfile',
+    tag: 'profiles',
+    summary: 'Change an exposure profile; only the lists being written are checked against your connections',
+    description:
+      'Demoting the default returns the owner to the built-in hybrid default, which reaches every connection.',
+    access: 'manage',
+    body: 'ProfilePatchRequest',
+    ok: { 200: 'ProfileEnvelope' },
+    errors: merge({ 400: ['invalid_name', 'invalid_target'] }, profileFailures(['not_found', 'name_taken'])),
+  },
+  {
+    method: 'delete',
+    path: '/profiles/{id}',
+    operationId: 'deleteProfile',
+    tag: 'profiles',
+    summary: 'Delete an exposure profile',
+    description:
+      'Deleting the default returns the owner to the built-in hybrid default, which reaches every connection.',
+    access: 'manage',
+    ok: { 204: null },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/oauth/client-metadata.json',
+    operationId: 'getOAuthClientMetadata',
+    tag: 'oauth-public',
+    summary: "The gateway's OAuth client ID metadata document",
+    description: 'Served only on a public HTTPS origin; otherwise 404.',
+    access: 'public',
+    ok: { 200: 'ClientMetadataDocument' },
+    errors: { 404: ['not_found'] },
+  },
+  ...(['/oauth/callback', '/oauth/callback/{issuerKey}'] as const).flatMap((path): Operation[] => {
+    const keyed = path.endsWith('}');
+    const suffix = keyed ? 'ForIssuer' : '';
+    return [
+      {
+        method: 'get',
+        path,
+        operationId: `oauthCallback${suffix}`,
+        tag: 'oauth-public',
+        summary: 'Authorization server redirect target (browser only): parks the code and renders a confirmation page',
+        description:
+          'Authorized by the single-use state alone; never stores tokens. Answers HTML pages: 400 for an unknown, expired or used state, 429 past the per-network limit.',
+        access: 'public',
+        ok: { 200: 'html' },
+      },
+      {
+        method: 'post',
+        path,
+        operationId: `oauthConfirm${suffix}`,
+        tag: 'oauth-public',
+        summary: 'Confirmation form of the callback page (browser only): renders the one-time confirmation code',
+        access: 'public',
+        ok: { 200: 'html' },
+      },
+    ];
+  }),
+];
+
+const QUERY_PARAMETERS: Record<string, object> = {
+  limit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
+  },
+  connectionId: {
+    name: 'connectionId',
+    in: 'query',
+    required: false,
+    description: "Only this connection's items",
+    schema: { type: 'string', minLength: 1, maxLength: 64 },
+  },
+  offset: { name: 'offset', in: 'query', required: false, schema: { type: 'integer', minimum: 0, default: 0 } },
+  status: {
+    name: 'status',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: [...APPROVAL_STATUSES] },
+  },
+};
+
+const STATUS_TEXT: Record<number, string> = {
+  200: 'OK',
+  201: 'Created',
+  204: 'No content',
+  400: 'Invalid request',
+  401: 'Missing or invalid access token',
+  403: 'Forbidden',
+  404: 'Not found',
+  409: 'Conflict',
+  413: 'Request body too large',
+  422: 'Unprocessable',
+  429: 'Too many requests',
+  500: 'Internal error',
+  502: 'Upstream or authorization server failure',
+  503: 'Temporarily unavailable',
+};
+
+const RETRY_AFTER = {
+  'Retry-After': { description: 'Seconds to wait before retrying', schema: { type: 'integer' } },
+};
+
+const isMutation = (op: Operation) => op.method !== 'get';
+
+/** The shared gate's errors, plus the operation's own, by status. */
+function errorTable(op: Operation): Record<number, string[]> {
+  if (op.access === 'public') return merge(op.errors ?? {});
+  const shared: Record<number, string[]> = {
+    401: ['invalid_token'],
+    403: [
+      'insufficient_scope',
+      'forbidden_origin',
+      'forbidden_host',
+      ...(isMutation(op) ? ['separation_of_duties'] : []),
+    ],
+    500: ['internal_error'],
+    503: ['temporarily_unavailable', 'storage_unavailable', 'gateway_unavailable'],
+  };
+  if (op.body || op.query) shared[400] = ['invalid_request'];
+  if (op.body) shared[413] = ['payload_too_large'];
+  if (isMutation(op)) shared[429] = ['rate_limited'];
+  return merge(shared, op.errors ?? {});
+}
+
+/** Error responses that are identical across operations, kept once under `components.responses`. */
+const SHARED_RESPONSES: Record<string, readonly [number, readonly string[]]> = {
+  Unauthorized: [401, ['invalid_token']],
+  PayloadTooLarge: [413, ['payload_too_large']],
+  RateLimited: [429, ['rate_limited']],
+  InternalError: [500, ['internal_error']],
+  Unavailable: [503, ['gateway_unavailable', 'storage_unavailable', 'temporarily_unavailable']],
+};
+
+function sharedResponse(status: number, codes: readonly string[]): object | undefined {
+  const key = [...codes].sort().join(',');
+  const name = Object.entries(SHARED_RESPONSES).find(
+    ([, [shared, sharedCodes]]) => shared === status && [...sharedCodes].sort().join(',') === key,
+  )?.[0];
+  return name ? { $ref: `#/components/responses/${name}` } : undefined;
+}
+
+function errorResponse(op: Operation | undefined, status: number, codes: readonly string[]) {
+  const sorted = [...codes].sort();
+  const schemas: object[] = [ref('ErrorEnvelope')];
+  if (status === 401 || (status === 503 && codes.includes('temporarily_unavailable')))
+    schemas.push(ref('OAuthErrorBody'));
+  if (codes.some((code) => ['forbidden_origin', 'forbidden_host', 'storage_unavailable'].includes(code))) {
+    schemas.push(ref('GatewayErrorBody'));
+  }
+  if (op?.operationId === 'applyImport' && status === 503) schemas.push(ref('ImportFailed'));
+  return {
+    description: `${STATUS_TEXT[status] ?? 'Error'}: ${sorted.map((code) => `\`${code}\``).join(', ')}`,
+    ...(status === 429 || status === 503 ? { headers: RETRY_AFTER } : {}),
+    ...(status === 401 || status === 403
+      ? {
+          headers: {
+            'WWW-Authenticate': {
+              description: 'Bearer challenge naming the protected resource metadata or the missing scope',
+              schema: { type: 'string' },
+            },
+          },
+        }
+      : {}),
+    content: { 'application/json': { schema: schemas.length === 1 ? schemas[0] : { oneOf: schemas } } },
+    'x-error-codes': sorted,
+  };
+}
+
+function pathParameters(path: string) {
+  return [...path.matchAll(/\{([^}]+)\}/g)].map(([, name]) => ({
+    name,
+    in: 'path',
+    required: true,
+    schema: { type: 'string' },
+  }));
+}
+
+function operationObject(op: Operation) {
+  const responses: Record<string, object> = {};
+  for (const [status, body] of Object.entries(op.ok)) {
+    const code = Number(status);
+    if (body === null) responses[status] = { description: STATUS_TEXT[code] ?? 'OK' };
+    else if (body === 'html') {
+      responses[status] = {
+        description: 'HTML page (status 200, 400, 429 or 503 with Retry-After)',
+        content: { 'text/html': { schema: { type: 'string' } } },
+      };
+    } else
+      responses[status] = {
+        description: STATUS_TEXT[code] ?? 'OK',
+        content: { 'application/json': { schema: ref(body) } },
+      };
+  }
+  for (const [status, codes] of Object.entries(errorTable(op)).sort(([a], [b]) => Number(a) - Number(b))) {
+    responses[status] = sharedResponse(Number(status), codes) ?? errorResponse(op, Number(status), codes);
+  }
+  const parameters = [...pathParameters(op.path), ...(op.query ?? []).map((name) => QUERY_PARAMETERS[name])];
+  const manage = op.access === 'manage';
+  return {
+    operationId: op.operationId,
+    tags: [op.tag],
+    summary: op.summary,
+    ...(op.description ? { description: op.description } : {}),
+    security: manage ? [{ bearerAuth: [SCOPES.mcpManage] }] : [],
+    ...(parameters.length > 0 ? { parameters } : {}),
+    ...(op.body ? { requestBody: { required: true, content: { 'application/json': { schema: ref(op.body) } } } } : {}),
+    responses,
+    ...(manage ? { 'x-required-scopes': [SCOPES.mcpManage] } : {}),
+    ...(manage && isMutation(op) ? { 'x-forbidden-scopes': [SCOPES.mcpInvoke] } : {}),
+    ...(manage && isMutation(op) ? { 'x-rate-limit-buckets': ['api_mutation', ...(op.buckets ?? [])] } : {}),
+  };
+}
+
+const SAFE_INTEGER_BOUNDS = new Set([Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]);
+
+/** Drop the per-schema `$schema`/`$id` and zod's implicit safe-integer bounds. */
+function tidy(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(tidy);
+  if (value === null || typeof value !== 'object') return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === '$schema' || key === '$id') continue;
+    if ((key === 'minimum' || key === 'maximum') && SAFE_INTEGER_BOUNDS.has(item as number)) continue;
+    out[key] = tidy(item);
+  }
+  return out;
+}
+
+function componentSchemas(schemas: Record<string, z.ZodType>, io: 'input' | 'output') {
+  const registry = z.registry<{ id: string }>();
+  for (const [id, schema] of Object.entries(schemas)) registry.add(schema, { id });
+  const converted = z.toJSONSchema(registry, { uri: (id) => `${COMPONENT_PREFIX}${id}`, io, unrepresentable: 'any' });
+  return tidy(converted.schemas) as Record<string, unknown>;
+}
+
+/** Builds the document; the same input always yields the same output (key order included). */
+export function buildOpenApiDocument() {
+  const paths: Record<string, Record<string, object>> = {};
+  for (const op of OPERATIONS) {
+    const item = paths[op.path] ?? {};
+    item[op.method] = operationObject(op);
+    paths[op.path] = item;
+  }
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'AgentKit MCP management API',
+      version: '1.0.0',
+      description: [
+        'The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.',
+        `Every operation tagged other than \`capabilities\` and \`oauth-public\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, message}\`; \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
+      ].join('\n\n'),
+      license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
+    },
+    servers: [
+      {
+        url: '{gateway}/api/v1',
+        variables: {
+          gateway: {
+            default: 'https://staging.mcp.agentkit.best',
+            description: 'Origin of the gateway instance; a self-hosted instance uses its own',
+          },
+        },
+      },
+    ],
+    tags: [
+      { name: 'capabilities', description: 'Public description of this instance' },
+      { name: 'connections', description: 'Upstream MCP server connections' },
+      { name: 'import', description: 'Import connections from an MCP client config' },
+      { name: 'oauth', description: 'Authorize a connection at its upstream authorization server' },
+      { name: 'tools', description: "A connection's tool catalog" },
+      { name: 'resources', description: "Upstream resources and resource templates in a connection's catalog" },
+      { name: 'prompts', description: "Upstream prompts in a connection's catalog" },
+      { name: 'approvals', description: 'Human approval of single tool calls' },
+      { name: 'policies', description: "The owner's allow, deny and approve rules" },
+      { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },
+      { name: 'oauth-public', description: 'Unauthenticated OAuth routes for browsers and authorization servers' },
+    ],
+    paths,
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT',
+          description:
+            'RFC 9068 access token from the AgentKit authorization server (`OAUTH_ISSUER`), audience exactly this gateway resource. The protected resource metadata names the issuer and the supported scopes.',
+        },
+      },
+      responses: Object.fromEntries(
+        Object.entries(SHARED_RESPONSES).map(([name, [status, codes]]) => [
+          name,
+          errorResponse(undefined, status, codes),
+        ]),
+      ),
+      schemas: {
+        ...componentSchemas(RESPONSE_SCHEMAS, 'output'),
+        ...componentSchemas(REQUEST_SCHEMAS, 'input'),
+      },
+    },
+  };
+}
+
+/** `METHOD /path` of every documented operation (paths relative to `/api/v1`). */
+export function documentedOperations(): string[] {
+  return OPERATIONS.map((op) => `${op.method.toUpperCase()} ${op.path}`);
+}

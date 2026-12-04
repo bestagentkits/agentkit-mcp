@@ -4,6 +4,7 @@ import * as z from 'zod/v4';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
+import { traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { ConnectionStoreError } from '../../upstream/connection-model.js';
 import { CredentialError, parseCredential, type UpstreamCredential } from '../../upstream/credential.js';
@@ -24,7 +25,7 @@ import {
 } from './upstream-ops.js';
 import { connectionView } from './views.js';
 
-const NewConnectionBody = z
+export const NewConnectionBody = z
   .object({
     name: z.string().max(32),
     url: z.string().max(2048),
@@ -32,7 +33,7 @@ const NewConnectionBody = z
     credential: z.unknown().default({ type: 'none' }),
   })
   .strict();
-const ConnectionPatch = z
+export const ConnectionPatch = z
   .object({
     enabled: z.boolean().optional(),
     // The owner vouches for the upstream's tool annotations (hybrid auto-fill only).
@@ -116,9 +117,10 @@ async function withRenewal<T extends TestOutcome | RefreshOutcome>(
 /** Test the connection with its stored credential and, when that works, refresh its catalog. */
 async function testAndRefresh(c: ApiContext, connection: UpstreamConnection) {
   const { gateway, principal } = c.var;
-  const test = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current));
+  const trace = traceOf(c.req.raw);
+  const test = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current, trace));
   if (!test.ok) return { connection: connectionView(test.connection), error: test.error };
-  const refreshed = await refreshConnection(gateway, test.connection);
+  const refreshed = await refreshConnection(gateway, test.connection, { trace });
   await auditRefresh(gateway, principal, refreshed);
   return refreshed.ok
     ? { connection: connectionView(refreshed.connection), catalog: refreshed.summary }
@@ -263,7 +265,8 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
     const startedAt = gateway.now();
-    const outcome = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current));
+    const trace = traceOf(c.req.raw);
+    const outcome = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current, trace));
     await gateway.audit.record(principal, {
       action: 'gateway.connection.test',
       outcome: outcome.ok ? 'success' : 'error',
@@ -283,7 +286,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
     const outcome = await withRenewal(c.var.gateway, connection, (current) =>
-      refreshConnection(c.var.gateway, current),
+      refreshConnection(c.var.gateway, current, { trace: traceOf(c.req.raw) }),
     );
     await auditRefresh(c.var.gateway, c.var.principal, outcome);
     if (outcome.ok) return c.json({ connection: connectionView(outcome.connection), catalog: outcome.summary });

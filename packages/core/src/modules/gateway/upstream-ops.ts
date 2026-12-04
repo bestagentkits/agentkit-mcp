@@ -3,6 +3,8 @@ import { catalogItemStatements, MAX_CATALOG_ITEMS_PER_LIST } from '../../catalog
 import type { RefreshSummary } from '../../catalog/index.js';
 import { resetRefreshFailures, settleCatalogRefresh } from '../../catalog/refresh-state.js';
 import { SafeFetchError } from '../../net/errors.js';
+import { startUpstreamSpan } from '../../telemetry/instrument.js';
+import type { Trace } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { credentialSecrets, describeCredential, type UpstreamCredential } from '../../upstream/credential.js';
 import {
@@ -175,13 +177,16 @@ export async function recordFailure(
 export async function testUpstream(
   ctx: GatewayContext,
   connection: UpstreamConnection,
+  trace?: Trace,
 ): Promise<
   { ok: true; connection: UpstreamConnection } | { ok: false; connection: UpstreamConnection; error: OpFailure }
 > {
   let target: UpstreamTarget | undefined;
+  const span = startUpstreamSpan(trace, { operation: 'test', connectionId: connection.id });
   try {
     target = await targetFor(ctx, connection);
-    const result = await testConnection(target);
+    const result = await testConnection({ ...target, fetch: span.countBytes(target.fetch) });
+    span.end('success');
     const updated = await ctx.connections.update(connection.owner, connection.id, {
       status: 'connected',
       lastError: null,
@@ -193,6 +198,7 @@ export async function testUpstream(
     return { ok: true, connection: updated ?? connection };
   } catch (error) {
     const failure = describeFailure(error);
+    span.end(failure.code);
     if (isRenewalBusy(failure)) return { ok: false, connection, error: failure };
     return { ok: false, connection: await recordFailure(ctx, connection, failure, target?.credential), error: failure };
   }
@@ -218,6 +224,8 @@ export interface RefreshOptions extends CallOptions {
    * alone and shows the reason as its `lastError`.
    */
   maxResponseBytes?: number;
+  /** The request's trace, when telemetry is on; the refresh records one upstream span in it. */
+  trace?: Trace;
 }
 
 /**
@@ -236,17 +244,21 @@ export async function refreshConnection(
   connection: UpstreamConnection,
   options: RefreshOptions = {},
 ): Promise<RefreshOutcome> {
-  const { leaseUntil, maxRequests, ...callOptions } = options;
+  const { leaseUntil, maxRequests, trace, ...callOptions } = options;
   const budget = maxRequests === undefined ? undefined : requestBudget(maxRequests);
   const startedAt = ctx.now();
   let outcome: RefreshOutcome;
   let target: UpstreamTarget | undefined;
+  const span = startUpstreamSpan(trace, { operation: 'refresh', connectionId: connection.id });
   try {
     target = await targetFor(ctx, connection, budget);
-    const listed = await listAllTools(target, {
-      ...callOptions,
-      catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },
-    });
+    const listed = await listAllTools(
+      { ...target, fetch: span.countBytes(target.fetch) },
+      {
+        ...callOptions,
+        catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },
+      },
+    );
     const items = await catalogItemStatements(
       ctx.db,
       connection.owner,
@@ -285,7 +297,10 @@ export async function refreshConnection(
       const failure = describeFailure(error);
       // Another runtime is renewing the grant: nothing is recorded, not even the refresh attempt,
       // so the connection keeps its status and backoff. A scheduled caller releases its own lease.
-      if (isRenewalBusy(failure)) return { ok: false, connection, error: failure };
+      if (isRenewalBusy(failure)) {
+        span.end(failure.code);
+        return { ok: false, connection, error: failure };
+      }
       outcome = {
         ok: false,
         connection: await recordFailure(ctx, connection, failure, target?.credential),
@@ -293,6 +308,7 @@ export async function refreshConnection(
       };
     }
   }
+  span.end(outcome.ok ? 'success' : outcome.error.code);
   // The catalog is already replaced (or the failure recorded), so a failed bookkeeping write is
   // logged and the outcome still returned: the caller audits it, and at worst the stale mark is
   // out of date and a scheduler lease expires on its own instead of being released.

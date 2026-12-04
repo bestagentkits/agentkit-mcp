@@ -9,6 +9,7 @@ import type {
 } from '@modelcontextprotocol/server';
 import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { principalOf } from './auth/verifier.js';
+import type { Capabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
 import type { DynamicContentSource, DynamicToolSource, GatewayModule, ModuleServices } from './modules/module.js';
 import {
@@ -34,7 +35,8 @@ export interface ServerDeps {
   /**
    * Receives every tool call's work as it starts. A streamed (SSE) response can end before its tool
    * call does, so a runtime that closes shared resources on shutdown (the Node adapter's database)
-   * uses this to wait for calls whose response was already cancelled.
+   * uses this to wait for calls whose response was already cancelled. Where the runtime has no
+   * `waitUntil`, pending trace exports are handed here too, so shutdown can flush them.
    */
   trackWork?: (work: Promise<unknown>) => void;
 }
@@ -50,6 +52,8 @@ export interface ModuleState {
 export interface ResolvedRuntime {
   services: ModuleServices;
   modules: ModuleState[];
+  /** The capability registry, shared by `server_info` and `GET /api/v1/capabilities`. */
+  capabilities: Capabilities;
 }
 
 /** Context the HTTP handler passes to the per-request factory. */
@@ -92,7 +96,7 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     }
     return sdkChallenge(context);
   };
-  registerDiagnosticsTools(server, { config: deps.config, principal, modules: runtime.modules });
+  registerDiagnosticsTools(server, { capabilities: runtime.capabilities, principal });
   registerSkillCompatTools(server, { skills, principal });
   const dynamic: DynamicToolSource[] = [];
   const content: DynamicContentSource[] = [];
