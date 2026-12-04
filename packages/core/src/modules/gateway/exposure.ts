@@ -1,6 +1,6 @@
 import { toolNameHash } from '../../catalog/index.js';
 import { type CatalogToolRow, decide, type PolicyRule, toolRisk } from '../../policy/evaluate.js';
-import type { SqlDatabase } from '../../store/sql.js';
+import { NOT_READ_ONLY_HINTED, type SqlDatabase } from '../../store/sql.js';
 import { CONNECTION_NAME } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { type ExposureProfile, MAX_DIRECT_TOOLS, profileAllowsConnection, profileAllowsTool } from './profile-store.js';
@@ -155,13 +155,14 @@ function exposable(owner: string, profile: ExposureProfile, rules: readonly Poli
 }
 
 /**
- * Whether hybrid mode may list a tool without the owner pinning it: the gateway's own risk class is
- * `read` (annotations can only raise risk) and the owner's policies let it run without approval.
+ * Whether hybrid mode may list a tool without the owner pinning it: the gateway classifies it `read`
+ * from its own evidence, not from the upstream's `readOnlyHint` (a `hinted` read), and the owner's
+ * policies let it run without approval. An upstream cannot earn a listing by claiming to be safe.
  */
 function autoFillable(owner: string, rules: readonly PolicyRule[], tool: ExposedTool): boolean {
+  const { risk, hinted } = toolRisk(tool.row);
   return (
-    toolRisk(tool.row).risk === 'read' &&
-    decide({ subject: owner, action: 'invoke', tool: tool.row }, rules).effect === 'allow'
+    risk === 'read' && !hinted && decide({ subject: owner, action: 'invoke', tool: tool.row }, rules).effect === 'allow'
   );
 }
 
@@ -232,7 +233,7 @@ async function directRows(db: SqlDatabase, owner: string, connectionIds: readonl
 }
 
 /**
- * The `limit` most used read-risk rows of the given connections (optionally only the listed tools),
+ * The `limit` most used unhinted read-risk rows of the given connections (optionally only the listed tools),
  * most used first. Served by the partial index `catalog_tools_used` in index order, so it reads about
  * `limit` rows whatever the catalog size.
  */
@@ -248,6 +249,7 @@ async function usedRows(
     .prepare(
       `SELECT ${COLUMNS} FROM catalog_tools t
        WHERE t.owner = ? AND t.enabled = 1 AND t.state = 'active' AND t.use_count > 0 AND t.risk = 'read'
+         AND ${NOT_READ_ONLY_HINTED}
          AND t.connection_id IN (SELECT value FROM json_each(?))${onlyTools}
          AND json_extract(t.input_schema, '$.type') = 'object'
        ORDER BY t.use_count DESC, t.last_used_at DESC, t.name, t.connection_id LIMIT ?`,

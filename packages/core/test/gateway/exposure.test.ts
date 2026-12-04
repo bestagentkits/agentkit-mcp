@@ -17,6 +17,7 @@ import { CREDENTIAL, KEYRING, stubResolver } from './gateway-harness.js';
 const OWNER = 'user-1';
 const SAFE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const OBJECT = { type: 'object', properties: { text: { type: 'string' } } };
+/** An upstream's own read-only claim, which the gateway records as a `hinted` read. */
 const READ = { readOnlyHint: true };
 
 describe('toolAlias', () => {
@@ -110,6 +111,18 @@ async function setup() {
       connection.id,
       tools.map((tool) => ({ inputSchema: OBJECT, ...tool })),
     );
+  /**
+   * Records `read` as the gateway's own classification of these tools, with no upstream read-only
+   * hint behind it, as a verified read (not a `hinted` one) is stored.
+   */
+  const verifiedRead = async (...names: string[]) => {
+    for (const name of names) {
+      await db
+        .prepare("UPDATE catalog_tools SET risk = 'read' WHERE owner = ? AND connection_id = ? AND name = ?")
+        .bind(OWNER, connection.id, name)
+        .run();
+    }
+  };
   const use = async (name: string, times: number) => {
     for (let i = 0; i < times; i += 1) await ctx.catalog.recordUse(OWNER, connection.id, name);
   };
@@ -128,18 +141,19 @@ async function setup() {
   };
   const aliases = async (reserved?: Set<string>) =>
     (await resolveExposure(ctx, OWNER, reserved)).direct.map((entry) => entry.alias);
-  return { db, ctx, connection, catalog, use, useProfile, aliases };
+  return { db, ctx, connection, catalog, verifiedRead, use, useProfile, aliases };
 }
 
 describe('resolveExposure', () => {
-  it('uses the built-in hybrid default: only used read-only tools, most used first', async () => {
+  it('uses the built-in hybrid default: only used verified reads, most used first', async () => {
     const s = await setup();
     await s.catalog([
-      { name: 'read_a', annotations: READ },
-      { name: 'read_b', annotations: READ },
-      { name: 'read_unused', annotations: READ },
+      { name: 'read_a' },
+      { name: 'read_b' },
+      { name: 'read_unused' },
       { name: 'write', annotations: {} },
     ]);
+    await s.verifiedRead('read_a', 'read_b', 'read_unused');
     expect((await resolveExposure(s.ctx, OWNER)).profile).toBe(BUILTIN_DEFAULT_PROFILE);
     expect(await s.aliases()).toEqual([]);
     await s.use('read_a', 1);
@@ -150,11 +164,8 @@ describe('resolveExposure', () => {
 
   it('lists pinned tools first, whatever their risk, within the hybrid limit', async () => {
     const s = await setup();
-    await s.catalog([
-      { name: 'read_a', annotations: READ },
-      { name: 'read_b', annotations: READ },
-      { name: 'write', annotations: {} },
-    ]);
+    await s.catalog([{ name: 'read_a' }, { name: 'read_b' }, { name: 'write', annotations: {} }]);
+    await s.verifiedRead('read_a', 'read_b');
     await s.use('read_a', 2);
     await s.use('read_b', 1);
     await s.useProfile({ hybridLimit: 2, pinned: [`${s.connection.id}/write`] });
@@ -245,10 +256,8 @@ describe('resolveExposure', () => {
 
   it("auto-fills hybrid only with read tools the owner's policies run without approval", async () => {
     const s = await setup();
-    await s.catalog([
-      { name: 'read_a', annotations: READ },
-      { name: 'read_b', annotations: READ },
-    ]);
+    await s.catalog([{ name: 'read_a' }, { name: 'read_b' }]);
+    await s.verifiedRead('read_a', 'read_b');
     await s.use('read_a', 2);
     await s.use('read_b', 1);
     expect(await s.aliases()).toEqual(['srv__read_a', 'srv__read_b']);
@@ -259,6 +268,18 @@ describe('resolveExposure', () => {
       .bind(OWNER, `${s.connection.id}/read_a`)
       .run();
     expect(await s.aliases()).toEqual(['srv__read_b']);
+  });
+
+  it("never auto-fills a tool that is read only by the upstream's own hint, but lists it when pinned", async () => {
+    const s = await setup();
+    await s.catalog([{ name: 'hinted', annotations: READ }, { name: 'verified' }]);
+    await s.verifiedRead('verified');
+    await s.use('hinted', 9);
+    await s.use('verified', 1);
+    // The hinted read runs without approval, yet its own claim cannot earn it a listing.
+    expect(await s.aliases()).toEqual(['srv__verified']);
+    await s.useProfile({ pinned: [`${s.connection.id}/hinted`] });
+    expect(await s.aliases()).toEqual(['srv__hinted', 'srv__verified']);
   });
 
   it('skips tools that are disabled, quarantined, stale or denied by policy', async () => {
@@ -309,7 +330,8 @@ const profileFields = (): ProfileFields => ({
 describe('resolveDirectCall', () => {
   it('resolves any exposable tool of the profile, not only the ones hybrid lists', async () => {
     const s = await setup();
-    await s.catalog([{ name: 'a', annotations: READ }, { name: 'b', annotations: READ }, { name: 'repo.list' }]);
+    await s.catalog([{ name: 'a' }, { name: 'b' }, { name: 'repo.list' }]);
+    await s.verifiedRead('a', 'b');
     await s.use('a', 1);
     await s.useProfile({ hybridLimit: 1 });
     expect(await s.aliases()).toEqual(['srv__a']);

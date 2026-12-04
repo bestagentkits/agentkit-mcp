@@ -134,9 +134,11 @@ only what the code in this repository does today.
       name, at most 200.
     - `hybrid` is the default. It also lists at most `hybridLimit` tools (default 20, at most 50):
       the pinned tools of any risk first, then, most used first, tools the owner has used through
-      the gateway that the gateway rates `read` and the owner's policy runs without approval. Without a stored profile every owner gets this built-in hybrid
-      default (all connections, no pins), so a new owner sees only the meta-tools until a tool has
-      been used.
+      the gateway that the gateway classifies `read` from its own evidence (never from the
+      upstream's `readOnlyHint` alone) and the owner's policy runs without approval. The catalog
+      has no such evidence yet, so today hybrid lists only pinned tools. Without a stored profile
+      every owner gets this built-in hybrid default (all connections, no pins), so a new owner sees
+      only the meta-tools until they pin a tool or switch to `direct`.
     - A tool is listed only while it is in the profile, enabled, neither quarantined nor stale,
       has an object input schema, is not hidden by a `discover` deny and is not denied for
       `invoke`. The profile also scopes `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`,

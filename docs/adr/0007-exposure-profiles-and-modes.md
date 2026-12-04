@@ -41,18 +41,21 @@ to push `notifications/tools/list_changed`.
    - `hybrid`: the meta-tools plus at most `hybridLimit` tools (default 20, at most 50). Pinned
      tools of any risk stay exactly as the owner chose them and come first. The rest of the limit
      is filled, most used first, only with tools that have reached the upstream through the
-     gateway, that the gateway's own classification
-     ([`risk.ts`](../../packages/core/src/policy/risk.ts)) rates `read`, and that the owner's
-     policy lets run without approval. The `read` class counts an upstream's `readOnlyHint`, but
-     only for a tool the gateway already runs without approval, so auto-fill never lists a tool
-     the gateway would not already run unattended.
+     gateway, that the gateway classifies as `read` from its own evidence, and that the owner's
+     policy lets run without approval. A `read` that rests only on the upstream's
+     `readOnlyHint` (a `hinted` read in [`risk.ts`](../../packages/core/src/policy/risk.ts)) is
+     never auto-filled: the hint is the upstream's own claim, and an upstream must not earn a place
+     in the host's list by declaring itself safe. A hinted read still runs without approval by
+     policy default and can still be pinned. Today the catalog's only source of `read` is that
+     hint, so until the gateway gains its own evidence for a read, hybrid lists only pinned
+     tools.
 
    A tool is exposable only when it is in the profile, enabled, active (neither quarantined by
    drift nor stale), has an object input schema, is not hidden by a `discover` deny and is not
    denied for `invoke`.
 4. **Hybrid is the default.** An owner with no stored profile gets the built-in hybrid profile:
    all connections, no pins and a limit of 20. A new owner therefore sees only the meta-tools until
-   the tools they actually use earn a place.
+   they pin a tool or a used tool qualifies for auto-fill.
 5. **Pure aliases.** An alias depends only on the connection name and the tool name, never on
    listing order, pins or usage. A direct tool is named `<connection>__<tool>` when that name is
    unambiguous and safe (`[A-Za-z0-9_-]`, at most 64 characters). An unambiguous name has no `__`
@@ -158,7 +161,8 @@ Tests: [`exposure.test.ts`](../../packages/core/test/gateway/exposure.test.ts),
 
 - Hosts that cannot set `_meta` retry approved direct calls through `mcp_call_tool`.
 - A tool appears in hybrid mode only after its first call through the meta-tools, unless it is
-  pinned.
+  pinned, and only when the gateway's own evidence classifies it `read`. With no such evidence
+  today, an owner who wants tools listed in hybrid pins them or uses `direct`.
 - A host caches the list until it lists again, so a newly quarantined or denied tool may still be
   named there. Calling it then gets `tool_not_found`, because the call re-resolves the tool.
 - Two tools whose aliases collide are reachable only through the meta-tools.

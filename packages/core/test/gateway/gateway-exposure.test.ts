@@ -32,19 +32,29 @@ async function setup(extra: ToolDef[] = []) {
     expect((await h.api('POST', `/approvals/${approvalId}/decision`, manager, { decision: 'approved' })).status).toBe(
       200,
     );
-  return { ...h, manager, connectionId, agent, useProfile, directNames, call, metaCall, approve };
+  /** Stores `read` as the gateway's own classification of tools that carry no upstream read-only hint. */
+  const verifiedRead = async (...names: string[]) => {
+    for (const name of names) {
+      await h.db
+        .prepare("UPDATE catalog_tools SET risk = 'read' WHERE owner = 'user-1' AND connection_id = ? AND name = ?")
+        .bind(connectionId, name)
+        .run();
+    }
+  };
+  return { ...h, manager, connectionId, agent, useProfile, directNames, call, metaCall, approve, verifiedRead };
 }
 
 const text = (result: unknown) => (result as { content: { text?: string }[] }).content[0]?.text;
 
 describe('exposure: the built-in hybrid default', () => {
-  it('lists used read-only tools directly, most used first, and no tool before it is used', async () => {
-    const h = await setup([{ name: 'announce', inputSchema: OBJECT, annotations: { readOnlyHint: true } }]);
+  it('lists used verified reads directly, and no tool before it is used or on its own read-only claim', async () => {
+    const h = await setup([{ name: 'announce', inputSchema: OBJECT }]);
+    await h.verifiedRead('announce');
     expect(await h.directNames()).toEqual([]);
     expect(text(await h.metaCall('announce'))).toBe('announced');
+    // echo runs without approval on its upstream read-only hint, but that hint never earns a listing.
     for (let i = 0; i < 2; i += 1) expect(text(await h.metaCall('echo', { text: 'x' }))).toBe('x');
-    // search_pull_requests is read-only too, but unused, so it stays behind the meta-tools.
-    expect(await h.directNames()).toEqual(['upstream__echo', 'upstream__announce']);
+    expect(await h.directNames()).toEqual(['upstream__announce']);
     // A tool of unknown risk that reached the upstream (after approval) is not filled in automatically.
     const pending = payload(await h.metaCall('fails'));
     expect(pending.status).toBe('approval_required');
@@ -53,7 +63,7 @@ describe('exposure: the built-in hybrid default', () => {
     expect(
       await countRows(h, "SELECT use_count AS n FROM catalog_tools WHERE name = 'fails' AND owner = ?", 'user-1'),
     ).toBe(1);
-    expect(await h.directNames()).toEqual(['upstream__echo', 'upstream__announce']);
+    expect(await h.directNames()).toEqual(['upstream__announce']);
   });
 
   it('advertises tools.listChanged false: serving is stateless', async () => {
@@ -221,13 +231,14 @@ describe('exposure: direct mode', () => {
   });
 
   it('keeps a listed hybrid tool callable after usage moves it out of the listing', async () => {
-    const h = await setup([{ name: 'announce', inputSchema: OBJECT, annotations: { readOnlyHint: true } }]);
+    const h = await setup([{ name: 'announce', inputSchema: OBJECT }]);
+    await h.verifiedRead('announce', 'fails');
     await h.useProfile({ hybridLimit: 1 });
-    expect(text(await h.metaCall('echo', { text: 'x' }))).toBe('x');
-    expect(await h.directNames()).toEqual(['upstream__echo']);
+    expect(text(await h.metaCall('fails'))).toBe('tool failed');
+    expect(await h.directNames()).toEqual(['upstream__fails']);
     for (let i = 0; i < 2; i += 1) expect(text(await h.metaCall('announce'))).toBe('announced');
     expect(await h.directNames()).toEqual(['upstream__announce']);
-    expect(text(await h.call('upstream__echo', { text: 'still here' }))).toBe('still here');
+    expect(text(await h.call('upstream__fails'))).toBe('tool failed');
   });
 });
 
