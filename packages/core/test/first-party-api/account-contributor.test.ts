@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_TOOL_NAMES, ACCOUNT_TOOL_SCOPES } from '../../src/modules/account/index.js';
 import { CONTRIBUTOR_TOOL_NAMES, CONTRIBUTOR_TOOL_SCOPES } from '../../src/modules/contributor/index.js';
 import { ACCOUNT_SCOPES, ALL, CONTRIBUTOR_SCOPES, createAccountHarness, payload } from './account-harness.js';
@@ -656,7 +656,8 @@ describe('account and contributor modules: handoffs and secrecy', () => {
     expect(h.fake.state.apiRequests.every((r) => r.method === 'GET')).toBe(true);
   });
 
-  it('never returns or audits a token, an idempotency key or a confirmation token', async () => {
+  it('never logs or audits a token, an idempotency key or a confirmation token, and never returns an access token', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const h = await createAccountHarness();
     const subject = await h.token(ALL);
     const client = await h.mcp(subject);
@@ -677,6 +678,11 @@ describe('account and contributor modules: handoffs and secrecy', () => {
     }
     const results = JSON.stringify([created, preview]);
     for (const secret of [subject, ...delegated]) expect(results).not.toContain(secret);
+    const logs = JSON.stringify(logged.mock.calls);
+    logged.mockRestore();
+    for (const secret of [subject, ...delegated, created.idempotency.key, preview.confirmationToken]) {
+      expect(logs).not.toContain(secret);
+    }
     expect(h.audits.map((a) => a.event.action)).toEqual(expect.arrayContaining(['account.tool.call']));
     expect(h.audits.find((a) => a.event.outcome === 'error')?.event.detail).toMatchObject({
       code: 'invalid_arguments',

@@ -87,4 +87,16 @@ describe('first-party tool results', () => {
     expect(content).toHaveLength(1);
     expect(JSON.parse(content[0]?.text ?? '').blob).toHaveLength(MAX_STRUCTURED_RESULT_CHARS + 1);
   });
+
+  it('logs an unexpected error once, audits it, and replies with the typed envelope and attached fields', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { client, events } = await harness();
+    const result = await client.callTool({ name: 'account_probe_failure', arguments: {} });
+    expect(result.isError).toBe(true);
+    const text = (result.content as { type: string; text: string }[])[0]?.text ?? '';
+    expect(JSON.parse(text).error).toMatchObject({ code: 'internal_error', requestId: 'probe-request' });
+    expect(logged.mock.calls).toEqual([['Account API call failed', 'RangeError']]);
+    expect(events.at(-1)).toMatchObject({ outcome: 'error', detail: { code: 'internal_error' } });
+    expect(JSON.stringify(events)).not.toContain('probe-request');
+  });
 });

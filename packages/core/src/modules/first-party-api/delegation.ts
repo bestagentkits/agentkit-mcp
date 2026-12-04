@@ -89,8 +89,11 @@ export interface DelegationFailure {
   extra: Record<string, unknown>;
 }
 
-/** The typed failure for an error thrown by a delegated operation. Unknown errors are logged by name only. */
-export function describeDelegationFailure(error: unknown, label: string): DelegationFailure {
+/**
+ * The typed failure for an error thrown by a delegated operation. An unknown error is logged by name
+ * only, unless `log` is false: the audit path describes the same error as the tool reply, which logs it.
+ */
+export function describeDelegationFailure(error: unknown, label: string, log = true): DelegationFailure {
   if (error instanceof TokenExchangeError) {
     return {
       code: error.code,
@@ -102,7 +105,7 @@ export function describeDelegationFailure(error: unknown, label: string): Delega
   if (error instanceof FirstPartyApiError) {
     return { code: error.code, message: error.message, remediation: error.remediation, extra: { ...error.extra } };
   }
-  console.error(`${label} call failed`, error instanceof Error ? error.name : 'unknown');
+  if (log) console.error(`${label} call failed`, error instanceof Error ? error.name : 'unknown');
   return {
     code: 'internal_error',
     message: `The gateway could not complete this ${label} call`,
@@ -187,7 +190,8 @@ export async function withDelegation<T>(
     await record('success');
     return result;
   } catch (error) {
-    const failure = describeDelegationFailure(error, target.label);
+    // Not logged here: the caller reports this error and logs it once.
+    const failure = describeDelegationFailure(error, target.label, false);
     const status = typeof failure.extra.status === 'number' ? failure.extra.status : null;
     const apiCode = typeof failure.extra.apiCode === 'string' ? failure.extra.apiCode : null;
     await record('error', { code: failure.code, status, apiCode });
