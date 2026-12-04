@@ -44,7 +44,9 @@ function legacyInitialize(capabilities: unknown) {
 }
 
 /** The JSON-RPC message of a JSON or single-event SSE answer. */
-async function message(res: Response): Promise<{ result?: Record<string, unknown>; error?: { code: number } }> {
+async function message(
+  res: Response,
+): Promise<{ result?: Record<string, unknown>; error?: { code: number; message?: string; data?: unknown } }> {
   const text = await res.text();
   const data = text.startsWith('{')
     ? text
@@ -163,6 +165,18 @@ describe('extension registry', () => {
       protocolVersions: ['2026-07-28'],
       condition: expect.stringContaining('MCP_TASKS_ENABLED'),
     });
+    // A 2025-11-25 request is not told of the extension, yet its methods keep the -32021 refusal.
+    // (tasks/update validates its params with the same schema as on 2026-07-28 first; the legacy
+    // path drops inputResponses, so it answers -32602 there, as it always has.)
+    for (const method of ['tasks/get', 'tasks/cancel']) {
+      const refused = await message(await gateway.fetchApp(MCP_URL, rpc(method, { taskId: 't-1' })));
+      expect(refused.result, method).toBeUndefined();
+      expect(refused.error).toEqual({
+        code: -32021,
+        message: 'Missing required client capability',
+        data: { requiredCapabilities: { extensions: { [TASKS_EXTENSION_ID]: {} } } },
+      });
+    }
     // Without the gateway module (no database) the flag alone serves nothing.
     const skillsOnly = await createTestApp({ AUTH_MODE: 'optional', MCP_TASKS_ENABLED: 'true' });
     expect((await advertised(skillsOnly.fetchApp)).modern).toEqual([SKILLS_EXTENSION_ID]);

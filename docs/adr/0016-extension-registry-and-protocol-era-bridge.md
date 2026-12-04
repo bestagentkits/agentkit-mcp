@@ -55,7 +55,9 @@ retries a 2026 call refused with `-32020` for a missing `Mcp-Param-*` header.
      ([ADR 0014](0014-durable-jobs-and-mcp-tasks.md)) is native on 2026-07-28 while
      `MCP_TASKS_ENABLED` is on and the gateway module runs with its database. The gateway module
      supplies its job access to the adapter for each request. The extension is not defined before
-     2026-07-28, so the 2025-11-25 era never advertises it.
+     2026-07-28, so the 2025-11-25 era never advertises it. While it is on, that era's `tasks/get`,
+     `tasks/update` and `tasks/cancel` still answer as before: `-32021` (missing client capability)
+     with the extension named in `requiredCapabilities`, through the entry's `refuse` wiring.
    - Extensions the gateway does not implement (Apps, Events, enterprise-managed authorization) are
      listed as not served. Client credentials is listed as accepted at the authorization layer and
      never appears in MCP capabilities.

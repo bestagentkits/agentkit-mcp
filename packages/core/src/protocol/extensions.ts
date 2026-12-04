@@ -1,7 +1,12 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { Principal } from '../auth/verifier.js';
 import { createSkillsExtension, type SkillProvider } from '../skills/skill-provider.js';
-import { registerTasksExtension, TASKS_EXTENSION_ID, type TaskAccess } from '../tasks/mcp-tasks.js';
+import {
+  registerTasksExtension,
+  registerTasksRefusal,
+  TASKS_EXTENSION_ID,
+  type TaskAccess,
+} from '../tasks/mcp-tasks.js';
 import { SKILL_COMPAT_TOOL_NAMES } from '../tools/skill-compat-tools.js';
 import { PROTOCOL_ERA_NAMES, PROTOCOL_ERAS, type ProtocolEra } from './eras.js';
 
@@ -107,6 +112,11 @@ export interface ExtensionAdapter {
    * {@link attachExtensions} checks.
    */
   attach?: (server: McpServer, deps: AdapterDeps) => void;
+  /**
+   * For an optional extension whose feature is on: wires what a client of an era that is not served
+   * gets instead, without advertising anything (for example a defined refusal of its methods).
+   */
+  refuse?: (server: McpServer, deps: AdapterDeps) => void;
 }
 
 const both = <Mode extends string>(treatment: Treatment<Mode>): Record<ProtocolEra, Treatment<Mode>> => ({
@@ -159,7 +169,7 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
       },
       legacy: {
         mode: 'unsupported',
-        note: 'The extension is not defined before 2026-07-28: not advertised, the 2025-11-25 core tasks capability neither, and tasks/* methods are unknown',
+        note: 'The extension is not defined before 2026-07-28: not advertised, nor the 2025-11-25 core tasks capability; while it is on, tasks/get, tasks/update and tasks/cancel answer -32021, as a non-declaring client gets on 2026-07-28',
       },
     },
     upstream: both({
@@ -176,6 +186,7 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     attach: (server, deps) => {
       if (deps.tasks) registerTasksExtension(server, deps.tasks);
     },
+    refuse: (server) => registerTasksRefusal(server),
   },
   {
     id: 'io.modelcontextprotocol/ui',
@@ -277,7 +288,8 @@ export function nativeExtensionIds(
 
 /**
  * Attach every adapter served natively in `era` to `server` (an optional one only when `deps`
- * provide its feature), then verify that the server advertises
+ * provide its feature; with the feature on and `era` not served, its `refuse` wiring instead), then
+ * verify that the server advertises
  * no extension the registry does not declare native for that era. An adapter that advertises more
  * (or an SDK upgrade that adds an extension on its own) fails server construction instead of
  * overclaiming to a client.
@@ -288,11 +300,15 @@ export function attachExtensions(
   deps: AdapterDeps,
   registry: readonly ExtensionAdapter[] = EXTENSION_REGISTRY,
 ): void {
-  const native = nativeExtensionIds(era, registry, featuresOf(deps));
+  const features = featuresOf(deps);
+  const native = nativeExtensionIds(era, registry, features);
   for (const entry of registry) {
-    if (!native.has(entry.id)) continue;
-    if (!entry.attach) throw new Error(`extension ${entry.id} is declared native but has no adapter`);
-    entry.attach(server, deps);
+    if (native.has(entry.id)) {
+      if (!entry.attach) throw new Error(`extension ${entry.id} is declared native but has no adapter`);
+      entry.attach(server, deps);
+    } else if (entry.refuse && entry.requires && features[entry.requires.feature]) {
+      entry.refuse(server, deps);
+    }
   }
   assertDeclaredExtensions(server, era, deps, registry);
 }

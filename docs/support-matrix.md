@@ -63,7 +63,10 @@ No extension is forwarded from or declared to an upstream.
 
 Optional means served only when the instance turns the feature on: Tasks while `MCP_TASKS_ENABLED`
 is on and the gateway module runs with its database (the capability document states the condition).
-The extension is not defined before 2026-07-28, so the 2025-11-25 era never advertises it.
+When it is off, the capability document still lists it, as not served (`enabled: false`,
+`protocolVersions: []`). The extension is not defined before 2026-07-28, so the 2025-11-25 era never
+advertises it; while it is on, a 2025-11-25 `tasks/*` request is refused with `-32021` naming the
+extension, as a client that does not declare it is on 2026-07-28.
 
 A client that declares an extension the gateway does not serve is served as if it had not, and the
 methods of such an extension answer `-32601`. Malformed extension metadata is refused: `400` with
