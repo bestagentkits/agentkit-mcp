@@ -363,6 +363,29 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
   return otlp;
 }
 
+const LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Non-fatal configuration risks an adapter reports once at startup (stderr on Node, the Worker log
+ * when the app is built). Messages name settings only, never a configured value.
+ */
+export function configWarnings(config: GatewayConfig): string[] {
+  const warnings: string[] = [];
+  if (config.ownerSubject === undefined) return warnings;
+  if (!LOWERCASE_UUID.test(config.ownerSubject)) {
+    warnings.push(
+      'GATEWAY_OWNER_SUBJECT does not look like an AgentKit user id (a lowercase UUID); every token whose ' +
+        'owner differs will be refused. Use the `sub` of your own access token (server_info shows it as principal.subject).',
+    );
+  }
+  if (config.authMode === 'disabled') {
+    warnings.push(
+      'GATEWAY_OWNER_SUBJECT has no effect with AUTH_MODE=disabled; use AUTH_MODE=required to pin this instance.',
+    );
+  }
+  return warnings;
+}
+
 /** One subject compared exactly with a token's owner; unset or blank means no pin. */
 function parseOwnerSubject(raw: string | undefined): string | undefined {
   const value = raw?.trim();

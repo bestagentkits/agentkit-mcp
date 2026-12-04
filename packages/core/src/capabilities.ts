@@ -91,6 +91,9 @@ export const CapabilitiesDocument = z
       authorizationServers: z.array(z.string()),
       protectedResourceMetadata: z.string(),
       scopesSupported: z.array(z.string()),
+      ownerPinned: z
+        .boolean()
+        .describe('Only tokens of one configured owner are accepted (GATEWAY_OWNER_SUBJECT); the owner is never shown'),
     }),
     upstream: z
       .object({
@@ -329,6 +332,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       authorizationServers: [config.issuer],
       protectedResourceMetadata: inputs.protectedResourceMetadata,
       scopesSupported: [...inputs.scopes],
+      ownerPinned: config.ownerSubject !== undefined,
     },
     upstream: gateway
       ? {

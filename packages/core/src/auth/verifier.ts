@@ -95,7 +95,11 @@ export function createTokenVerifier(config: GatewayConfig, keySet?: JWTVerifyGet
         }
         throw invalidToken();
       }
-      if (config.ownerSubject !== undefined && tokenOwner(payload) !== config.ownerSubject) throw invalidToken();
+      if (config.ownerSubject !== undefined && tokenOwner(payload) !== config.ownerSubject) {
+        // A fixed line with no subject or token data: operators see that the pin works, nothing more.
+        console.warn('owner pin refused a token');
+        throw invalidToken();
+      }
       const scopes = (payload.scope ?? '').split(' ').filter(Boolean);
       const extra: Record<string, unknown> = { subject: payload.sub };
       if (payload.grant_id) extra.grantId = payload.grant_id;

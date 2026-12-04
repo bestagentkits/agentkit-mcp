@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import worker, { type Env } from '../src/index.js';
 
 const env: Env = {
@@ -54,12 +54,26 @@ describe('worker entry', () => {
     expect(await res.text()).not.toContain('user-2');
   });
 
-  it('serves normally with a valid owner pin', async () => {
+  it('serves normally with a valid owner pin and reports it in the capability registry', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const pinned = { ...env, GATEWAY_OWNER_SUBJECT: '6f1c2a3e-0b7d-4c55-9a10-2f3e4d5c6b7a' };
+    const res = await worker.fetch(new Request('https://staging.mcp.agentkit.best/api/v1/capabilities'), pinned);
+    expect(res.status).toBe(200);
+    expect((await res.json()).auth.ownerPinned).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('logs a warning, without the value, for an owner pin that is not a lowercase UUID', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const res = await worker.fetch(new Request('https://staging.mcp.agentkit.best/healthz'), {
       ...env,
-      GATEWAY_OWNER_SUBJECT: 'user-1',
+      GATEWAY_OWNER_SUBJECT: 'owner-x',
     });
     expect(res.status).toBe(200);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('GATEWAY_OWNER_SUBJECT does not look like'));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('owner-x');
+    warn.mockRestore();
   });
 
   it('requires a token in required mode', async () => {

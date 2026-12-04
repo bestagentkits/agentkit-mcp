@@ -147,6 +147,7 @@ describe('Node server', () => {
     );
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/GATEWAY_OWNER_SUBJECT must be a single subject id/);
+    expect((error as Error).message).not.toContain('user-2');
   });
 
   it('rejects a port that is already in use and leaves nothing open', async () => {
@@ -277,6 +278,18 @@ describe('Node server', () => {
     );
     running.push(server);
     expect(warnings).toEqual([expect.stringContaining('non-loopback address 0.0.0.0')]);
+  });
+
+  it('warns at startup about an owner pin that does not look like a user id, without echoing it', async () => {
+    const warnings: string[] = [];
+    running.push(
+      await startNodeServer(
+        { ...BASE_ENV, GATEWAY_OWNER_SUBJECT: 'user-1' },
+        { warn: (message) => warnings.push(message) },
+      ),
+    );
+    expect(warnings).toEqual([expect.stringContaining('GATEWAY_OWNER_SUBJECT does not look like an AgentKit user id')]);
+    expect(warnings.join(' ')).not.toContain('user-1');
   });
 
   it('does not warn on a loopback bind address', async () => {

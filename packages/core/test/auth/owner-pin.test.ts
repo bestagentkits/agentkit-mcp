@@ -1,7 +1,11 @@
 import { OAuthError } from '@modelcontextprotocol/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sqlAuditSink } from '../../src/audit/audit.js';
 import { createTokenVerifier } from '../../src/auth/verifier.js';
-import { parseConfig } from '../../src/config.js';
+import { configWarnings, parseConfig } from '../../src/config.js';
+import { createGatewayModule } from '../../src/modules/gateway/index.js';
+import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import { ensureSchema } from '../../src/store/sql.js';
 import { createTestApp, createTestIssuer, ISSUER, RESOURCE, rpc } from '../helpers.js';
 
 const OWNER = '6f1c2a3e-0b7d-4c55-9a10-2f3e4d5c6b7a';
@@ -14,6 +18,10 @@ async function pinnedVerifier(ownerSubject?: string) {
   const issuer = await createTestIssuer();
   return { verifier: createTokenVerifier(config, issuer.keySet), issuer };
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 async function refusal(promise: Promise<unknown>): Promise<OAuthError> {
   const error = await promise.then(
@@ -74,6 +82,27 @@ describe('owner pin in the token verifier', () => {
     expect((await refusal(verifier.verifyAccessToken(foreign))).code).toBe('invalid_token');
   });
 
+  it('refuses a user-owned service client token whose owner_id is missing or empty', async () => {
+    const { verifier, issuer } = await pinnedVerifier(OWNER);
+    const claims = { sub: 'aksvc_3', client_id: 'aksvc_3', principal_type: 'service', owner_type: 'user' };
+    for (const token of [await issuer.sign(claims), await issuer.sign({ ...claims, owner_id: '' })]) {
+      expect((await refusal(verifier.verifyAccessToken(token))).code).toBe('invalid_token');
+    }
+  });
+
+  it('logs one fixed line, with no subject or token data, when the pin refuses a valid token', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { verifier, issuer } = await pinnedVerifier(OWNER);
+    const token = await issuer.sign({ sub: OTHER });
+    await refusal(verifier.verifyAccessToken(token));
+    expect(warn.mock.calls).toEqual([['owner pin refused a token']]);
+    warn.mockClear();
+    // Accepted tokens and tokens that fail an earlier check do not log this line.
+    await verifier.verifyAccessToken(await issuer.sign({ sub: OWNER }));
+    await refusal(verifier.verifyAccessToken('not-a-jwt'));
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('refuses a service client owned by a team, whose members cannot be checked offline', async () => {
     const { verifier, issuer } = await pinnedVerifier(OWNER);
     const team = await issuer.sign({
@@ -103,8 +132,48 @@ describe('owner pin in the token verifier', () => {
   });
 });
 
-describe('owner pin on the MCP endpoint', () => {
-  it('answers a foreign subject with the standard 401 challenge', async () => {
+describe('owner pin on the HTTP surfaces', () => {
+  it('answers a foreign subject on /api/v1 with the same 401 as a garbage token', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const raw = openNodeSqlite();
+    await ensureSchema(raw);
+    const { fetchApp, issuer } = await createTestApp(
+      {
+        MODULES: 'gateway',
+        GATEWAY_OWNER_SUBJECT: OWNER,
+        DATA_ENCRYPTION_KEYS: JSON.stringify({ k1: btoa('k'.repeat(32)) }),
+      },
+      { db: raw, modules: [createGatewayModule({})], audit: sqlAuditSink(raw) },
+    );
+    const list = (token: string) =>
+      fetchApp('https://gw.test/api/v1/connections', {
+        headers: { host: 'gw.test', authorization: `Bearer ${token}` },
+      });
+    const foreign = await list(await issuer.sign({ sub: OTHER, scope: 'mcp:manage' }));
+    const garbage = await list('not-a-jwt');
+    expect(foreign.status).toBe(401);
+    expect(garbage.status).toBe(401);
+    expect(foreign.headers.get('www-authenticate')).toBe(garbage.headers.get('www-authenticate'));
+    expect(await foreign.text()).toBe(await garbage.text());
+    const own = await list(await issuer.sign({ sub: OWNER, scope: 'mcp:manage' }));
+    expect(own.status).toBe(200);
+  });
+
+  it('reports ownerPinned in the capability registry without the subject', async () => {
+    const pinned = await createTestApp({ GATEWAY_OWNER_SUBJECT: OWNER });
+    const res = await pinned.fetchApp('https://gw.test/api/v1/capabilities', { headers: { host: 'gw.test' } });
+    const text = await res.text();
+    expect(JSON.parse(text).auth.ownerPinned).toBe(true);
+    expect(text).not.toContain(OWNER);
+    const open = await createTestApp();
+    const body = await (
+      await open.fetchApp('https://gw.test/api/v1/capabilities', { headers: { host: 'gw.test' } })
+    ).json();
+    expect(body.auth.ownerPinned).toBe(false);
+  });
+
+  it('answers a foreign subject on /mcp with the standard 401 challenge', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { fetchApp, issuer } = await createTestApp({ GATEWAY_OWNER_SUBJECT: OWNER });
     const call = (token: string) =>
       fetchApp(RESOURCE, {
@@ -122,5 +191,30 @@ describe('owner pin on the MCP endpoint', () => {
 
     const own = await call(await issuer.sign({ sub: OWNER }));
     expect(own.status).toBe(200);
+  });
+});
+
+describe('owner pin startup warnings', () => {
+  const env = (extra: Record<string, string>) =>
+    parseConfig({ MCP_RESOURCE_URL: 'http://127.0.0.1:8787/mcp', OAUTH_ISSUER: ISSUER, ...extra }, { version: '1' });
+
+  it('stays quiet when unset or set to a lowercase UUID with auth required', () => {
+    expect(configWarnings(env({}))).toEqual([]);
+    expect(configWarnings(env({ AUTH_MODE: 'disabled' }))).toEqual([]);
+    expect(configWarnings(env({ GATEWAY_OWNER_SUBJECT: OWNER }))).toEqual([]);
+  });
+
+  it('warns, without echoing the value, when the subject does not look like a lowercase UUID', () => {
+    for (const value of ['user-1', OWNER.toUpperCase()]) {
+      const warnings = configWarnings(env({ GATEWAY_OWNER_SUBJECT: value }));
+      expect(warnings).toEqual([expect.stringContaining('does not look like an AgentKit user id')]);
+      expect(warnings.join(' ')).not.toContain(value);
+    }
+  });
+
+  it('warns that the pin has no effect with AUTH_MODE=disabled', () => {
+    expect(configWarnings(env({ GATEWAY_OWNER_SUBJECT: OWNER, AUTH_MODE: 'disabled' }))).toEqual([
+      expect.stringContaining('no effect with AUTH_MODE=disabled'),
+    ]);
   });
 });

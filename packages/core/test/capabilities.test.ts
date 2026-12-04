@@ -46,6 +46,7 @@ describe('capability registry', () => {
       authorizationServers: [ISSUER],
       protectedResourceMetadata: 'https://gw.test/.well-known/oauth-protected-resource/mcp',
       scopesSupported: ['skills:read'],
+      ownerPinned: false,
     });
     expect(parsed.protocol).toEqual({
       versions: [...SUPPORTED_PROTOCOL_VERSIONS],

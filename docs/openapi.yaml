@@ -3528,12 +3528,16 @@ components:
               type: array
               items:
                 type: string
+            ownerPinned:
+              type: boolean
+              description: "Only tokens of one configured owner are accepted (GATEWAY_OWNER_SUBJECT); the owner is never shown"
           required:
             - mode
             - resource
             - authorizationServers
             - protectedResourceMetadata
             - scopesSupported
+            - ownerPinned
           additionalProperties: false
         upstream:
           anyOf:

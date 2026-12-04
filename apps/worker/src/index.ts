@@ -1,5 +1,6 @@
 import {
   BUILTIN_SKILL_FILES,
+  configWarnings,
   createGatewayApp,
   createStaticSkillProvider,
   type GatewayConfig,
@@ -119,6 +120,8 @@ function appFor(env: Env): Promise<App> {
   if (cached?.key === key) return cached.app;
   const db = env.DB;
   const config = configFor(env);
+  // Once per isolate and configuration, like the app itself.
+  for (const message of configWarnings(config)) console.warn(message);
   skillsPromise ??= createStaticSkillProvider(BUILTIN_SKILL_FILES).catch((error: unknown) => {
     skillsPromise = undefined; // let the next request retry instead of failing forever
     throw error;

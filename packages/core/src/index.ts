@@ -32,6 +32,7 @@ export {
 export * from './catalog/index.js';
 export {
   type AuthMode,
+  configWarnings,
   type GatewayClientConfig,
   type GatewayConfig,
   isLoopback,

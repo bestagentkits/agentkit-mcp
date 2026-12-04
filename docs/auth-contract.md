@@ -62,15 +62,33 @@ equal that subject exactly. The owner is `sub`, also for a client acting on a us
 `client_id` different from `sub`, with or without an RFC 8693 `act` claim). A client credentials
 token carries its client identifier in `sub` (RFC 9068 section 2.2); the AgentKit authorization
 server marks it `principal_type: service` and names the client's owner in `owner_type` and
-`owner_id`. A service client owned by a user resolves to that user, so the owner's own CI and agents
-keep working. One owned by a team, or a token whose `sub` equals its `client_id` without a user
-owner, resolves to no owner and is refused while the pin is set, because team membership cannot be
-checked offline.
+`owner_id`. A service client owned by a user (with a non-empty `owner_id`) passes the pin, but it
+still acts as its own principal, keyed by its client id, not as the user. One owned by a team, or a
+token whose `sub` equals its `client_id` without a user owner, resolves to no owner and is refused
+while the pin is set, because team membership cannot be checked offline. The authorization server
+currently issues service tokens only for the hosted gateway audience, so on a self-hosted instance
+the service client path is for future use.
 
 A refused token gets the same `401 invalid_token` answer and challenge as any other verification
-failure, so the response never reveals that the signature was good or who the owner is. Unset or
-empty leaves the instance unpinned, which is how the hosted multi-tenant deployment runs. A value
-with whitespace or control characters inside is refused at startup.
+failure, on `/mcp` and on `/api/v1`, so the response never reveals that the signature was good or
+who the owner is. The instance logs one fixed line, `owner pin refused a token`, with no subject or
+token data. The capability registry (`GET /api/v1/capabilities`, embedded in `server_info`) reports
+`auth.ownerPinned` as a boolean and never the configured id. Unset or empty leaves the instance
+unpinned, which is how the hosted multi-tenant deployment runs. A value with whitespace or control
+characters inside is refused at startup; a value that is not a lowercase UUID, the shape of an
+AgentKit user id, starts with a warning.
+
+To find your user id, call `server_info` with your own token while the instance is unpinned:
+`principal.subject` is your token's `sub`. Decoding the `sub` claim of your AgentKit access token
+gives the same value.
+
+The pin checks presented tokens only. Under `AUTH_MODE=optional` a caller whose token is refused can
+still make anonymous requests to the public capabilities, and under `AUTH_MODE=disabled` tokens are
+ignored, so the pin has no effect and startup warns. A pinned personal instance should run
+`AUTH_MODE=required`. Setting the pin on an instance other subjects already used leaves their stored
+connections, catalogs, policies and audit rows in place, and their enabled connections keep being
+refreshed on schedule; they should delete their connections (`DELETE /api/v1/connections/{id}`)
+before the pin is set, because afterwards their tokens are refused.
 
 ### Audience and resource rules
 
