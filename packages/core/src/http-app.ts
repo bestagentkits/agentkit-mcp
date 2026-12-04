@@ -22,6 +22,7 @@ import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps
 import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
 import { ensureSchema, type SqlDatabase } from './store/sql.js';
+import { bindBackground } from './tasks/mcp-tasks.js';
 import {
   createGatewayTracer,
   finishTraceWithError,
@@ -317,6 +318,8 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         // Tool callbacks receive this same AuthInfo object, which is how upstream spans find the trace.
         bindTrace(trace, authInfo);
       }
+      // A task started by this request keeps running past the response where the runtime allows.
+      if (authInfo) bindBackground(authInfo, background(c));
       const ready = await schemaReady();
       response = await (ready ? handler : degradedHandler).fetch(request, authInfo ? { authInfo } : undefined);
     }

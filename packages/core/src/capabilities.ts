@@ -20,6 +20,7 @@ import {
   MAX_HYBRID_LIMIT,
 } from './modules/gateway/profile-store.js';
 import type { GatewayModule, ModuleServices } from './modules/module.js';
+import { TASKS_EXTENSION_ID } from './tasks/mcp-tasks.js';
 import { DIAGNOSTICS_TOOL_NAMES, SUPPORTED_PROTOCOL_VERSIONS } from './tools/diagnostics-tools.js';
 import { SKILL_COMPAT_TOOL_NAMES } from './tools/skill-compat-tools.js';
 
@@ -305,7 +306,11 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       endpoint: config.resourceUrl,
       sessions: 'stateless',
     },
-    extensions: [{ id: SKILLS_EXTENSION_ID, enabled: true, compatibilityTools: [...SKILL_COMPAT_TOOL_NAMES] }],
+    extensions: [
+      { id: SKILLS_EXTENSION_ID, enabled: true, compatibilityTools: [...SKILL_COMPAT_TOOL_NAMES] },
+      // Served with the gateway when enabled; a client without it gets the same tools synchronously.
+      ...(gateway && config.mcpTasksEnabled ? [{ id: TASKS_EXTENSION_ID, enabled: true, compatibilityTools: [] }] : []),
+    ],
     modules: [
       { id: 'skills', enabled: true, status: 'native Skills over MCP plus compatibility tools' },
       ...modules.map((state) => ({

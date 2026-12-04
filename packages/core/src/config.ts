@@ -46,6 +46,11 @@ export interface GatewayConfig {
   /** `UPSTREAM_REQUIRE_TOOL_APPROVAL`: newly discovered upstream tools stay quarantined until a manager approves them. */
   upstreamRequireToolApproval: boolean;
   /**
+   * `MCP_TASKS_ENABLED`: advertise the MCP Tasks extension, serve `tasks/get`, `tasks/update` and
+   * `tasks/cancel`, and register `mcp_refresh_catalog`. Off by default.
+   */
+  mcpTasksEnabled: boolean;
+  /**
    * `UPSTREAM_MAX_RESULT_BYTES`: cap on the bytes an upstream may send for one tool call; a larger
    * result is refused with `too_large`. Positive integer up to {@link MAX_UPSTREAM_MAX_RESULT_BYTES}.
    */
@@ -169,6 +174,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     version: env.APP_VERSION ?? defaults.version,
     upstreamAllowPrivateNetworks: parseBoolean(env, 'UPSTREAM_ALLOW_PRIVATE_NETWORKS'),
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
+    mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
       env,
       'UPSTREAM_MAX_RESULT_BYTES',

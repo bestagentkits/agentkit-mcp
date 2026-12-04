@@ -727,7 +727,7 @@ describe('gateway module scheduled run', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const services = { ...broken.services, config: { ...broken.services.config, dataEncryptionKeys: '{"k1":"x"}' } };
     const result = await createGatewayModule(broken.options).runScheduled(services, { now: NOW });
-    expect(result).toMatchObject({ refresh: null, failed: ['refresh'], purge: { deleted: 1 } });
+    expect(result).toMatchObject({ refresh: null, jobs: null, failed: ['refresh', 'jobs'], purge: { deleted: 1 } });
     expect(await countOld(broken.db)).toBe(0);
   });
 
@@ -765,6 +765,6 @@ describe('gateway module scheduled run', () => {
   it('does nothing without a database', async () => {
     const s = await setup();
     const result = await createGatewayModule(s.options).runScheduled({ ...s.services, db: undefined });
-    expect(result).toEqual({ refresh: null, purge: null, failed: [] });
+    expect(result).toEqual({ refresh: null, purge: null, jobs: null, failed: [] });
   });
 });

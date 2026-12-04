@@ -30,6 +30,8 @@ export interface Env {
   UPSTREAM_ALLOW_PRIVATE_NETWORKS?: string;
   UPSTREAM_REQUIRE_TOOL_APPROVAL?: string;
   UPSTREAM_MAX_RESULT_BYTES?: string;
+  /** `true` advertises the MCP Tasks extension and serves catalog refreshes as tasks. */
+  MCP_TASKS_ENABLED?: string;
   /** Comma-separated exact SkillX pins served next to the built-in skills. */
   SKILLX_PACKAGES?: string;
   SKILLX_BASE_URL?: string;
@@ -111,6 +113,7 @@ function appFor(env: Env): Promise<App> {
     env.UPSTREAM_ALLOW_PRIVATE_NETWORKS,
     env.UPSTREAM_REQUIRE_TOOL_APPROVAL,
     env.UPSTREAM_MAX_RESULT_BYTES,
+    env.MCP_TASKS_ENABLED,
     env.SKILLX_PACKAGES,
     env.SKILLX_BASE_URL,
     Boolean(env.SKILLX_TOKEN),
@@ -168,7 +171,8 @@ const noRequestAuth: ModuleServices['authenticate'] = async () =>
 
 /**
  * One cron run: purge expired audit events and rate limit counters, then refresh due upstream
- * catalogs (when the gateway module is enabled), at most `SCHEDULED_REFRESH_LIMIT` of them. Bounded
+ * catalogs (when the gateway module is enabled), at most `SCHEDULED_REFRESH_LIMIT` of them, then
+ * expire, settle and purge durable jobs and resume one a stopped isolate abandoned. Bounded
  * by the gateway's per-run limits, and safe to overlap with a slow previous run. Throws after both
  * steps when one failed, so the invocation shows as failed in Workers Observability; errors are
  * logged by name only.
@@ -192,6 +196,7 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
       type: 'scheduled_maintenance',
       refresh: result.refresh,
       purge: result.purge,
+      jobs: result.jobs,
       failed: result.failed,
     }),
   );

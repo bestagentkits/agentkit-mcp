@@ -1,7 +1,10 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
+import { JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
+import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import { gatewayJobRunner, registerRefreshTask } from './catalog-refresh-jobs.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
 import { contextLoader, type GatewayModuleOptions } from './context.js';
 import { directToolSource } from './direct-tools.js';
@@ -20,6 +23,7 @@ import { purgeExpiredRateLimits } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
   refreshStaleCatalogs,
+  SCHEDULED_REFRESH_DEFAULTS,
   type ScheduledRefreshOptions,
   type ScheduledRefreshResult,
 } from './scheduled-refresh.js';
@@ -137,9 +141,19 @@ function purgeRounds(name: string, value: number | undefined, fallback: number):
 export interface GatewayMaintenanceResult {
   refresh: ScheduledRefreshResult | null;
   purge: GatewayPurgeResult | null;
+  /** Durable job upkeep: expired, settled and purged rows, plus abandoned jobs resumed. */
+  jobs: GatewayJobsResult | null;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('refresh' | 'purge')[];
+  failed: ('refresh' | 'purge' | 'jobs')[];
 }
+
+/** What one scheduled job upkeep did. */
+export interface GatewayJobsResult extends JobMaintenanceResult {
+  recovered: number;
+}
+
+/** Abandoned jobs one scheduled run resumes, kept low so a run stays within the Workers Free budget. */
+export const SCHEDULED_JOB_RECOVERY_LIMIT = 1;
 
 /** The gateway module plus the purge and the scheduled run bound to its configured retention and clock. */
 export interface GatewayModuleWithMaintenance extends GatewayModule {
@@ -148,7 +162,8 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * One scheduled maintenance run for a runtime timer (the Workers cron trigger, or a Node
    * interval): purge expired audit events and rate limit counters whenever a database is bound,
    * then refresh due catalogs when the module is enabled and available on this instance, up to the
-   * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it. The purge is bounded
+   * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it, then expire, settle
+   * and purge durable jobs and resume an abandoned one within what is left of that limit. The purge is bounded
    * to the Workers Free rounds unless `options` sets more. A failing step never skips the other;
    * out-of-range purge-round options throw before either runs, while an out-of-range refresh option
    * fails only the refresh step.
@@ -183,6 +198,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerDiagnoseTool(server, principal, context);
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
+      if (services.config.mcpTasksEnabled) {
+        registerRefreshTask(server, principal, context, { startGraceMs: JOB_START_GRACE_MS });
+      }
     },
     dynamicTools(services, principal) {
       // A direct tool both reveals catalog metadata and invokes, so it needs both scopes.
@@ -207,7 +225,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       const { purgeAuditRounds, purgeCounterRounds, ...runOptions } = maintenance;
       const auditRounds = purgeRounds('purgeAuditRounds', purgeAuditRounds, SCHEDULED_PURGE_AUDIT_ROUNDS);
       const counterRounds = purgeRounds('purgeCounterRounds', purgeCounterRounds, SCHEDULED_PURGE_COUNTER_ROUNDS);
-      const result: GatewayMaintenanceResult = { refresh: null, purge: null, failed: [] };
+      const result: GatewayMaintenanceResult = { refresh: null, purge: null, jobs: null, failed: [] };
       const { db } = services;
       if (!db) return result;
       const now = runOptions.now ?? (options.now ?? Date.now)();
@@ -225,16 +243,34 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.failed.push('purge');
       }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
+        const refreshLimit =
+          runOptions.limit ?? services.config.scheduledRefreshLimit ?? SCHEDULED_REFRESH_DEFAULTS.limit;
         try {
           await ensureSchema(db);
           result.refresh = await refreshStaleCatalogs(await load(services), {
             ...runOptions,
-            limit: runOptions.limit ?? services.config.scheduledRefreshLimit,
+            limit: refreshLimit,
             now,
           });
         } catch (error) {
           console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
           result.failed.push('refresh');
+        }
+        // Job upkeep after the refresh: expire, settle and purge in one batch, then resume a job a
+        // stopped runtime abandoned. A resumed job is a catalog refresh too, so it only uses what
+        // the refresh step left of the per-run limit, which keeps the run within its budget.
+        try {
+          const runner = gatewayJobRunner(await load(services));
+          const upkeep = await runner.maintain();
+          const spare = Math.min(
+            SCHEDULED_JOB_RECOVERY_LIMIT,
+            refreshLimit - (result.refresh?.selected ?? refreshLimit),
+          );
+          const { recovered } = spare > 0 ? await runner.recover(spare) : { recovered: 0 };
+          result.jobs = { ...upkeep, recovered };
+        } catch (error) {
+          console.error('scheduled job upkeep failed', error instanceof Error ? error.name : 'unknown');
+          result.failed.push('jobs');
         }
       }
       return result;
