@@ -27,5 +27,5 @@ export {
   type ToolUpdate,
   type ToolUpdateResult,
 } from './catalog-store.js';
-export { type FingerprintInput, toolFingerprint } from './fingerprint.js';
+export { type FingerprintInput, toolFingerprint, toolNameHash } from './fingerprint.js';
 export { markCatalogStale } from './refresh-state.js';

@@ -44,6 +44,8 @@ export interface Migration {
    * create already has these columns, so a fresh database and an earlier shape end up the same.
    */
   columns?: ColumnAddition[];
+  /** Applied last, after the column additions (for example indexes on added columns). Idempotent. */
+  after?: string[];
 }
 
 /**
@@ -241,8 +243,11 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     // Exposure profiles (which connections and tools a host sees, and how) and per-tool usage that
     // ranks the most-used tools for hybrid exposure. The partial unique index keeps at most one
-    // default profile per owner even when two changes race. Every statement is idempotent and the
-    // usage columns are added only when missing, so concurrent migrations cannot fail each other.
+    // default profile per owner even when two changes race. The catalog indexes keep a direct
+    // listing and a direct call bounded whatever the catalog size: `catalog_tools_exposable` serves
+    // a direct listing in (connection, name) order, `catalog_tools_used` the hybrid listing by use,
+    // and `catalog_tools_name_hash` resolves a hashed alias. Every statement is idempotent and the
+    // columns are added only when missing, so concurrent migrations cannot fail each other.
     id: '0005_exposure_profiles',
     statements: [
       `CREATE TABLE IF NOT EXISTS exposure_profiles (
@@ -265,6 +270,16 @@ export const MIGRATIONS: readonly Migration[] = [
       // Calls that reached the upstream through the gateway, and when the last one did.
       { table: 'catalog_tools', column: 'use_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
       { table: 'catalog_tools', column: 'last_used_at', definition: 'INTEGER' },
+      // The hash that ends the tool's hashed direct alias; written by every catalog refresh.
+      { table: 'catalog_tools', column: 'name_hash', definition: 'TEXT' },
+    ],
+    after: [
+      `CREATE INDEX IF NOT EXISTS catalog_tools_exposable ON catalog_tools (owner, connection_id, name)
+       WHERE enabled = 1 AND state = 'active'`,
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used
+       ON catalog_tools (owner, use_count DESC, last_used_at DESC, name, connection_id)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read'`,
+      'CREATE INDEX IF NOT EXISTS catalog_tools_name_hash ON catalog_tools (connection_id, name_hash)',
     ],
   },
 ];
@@ -299,6 +314,7 @@ async function migrate(db: SqlDatabase): Promise<void> {
         ...additions.map(({ table, column, definition }) =>
           db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
         ),
+        ...(migration.after ?? []).map((sql) => db.prepare(sql)),
         db
           .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
           .bind(migration.id, Date.now()),

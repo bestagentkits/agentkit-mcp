@@ -103,11 +103,15 @@ type ToolsHandler = (request: unknown, context: ServerContext) => Promise<unknow
  * next to the statically registered ones, without registering them on the SDK server: registering
  * after `connect` would emit `notifications/tools/list_changed`, and resolving them while building
  * the server would cost storage queries on every request instead of only on `tools/list` and
- * `tools/call`. The SDK installs its own `tools/list` and `tools/call` handlers when the first tool
- * is registered; they are taken through its protected `_getRequestHandler` (SDK internals, pinned
+ * `tools/call`. `McpServer` installs its own `tools/list` and `tools/call` handlers when it is
+ * constructed with `capabilities.tools` (as {@link buildMcpServer} does; otherwise on the first
+ * `registerTool`). They are taken through its protected `_getRequestHandler` (SDK internals, pinned
  * with the SDK version and covered by the direct exposure tests) and wrapped: a static name always
- * goes to the SDK handler, so a dynamic tool can never shadow one. A failing source leaves the
- * static list intact, so storage trouble hides dynamic tools rather than every tool.
+ * goes to the SDK handler, so a dynamic tool can never shadow one. A dynamic result goes through the
+ * public `Server.projectCallToolResult`, the same per-era projection the SDK applies to registered
+ * tools (on the 2025 era a non-object `structuredContent` is wrapped as `{result: ...}`). A failing
+ * source leaves the static list intact, so storage trouble hides dynamic tools rather than every
+ * tool.
  */
 function serveDynamicTools(
   server: McpServer,
@@ -139,7 +143,8 @@ function serveDynamicTools(
         const work = source.call(name, args ?? {}, context, staticTools);
         track?.(work.catch(() => undefined));
         const result = await work;
-        if (result) return result;
+        // Dynamic tools advertise no output schema.
+        if (result) return server.server.projectCallToolResult(result, undefined);
       }
     }
     return (await callStatic(request, context)) as CallToolResult;

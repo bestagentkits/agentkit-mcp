@@ -208,7 +208,22 @@ describe('schema migrations', () => {
     for (const table of ['exposure_profiles', 'catalog_tools']) {
       expect(await columnsOf(db, table)).toEqual(await columnsOf(fresh, table));
     }
-    expect(await columnsOf(db, 'catalog_tools')).toEqual(expect.arrayContaining(['use_count', 'last_used_at']));
+    expect(await columnsOf(db, 'catalog_tools')).toEqual(
+      expect.arrayContaining(['use_count', 'last_used_at', 'name_hash']),
+    );
+    // The partial indexes that keep a listing and a direct call bounded, as a fresh database has them.
+    const catalogIndexes = (target: SqlDatabase) =>
+      target
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'catalog_tools' ORDER BY name",
+        )
+        .all<{ name: string; sql: string | null }>()
+        .then(({ results }) => results);
+    const indexes = await catalogIndexes(db);
+    expect(indexes).toEqual(await catalogIndexes(fresh));
+    expect(indexes.map((i) => i.name)).toEqual(
+      expect.arrayContaining(['catalog_tools_exposable', 'catalog_tools_used', 'catalog_tools_name_hash']),
+    );
     const index = await db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'exposure_profiles_default'")
       .first<{ sql: string }>();
@@ -250,6 +265,7 @@ describe('schema migrations', () => {
     for (const c of profiles.columns ?? []) {
       await db.prepare(`ALTER TABLE ${c.table} ADD COLUMN ${c.column} ${c.definition}`).run();
     }
+    for (const sql of profiles.after ?? []) await db.prepare(sql).run();
     await expect(ensureSchema(db)).resolves.toBeUndefined();
     await expectProfileSchema(db, fresh);
     fresh.close();

@@ -78,8 +78,14 @@ describe('exposure: the built-in hybrid default', () => {
 });
 
 describe('exposure: direct mode', () => {
-  it('lists every exposable tool with a provenance description, gateway annotations and its fingerprint', async () => {
-    const h = await setup();
+  it('lists every exposable tool with a provenance description, cautious annotations and its fingerprint', async () => {
+    const h = await setup([
+      {
+        name: 'wipe',
+        inputSchema: OBJECT,
+        annotations: { readOnlyHint: true, destructiveHint: true, openWorldHint: true },
+      },
+    ]);
     await h.useProfile({ mode: 'direct' });
     const { tools } = await h.agent.listTools();
     const direct = tools.filter((tool) => tool.name.includes('__'));
@@ -87,15 +93,17 @@ describe('exposure: direct mode', () => {
       'upstream__echo',
       'upstream__fails',
       'upstream__search_pull_requests',
+      'upstream__wipe',
     ]);
     expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['mcp_call_tool', 'mcp_search_tools']));
     const echo = direct[0];
     const inspected = payload(
       await h.agent.callTool({ name: 'mcp_get_tool', arguments: { server: 'upstream', tool: 'echo' } }),
     );
+    // The upstream's own read-only claim is never repeated as the gateway's.
+    expect(echo?.annotations).toEqual({ readOnlyHint: false });
     expect(echo).toMatchObject({
       inputSchema: OBJECT,
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
       _meta: {
         'best.agentkit/server': 'upstream',
         'best.agentkit/tool': 'echo',
@@ -105,7 +113,9 @@ describe('exposure: direct mode', () => {
     expect(echo?.description).toContain('connected MCP server "upstream"');
     expect(echo?.description).toContain('Echo text back');
     expect(echo?.outputSchema).toBeUndefined();
-    expect(direct[1]?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(direct[1]?.annotations).toEqual({ readOnlyHint: false });
+    // Only cautionary upstream hints pass through.
+    expect(direct[3]?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
   });
 
   it('calls through the governed path: result, audit with the alias and a counted use', async () => {
@@ -197,11 +207,27 @@ describe('exposure: direct mode', () => {
     expect(await h.directNames()).toEqual([]);
   });
 
-  it('answers an unknown alias as a missing tool without consuming the call limit', async () => {
+  it('answers an unknown alias as a missing tool, after the call limit, which it consumes', async () => {
     const h = await setup();
     await h.useProfile({ mode: 'direct' });
+    const used = () =>
+      countRows(h, "SELECT COALESCE(SUM(count), 0) AS n FROM rate_limit_counters WHERE bucket = 'tool_call'");
     expect(payload(await h.call('upstream__nope')).error.code).toBe('tool_not_found');
-    expect(await countRows(h, "SELECT COUNT(*) AS n FROM rate_limit_counters WHERE bucket = 'tool_call'")).toBe(0);
+    const afterUnknown = await used();
+    expect(afterUnknown).toBeGreaterThan(0);
+    expect(text(await h.call('upstream__echo', { text: 'x' }))).toBe('x');
+    // Both count the same, once each: the direct call is not counted again by the shared pipeline.
+    expect(await used()).toBe(2 * (afterUnknown ?? 0));
+  });
+
+  it('keeps a listed hybrid tool callable after usage moves it out of the listing', async () => {
+    const h = await setup([{ name: 'announce', inputSchema: OBJECT, annotations: { readOnlyHint: true } }]);
+    await h.useProfile({ hybridLimit: 1 });
+    expect(text(await h.metaCall('echo', { text: 'x' }))).toBe('x');
+    expect(await h.directNames()).toEqual(['upstream__echo']);
+    for (let i = 0; i < 2; i += 1) expect(text(await h.metaCall('announce'))).toBe('announced');
+    expect(await h.directNames()).toEqual(['upstream__announce']);
+    expect(text(await h.call('upstream__echo', { text: 'still here' }))).toBe('still here');
   });
 });
 
@@ -232,6 +258,64 @@ describe('exposure: 2025-era requests', () => {
     expect(listed.result.tools.map((tool: { name: string }) => tool.name)).toContain('upstream__echo');
     const called = await rawRpc(h, token, 'tools/call', { name: 'upstream__echo', arguments: { text: 'legacy' } });
     expect(called.result.content[0].text).toBe('legacy');
+  });
+});
+
+/** One raw 2026-07-28 request (no handshake; version and capabilities in `_meta`), answer parsed. */
+async function modernRpc(
+  h: Awaited<ReturnType<typeof setup>>,
+  token: string,
+  method: string,
+  params: Record<string, unknown>,
+) {
+  const meta = {
+    ...((params._meta as Record<string, unknown> | undefined) ?? {}),
+    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+    'io.modelcontextprotocol/clientCapabilities': {},
+  };
+  const request = rpc(method, { ...params, _meta: meta });
+  const res = await h.fetchApp('https://gw.test/mcp', {
+    ...request,
+    headers: {
+      ...request.headers,
+      authorization: `Bearer ${token}`,
+      'mcp-protocol-version': '2026-07-28',
+      'mcp-method': method,
+      ...(typeof params.name === 'string' ? { 'mcp-name': params.name } : {}),
+    },
+  });
+  const body = await res.text();
+  const json = res.headers.get('content-type')?.includes('text/event-stream')
+    ? body
+        .split('\n')
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5))
+        .at(-1)
+    : body;
+  return JSON.parse(json ?? '{}');
+}
+
+describe('exposure: 2026-07-28 requests', () => {
+  it('lists and calls direct tools, and accepts an approval id in _meta', async () => {
+    const h = await setup();
+    await h.useProfile({ mode: 'direct' });
+    const token = await h.token(AGENT, 'user-1', 'agent');
+    const listed = await modernRpc(h, token, 'tools/list', {});
+    const names = listed.result.tools.map((tool: { name: string }) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(['upstream__echo', 'upstream__fails', 'mcp_call_tool']));
+    const called = await modernRpc(h, token, 'tools/call', { name: 'upstream__echo', arguments: { text: 'modern' } });
+    expect(called.result.content[0].text).toBe('modern');
+    const pending = payload(
+      await modernRpc(h, token, 'tools/call', { name: 'upstream__fails', arguments: {} }).then((r) => r.result),
+    );
+    expect(pending).toMatchObject({ status: 'approval_required', server: 'upstream', tool: 'fails' });
+    await h.approve(pending.approvalId);
+    const approved = await modernRpc(h, token, 'tools/call', {
+      name: 'upstream__fails',
+      arguments: {},
+      _meta: { [META_APPROVAL_ID]: pending.approvalId },
+    });
+    expect(approved.result.content[0].text).toBe('tool failed');
   });
 });
 

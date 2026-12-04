@@ -53,6 +53,8 @@ export interface RequestBudget {
   /** Whether the operation failed because this budget refused the failing request. */
   caused(error: unknown): boolean;
   wrap(inner: typeof fetch): typeof fetch;
+  /** Requests sent so far; a refused request is not counted. */
+  used(): number;
   maxRedirects: number;
   /** Whether reading the credential may re-seal one sealed under an old key (one more write). */
   reseal: boolean;
@@ -61,9 +63,12 @@ export interface RequestBudget {
 /**
  * The allowance of one tool call: the MCP handshake (initialize and its notification), the SDK's
  * standalone stream GET and the `tools/call` request, each following at most 2 redirects. With a
- * DNS-over-HTTPS A and AAAA lookup per hop that is at most 4 x 3 x 3 = 36 outbound fetches, plus 3
- * for renewing an expiring OAuth grant first (one token request, redirects refused): 39, inside the
- * 50 external subrequests Workers Free allows one invocation.
+ * DNS-over-HTTPS A and AAAA lookup per hop that is at most 4 x 3 x 3 = 36 outbound fetches. Renewing
+ * an expiring OAuth grant first adds one token request (redirects refused, 3 fetches), and revoking
+ * a grant renewed while its connection was deleted one more (3 fetches): 42 at worst, inside the 50
+ * external subrequests Workers Free allows one invocation. Every request counts, so a client that
+ * sends one more (for example a version probe before the handshake) has its `tools/call` refused
+ * and the call fails closed with `budget_exceeded`; it is never sent past the allowance.
  */
 export const CALL_MAX_REQUESTS = 4;
 export const CALL_MAX_REDIRECTS = 2;
@@ -84,6 +89,7 @@ export function requestBudget(
     maxRedirects: options.maxRedirects ?? 0,
     reseal: options.reseal ?? false,
     caused: (error) => upstreamFailureCausedBy(error, (cause) => cause instanceof Error && refusals.has(cause)),
+    used: () => used,
     wrap: (inner) => async (input, init) => {
       if (used >= maxRequests) {
         const refusal = new Error('upstream request budget exceeded');

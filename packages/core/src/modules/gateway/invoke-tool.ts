@@ -39,6 +39,8 @@ export interface InvokeVia {
   profile?: ExposureProfile;
   /** Set for a call through a directly listed tool. */
   alias?: string;
+  /** The caller already consumed the per-owner call limit for this call (before resolving it). */
+  limitConsumed?: boolean;
 }
 
 /**
@@ -62,7 +64,7 @@ async function hiddenReason(
 /**
  * The one governed path every upstream tool call takes, whether through `mcp_call_tool` or a
  * directly listed tool; the caller already holds `mcp:invoke`. Order: consume the per-owner call
- * limit, resolve the owner's enabled tool and refuse one the caller could not discover (or that the
+ * limit (a direct call consumes it before resolving its alias), resolve the owner's enabled tool and refuse one the caller could not discover (or that the
  * effective profile excludes), check a supplied fingerprint, evaluate `invoke` policy (deny wins,
  * state gates), validate the arguments against the catalogued input schema (bounded; see
  * `schema-validate.ts`), consume a supplied approval for the exact call, request one when policy
@@ -81,7 +83,8 @@ async function hiddenReason(
  * that forces JSON responses gets no mid-call notifications. The result is capped at
  * `UPSTREAM_MAX_RESULT_BYTES` and an oversized one is refused with `too_large`. The upstream may
  * make at most `CALL_MAX_REQUESTS` HTTP requests, each following at most `CALL_MAX_REDIRECTS`
- * redirects (`budget_exceeded` otherwise), so a call fits the Workers Free subrequest limit. An
+ * redirects (`budget_exceeded` otherwise), so a call fits the Workers Free subrequest limit; the
+ * audit detail records how many it sent (`upstreamRequests`). An
  * upstream `notifications/tools/list_changed` seen during the call marks the catalog stale for the
  * next scheduled refresh.
  */
@@ -93,8 +96,10 @@ export async function invokeTool(
   via: InvokeVia = {},
 ): Promise<CallToolResult> {
   const owner = principal.subject;
-  const rateLimited = await consumeToolCall(ctx, principal);
-  if (rateLimited) return rateLimited;
+  if (!via.limitConsumed) {
+    const rateLimited = await consumeToolCall(ctx, principal);
+    if (rateLimited) return rateLimited;
+  }
   const channel: Record<string, string> = via.alias === undefined ? {} : { via: 'direct', alias: via.alias };
   // `payload` is recorded only when the deployment opts in (GatewayModuleOptions.recordAuditPayloads).
   const audit = (event: Omit<AuditEvent, 'action'>) =>
@@ -275,6 +280,7 @@ export async function invokeTool(
         ...detail,
         reason: decision.reason,
         durationMs: Date.now() - startedAt,
+        upstreamRequests: budget.used(),
         upstreamError: !!result.isError,
       },
     });
@@ -287,7 +293,7 @@ export async function invokeTool(
     await audit({
       outcome: 'error',
       target,
-      detail: { ...detail, code: failure.code, durationMs: Date.now() - startedAt },
+      detail: { ...detail, code: failure.code, durationMs: Date.now() - startedAt, upstreamRequests: budget.used() },
     });
     return isRenewalBusy(failure)
       ? toolError(failure.code, failure.message, 'Repeat the call in a few seconds; nothing was sent upstream.', {

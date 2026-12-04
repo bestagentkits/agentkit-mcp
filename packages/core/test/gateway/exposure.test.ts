@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
 import { contextLoader } from '../../src/modules/gateway/context.js';
-import { MAX_ALIAS_LENGTH, resolveExposure, toolAlias } from '../../src/modules/gateway/exposure.js';
+import { MAX_ALIAS_LENGTH, resolveDirectCall, resolveExposure, toolAlias } from '../../src/modules/gateway/exposure.js';
 import {
   BUILTIN_DEFAULT_PROFILE,
   MAX_DIRECT_TOOLS,
@@ -68,12 +68,15 @@ describe('toolAlias', () => {
     expect(await toolAlias('a__b', 'c')).not.toBe('a__b__c');
   });
 
-  it('derives a different hashed candidate for each salt', async () => {
-    const plain = await toolAlias('a', 'b');
-    const salted = await toolAlias('a', 'b', 1);
-    expect(salted).not.toBe(plain);
-    expect(salted).toMatch(/^a__b_[0-9a-f]{8}$/);
-    expect(await toolAlias('a', 'b', 2)).not.toBe(salted);
+  it("keeps plain and hashed aliases disjoint, so no tool can take another tool's alias", async () => {
+    const hashed = await toolAlias('srv', 'x.y');
+    expect(hashed).toMatch(/^srv__x_y_[0-9a-f]{8}$/);
+    // A tool named exactly like that alias's tail is hashed itself instead of taking the alias.
+    const lookalike = await toolAlias('srv', hashed.slice('srv__'.length));
+    expect(lookalike).not.toBe(hashed);
+    expect(lookalike).toMatch(/_[0-9a-f]{8}_[0-9a-f]{8}$/);
+    // The alias depends only on the connection and tool names.
+    expect(await toolAlias('srv', 'x.y')).toBe(hashed);
   });
 });
 
@@ -119,8 +122,8 @@ async function setup() {
     pinned: [],
     ...patch,
   });
-  const useProfile = async (patch: Partial<ProfileFields>) => {
-    const created = await ctx.profiles.create(OWNER, fields(patch), true);
+  const useProfile = async (patch: Partial<ProfileFields>, name = 'p') => {
+    const created = await ctx.profiles.create(OWNER, { ...fields(patch), name }, true);
     if (!created.ok) throw new Error(created.reason);
   };
   const aliases = async (reserved?: Set<string>) =>
@@ -201,12 +204,61 @@ describe('resolveExposure', () => {
     expect(await s.aliases()).toEqual([]);
   });
 
-  it('never shadows a reserved name: the colliding tool gets a hashed alias instead', async () => {
+  it('never shadows a reserved name: a tool whose alias is reserved is not listed', async () => {
     const s = await setup();
-    await s.catalog([{ name: 'a' }]);
+    await s.catalog([{ name: 'a' }, { name: 'b' }]);
     await s.useProfile({ mode: 'direct' });
-    const [alias] = await s.aliases(new Set(['srv__a']));
-    expect(alias).toMatch(/^srv__a_[0-9a-f]{8}$/);
+    expect(await s.aliases(new Set(['srv__a']))).toEqual(['srv__b']);
+  });
+
+  it('gives each tool the same alias whatever the pin order, usage or listing', async () => {
+    const s = await setup();
+    const hashedTail = (await toolAlias('srv', 'x.y')).slice('srv__'.length);
+    await s.catalog([{ name: 'x.y' }, { name: hashedTail }, { name: 'z' }]);
+    const aliasesOf = async () =>
+      new Map((await resolveExposure(s.ctx, OWNER)).direct.map((entry) => [entry.tool.name, entry.alias]));
+    await s.useProfile({ mode: 'direct', pinned: [`${s.connection.id}/x.y`, `${s.connection.id}/${hashedTail}`] });
+    const first = await aliasesOf();
+    await s.useProfile(
+      { mode: 'direct', pinned: [`${s.connection.id}/${hashedTail}`, `${s.connection.id}/x.y`] },
+      'reordered',
+    );
+    await s.use('z', 3);
+    expect(await aliasesOf()).toEqual(first);
+    expect(first.get('x.y')).toBe(await toolAlias('srv', 'x.y'));
+    expect(first.get(hashedTail)).not.toBe(first.get('x.y'));
+    expect(first.size).toBe(3);
+  });
+
+  it('lists neither of two tools whose hashed aliases collide, and calls neither', async () => {
+    const s = await setup();
+    // Two names with the same cut prefix and the same 32-bit name hash.
+    const stem = `long_tool_name_${'x'.repeat(50)}_`;
+    const [one, two] = [`${stem}68882`, `${stem}96202`];
+    expect(await toolAlias('srv', one)).toBe(await toolAlias('srv', two));
+    await s.catalog([{ name: one }, { name: two }, { name: 'ok' }]);
+    await s.useProfile({ mode: 'direct' });
+    expect(await s.aliases()).toEqual(['srv__ok']);
+    const profile = await s.ctx.profiles.effective(OWNER);
+    expect(await resolveDirectCall(s.ctx, OWNER, profile, await toolAlias('srv', one))).toBe('ambiguous');
+  });
+
+  it("auto-fills hybrid only with read tools the owner's policies run without approval", async () => {
+    const s = await setup();
+    await s.catalog([
+      { name: 'read_a', annotations: READ },
+      { name: 'read_b', annotations: READ },
+    ]);
+    await s.use('read_a', 2);
+    await s.use('read_b', 1);
+    expect(await s.aliases()).toEqual(['srv__read_a', 'srv__read_b']);
+    await s.db
+      .prepare(
+        "INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES ('p1', ?, 'tool', ?, 'invoke', 'approve', 1)",
+      )
+      .bind(OWNER, `${s.connection.id}/read_a`)
+      .run();
+    expect(await s.aliases()).toEqual(['srv__read_b']);
   });
 
   it('skips tools that are disabled, quarantined, stale or denied by policy', async () => {
@@ -252,4 +304,36 @@ const profileFields = (): ProfileFields => ({
   connections: null,
   tools: null,
   pinned: [],
+});
+
+describe('resolveDirectCall', () => {
+  it('resolves any exposable tool of the profile, not only the ones hybrid lists', async () => {
+    const s = await setup();
+    await s.catalog([{ name: 'a', annotations: READ }, { name: 'b', annotations: READ }, { name: 'repo.list' }]);
+    await s.use('a', 1);
+    await s.useProfile({ hybridLimit: 1 });
+    expect(await s.aliases()).toEqual(['srv__a']);
+    const profile = await s.ctx.profiles.effective(OWNER);
+    const resolved = async (alias: string) => {
+      const entry = await resolveDirectCall(s.ctx, OWNER, profile, alias);
+      return typeof entry === 'string' ? entry : entry.tool.name;
+    };
+    expect(await resolved('srv__b')).toBe('b');
+    expect(await resolved(await toolAlias('srv', 'repo.list'))).toBe('repo.list');
+    expect(await resolved('srv__missing')).toBe('not_found');
+    expect(await resolved('nope__a')).toBe('not_found');
+    // A tool name that only looks like an alias of another split is checked by recomputing it.
+    expect(await resolved('srv__repo_list_00000000')).toBe('not_found');
+    await s.ctx.catalog.update(OWNER, s.connection.id, 'b', { enabled: false });
+    expect(await resolved('srv__b')).toBe('not_found');
+  });
+
+  it('resolves nothing in on_demand mode or outside the profile', async () => {
+    const s = await setup();
+    await s.catalog([{ name: 'a' }]);
+    await s.useProfile({ mode: 'on_demand' });
+    expect(await resolveDirectCall(s.ctx, OWNER, await s.ctx.profiles.effective(OWNER), 'srv__a')).toBe('not_found');
+    await s.useProfile({ mode: 'direct', connections: [] }, 'none');
+    expect(await resolveDirectCall(s.ctx, OWNER, await s.ctx.profiles.effective(OWNER), 'srv__a')).toBe('not_found');
+  });
 });
