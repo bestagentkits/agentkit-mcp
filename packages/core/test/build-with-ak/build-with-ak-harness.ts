@@ -4,7 +4,7 @@ import { createBuildWithAkModule } from '../../src/modules/build-with-ak/index.j
 import type { Resolver } from '../../src/net/dns.js';
 import type { SqlDatabase } from '../../src/store/sql.js';
 import { connectClient, createTestApp, RESOURCE, rpc } from '../helpers.js';
-import { CLIENT_ID, CLIENT_SECRET, createFakeBuildWithAk, type FakeOptions } from './fake-build-with-ak.js';
+import { AUDIENCE, CLIENT_ID, CLIENT_SECRET, createFakeBuildWithAk, type FakeOptions } from './fake-build-with-ak.js';
 
 export const READ = 'build-with-ak:read';
 export const WRITE = 'build-with-ak:write';
@@ -57,6 +57,7 @@ export async function createHarness(options: HarnessOptions = {}) {
       MODULES: 'build_with_ak',
       AGENTKIT_MCP_GATEWAY_CLIENT_ID: CLIENT_ID,
       AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: CLIENT_SECRET,
+      BUILD_WITH_AK_AUDIENCE: AUDIENCE,
       ...options.env,
     },
     {

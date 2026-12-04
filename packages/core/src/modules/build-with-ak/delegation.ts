@@ -149,10 +149,19 @@ export async function withDelegation<T>(
         'Sign in to AgentKit MCP and repeat the call.',
       );
     }
+    const audience = ctx.config.buildWithAkAudience;
+    if (!audience) {
+      // Unreachable while the module is available; refuse rather than guess an audience.
+      throw new TokenExchangeError(
+        'exchange_not_configured',
+        'The Build with AK audience is not configured on this gateway',
+        'The operator must set BUILD_WITH_AK_AUDIENCE to the audience the authorization server issues for.',
+      );
+    }
     const delegated = await ctx.exchanger.exchange({
       subjectToken: subject,
       principal,
-      audience: ctx.config.buildWithAkAudience,
+      audience,
       scopes: [scope],
     });
     const secrets = [delegated.accessToken, subject];

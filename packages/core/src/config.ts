@@ -77,9 +77,10 @@ export interface GatewayConfig {
   buildWithAkApiUrl: string;
   /**
    * `BUILD_WITH_AK_AUDIENCE`: the `resource` (audience) requested at token exchange for the Build
-   * with AK API. Defaults to {@link GatewayConfig.buildWithAkApiUrl}.
+   * with AK API. No default: the `build_with_ak` module stays unavailable until the operator names
+   * the audience the authorization server issues delegated tokens for.
    */
-  buildWithAkAudience: string;
+  buildWithAkAudience?: string;
 }
 
 export interface OtlpConfig {
@@ -154,14 +155,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
       MAX_UPSTREAM_MAX_RESULT_BYTES,
     ),
     buildWithAkApiUrl: '',
-    buildWithAkAudience: '',
   };
   config.buildWithAkApiUrl = env.BUILD_WITH_AK_API_URL
     ? requireUrl(env, 'BUILD_WITH_AK_API_URL')
     : `${config.issuer}/api/build-with-ak`;
-  config.buildWithAkAudience = env.BUILD_WITH_AK_AUDIENCE
-    ? requireUrl(env, 'BUILD_WITH_AK_AUDIENCE')
-    : config.buildWithAkApiUrl;
+  if (env.BUILD_WITH_AK_AUDIENCE) config.buildWithAkAudience = requireUrl(env, 'BUILD_WITH_AK_AUDIENCE');
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
   }

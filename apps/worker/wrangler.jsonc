@@ -44,8 +44,8 @@
       // DATA_ENCRYPTION_KEYS (and DATA_ENCRYPTION_KEY_ID once rotated) are Worker secrets.
       // The build_with_ak module stays off until the authorization server lets the gateway client
       // exchange tokens for the Build with AK audience; enabling it needs the
-      // AGENTKIT_MCP_GATEWAY_CLIENT_ID var, the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET secret and, on
-      // staging, BUILD_WITH_AK_AUDIENCE set to the audience the authorization server issues for.
+      // AGENTKIT_MCP_GATEWAY_CLIENT_ID var, the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET secret and
+      // BUILD_WITH_AK_AUDIENCE set to the audience the authorization server issues for.
       "d1_databases": [
         {
           "binding": "DB",

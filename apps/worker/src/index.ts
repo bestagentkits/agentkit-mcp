@@ -51,7 +51,7 @@ export interface Env {
   AGENTKIT_MCP_GATEWAY_CLIENT_SECRET?: string;
   /** Build with AK REST API base URL; defaults to `${OAUTH_ISSUER}/api/build-with-ak`. */
   BUILD_WITH_AK_API_URL?: string;
-  /** Resource indicator the delegated Build with AK token is requested for; defaults to the API URL. */
+  /** Resource indicator the delegated Build with AK token is requested for; the module stays off without it. */
   BUILD_WITH_AK_AUDIENCE?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;

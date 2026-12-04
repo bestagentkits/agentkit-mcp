@@ -399,7 +399,10 @@ export function registerBuildWithAkTools(
 ): void {
   for (const spec of TOOLS as ToolSpec<z.ZodObject>[]) {
     const scope = TOOL_SCOPES[spec.name];
-    if (!scope) throw new Error(`build_with_ak tool ${spec.name} has no scope`);
+    // Listed only to a caller holding the tool's scope, like the gateway's tools, so the capability
+    // registry records the scope each tool needs. Calling an unlisted one still answers the HTTP scope
+    // challenge before dispatch; a tool without a scope is never listed.
+    if (!scope || !hasScope(principal, scope)) continue;
     server.registerTool(
       spec.name,
       {

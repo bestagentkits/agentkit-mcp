@@ -204,10 +204,10 @@ describe('parseConfig SkillX settings', () => {
       },
     );
 
-    it('defaults the Build with AK API and audience to the issuer and accepts overrides', () => {
+    it('defaults the Build with AK API to the issuer, leaves the audience unset and accepts overrides', () => {
       const defaults = parseConfig(base, { version: '1' });
       expect(defaults.buildWithAkApiUrl).toBe('https://staging.agentkit.best/api/build-with-ak');
-      expect(defaults.buildWithAkAudience).toBe('https://staging.agentkit.best/api/build-with-ak');
+      expect(defaults.buildWithAkAudience).toBeUndefined();
       const overridden = parseConfig(
         { ...base, BUILD_WITH_AK_AUDIENCE: 'https://agentkit.best/api/build-with-ak' },
         { version: '1' },

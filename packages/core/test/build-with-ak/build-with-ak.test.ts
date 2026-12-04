@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BUILD_WITH_AK_TOOL_SCOPES } from '../../src/modules/build-with-ak/index.js';
 import { BOTH, createHarness, payload, READ, STANDALONE_TOOLS, WRITE } from './build-with-ak-harness.js';
 import { API_BASE, AUDIENCE, STORAGE_ORIGIN } from './fake-build-with-ak.js';
 
@@ -8,9 +9,9 @@ const STALE_REVISION = '00000000-0000-4000-8000-000000009999';
 afterEach(() => vi.restoreAllMocks());
 
 describe('build_with_ak module: catalog and contract', () => {
-  it('lists the standalone tools with their input schemas to a caller holding a Build with AK scope', async () => {
+  it('lists the standalone tools with their input schemas to a caller holding both Build with AK scopes', async () => {
     const h = await createHarness();
-    const client = await h.mcp(await h.token(READ));
+    const client = await h.mcp(await h.token(BOTH));
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name).filter((name) => name.startsWith('build_with_ak_'));
     expect(names.sort()).toEqual([...STANDALONE_TOOLS].sort());
@@ -49,6 +50,20 @@ describe('build_with_ak module: catalog and contract', () => {
     expect(byName.has('build_with_ak_upload_media_file')).toBe(false);
   });
 
+  it('lists each tool only to a caller holding its scope', async () => {
+    const h = await createHarness();
+    const listed = async (scope: string) =>
+      (await (await h.mcp(await h.token(scope))).listTools()).tools
+        .map((tool) => tool.name)
+        .filter((name) => name.startsWith('build_with_ak_'))
+        .sort();
+    const reads = STANDALONE_TOOLS.filter((name) => BUILD_WITH_AK_TOOL_SCOPES[name] === READ).sort();
+    const writes = STANDALONE_TOOLS.filter((name) => BUILD_WITH_AK_TOOL_SCOPES[name] === WRITE).sort();
+    expect(reads.length + writes.length).toBe(STANDALONE_TOOLS.length);
+    expect(await listed(READ)).toEqual(reads);
+    expect(await listed(WRITE)).toEqual(writes);
+  });
+
   it('shows no Build with AK tool, prompt or resource to a caller without a Build with AK scope', async () => {
     const h = await createHarness();
     const client = await h.mcp(await h.token('skills:read'));
@@ -65,6 +80,15 @@ describe('build_with_ak module: catalog and contract', () => {
     expect((await client.listTools()).tools.some((tool) => tool.name.startsWith('build_with_ak_'))).toBe(false);
     const info = payload(await client.callTool({ name: 'server_info', arguments: {} }));
     expect(JSON.stringify(info)).toContain('needs AGENTKIT_MCP_GATEWAY_CLIENT_ID');
+  });
+
+  it('is unavailable, and says why, without the Build with AK audience', async () => {
+    const h = await createHarness({ env: { BUILD_WITH_AK_AUDIENCE: '' } });
+    const client = await h.mcp(await h.token(`${BOTH} skills:read`));
+    expect((await client.listTools()).tools.some((tool) => tool.name.startsWith('build_with_ak_'))).toBe(false);
+    const info = payload(await client.callTool({ name: 'server_info', arguments: {} }));
+    expect(JSON.stringify(info)).toContain('needs BUILD_WITH_AK_AUDIENCE');
+    expect(h.fake.state.counts.token).toBe(0);
   });
 
   it('serves the local tools without exchanging a token', async () => {
