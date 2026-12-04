@@ -125,4 +125,39 @@ describe('protocol era bridging through the gateway', () => {
       expect(JSON.stringify(view.json)).not.toContain('io.modelcontextprotocol/ui');
     });
   }
+
+  const STALE = [
+    { era: 'legacy', stored: MODERN, works: LEGACY, firstCall: [MODERN, null, LEGACY, LEGACY], nextCall: 4 },
+    { era: 'modern', stored: LEGACY, works: MODERN, firstCall: [null, MODERN, MODERN], nextCall: 2 },
+  ] as const;
+
+  for (const stale of STALE) {
+    it(`stores the working era after a call to a ${stale.era}-era upstream stored as ${stale.stored}`, async () => {
+      const h = await setup(stale.era);
+      await h.db
+        .prepare('UPDATE upstream_connections SET negotiated_version = ? WHERE id = ?')
+        .bind(stale.stored, h.connection.id)
+        .run();
+      const client = await connect(h.fetchApp, h.agentToken, 'modern');
+      const callEcho = async (text: string) => {
+        const before = h.upstream.requests.length;
+        const result = await client.callTool({ name: 'upstream__echo', arguments: { text } });
+        return { result, sent: h.upstream.requests.slice(before) };
+      };
+
+      // The stale era costs one refused request, refunded to the allowance: no budget_exceeded.
+      const first = await callEcho('first');
+      expect(first.result.isError).toBeFalsy();
+      expect(first.result.content).toEqual([{ type: 'text', text: 'first' }]);
+      expect(first.sent.map((headers) => headers.get('mcp-protocol-version'))).toEqual([...stale.firstCall]);
+
+      // The era that worked is stored at once, so the next call opens in it.
+      const view = await h.api('GET', `/connections/${h.connection.id}`, await h.token(MANAGE, 'user-1', 'console'));
+      expect(view.json.connection.negotiatedVersion).toBe(stale.works);
+      const next = await callEcho('next');
+      expect(next.result.content).toEqual([{ type: 'text', text: 'next' }]);
+      expect(next.sent).toHaveLength(stale.nextCall);
+      await client.close();
+    });
+  }
 });

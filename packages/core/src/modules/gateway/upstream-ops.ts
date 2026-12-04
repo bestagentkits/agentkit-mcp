@@ -78,11 +78,51 @@ export interface RequestBudget {
  * external subrequests Workers Free allows one invocation. Every request counts, so a client that
  * sends one more (for example a version probe before the handshake) has its `tools/call` refused
  * and the call fails closed with `budget_exceeded`; it is never sent past the allowance. A 2026-era
- * upstream needs fewer: `server/discover` and the call, plus the refused handshake when its era is
- * not yet stored, or a re-list and repeated call when the tool needs `Mcp-Param-*` headers.
+ * upstream needs fewer: `server/discover` and the call, or a re-list and repeated call when the tool
+ * needs `Mcp-Param-*` headers.
+ *
+ * A stored era that no longer answers costs one refused handshake or discovery. When the upstream
+ * answered it directly, without a redirect, the allowance grows by that one request
+ * ({@link eraTracking}), so the stale era never refuses a call that would otherwise fit: the refused
+ * request adds 3 fetches (45 at worst), and a session opened in the legacy era after a refusal sends
+ * no standalone stream GET. The era that worked is stored at once, so only the first call after the
+ * upstream changed pays the extra request.
  */
 export const CALL_MAX_REQUESTS = 4;
 export const CALL_MAX_REDIRECTS = 2;
+
+/**
+ * Era bookkeeping for one call-sized operation under `budget`: pass `options` to the upstream client,
+ * then call `store` once the operation ended, whatever its outcome. A stale era's refused request,
+ * answered directly, is refunded to the allowance, and a session that opened in the other era stores
+ * the revision it negotiated on the connection, the way a refresh would.
+ */
+export function eraTracking(budget: RequestBudget): {
+  options: Pick<CallOptions, 'onEraRefused' | 'onEraChanged'>;
+  store(ctx: GatewayContext, connection: UpstreamConnection): Promise<void>;
+} {
+  let learned: string | undefined;
+  return {
+    options: {
+      onEraRefused: () => budget.allow(1),
+      onEraChanged: (negotiatedVersion) => {
+        learned = negotiatedVersion;
+      },
+    },
+    async store(ctx, connection) {
+      if (learned === undefined || learned === connection.negotiatedVersion) return;
+      try {
+        await ctx.connections.update(connection.owner, connection.id, { negotiatedVersion: learned });
+      } catch (error) {
+        // Best effort: the operation's outcome stands, and the next refresh stores the era anyway.
+        console.error(
+          'gateway could not store the upstream protocol era',
+          error instanceof Error ? error.name : 'unknown',
+        );
+      }
+    },
+  };
+}
 
 /** The failure a tool call returns when the upstream needs more requests than one call allows. */
 export const CALL_BUDGET_EXCEEDED: OpFailure = {

@@ -1,6 +1,7 @@
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
+import { CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS, requestBudget } from '../../src/modules/gateway/upstream-ops.js';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '../../src/protocol/eras.js';
 import {
   callTool,
@@ -29,6 +30,22 @@ function setup(options: FakeUpstreamOptions, protocolVersion?: string | null) {
   return { upstream, target };
 }
 
+/** Call options that record the era hooks the upstream client fires. */
+function eraHooks() {
+  const seen = { refused: 0, changed: [] as string[] };
+  return {
+    seen,
+    options: {
+      onEraRefused: () => {
+        seen.refused += 1;
+      },
+      onEraChanged: (version: string) => {
+        seen.changed.push(version);
+      },
+    },
+  };
+}
+
 /** The revision each request declared in its MCP-Protocol-Version header (null for the handshake). */
 const declaredVersions = (requests: Headers[]) => requests.map((headers) => headers.get('mcp-protocol-version'));
 
@@ -54,19 +71,78 @@ describe('upstream protocol era selection', () => {
 
   it('pins the modern revision when an upstream refuses the legacy handshake naming it', async () => {
     const { upstream, target } = setup({ era: 'modern' });
-    const result = await testConnection(target);
+    const hooks = eraHooks();
+    const result = await testConnection(target, hooks.options);
     expect(result.negotiatedVersion).toBe(MODERN);
     expect(result.tools.length).toBeGreaterThan(0);
     // The refused handshake, then server/discover and tools/list in the modern era.
     expect(declaredVersions(upstream.requests)).toEqual([null, MODERN, MODERN]);
+    // The refusal was one direct answer, so it is refundable, and the working era is reported.
+    expect(hooks.seen).toEqual({ refused: 1, changed: [MODERN] });
+  });
+
+  it('tries the modern era once when the legacy handshake is refused without naming revisions', async () => {
+    for (const initializeRefusal of ['unnamed', 'not-found', 'rpc-error'] as const) {
+      const { upstream, target } = setup({ era: 'modern', initializeRefusal });
+      const hooks = eraHooks();
+      const result = await testConnection(target, hooks.options);
+      expect(result.negotiatedVersion, initializeRefusal).toBe(MODERN);
+      expect(declaredVersions(upstream.requests)).toEqual([null, MODERN, MODERN]);
+      expect(hooks.seen).toEqual({ refused: 1, changed: [MODERN] });
+    }
+  });
+
+  it('never treats a server error or a refusal without a JSON-RPC error as an era mismatch', async () => {
+    for (const initializeRefusal of ['server-error', 'plain'] as const) {
+      const { upstream, target } = setup({ era: 'modern', initializeRefusal });
+      const hooks = eraHooks();
+      const error = await failure(testConnection(target, hooks.options));
+      expect(error.code, initializeRefusal).not.toBe('budget_exceeded');
+      expect(upstream.requests).toHaveLength(1);
+      expect(hooks.seen).toEqual({ refused: 0, changed: [] });
+    }
+  });
+
+  it('reports the first refusal when the other era is refused as well', async () => {
+    const answered: string[] = [];
+    const refuseBoth = async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const handshake = request.headers.get('mcp-protocol-version') === null;
+      answered.push(handshake ? 'handshake' : 'discover');
+      const error = handshake ? { code: -32601, message: 'Not found' } : { code: -32600, message: 'Invalid request' };
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: null, error }), {
+        status: handshake ? 404 : 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const error = await failure(testConnection({ url: UPSTREAM_URL, credential: apiKey, fetch: refuseBoth }));
+    expect(answered).toEqual(['handshake', 'discover']);
+    expect(error.status).toBe(404);
+  });
+
+  it('does not refund a refusal that came through a redirect', async () => {
+    const upstream = createFakeUpstream({ requiredKey: API_KEY, era: 'modern' });
+    let first = true;
+    const redirected = async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await upstream.fetch(input, init);
+      if (first) Object.defineProperty(response, 'redirected', { value: true });
+      first = false;
+      return response;
+    };
+    const hooks = eraHooks();
+    const result = await testConnection({ url: UPSTREAM_URL, credential: apiKey, fetch: redirected }, hooks.options);
+    expect(result.negotiatedVersion).toBe(MODERN);
+    expect(hooks.seen).toEqual({ refused: 0, changed: [MODERN] });
   });
 
   it('opens a connection that last negotiated the modern revision in that era, with fewer requests', async () => {
     for (const era of ['modern', 'dual'] as const) {
       const { upstream, target } = setup({ era }, MODERN);
-      const result = await callTool(target, { name: 'echo', arguments: { text: 'hi' } });
+      const hooks = eraHooks();
+      const result = await callTool(target, { name: 'echo', arguments: { text: 'hi' } }, hooks.options);
       expect(result.content).toEqual([{ type: 'text', text: 'hi' }]);
       expect(declaredVersions(upstream.requests)).toEqual([MODERN, MODERN]);
+      expect(hooks.seen).toEqual({ refused: 0, changed: [] });
     }
   });
 
@@ -85,11 +161,69 @@ describe('upstream protocol era selection', () => {
     expect(declaredVersions(upstream.requests)[0]).toBe(MODERN);
   });
 
-  it('costs one failed discovery when a stored modern era is stale: five requests for a call', async () => {
+  it('costs one refundable discovery when a stored modern era is stale, and no standalone stream', async () => {
     const { upstream, target } = setup({ era: 'legacy' }, MODERN);
-    await callTool(target, { name: 'echo', arguments: { text: 'x' } });
-    // discover (refused), initialize, initialized, the standalone stream GET and the call.
-    expect(declaredVersions(upstream.requests)).toEqual([MODERN, null, LEGACY, LEGACY, LEGACY]);
+    const hooks = eraHooks();
+    const result = await callTool(target, { name: 'echo', arguments: { text: 'x' } }, hooks.options);
+    expect(result.content).toEqual([{ type: 'text', text: 'x' }]);
+    // discover (refused), initialize, initialized and the call: the fallback sends no stream GET.
+    expect(declaredVersions(upstream.requests)).toEqual([MODERN, null, LEGACY, LEGACY]);
+    expect(hooks.seen).toEqual({ refused: 1, changed: [LEGACY] });
+  });
+
+  it('fits a stale era into the call allowance in every direction', async () => {
+    const headerHandler = createMcpHandler(
+      () => {
+        const server = new McpServer({ name: 'headers', version: '1' });
+        server.registerTool(
+          'region',
+          { inputSchema: z.object({ region: z.string().meta({ 'x-mcp-header': 'Region' }) }) },
+          async ({ region }) => ({ content: [{ type: 'text', text: region }] }),
+        );
+        return server;
+      },
+      { legacy: 'reject' },
+    );
+    const legacyOnly = createFakeUpstream({ requiredKey: API_KEY, era: 'legacy' });
+    const cases = [
+      // A legacy upstream stored as modern: the refused discovery, then the legacy call.
+      { fetch: legacyOnly.fetch, stored: MODERN, call: { name: 'echo', arguments: { text: 'ok' } }, used: 4 },
+      // A modern-only upstream stored as legacy whose tool needs an Mcp-Param header: the refused
+      // handshake, discovery, the refused call, the re-list and the repeated call.
+      {
+        fetch: (input: string | URL | Request, init?: RequestInit) => headerHandler.fetch(new Request(input, init)),
+        stored: LEGACY,
+        call: { name: 'region', arguments: { region: 'ok' } },
+        used: 5,
+      },
+    ];
+    for (const { fetch, stored, call, used } of cases) {
+      const budget = requestBudget(CALL_MAX_REQUESTS, { maxRedirects: CALL_MAX_REDIRECTS });
+      const target: UpstreamTarget = {
+        url: UPSTREAM_URL,
+        credential: apiKey,
+        fetch: budget.wrap(fetch as typeof globalThis.fetch),
+        protocolVersion: stored,
+      };
+      const result = await callTool(target, call, { onEraRefused: () => budget.allow(1) });
+      expect(result.content).toEqual([{ type: 'text', text: 'ok' }]);
+      expect(budget.used()).toBe(used);
+    }
+  });
+
+  it('fits a stale modern era into the scheduled refresh allowance without a refund', async () => {
+    const { upstream } = setup({ era: 'legacy', pageSize: 10 });
+    const budget = requestBudget(4);
+    const target: UpstreamTarget = {
+      url: UPSTREAM_URL,
+      credential: apiKey,
+      fetch: budget.wrap(upstream.fetch as typeof globalThis.fetch),
+      protocolVersion: MODERN,
+    };
+    const listed = await listAllTools(target);
+    expect(listed.negotiatedVersion).toBe(LEGACY);
+    // discover (refused), initialize, initialized and one tools/list page: no standalone stream GET.
+    expect(budget.used()).toBe(4);
   });
 
   it('refuses an upstream that shares no revision, naming what it offered', async () => {

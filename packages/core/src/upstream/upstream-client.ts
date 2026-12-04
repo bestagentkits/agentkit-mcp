@@ -9,6 +9,7 @@ import {
   type Implementation,
   type ListToolsResult,
   type Prompt,
+  ProtocolError,
   type ReadResourceResult,
   type Resource,
   type ResourceTemplateType as ResourceTemplate,
@@ -69,6 +70,18 @@ export interface CallOptions {
    * once with that failure instead of waiting for the deadline.
    */
   resumeFailureIsFinal?: (error: unknown) => boolean;
+  /**
+   * Called once when the era tried first was refused as an era mismatch by a single request the
+   * upstream answered without a redirect, before the other era is tried. A caller holding a request
+   * allowance may raise it by one, so a stale stored era costs no request of the operation itself.
+   */
+  onEraRefused?: () => void;
+  /**
+   * Called when the operation's session opened in the other era than the stored one suggested, with
+   * the revision it negotiated, so the caller can store it the way a refresh would and the next
+   * operation opens in the working era at once.
+   */
+  onEraChanged?: (negotiatedVersion: string) => void;
 }
 
 /** One progress update relayed from the upstream, already validated and scrubbed. */
@@ -277,9 +290,13 @@ const MAX_REFUSAL_BYTES = 16 * 1024;
 const MAX_REFUSAL_VERSIONS = 8;
 const VERSION_TOKEN = /^[\w.-]{1,32}$/;
 
-/** The revisions an upstream said it supports when it refused one (`-32022` with `data.supported`). */
-interface VersionRefusal {
-  supported: readonly string[];
+/**
+ * How the upstream refused the first request of a session attempt with HTTP 400 or 404: always a
+ * JSON-RPC error body, and the revisions it named when that error is `-32022` with
+ * `data.supported` (only short revision tokens are kept).
+ */
+interface Refusal {
+  supported?: readonly string[];
 }
 
 /** The first `maxBytes` of a response body copy, decoded; the original body is left untouched. */
@@ -309,10 +326,11 @@ async function readPrefix(response: Response, maxBytes: number): Promise<string>
 }
 
 /**
- * The version refusal a `400` answer carries, if any. Only well-formed `-32022` errors count, and
- * only short revision tokens are kept: the body is untrusted and never shown as-is.
+ * The refusal a `400` or `404` answer carries, if its body is a JSON-RPC error. The body is
+ * untrusted and never shown as-is: only a numeric error code makes it a refusal, and only short
+ * revision tokens of a `-32022` error are kept.
  */
-async function versionRefusal(response: Response): Promise<VersionRefusal | undefined> {
+async function readRefusal(response: Response): Promise<Refusal | undefined> {
   let body: unknown;
   try {
     body = JSON.parse(await readPrefix(response, MAX_REFUSAL_BYTES));
@@ -320,32 +338,61 @@ async function versionRefusal(response: Response): Promise<VersionRefusal | unde
     return undefined;
   }
   const error = (body as { error?: { code?: unknown; data?: { supported?: unknown } } } | null)?.error;
-  if (error?.code !== UNSUPPORTED_PROTOCOL_VERSION || !Array.isArray(error.data?.supported)) return undefined;
+  if (typeof error?.code !== 'number') return undefined;
+  if (error.code !== UNSUPPORTED_PROTOCOL_VERSION || !Array.isArray(error.data?.supported)) return {};
   const supported = error.data.supported
     .filter((version): version is string => typeof version === 'string' && VERSION_TOKEN.test(version))
     .slice(0, MAX_REFUSAL_VERSIONS);
   return { supported };
 }
 
-/**
- * Whether the session that failed to open in `era` failed because the upstream speaks the other era:
- * a legacy handshake refused with `-32022` naming the pinned modern revision, or a pinned modern
- * discovery the upstream did not answer as a modern server (`EraNegotiationFailed`) or refused with
- * `-32022`. Authentication, transport and timeout failures are not era mismatches and are reported
- * as they are.
- */
-function eraMismatch(era: ProtocolEra, error: unknown, refusal: VersionRefusal | undefined): boolean {
-  if (era === 'legacy') return refusal?.supported.includes(UPSTREAM_MODERN_VERSION) === true;
-  return refusal !== undefined || (SdkError.isInstance(error) && error.code === SdkErrorCode.EraNegotiationFailed);
+/** What one attempt to open a session in one era sent and was answered. */
+interface Attempt {
+  era: ProtocolEra;
+  /** Requests the attempt sent, the synthetic standalone stream refusal excluded. */
+  requests: number;
+  /** Whether any of its answers came through a redirect. */
+  redirected: boolean;
+  /** The HTTP status that answered its first request. */
+  status: number | undefined;
+  /** How its first request was refused, when it was refused with a JSON-RPC error. */
+  refusal: Refusal | undefined;
 }
 
-/** The failure for an upstream whose refusal named no revision the gateway speaks, else undefined. */
-function noSharedVersion(refusal: VersionRefusal | undefined): UpstreamError | undefined {
-  if (!refusal || refusal.supported.some((version) => SUPPORTED_PROTOCOL_VERSIONS.includes(version))) return undefined;
-  const offered = refusal.supported.length > 0 ? refusal.supported.join(', ') : 'none';
+function newAttempt(era: ProtocolEra): Attempt {
+  return { era, requests: 0, redirected: false, status: undefined, refusal: undefined };
+}
+
+/**
+ * Whether the attempt that failed to open a session in its era failed because the upstream plausibly
+ * speaks only the other era. A refusal naming revisions decides on its own: the legacy handshake is
+ * a mismatch only when the list names the pinned modern revision, a modern discovery whenever it
+ * names any. Without a list, a JSON-RPC error answering the handshake or discovery (in an HTTP 400
+ * or 404 body, or in a successful HTTP answer) counts, and so does a modern discovery the upstream
+ * answered but not as a modern server (`EraNegotiationFailed`). Authentication refusals (401, 403),
+ * server errors (5xx), transport failures and timeouts are never era mismatches and are reported as
+ * they are.
+ */
+function eraMismatch(attempt: Attempt, error: unknown): boolean {
+  const supported = attempt.refusal?.supported;
+  if (supported) return attempt.era === 'modern' || supported.includes(UPSTREAM_MODERN_VERSION);
+  if (attempt.refusal) return true;
+  const status = attempt.status;
+  if (status === undefined || status >= 500 || status === 401 || status === 403) return false;
+  if (status >= 200 && status < 300 && ProtocolError.isInstance(error)) return true;
+  return attempt.era === 'modern' && SdkError.isInstance(error) && error.code === SdkErrorCode.EraNegotiationFailed;
+}
+
+/** The failure for an upstream whose refusals named no revision the gateway speaks, else undefined. */
+function noSharedVersion(attempts: readonly Attempt[]): UpstreamError | undefined {
+  const named = attempts.flatMap((attempt) => (attempt.refusal?.supported ? [attempt.refusal.supported] : []));
+  if (named.length === 0 || named.some((list) => list.some((v) => SUPPORTED_PROTOCOL_VERSIONS.includes(v)))) {
+    return undefined;
+  }
+  const offered = [...new Set(named.flat())];
   return new UpstreamError(
     'protocol_error',
-    `The upstream server supports MCP protocol versions ${offered}; the gateway speaks ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}. ` +
+    `The upstream server supports MCP protocol versions ${offered.length > 0 ? offered.join(', ') : 'none'}; the gateway speaks ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}. ` +
       'Ask the server operator to enable one of these versions.',
     UNSUPPORTED_PROTOCOL_VERSION,
   );
@@ -414,10 +461,22 @@ async function withUpstream<T>(
   ];
   const signal = signals.length === 1 ? deadline : AbortSignal.any(signals);
   const observed: ResponseObservation = {};
-  /** While a session opens: the revisions an upstream named when it refused one (-32022). */
-  const connecting: { active: boolean; refusal: VersionRefusal | undefined } = { active: false, refusal: undefined };
+  /** Every attempt to open a session, in order; the last one is in progress while `connecting`. */
+  const attempts: Attempt[] = [];
+  let connecting = false;
+  /**
+   * Set when the session opens in the fallback era. Its standalone stream GET is then answered
+   * locally with 405 instead of being sent: the fallback already spent a request, and the stream
+   * only carries notifications the short session would rarely see.
+   */
+  let skipStandaloneStream = false;
   const upstreamFetch = target.fetch;
   const guardedFetch: FetchLike = async (input, init) => {
+    if (skipStandaloneStream && (init?.method ?? 'GET').toUpperCase() === 'GET' && !isResume(init)) {
+      return new Response(null, { status: 405, headers: { allow: 'POST' } });
+    }
+    const attempt = connecting ? attempts.at(-1) : undefined;
+    if (attempt) attempt.requests += 1;
     let response: Response;
     try {
       response = await upstreamFetch(input, {
@@ -433,8 +492,12 @@ async function withUpstream<T>(
     }
     observed.status = response.status;
     observed.challenged = response.headers.has('www-authenticate');
-    if (connecting.active && response.status === 400) {
-      connecting.refusal = (await versionRefusal(response)) ?? connecting.refusal;
+    if (attempt) {
+      attempt.redirected ||= response.redirected;
+      if (attempt.requests === 1) {
+        attempt.status = response.status;
+        if (response.status === 400 || response.status === 404) attempt.refusal = await readRefusal(response);
+      }
     }
     return budget ? budget.cap(response) : response;
   };
@@ -444,14 +507,15 @@ async function withUpstream<T>(
   let toolCall = false;
   const remainingMs = () => Math.max(1, timeoutMs - (Date.now() - startedAt));
   /** Open one session in `era`; every client opened is closed when the operation ends. */
-  const open = async (era: ProtocolEra): Promise<Client> => {
+  const open = async (attempt: Attempt): Promise<Client> => {
+    attempts.push(attempt);
     const transport = new StreamableHTTPClientTransport(new URL(target.url), {
       fetch: guardedFetch,
       requestInit: { headers },
       redirectPolicy: 'same-origin',
       onInsufficientScope: 'throw',
     });
-    const client = new Client(target.clientInfo ?? DEFAULT_CLIENT_INFO, clientOptions(era));
+    const client = new Client(target.clientInfo ?? DEFAULT_CLIENT_INFO, clientOptions(attempt.era));
     opened.push(client);
     if (onToolListChanged) client.setNotificationHandler('notifications/tools/list_changed', () => onToolListChanged());
     await client.connect(transport, { signal, timeout: remainingMs() });
@@ -460,15 +524,27 @@ async function withUpstream<T>(
   try {
     signal.throwIfAborted();
     const [first, second] = upstreamEraOrder(target.protocolVersion);
+    const refused = newAttempt(first);
     let client: Client;
-    connecting.active = true;
+    connecting = true;
     try {
-      client = await open(first);
+      client = await open(refused);
     } catch (error) {
-      if (!eraMismatch(first, error, connecting.refusal)) throw error;
-      client = await open(second);
+      if (!eraMismatch(refused, error)) throw error;
+      // One direct answer is all the refusal cost; anything more is charged to the operation.
+      if (refused.requests === 1 && !refused.redirected) options.onEraRefused?.();
+      skipStandaloneStream = second === 'legacy';
+      const fallback = newAttempt(second);
+      try {
+        client = await open(fallback);
+      } catch (fallbackError) {
+        // The other era is not spoken either: the first refusal describes the upstream best.
+        throw eraMismatch(fallback, fallbackError) ? error : fallbackError;
+      }
+      const negotiated = client.getNegotiatedProtocolVersion();
+      if (negotiated) options.onEraChanged?.(negotiated);
     } finally {
-      connecting.active = false;
+      connecting = false;
     }
     const session: UpstreamSession = {
       negotiatedVersion: client.getNegotiatedProtocolVersion() ?? null,
@@ -485,7 +561,7 @@ async function withUpstream<T>(
       if (toolCall) noteToolCallFailure(capped);
       throw capped;
     }
-    const unsupported = noSharedVersion(connecting.refusal);
+    const unsupported = noSharedVersion(attempts);
     if (unsupported) {
       failureSources.set(unsupported, error);
       throw unsupported;

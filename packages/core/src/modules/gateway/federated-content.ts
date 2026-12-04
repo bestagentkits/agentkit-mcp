@@ -58,6 +58,7 @@ import {
   CALL_MAX_REDIRECTS,
   CALL_MAX_REQUESTS,
   describeFailure,
+  eraTracking,
   isRenewalBusy,
   RENEWAL_BUSY_RETRY_AFTER_S,
   recordFailure,
@@ -407,6 +408,7 @@ async function governed<T, R>(
     operation: SPAN_OPERATION[op.action],
     connectionId: connection.id,
   });
+  const era = eraTracking(budget);
   let upstream: UpstreamTarget | undefined;
   // The span describes the upstream exchange only: once the upstream answered, a later local failure
   // (restoring the connection, shaping the answer) is the audit's to record, not the span's.
@@ -420,6 +422,7 @@ async function governed<T, R>(
         maxResultBytes: ctx.config.upstreamMaxResultBytes,
         // The allowance never refills, so a refused resume would leave the read waiting out its deadline.
         resumeFailureIsFinal: (error) => budget.caused(error),
+        ...era.options,
       },
     );
     answered = true;
@@ -453,6 +456,8 @@ async function governed<T, R>(
       );
     }
     throw gatewayError(failure.code, failure.message);
+  } finally {
+    await era.store(ctx, connection);
   }
 }
 

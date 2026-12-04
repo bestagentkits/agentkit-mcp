@@ -43,6 +43,13 @@ export interface FakeUpstreamOptions {
    * 400 without a modern error), and `{ only }` refuses every revision but the listed ones.
    */
   era?: 'dual' | 'modern' | 'legacy' | { only: string[] };
+  /**
+   * How a `modern` upstream refuses the legacy handshake, when not with -32022 naming its revisions:
+   * a JSON-RPC error without a revision list in an HTTP 400 (`unnamed`), in an HTTP 404
+   * (`not-found`) or in an HTTP 200 (`rpc-error`); a JSON-RPC error in an HTTP 500 (`server-error`);
+   * or a plain-text HTTP 400 (`plain`).
+   */
+  initializeRefusal?: 'unnamed' | 'not-found' | 'rpc-error' | 'server-error' | 'plain';
   /** Extensions advertised in the upstream's capabilities. */
   extensions?: ServerCapabilities['extensions'];
   /** Every tools/call `_meta` the upstream received, in order. */
@@ -275,13 +282,28 @@ function refusal(error: Record<string, unknown>): Response {
   });
 }
 
+/** A legacy handshake refused without naming revisions, in the form `kind` describes. */
+function initializeRefusal(kind: NonNullable<FakeUpstreamOptions['initializeRefusal']>, id: unknown): Response {
+  if (kind === 'plain') return new Response('Bad Request', { status: 400, headers: { 'content-type': 'text/plain' } });
+  const status = { unnamed: 400, 'not-found': 404, 'rpc-error': 200, 'server-error': 500 }[kind];
+  const error =
+    kind === 'server-error'
+      ? { code: -32603, message: 'Internal error' }
+      : { code: -32601, message: 'Method not found' };
+  return new Response(JSON.stringify({ jsonrpc: '2.0', id: id ?? null, error }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
 /** What a request declares: its revision (header or initialize) and its client capabilities. */
 async function declared(
   request: Request,
-): Promise<{ version: string | null; capabilities: unknown; initialize: boolean }> {
+): Promise<{ version: string | null; capabilities: unknown; initialize: boolean; id?: unknown }> {
   if (request.method !== 'POST')
     return { version: request.headers.get('mcp-protocol-version'), capabilities: undefined, initialize: false };
   let body: {
+    id?: unknown;
     method?: string;
     params?: { protocolVersion?: string; capabilities?: unknown; _meta?: Record<string, unknown> };
   };
@@ -291,7 +313,12 @@ async function declared(
     return { version: null, capabilities: undefined, initialize: false };
   }
   if (body.method === 'initialize') {
-    return { version: body.params?.protocolVersion ?? null, capabilities: body.params?.capabilities, initialize: true };
+    return {
+      version: body.params?.protocolVersion ?? null,
+      capabilities: body.params?.capabilities,
+      initialize: true,
+      id: body.id,
+    };
   }
   const meta = body.params?._meta;
   return {
@@ -326,6 +353,9 @@ export function createFakeUpstream(options: FakeUpstreamOptions = {}) {
         status,
         headers: { 'WWW-Authenticate': 'Bearer realm="upstream"' },
       });
+    }
+    if (era === 'modern' && seen.initialize && options.initializeRefusal) {
+      return initializeRefusal(options.initializeRefusal, seen.id);
     }
     return handler.fetch(request);
   };

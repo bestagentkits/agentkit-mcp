@@ -40,7 +40,7 @@ export const PROTOCOL_BRIDGE: readonly BridgeRule[] = [
     clientEras: ALL,
     upstreamEras: ALL,
     description:
-      'Each upstream is spoken to in its own era, whatever the client speaks: the legacy handshake first, the pinned modern revision when the upstream refuses legacy with -32022 naming it or last negotiated it, and back to legacy when a pinned discovery fails. At most one fallback per operation, inside the same request allowance.',
+      'Each upstream is spoken to in its own era, whatever the client speaks: the legacy handshake first, the pinned modern revision when the upstream last negotiated it or refuses the handshake with a JSON-RPC error (-32022 naming it, or an error naming no revision in an HTTP 400, 404 or 200), and back to legacy when a pinned discovery is refused the same way. Authentication refusals, 5xx and transport failures never trigger it. At most one fallback per operation; a refusal answered directly is refunded to a call allowance, a legacy fallback session sends no standalone stream GET, and a call stores the era that worked on the connection.',
     evidence: [UPSTREAM_ERA_TEST, MIXED_ERA_TEST],
   },
   {
