@@ -18,6 +18,7 @@ import {
 } from './auth/verifier.js';
 import { describeCapabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
+import { inspectMcpRequest, MCP_MAX_REQUEST_BYTES } from './mcp-request.js';
 import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps } from './mcp-server.js';
 import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
@@ -26,7 +27,7 @@ import {
   createGatewayTracer,
   finishTraceWithError,
   finishTraceWithResponse,
-  mcpRequestAttributes,
+  labelMcpRequest,
 } from './telemetry/instrument.js';
 import { bindTrace, type Trace, traceOf } from './telemetry/tracer.js';
 
@@ -239,7 +240,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     ),
   };
   const handlerFor = (resolved: ResolvedRuntime) =>
-    createMcpHandler((ctx) => buildMcpServer(deps, resolved, { authInfo: ctx?.authInfo }), { legacy: 'stateless' });
+    createMcpHandler((ctx) => buildMcpServer(deps, resolved, { authInfo: ctx?.authInfo }), {
+      legacy: 'stateless',
+      maxRequestBodySize: MCP_MAX_REQUEST_BYTES,
+    });
   const handler = handlerFor(runtime);
   const degradedHandler = handlerFor(degraded);
 
@@ -317,8 +321,18 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         // Tool callbacks receive this same AuthInfo object, which is how upstream spans find the trace.
         bindTrace(trace, authInfo);
       }
-      const ready = await schemaReady();
-      response = await (ready ? handler : degradedHandler).fetch(request, authInfo ? { authInfo } : undefined);
+      // The body is read only once the caller is authenticated, and only up to the SDK's own cap.
+      const inspected = await inspectMcpRequest(request);
+      if ('refusal' in inspected) response = inspected.refusal;
+      else {
+        if (trace) labelMcpRequest(trace, inspected.facts);
+        const ready = await schemaReady();
+        const { parsedBody } = inspected.facts;
+        response = await (ready ? handler : degradedHandler).fetch(request, {
+          ...(authInfo ? { authInfo } : {}),
+          ...(parsedBody !== undefined ? { parsedBody } : {}),
+        });
+      }
     }
     if (!origin) return response;
     const headers = new Headers(response.headers);
@@ -328,7 +342,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
 
   app.all(mcpPath, async (c) => {
     if (!tracer) return serveMcp(c, undefined);
-    const trace = tracer.startTrace(`${c.req.method} ${mcpPath}`, mcpRequestAttributes(c.req.raw, mcpPath));
+    const trace = tracer.startTrace(`${c.req.method} ${mcpPath}`, {
+      'http.request.method': c.req.method,
+      'http.route': mcpPath,
+    });
     let response: Response;
     try {
       response = await serveMcp(c, trace);

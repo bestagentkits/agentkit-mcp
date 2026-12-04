@@ -1,4 +1,5 @@
 import type { GatewayConfig } from '../config.js';
+import type { McpRequestFacts } from '../mcp-request.js';
 import { createOtlpExporter } from './otlp-exporter.js';
 import { type AttributeValue, createTracer, type Span, type Trace, type Tracer } from './tracer.js';
 
@@ -20,19 +21,23 @@ export function createGatewayTracer(config: GatewayConfig, exportFetch?: typeof 
 
 const MCP_METHOD = /^[a-z][a-zA-Z_]*(?:\/[a-zA-Z_]+){0,3}$/;
 const PROTOCOL_VERSION = /^\d{4}-\d{2}-\d{2}$/;
+const TOOL_NAME = /^[A-Za-z0-9_.\-/]{1,128}$/;
 
 /**
- * Attributes of an MCP request read from its headers only, never its body: the HTTP method, and
- * the `Mcp-Method` and `MCP-Protocol-Version` values when they have the shape of a method name and
- * a revision date. These headers are client-chosen and serve as labels only.
+ * Label an MCP request's root span from what its body says, never from a client-chosen header: the
+ * JSON-RPC method, the tool a `tools/call` names, and the protocol revision the request was served
+ * under. Each value is kept only when it has the plain shape of a method, tool name or revision
+ * date, so a span never carries free text from a request.
  */
-export function mcpRequestAttributes(request: Request, route: string): Record<string, AttributeValue> {
-  const attributes: Record<string, AttributeValue> = { 'http.request.method': request.method, 'http.route': route };
-  const method = request.headers.get('mcp-method');
-  if (method && method.length <= 64 && MCP_METHOD.test(method)) attributes['mcp.method.name'] = method;
-  const version = request.headers.get('mcp-protocol-version');
-  if (version && PROTOCOL_VERSION.test(version)) attributes['mcp.protocol.version'] = version;
-  return attributes;
+export function labelMcpRequest(trace: Trace, facts: McpRequestFacts): void {
+  const { method, toolName, protocolVersion } = facts;
+  if (method !== undefined && method.length <= 64 && MCP_METHOD.test(method)) {
+    trace.root.setAttribute('mcp.method.name', method);
+  }
+  if (toolName !== undefined && TOOL_NAME.test(toolName)) trace.root.setAttribute('gen_ai.tool.name', toolName);
+  if (protocolVersion !== undefined && PROTOCOL_VERSION.test(protocolVersion)) {
+    trace.root.setAttribute('mcp.protocol.version', protocolVersion);
+  }
 }
 
 /** Wrap a body so `onDone` runs once when it is fully read, fails or is cancelled. */
@@ -151,7 +156,6 @@ export interface UpstreamSpan {
 }
 
 const NOOP_UPSTREAM_SPAN: UpstreamSpan = { countBytes: (inner) => inner, end: () => undefined };
-const TOOL_NAME = /^[A-Za-z0-9_.\-/]{1,128}$/;
 const MCP_METHOD_OF: Record<UpstreamSpanInfo['operation'], string> = {
   call_tool: 'tools/call',
   test: 'initialize',
