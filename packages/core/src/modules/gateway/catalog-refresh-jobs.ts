@@ -24,7 +24,7 @@ import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { enabledServer, guarded, isToolResult, ServerRef } from './meta-shared.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
-import { withRenewal } from './rest-connections.js';
+import { connectionWarnings, withRenewal } from './rest-connections.js';
 import type { RunCost } from './run-budget.js';
 import {
   SCHEDULED_CONNECTION_QUERIES,
@@ -202,6 +202,7 @@ async function refreshCatalog(
       server: outcome.connection.name,
       connection: connectionView(outcome.connection),
       catalog: outcome.summary,
+      ...connectionWarnings(gateway, outcome.connection),
     });
   }
   if (isRenewalBusy(outcome.error)) {

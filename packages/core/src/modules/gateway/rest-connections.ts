@@ -135,7 +135,7 @@ export async function withRenewal<T extends TestOutcome | RefreshOutcome>(
  * Non-blocking notes on a connection, present only when there is one: today, that it duplicates
  * the tools a first-party module already serves.
  */
-function connectionWarnings(gateway: GatewayContext, connection: UpstreamConnection): { warnings?: string[] } {
+export function connectionWarnings(gateway: GatewayContext, connection: UpstreamConnection): { warnings?: string[] } {
   const duplicate = duplicateBuildWithAkWarning(gateway.config, connection.url, connection.id);
   return duplicate ? { warnings: [duplicate] } : {};
 }

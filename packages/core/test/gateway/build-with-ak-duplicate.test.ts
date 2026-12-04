@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseConfig } from '../../src/config.js';
 import {
   createBuildWithAkModule,
@@ -80,6 +80,23 @@ describe('connection routes: duplicate Build with AK warning', () => {
     });
     expect(patched.status).toBe(200);
     expect(patched.json.warnings?.[0]).toContain('build_with_ak');
+  });
+
+  it('warns in the result of a catalog refresh job', async () => {
+    const h = await harness();
+    const manager = await h.token(MANAGE);
+    const id = (await h.addConnection(manager, 'bwak', LEGACY_URL)).json.connection.id;
+    const created = await h.api('POST', '/jobs', manager, { kind: 'catalog_refresh', connectionId: id });
+    expect(created.status).toBe(202);
+    let job: { status?: string; result?: { structuredContent?: { warnings?: string[] } } } = {};
+    await vi.waitFor(
+      async () => {
+        job = (await h.api('GET', `/jobs/${created.json.job.id}`, manager)).json.job;
+        expect(job.status).toBe('completed');
+      },
+      { timeout: 3000, interval: 20 },
+    );
+    expect(job.result?.structuredContent?.warnings?.[0]).toContain('build_with_ak');
   });
 
   it('adds no warnings field for another upstream', async () => {

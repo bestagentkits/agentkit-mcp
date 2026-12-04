@@ -181,8 +181,9 @@ The API stays the authority; the gateway validates shape and passes requests and
 - **The gateway warns about a duplicate upstream.** While `build_with_ak` is enabled and configured,
   adding, importing or refreshing a connection to the standalone endpoint (host
   `bwak.agentkit.best`, or a path below `BUILD_WITH_AK_API_URL`) still succeeds, and the response
-  carries a `warnings` entry naming the duplication and both remedies: delete the connection
-  (`DELETE /api/v1/connections/{id}`) or remove `build_with_ak` from `MODULES`
+  (or, for a catalog refresh job, its result) carries a `warnings` entry naming the duplication and
+  both remedies: delete the connection (`DELETE /api/v1/connections/{id}`) or remove
+  `build_with_ak` from `MODULES`
   ([`legacy-endpoint.ts`](../packages/core/src/modules/build-with-ak/legacy-endpoint.ts),
   [`build-with-ak-duplicate.test.ts`](../packages/core/test/gateway/build-with-ak-duplicate.test.ts)).
   It is a warning, not a refusal, because the connection is reversible. Discovery does not hide that
