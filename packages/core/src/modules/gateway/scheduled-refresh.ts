@@ -244,7 +244,7 @@ async function selectDue(ctx: GatewayContext, run: Resolved): Promise<DueConnect
 
 /** The audit principal for a scheduled action: the connection's owner, under the scheduler's client id. */
 function schedulerPrincipal(owner: string): Principal {
-  return { subject: owner, clientId: SCHEDULER_CLIENT_ID, scopes: [], expiresAt: 0 };
+  return { subject: owner, clientId: SCHEDULER_CLIENT_ID, scopes: [], expiresAt: 0, kind: 'system' };
 }
 
 type ConnectionResult = 'refreshed' | 'failed' | 'skipped' | 'deferred';

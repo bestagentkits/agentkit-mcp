@@ -170,6 +170,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     id: 'gateway',
     description: 'MCP over MCP: policy-governed discovery and invocation of connected upstream MCP tools',
     scopes: [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage],
+    // A service principal works in its own tenant (its client ID), never its owner's rows, and the
+    // invocation path refuses it human approval; see invokeTool and the approval service.
+    servicePrincipals: true,
     available(services) {
       if (!services.db) return { ok: false, reason: 'needs a database binding' };
       if (!services.config.dataEncryptionKeys) return { ok: false, reason: 'needs DATA_ENCRYPTION_KEYS' };

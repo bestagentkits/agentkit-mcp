@@ -1,4 +1,4 @@
-import type { Principal } from './verifier.js';
+import type { Principal } from './principal.js';
 
 /**
  * OAuth scopes this gateway understands. A scope is advertised in protected resource metadata

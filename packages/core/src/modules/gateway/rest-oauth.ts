@@ -247,7 +247,7 @@ function page(c: Context, status: ContentfulStatusCode, title: string, message: 
 
 /** The audit principal of a callback step: the flow's owner, acting through the browser redirect. */
 function callbackPrincipal(owner: string): Principal {
-  return { subject: owner, clientId: 'oauth-callback', scopes: [], expiresAt: 0 };
+  return { subject: owner, clientId: 'oauth-callback', scopes: [], expiresAt: 0, kind: 'system' };
 }
 
 async function finishConnection(

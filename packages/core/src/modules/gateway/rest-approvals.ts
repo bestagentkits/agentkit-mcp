@@ -19,6 +19,10 @@ export const PolicyBody = z
 export const DECISION_FAILURES = {
   not_found: [404, 'No such approval'],
   self_approval: [403, 'The client that requested a call cannot approve it; decide from a different client'],
+  principal_not_allowed: [
+    403,
+    'Only a person signed in directly can decide approvals; a service principal or delegated actor cannot',
+  ],
   not_pending: [409, 'The approval was already decided'],
   expired: [409, 'The approval expired; the agent must request it again'],
   not_approved: [409, 'The approval is not approved'],
@@ -95,6 +99,21 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     const body = await readBody(c, PolicyBody);
     if (body instanceof Response) return body;
     const owner = principal.subject;
+    // A service client can mint a manage-only token and an invoke token for itself, so separation of
+    // duties cannot stop it lifting its own controls. It may tighten (deny, approve), never allow.
+    if (principal.kind === 'service' && body.effect === 'allow') {
+      await gateway.audit.record(principal, {
+        action: 'gateway.policy.add',
+        outcome: 'denied',
+        detail: { reason: 'principal_not_allowed', effect: body.effect },
+      });
+      return apiError(
+        c,
+        403,
+        'principal_not_allowed',
+        'A service principal cannot add allow policies; a person or an instance operator must grant them',
+      );
+    }
     if (body.level === 'user' && body.target !== '*') {
       return apiError(c, 400, 'invalid_request', 'A user-level policy targets "*"');
     }

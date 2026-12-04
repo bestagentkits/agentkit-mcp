@@ -429,11 +429,11 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'createPolicy',
     tag: 'policies',
     summary: 'Add a user, connection or tool level allow, deny or approve rule',
-    description: `At most ${MAX_POLICIES_PER_OWNER} policies per owner.`,
+    description: `At most ${MAX_POLICIES_PER_OWNER} policies per owner. A service principal may add deny and approve rules but not allow rules.`,
     access: 'manage',
     body: 'PolicyRequest',
     ok: { 201: 'PolicyEnvelope' },
-    errors: { 400: ['invalid_target'], 409: ['limit_reached'] },
+    errors: { 400: ['invalid_target'], 403: ['principal_not_allowed'], 409: ['limit_reached'] },
   },
   {
     method: 'delete',

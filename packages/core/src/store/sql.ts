@@ -364,6 +364,20 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE catalog_refresh_state.owner = excluded.owner`,
     ],
   },
+  {
+    // Explicit actor identity on every audit event: the principal kind (user, delegated, service or
+    // system), the RFC 8693 delegation chain of a delegated principal (JSON array, nearest actor
+    // first) and the owner a service principal's token names (`user:<id>` or `team:<id>`). Rows
+    // written before this migration keep NULL. Column additions are skipped when present, so
+    // concurrent migrations cannot fail each other.
+    id: '0008_audit_actor_identity',
+    statements: [],
+    columns: [
+      { table: 'audit_events', column: 'principal_kind', definition: 'TEXT' },
+      { table: 'audit_events', column: 'actor_chain', definition: 'TEXT' },
+      { table: 'audit_events', column: 'service_owner', definition: 'TEXT' },
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();

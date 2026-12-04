@@ -522,9 +522,9 @@ describe('module failure isolation and route auth', () => {
 describe('scopes and audit', () => {
   it('treats anonymous callers as holding no scope', () => {
     expect(hasScope(undefined, SCOPES.skillsRead)).toBe(false);
-    expect(hasScope({ subject: 's', clientId: 'c', scopes: ['mcp:invoke'], expiresAt: 0 }, SCOPES.mcpInvoke)).toBe(
-      true,
-    );
+    expect(
+      hasScope({ subject: 's', clientId: 'c', scopes: ['mcp:invoke'], expiresAt: 0, kind: 'user' }, SCOPES.mcpInvoke),
+    ).toBe(true);
   });
 
   it('redacts sensitive detail keys and persists audit rows', async () => {
@@ -537,7 +537,7 @@ describe('scopes and audit', () => {
     await ensureSchema(db);
     const sink: AuditSink = sqlAuditSink(db);
     await sink.record(
-      { subject: 'u1', clientId: 'c1', scopes: [], expiresAt: 0 },
+      { subject: 'u1', clientId: 'c1', scopes: [], expiresAt: 0, kind: 'user' },
       { action: 'tool.call', outcome: 'denied', target: 'conn/tool', detail: { token: 'secret-value' } },
     );
     const row = await db.prepare('SELECT subject, action, outcome, detail FROM audit_events').first();

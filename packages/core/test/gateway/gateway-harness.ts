@@ -164,7 +164,7 @@ export async function createGatewayHarness(
     return connectClient(fetchApp, bearer);
   }
 
-  return { db, tools, upstream, token, api, addConnection, mcp, bodies, fetchApp };
+  return { db, tools, upstream, issuer, token, api, addConnection, mcp, bodies, fetchApp };
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: test helper reading arbitrary tool payloads.

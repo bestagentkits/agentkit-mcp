@@ -206,6 +206,16 @@ export async function invokeTool(
       );
     }
   } else if (decision.effect === 'approval_required') {
+    // A service principal's tenant is its own client ID, which no person signs in as, so nobody
+    // could decide its approval. Refuse at once instead of leaving a request no one can answer.
+    if (principal.kind === 'service') {
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'approval_unavailable' } });
+      return toolError(
+        'approval_unavailable',
+        `This call needs human approval (${decision.reason}), which a service principal cannot obtain`,
+        'Call read-only tools only, or have a person make this call with their own token.',
+      );
+    }
     if ((await countPendingApprovals(ctx.db, owner, ctx.now())) >= MAX_PENDING_APPROVALS_PER_OWNER) {
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'limit_reached' } });
       return toolError(
