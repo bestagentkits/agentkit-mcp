@@ -29,6 +29,8 @@ const MONEY =
 
 const orderId = uuidSchema('Order id from account_list_orders.');
 const teamId = uuidSchema('Team id from account_list_teams.');
+/** A team name, trimmed and bounded as the API checks it. */
+const teamName = z.string().trim().min(1).max(100).describe('Team name, 1-100 characters after trimming.');
 
 export const ACCOUNT_TOOLS: readonly ToolSpec[] = [
   readTool({
@@ -221,7 +223,7 @@ export const ACCOUNT_TOOLS: readonly ToolSpec[] = [
     name: 'account_create_team',
     title: 'Create Team',
     description: 'Create a team you own.',
-    inputSchema: z.object({ name: z.string().min(1).max(100) }),
+    inputSchema: z.object({ name: teamName }),
     scopes: [S.accountTeamsManage],
     request: ({ name }) => ({ method: 'POST', path: '/teams', body: { name } }),
   }),
@@ -229,7 +231,7 @@ export const ACCOUNT_TOOLS: readonly ToolSpec[] = [
     name: 'account_rename_team',
     title: 'Rename Team',
     description: 'Rename a team you own.',
-    inputSchema: z.object({ teamId, name: z.string().min(1).max(100) }),
+    inputSchema: z.object({ teamId, name: teamName }),
     scopes: [S.accountTeamsManage],
     idempotent: true,
     request: ({ teamId, name }) => ({ method: 'PATCH', path: `/teams/${encodeURIComponent(teamId)}`, body: { name } }),
@@ -241,11 +243,16 @@ export const ACCOUNT_TOOLS: readonly ToolSpec[] = [
       'Invite someone to a team you own: reserves a seat and emails the invitation. Grant at least one product access. `delivery` is `failed` when the seat is reserved but the email was not sent. Confirm the email address with the person first.',
     inputSchema: z.object({
       teamId,
-      email: z.string().email().max(320),
-      hasEngineerAccess: z.boolean().optional(),
-      hasMarketingAccess: z.boolean().optional(),
+      email: z.string().trim().email().max(320),
+      hasEngineerAccess: z.boolean().optional().describe('Grant Engineer Kit access (default false).'),
+      hasMarketingAccess: z.boolean().optional().describe('Grant Marketing Kit access (default false).'),
     }),
     scopes: [S.accountTeamsManage],
+    // The API's rule: an invitation grants at least one product.
+    validate: ({ hasEngineerAccess, hasMarketingAccess }) =>
+      hasEngineerAccess || hasMarketingAccess
+        ? undefined
+        : { path: 'hasEngineerAccess', message: 'At least one product access is required' },
     request: ({ teamId, ...body }) => ({
       method: 'POST',
       path: `/teams/${encodeURIComponent(teamId)}/members`,

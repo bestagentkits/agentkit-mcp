@@ -95,6 +95,8 @@ export interface ToolSpec<S extends z.ZodObject = z.ZodObject> {
   scopes: readonly [Scope, ...Scope[]];
   /** Scopes added to the exchange when the caller holds them, because they reveal more of the answer. */
   optionalScopes?: readonly Scope[];
+  /** A cross-field rule the schema cannot state, checked before any exchange or API call. */
+  validate?(input: z.infer<S>): InputIssue | undefined;
   run(session: DelegatedSession, input: z.infer<S>, call: ToolCall): Promise<unknown>;
 }
 
@@ -147,6 +149,7 @@ export function changeTool<S extends z.ZodObject>(spec: {
   inputSchema: S;
   scopes: readonly [Scope, ...Scope[]];
   idempotent?: boolean;
+  validate?(input: z.infer<S>): InputIssue | undefined;
   request(input: z.infer<S>): Omit<ApiRequest, 'idempotencyKey'>;
 }): ToolSpec {
   return tool({
@@ -156,6 +159,7 @@ export function changeTool<S extends z.ZodObject>(spec: {
     inputSchema: spec.inputSchema.extend({ idempotencyKey: idempotencyKeySchema }),
     scopes: spec.scopes,
     annotations: spec.idempotent ? { ...WRITE, idempotentHint: true } : WRITE,
+    ...(spec.validate ? { validate: spec.validate } : {}),
     run: async (session, { idempotencyKey, ...input }, call) => {
       const key = typeof idempotencyKey === 'string' ? idempotencyKey : crypto.randomUUID();
       call.attach({ idempotency: { key } });
@@ -269,6 +273,15 @@ export function registerFirstPartyTools(
             message: `This operation requires the ${scope} scope`,
             remediation: `Sign in again and approve the ${scope} scope.`,
             extra: { scope },
+          });
+        }
+        const issue = spec.validate?.(input);
+        if (issue) {
+          return failureResult({
+            code: 'invalid_arguments',
+            message: `Invalid ${issue.path}: ${issue.message}`,
+            remediation: 'Fix the arguments named in the message and repeat the call.',
+            extra: { details: { issues: [issue] } },
           });
         }
         const ctx = load();

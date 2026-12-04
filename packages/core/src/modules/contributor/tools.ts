@@ -24,6 +24,20 @@ const HANDOFF =
   'Website-only actions come back as a WebsiteHandoff link ({ kind: "website", url, requiresHumanApproval: true, action }); give the person the link, never try to perform them.';
 const PILOT = 'Pilot members only: answers feature_disabled when the pilot is off on this deployment.';
 
+/** Strings are trimmed and bounded as the API checks them, so a refusal names the argument here. */
+const text = (min: number, max: number) => z.string().trim().min(min).max(max);
+const isHttpUrl = (value: string) => {
+  try {
+    const { protocol } = new URL(value);
+    return protocol === 'https:' || protocol === 'http:';
+  } catch {
+    return false;
+  }
+};
+const httpUrl = z.string().trim().url().max(2000).refine(isHttpUrl, 'URL must start with http:// or https://');
+/** Channels whose submission is an article body; the others link to a published post. */
+const ARTICLE_CHANNELS: readonly string[] = ['blog', 'guide'];
+
 export const CONTRIBUTOR_TOOLS: readonly ToolSpec[] = [
   readTool({
     name: 'contributor_get_overview',
@@ -107,10 +121,10 @@ export const CONTRIBUTOR_TOOLS: readonly ToolSpec[] = [
     title: 'Propose Mission',
     description: `Propose a mission for admin review. It starts \`proposed\` and opens only after review. Needs an active membership. Show the proposal to the person before sending it. ${PILOT}`,
     inputSchema: z.object({
-      title: z.string().min(3).max(200),
-      description: z.string().min(1).max(4000),
-      expectedResult: z.string().min(1).max(2000),
-      evidenceType: z.string().min(1).max(200),
+      title: text(3, 200),
+      description: text(1, 4000),
+      expectedResult: text(1, 2000),
+      evidenceType: text(1, 200),
       estimatedMinutes: z.number().int().min(1).max(10_000),
       eventType: z.enum(['code', 'tests', 'docs', 'bug_report', 'skillx_release', 'support']),
     }),
@@ -122,13 +136,25 @@ export const CONTRIBUTOR_TOOLS: readonly ToolSpec[] = [
     title: 'Submit Publication',
     description: `Submit your own piece for admin review; an admin reviews and posts it, never the author, and the queue is not direct publishing. Social channels (facebook_vi, x_en, both) need contentUrl; blog and guide need bodyMarkdown and may carry an excerpt. Needs an active membership. Show the submission to the person before sending it. ${PILOT}`,
     inputSchema: z.object({
-      title: z.string().min(3).max(300),
+      title: text(3, 300),
       channel: z.enum(['facebook_vi', 'x_en', 'both', 'blog', 'guide']),
-      contentUrl: z.string().url().optional(),
-      bodyMarkdown: z.string().min(1).max(100_000).optional(),
-      excerpt: z.string().min(1).max(500).optional(),
+      contentUrl: httpUrl.optional().describe('http(s) link to the piece; required for social channels.'),
+      bodyMarkdown: text(1, 100_000).optional().describe('Article body in Markdown; blog and guide only.'),
+      excerpt: text(1, 500).optional().describe('Short summary; blog and guide only.'),
     }),
     scopes: [S.contributorWrite],
+    // The API's channel rules, in the same order and with the same paths.
+    validate: ({ channel, contentUrl, bodyMarkdown, excerpt }) => {
+      const article = ARTICLE_CHANNELS.includes(channel);
+      if (article && !bodyMarkdown) {
+        return { path: 'bodyMarkdown', message: 'Blog and guide submissions need the article body in Markdown' };
+      }
+      if (!article && !contentUrl) return { path: 'contentUrl', message: 'A content URL is required for this channel' };
+      if (!article && (bodyMarkdown || excerpt)) {
+        return { path: 'bodyMarkdown', message: 'Only blog and guide submissions carry a Markdown body' };
+      }
+      return undefined;
+    },
     request: (body) => ({ method: 'POST', path: '/publications', body }),
   }),
   confirmedTool({

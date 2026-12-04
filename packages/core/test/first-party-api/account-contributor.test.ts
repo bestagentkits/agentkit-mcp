@@ -386,24 +386,43 @@ describe('account and contributor modules: confirmation and idempotency', () => 
     expect(h.fake.state.exchanges[0]?.form.scope).toBe('account:financial:read account:upgrades:write');
   });
 
-  it('invites a member and passes the validation refusal through with its issues', async () => {
+  it('invites a member, refusing one without product access before any request as the API does', async () => {
     const h = await createAccountHarness();
     const client = await h.mcp(await h.token('account:teams:manage'));
-    const refused = await client.callTool({
-      name: 'account_invite_team_member',
-      arguments: { teamId: U1.team, email: 'new@example.test' },
-    });
-    expect(payload(refused).error).toMatchObject({
-      code: 'invalid_arguments',
-      details: { issues: [{ path: 'hasEngineerAccess', message: 'Required' }] },
-    });
+    for (const access of [{}, { hasEngineerAccess: false, hasMarketingAccess: false }]) {
+      const refused = await client.callTool({
+        name: 'account_invite_team_member',
+        arguments: { teamId: U1.team, email: 'new@example.test', ...access },
+      });
+      expect(payload(refused).error).toMatchObject({
+        code: 'invalid_arguments',
+        details: { issues: [{ path: 'hasEngineerAccess', message: 'At least one product access is required' }] },
+      });
+    }
+    expect(h.fake.state.counts.token + h.fake.state.counts.api).toBe(0);
     const invited = payload(
       await client.callTool({
         name: 'account_invite_team_member',
-        arguments: { teamId: U1.team, email: 'new@example.test', hasEngineerAccess: true },
+        arguments: { teamId: U1.team, email: '  new@example.test ', hasMarketingAccess: true },
       }),
     );
     expect(invited.delivery).toBe('sent');
+    expect(h.fake.state.apiRequests.at(-1)?.body).toEqual({ email: 'new@example.test', hasMarketingAccess: true });
+    // An API validation refusal still passes through with its issues.
+    h.fake.state.nextApiResponse = () =>
+      Response.json(
+        { code: 'invalid_request', error: 'Invalid email', issues: [{ path: 'email', message: 'Invalid' }] },
+        { status: 400 },
+      );
+    const apiRefusal = await client.callTool({
+      name: 'account_invite_team_member',
+      arguments: { teamId: U1.team, email: 'x@example.test', hasEngineerAccess: true },
+    });
+    expect(payload(apiRefusal).error).toMatchObject({
+      code: 'invalid_arguments',
+      status: 400,
+      details: { issues: [{ path: 'email', message: 'Invalid' }] },
+    });
   });
 
   it('proposes a mission, submits and withdraws a publication through the contributor API', async () => {
@@ -566,6 +585,56 @@ describe('account and contributor modules: two connected apps of one user', () =
     );
     expect(replay.idempotency.replayed).toBe(true);
     expect(new Set(h.fake.state.apiRequests.map((r) => r.authorization)).size).toBe(2);
+  });
+});
+
+describe('account and contributor modules: input checks match the API', () => {
+  it('trims strings as the API does and refuses blank ones before any request', async () => {
+    const h = await createAccountHarness();
+    const client = await h.mcp(await h.token('account:teams:manage contributor:write'));
+    await client.callTool({ name: 'account_create_team', arguments: { name: '  Docs  ' } });
+    expect(h.fake.state.apiRequests.at(-1)?.body).toEqual({ name: 'Docs' });
+    const blank = await client.callTool({ name: 'account_create_team', arguments: { name: '   ' } });
+    expect(blank.isError).toBe(true);
+    const shortTitle = await client.callTool({
+      name: 'contributor_submit_publication',
+      arguments: { title: '  ab  ', channel: 'guide', bodyMarkdown: '# Guide' },
+    });
+    expect(shortTitle.isError).toBe(true);
+    expect(h.fake.state.apiRequests).toHaveLength(1);
+  });
+
+  it('accepts only an http(s) contentUrl, as the API does', async () => {
+    const h = await createAccountHarness();
+    const client = await h.mcp(await h.token('contributor:write'));
+    for (const contentUrl of ['ftp://example.test/post', 'javascript:alert(1)', 'mailto:a@example.test']) {
+      const refused = await client.callTool({
+        name: 'contributor_submit_publication',
+        arguments: { title: 'My post', channel: 'x_en', contentUrl },
+      });
+      expect(refused.isError).toBe(true);
+    }
+    expect(h.fake.state.apiRequests).toHaveLength(0);
+    await client.callTool({
+      name: 'contributor_submit_publication',
+      arguments: { title: 'My post', channel: 'x_en', contentUrl: ' https://example.test/post ' },
+    });
+    expect(h.fake.state.apiRequests.at(-1)?.body).toMatchObject({ contentUrl: 'https://example.test/post' });
+  });
+
+  it.each([
+    [{ channel: 'x_en' }, 'contentUrl'],
+    [{ channel: 'blog' }, 'bodyMarkdown'],
+    [{ channel: 'both', contentUrl: 'https://example.test/p', excerpt: 'Short' }, 'bodyMarkdown'],
+  ])('applies the API publication channel rule to %o before any request', async (fields, path) => {
+    const h = await createAccountHarness();
+    const client = await h.mcp(await h.token('contributor:write'));
+    const refused = await client.callTool({
+      name: 'contributor_submit_publication',
+      arguments: { title: 'My post', ...fields },
+    });
+    expect(payload(refused).error).toMatchObject({ code: 'invalid_arguments', details: { issues: [{ path }] } });
+    expect(h.fake.state.counts.token + h.fake.state.counts.api).toBe(0);
   });
 });
 
