@@ -513,6 +513,5 @@ Each is unmitigated today and has work in flight or awaits an owner decision:
 - rate limits on discovery tools, skills and management reads (tool calls and management changes are limited);
 - reacting to upstream `notifications/tools/list_changed` outside a tool call (one sent during a call marks the catalog stale; periodic refresh exists, with the [detection bound](#drift-detection-bound) above);
 - sanitizing or labelling upstream text;
-- token revocation before expiry (a cached delegated Build with AK token outlives a revocation by at most 5 minutes);
 - per-caller SkillX entitlement (signed leases);
 - connect-time address pinning on Workers, which the runtime does not offer.

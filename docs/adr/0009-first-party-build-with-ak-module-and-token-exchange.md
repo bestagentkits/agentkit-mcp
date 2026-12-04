@@ -49,7 +49,8 @@ Workers Free, so each call must fit 50 external subrequests and 50 D1 queries pe
   listing it in `MODULES` alone never turns it on.
 - A cold call costs 3 external subrequests (metadata, exchange, API) and a cached one 1; a media
   upload 7. Each call writes one audit event. All fit Workers Free.
-- A revoked grant keeps working through a cached delegated token for at most 5 minutes.
+- A cached delegated token lives at most 5 minutes, but the Build with AK API checks on every
+  request that the grant behind it is still live, so revoking the grant takes effect at once.
 - Error bodies differ from the standalone server's `{error, code}` shape, and slug availability and
   media listing now call the API instead of always failing as the standalone remote server did.
 - The gateway now holds a client secret; it is a Worker secret, never enumerable in the parsed

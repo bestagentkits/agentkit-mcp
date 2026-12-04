@@ -7,6 +7,7 @@ import { registerBuildWithAkTools } from './tools.js';
 export { MAX_API_RESPONSE_BYTES } from './api-client.js';
 export type { BuildWithAkModuleOptions } from './delegation.js';
 export {
+  MAX_PAYLOAD_BASE64_CHARS,
   MAX_PAYLOAD_BYTES,
   TOOL_NAMES as BUILD_WITH_AK_TOOL_NAMES,
   TOOL_SCOPES as BUILD_WITH_AK_TOOL_SCOPES,

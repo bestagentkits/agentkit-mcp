@@ -29,8 +29,14 @@ import { BUILD_WITH_AK_TEMPLATES, instantiateTemplate, isTemplateId } from './te
  * reads the caller's disk and stays in the stdio package.
  */
 
-/** Largest decoded `build_with_ak_upload_media_payload` image, as in the standalone server. */
-export const MAX_PAYLOAD_BYTES = 5 * 1024 * 1024;
+/**
+ * Largest decoded `build_with_ak_upload_media_payload` image. The MCP request body is capped at
+ * 4 MiB, so the base64 form (4/3 of the bytes) plus the JSON-RPC envelope must fit under it; larger
+ * files go through `build_with_ak_create_upload_intent` instead.
+ */
+export const MAX_PAYLOAD_BYTES = 3_000_000;
+/** Longest base64 text that can decode to `MAX_PAYLOAD_BYTES`. */
+export const MAX_PAYLOAD_BASE64_CHARS = Math.ceil(MAX_PAYLOAD_BYTES / 3) * 4;
 
 /** The scope each tool needs; the authorization policy, independent of the advisory annotations. */
 export const TOOL_SCOPES: Readonly<Record<string, Scope>> = {
@@ -65,7 +71,7 @@ const listListingsInputSchema = z.object({
   offset: z.number().int().min(0).optional().describe('Rows to skip (default 0).'),
 });
 const submitListingInputSchema = z.object({
-  listingId: z.string(),
+  listingId: z.string().uuid(),
   expectedDraftRevisionId: z.string().uuid().optional(),
 });
 const validateListingInputSchema = z.object({ draft: z.record(z.string(), z.unknown()) });
@@ -78,15 +84,24 @@ const applyTemplateInputSchema = z.object({
     websiteUrl: z.string().optional(),
   }),
 });
-const patchBlockInputSchema = z.object({ blockId: z.string(), patch: patchBlockSchema, listingId: listingIdSchema });
-const reorderBlocksInputSchema = z.object({ blockIds: z.array(z.string()).min(1), listingId: listingIdSchema });
+/** A block id as the API stores it; `.` and `..` would change the request path once URL-normalized. */
+const blockIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine((id) => id !== '.' && id !== '..', { message: 'blockId cannot be "." or ".."' });
+const patchBlockInputSchema = z.object({ blockId: blockIdSchema, patch: patchBlockSchema, listingId: listingIdSchema });
+const reorderBlocksInputSchema = z.object({ blockIds: z.array(blockIdSchema).min(1), listingId: listingIdSchema });
 const uploadIntentInputSchema = z.object({ kind: mediaKindSchema, mimeType: mediaMimeSchema });
 const finalizeMediaInputSchema = z.object({ stagingKey: z.string().min(1), kind: mediaKindSchema });
 const uploadPayloadInputSchema = z.object({
   filename: z.string(),
   kind: mediaKindSchema,
   mimeType: mediaMimeSchema,
-  base64Content: z.string(),
+  base64Content: z
+    .string()
+    .max(MAX_PAYLOAD_BASE64_CHARS)
+    .describe(`Base64 image bytes, at most ${MAX_PAYLOAD_BYTES} bytes decoded.`),
 });
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } as const;
@@ -377,7 +392,7 @@ const TOOLS = [
   tool({
     name: 'build_with_ak_upload_media_payload',
     title: 'Upload Media (Payload)',
-    description: `Upload a bounded base64 image payload (< ${MAX_PAYLOAD_BYTES} bytes) via the 3-step pipeline.`,
+    description: `Upload a small base64 image (at most ${MAX_PAYLOAD_BYTES} bytes decoded) via the 3-step pipeline. For a larger file, use build_with_ak_create_upload_intent and PUT the bytes directly.`,
     inputSchema: uploadPayloadInputSchema,
     annotations: WRITE,
     remote: uploadPayload,
@@ -388,8 +403,8 @@ const TOOLS = [
 export const TOOL_NAMES: readonly string[] = TOOLS.map((spec) => spec.name);
 
 /**
- * Register the tools for a principal holding a Build with AK scope. A tool the token lacks the scope
- * for is still listed: calling it answers the HTTP scope challenge before dispatch (see the module's
+ * Register the tools a principal holds the scope for. A tool the token lacks the scope for is not
+ * listed; calling it anyway answers the HTTP scope challenge before dispatch (see the module's
  * `scopeChallenge`), so a host can ask the user to approve the scope; the handler checks again.
  */
 export function registerBuildWithAkTools(

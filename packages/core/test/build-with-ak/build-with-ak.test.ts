@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BUILD_WITH_AK_TOOL_SCOPES } from '../../src/modules/build-with-ak/index.js';
+import {
+  BUILD_WITH_AK_TOOL_SCOPES,
+  MAX_PAYLOAD_BASE64_CHARS,
+  MAX_PAYLOAD_BYTES,
+} from '../../src/modules/build-with-ak/index.js';
 import { BOTH, createHarness, payload, READ, STANDALONE_TOOLS, WRITE } from './build-with-ak-harness.js';
 import { API_BASE, AUDIENCE, STORAGE_ORIGIN } from './fake-build-with-ak.js';
 
@@ -334,6 +338,48 @@ describe('build_with_ak module: media', () => {
     expect(put?.headers.authorization).toBeUndefined();
     expect(put?.headers['content-type']).toBe('image/png');
     expect(h.fake.state.apiRequests.map((r) => r.path)).toEqual(['/media/upload-intent', '/media/finalize']);
+  });
+
+  it('keeps the largest base64 payload under the 4 MiB MCP request cap', () => {
+    expect(MAX_PAYLOAD_BASE64_CHARS).toBeGreaterThanOrEqual(Math.ceil((MAX_PAYLOAD_BYTES * 4) / 3));
+    // Room for the JSON-RPC envelope, the filename and the other arguments.
+    expect(MAX_PAYLOAD_BASE64_CHARS + 64 * 1024).toBeLessThan(4 * 1024 * 1024);
+  });
+
+  it('refuses base64 text longer than the payload limit before any request', async () => {
+    const h = await createHarness();
+    const client = await h.mcp(await h.token(WRITE));
+    const result = await client.callTool({
+      name: 'build_with_ak_upload_media_payload',
+      arguments: {
+        filename: 'logo.png',
+        kind: 'logo',
+        mimeType: 'image/png',
+        base64Content: 'A'.repeat(MAX_PAYLOAD_BASE64_CHARS + 4),
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(h.fake.state.counts.token).toBe(0);
+    expect(h.fake.state.apiRequests).toHaveLength(0);
+  });
+
+  it.each(['.', '..'])('refuses the dot-segment block id %j before any request', async (blockId) => {
+    const h = await createHarness();
+    const client = await h.mcp(await h.token(WRITE));
+    const result = await client.callTool({
+      name: 'build_with_ak_patch_block',
+      arguments: { blockId, patch: { order: 0 } },
+    });
+    expect(result.isError).toBe(true);
+    expect(h.fake.state.apiRequests).toHaveLength(0);
+  });
+
+  it('refuses a submit_listing id that is not a UUID', async () => {
+    const h = await createHarness();
+    const client = await h.mcp(await h.token(WRITE));
+    const result = await client.callTool({ name: 'build_with_ak_submit_listing', arguments: { listingId: '../x' } });
+    expect(result.isError).toBe(true);
+    expect(h.fake.state.apiRequests).toHaveLength(0);
   });
 
   it('refuses an image over the server limit before the storage PUT', async () => {
