@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_CONNECTIONS_PER_OWNER, MAX_POLICIES_PER_OWNER } from '../../src/modules/gateway/limits.js';
+import { MAX_PENDING_FLOWS_PER_OWNER } from '../../src/upstream/oauth-flow-store.js';
 import { auditRows, countRows, createGatewayHarness, payload } from './gateway-harness.js';
 
 const OWNER = 'user-1';
@@ -324,5 +325,31 @@ describe('gateway: one budget per service owner', () => {
     const other = await ownedToken(h, MANAGE, THIRD, OTHER_OWNER);
     expect((await h.addConnection(other)).status).toBe(201);
     expect((await h.api('POST', '/policies', other, { action: 'invoke', effect: 'deny' })).status).toBe(201);
+  });
+
+  it('counts pending upstream OAuth authorizations over every client of one owner', async () => {
+    const h = await createGatewayHarness();
+    // The first client is seen (recorded with its owner), then holds every pending authorization.
+    expect((await h.api('GET', '/connections', await serviceToken(h, MANAGE))).status).toBe(200);
+    const pending = h.db.prepare(
+      `INSERT INTO oauth_flows (state_hash, owner, connection_id, key_id, iv, ciphertext, created_at, expires_at)
+       VALUES (?, ?, 'c0', 'k1', 'iv', 'sealed', 1, ?)`,
+    );
+    const farFuture = Date.UTC(2100, 0, 1);
+    await h.db.batch(
+      Array.from({ length: MAX_PENDING_FLOWS_PER_OWNER }, (_, i) => pending.bind(`flow-${i}`, CLIENT, farFuture)),
+    );
+
+    const start = async (bearer: string) => {
+      const added = await h.addConnection(bearer);
+      expect(added.status).toBe(201);
+      return h.api('POST', `/connections/${added.json.connection.id}/oauth/start`, bearer);
+    };
+    const refused = await start(await serviceToken(h, MANAGE, SECOND));
+    expect(refused.status).toBe(429);
+    expect(refused.json.error).toBe('too_many_pending');
+    // A client of another owner, and the owner's own personal tenant, keep their own room.
+    expect((await start(await ownedToken(h, MANAGE, THIRD, OTHER_OWNER))).json.error).not.toBe('too_many_pending');
+    expect((await start(await h.token(MANAGE, OWNER, 'console'))).json.error).not.toBe('too_many_pending');
   });
 });

@@ -183,9 +183,9 @@ What a service principal may do:
   together, so minting more clients never multiplies them: the `tool_call`, content, `api_mutation`
   and `oauth_start` rate limits (keyed `service-owner:<type>:<id>`), and the connection, policy and
   profile caps (counted over every tenant recorded for that owner). The owner's own personal tenant
-  keeps its separate budget. A service token without an owner is budgeted alone. Pending approvals
-  do not apply (a service principal never creates one), and pending upstream OAuth authorizations
-  stay capped per tenant behind the shared `oauth_start` limit.
+  keeps its separate budget. A service token without an owner is budgeted alone. Pending upstream
+  OAuth authorizations are capped the same way, over every client of the owner. Pending approvals
+  do not apply (a service principal never creates one).
 - **Idle tenants end.** The gateway cannot see a revoked client; the client just stops calling. It
   records each service tenant with its owner and last-seen time (`service_tenants`, rewritten at
   most hourly per runtime on any request that reads or changes gateway state). The scheduled catalog
@@ -332,8 +332,9 @@ Tokens for an upstream are stored only after the owner confirms through the auth
 1. `POST /connections/{id}/oauth/start` (optional `scope`, optional pre-registered `client`)
    discovers the authorization server and returns `authorizationUrl`, `expiresAt`, `issuer`,
    `resource`, `scope`, `registration` and `redirectUri`. The flow lasts 10 minutes. Each owner may
-   hold 20 pending flows and start 30 per hour (rate limit bucket `oauth_start`), both checked
-   before any outbound request; a start also counts as a management change.
+   hold 20 pending flows and start 30 per hour (rate limit bucket `oauth_start`), both counted over
+   every client of a service owner and checked before any outbound request; a start also counts as
+   a management change.
 2. The browser returns to the callback (`GET`), which checks the state, the callback path and RFC
    9207 `iss`, parks the code and asks the person to confirm.
 3. The confirm button (`POST`) shows a confirmation code `XXXXX-XXXXX`.
@@ -446,7 +447,7 @@ with these differences ([ADR 0010](adr/0010-first-party-account-and-contributor-
 | 409    | `client_required`                                                                                                         | The authorization server offers neither client ID metadata documents nor dynamic registration; the message names the redirect URI to register                                                                                                                                                               |
 | 422    | `unsupported_server`                                                                                                      | The authorization server lacks S256 PKCE or a usable client authentication method                                                                                                                                                                                                                           |
 | 429    | `rate_limited`                                                                                                            | Management change or OAuth start over the owner's limit or daily budget; `Retry-After` header and `retryAfter` body field, both in seconds                                                                                                                                                                  |
-| 429    | `too_many_pending`                                                                                                        | The owner already holds 20 pending OAuth flows                                                                                                                                                                                                                                                              |
+| 429    | `too_many_pending`                                                                                                        | The owner (or all the clients of its service owner) already holds 20 pending OAuth flows                                                                                                                                                                                                                    |
 | 502    | `discovery_failed`, `client_registration_failed`, `token_request_failed`                                                  | The upstream's authorization server could not be used                                                                                                                                                                                                                                                       |
 | 502    | `issuer_mismatch`                                                                                                         | Authorization server metadata names another issuer                                                                                                                                                                                                                                                          |
 | 502    | `invalid_grant`, `invalid_client`, `unauthorized_client`                                                                  | The authorization server refused the grant or the client, or does not let the client use that grant; authorize again                                                                                                                                                                                        |

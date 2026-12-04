@@ -20,6 +20,7 @@ import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { type ApiEnv, apiError, parseBody, readCappedText } from './rest-helpers.js';
+import { budgetScope } from './service-tenants.js';
 import { auditRefresh, isRenewalBusy, refreshConnection, testUpstream } from './upstream-ops.js';
 import { connectionView } from './views.js';
 
@@ -131,6 +132,7 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
           ...(scope !== undefined ? { scope } : {}),
           ...(client ? { client: { id: client.id, ...(client.secret ? { secret: client.secret } : {}) } } : {}),
         },
+        budgetScope(principal),
       );
       await gateway.audit.record(principal, {
         action,

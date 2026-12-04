@@ -397,7 +397,8 @@ only what the code in this repository does today.
        connection is tested. Five wrong codes drop the pending authorization.
   - Each owner may hold 20 pending authorizations (`429 too_many_pending`) and start 30 per hour (the
     `oauth_start` rate limit bucket, `429 rate_limited` with `Retry-After`, on top of the management
-    change limits); both are checked before any request leaves the gateway, and the pending limit
+    change limits), all the clients of one service owner together; both are checked before any
+    request leaves the gateway, and the pending limit
     is enforced inside the insert, so concurrent starts cannot exceed it. One start makes at most
     10 outbound requests (discovery, metadata and registration; each metadata fetch follows at
     most 1 redirect), so with its DNS lookups it fits the Workers Free limit of 50 external

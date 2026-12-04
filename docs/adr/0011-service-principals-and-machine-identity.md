@@ -59,9 +59,9 @@ a service token like a person's: same principal shape, same module access, same 
 7. **No introspection.** Revocation and secret rotation take effect when the issued token expires,
    at most 60 seconds for a service token.
 8. **One budget per owner.** Every per-owner limit (rate limits, connection, policy and profile
-   caps, the scheduled refresh's fair share) counts all the clients of one service owner together,
-   so an owner cannot multiply its quotas by minting clients. The owner's personal tenant keeps its
-   own budget.
+   caps, pending upstream OAuth authorizations, the scheduled refresh's fair share) counts all the
+   clients of one service owner together, so an owner cannot multiply its quotas by minting
+   clients. The owner's personal tenant keeps its own budget.
 9. **Idle service tenants end.** The gateway cannot observe a revocation, so it records each service
    tenant's owner and last-seen time. The scheduled refresh skips a tenant unseen for 24 hours, and
    the scheduled maintenance run deletes a tenant unseen for 30 days, with its sealed credentials,
