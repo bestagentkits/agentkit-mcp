@@ -27,21 +27,30 @@ content, so they carry the same prompt-injection risk as tool descriptions and r
    expressions and encodes its literal text, so a host expands it as usual and the gateway recovers
    the original expansion.
 3. **Template expansions are validated per RFC 6570 expression type.** A value recovered for a
-   simple `{var}` must decode to text with no delimiter (`:/?#[]@`), backslash, `%` or control
-   character, and may not be `.` or `..`. Values of the
+   single-component expression (`{var}`, `{.var}`, `{/var}`, `{;var}`, `{?var}`, `{&var}`) must
+   decode to text with no `:` `/` `?` `#` `[` `]` `@` `\` `%` or control character, and may not be
+   `.` or `..`. This holds even when the host percent-encoded the character correctly: an email
+   address in `{?email}`, a time with `:` or `c%23x` in `{?q}` is refused. Failing closed is
+   deliberate; an upstream whose values need those characters declares a reserved expression
+   (`{+var}`), which the checks below still bound. Values of the
    other operators (`{+var}`, `{#var}`, `{/var}`, `{.var}`, `{;var}`, `{?var}`, `{&var}`) may never
    form a `.` or `..` path segment, a segment that decodes to `/` or `\`, a `#` outside a fragment
    or a `?` outside a query or fragment. The gateway then expands the template again from the
    recovered values and requires an exact match with the requested URI, and the resulting URI must
    keep the template's fixed scheme and authority (a templated authority must keep its fixed prefix
    and suffix and gain no userinfo). So a host-supplied value can never traverse to another path,
-   swap the host, add a query or smuggle encoded dots or slashes (`%2e%2e`, `%2f`).
+   swap the host, add a query or smuggle encoded dots or slashes (`%2e%2e`, `%2f`). A template no
+   expansion of which could pass (no literal scheme first, or a reserved expression in the
+   authority) is still catalogued, but never listed or completed, since every read would answer
+   not found.
 4. **Lists come from the catalog refresh.** The refresh reads the first page of each list the
    upstream advertises (at most 50 items) inside its request budget and stores the capped, scrubbed
    definitions in the same batch as the tools. Listing costs D1 reads only, and one page reads one
    page of items: a keyset cursor (connection id, item key) with `LIMIT` in SQL over a partial
    index of active items, selecting only the listing columns, so a page reads at most its size plus
-   one row whatever the owner's catalog holds, and never a full prompt body beyond the page.
+   one row whatever the owner's catalog holds, and never a full prompt body beyond the page. The
+   position is compared only in SQL, in SQLite's byte order, which is the order the page is sorted
+   in, so no id is skipped whatever text it holds (connection ids are random UUIDs today).
 5. **Exposure profiles narrow content.** Resources, templates and prompts are visible, readable
    and completable only on connections the effective profile covers: the profile exposes the
    connection and, when it lists tools, at least one tool of that connection. That is the reach the
@@ -54,14 +63,18 @@ content, so they carry the same prompt-injection risk as tool descriptions and r
    and listing leaves out connections such a rule would refuse. Completions draw on their own
    `completion` rate-limit bucket (300 a minute and 20,000 a day by default), since hosts call them
    per keystroke, and a completion's context may name only arguments the prompt or template
-   declares. A request for an unknown connection, resource, template or prompt is audited as a
-   denied probe, as an unknown tool is, with the connection or alias as target and never the URI.
+   declares. A request for an unknown connection, resource, template or prompt takes a unit of the
+   same rate limit as the operation it names and is then audited as a denied probe, as an unknown
+   tool is, with the connection or alias as target and never the URI. Past the limit a probe is
+   refused as `rate_limited` and that refusal is audited once per window, so a looping caller cannot
+   spend the database's daily writes on audit rows.
 7. **Fail closed on first sight, then drift quarantine.** Each item is fingerprinted over its full
    upstream definition and keeps the approved fingerprint, as tools do. A newly discovered item
    stays pending (quarantined) until the owner approves it, unless the connection sets
    `autoApproveContent` (default false, changed through `PATCH /api/v1/connections/{id}` under
    `mcp:manage` and audited, like `trustAnnotations`). Auto-approval only approves items that were
-   never approved, including those already waiting when it is turned on (at the next refresh); a
+   never approved: turning it on approves the items already waiting at once, and the audit event
+   records how many (`approvedPendingItems`, never which); later new items are approved as listed; a
    changed item is always quarantined until the owner approves it, a removed one becomes stale with
    its approval kept, and `UPSTREAM_REQUIRE_TOOL_APPROVAL` overrides the flag for the whole
    deployment. An approval that loses a race with a refresh changing the item answers a 409

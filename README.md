@@ -209,8 +209,9 @@ only what the code in this repository does today.
       approves the new fingerprint, one no longer listed upstream becomes stale and keeps its
       approval. A newly discovered item also starts pending until the owner approves it, unless
       the connection sets `autoApproveContent` (`PATCH /api/v1/connections/{id}` with
-      `{"autoApproveContent": true}`, default false, audited): the next refresh then approves every
-      item that was never approved, but a changed item is still quarantined, and
+      `{"autoApproveContent": true}`, default false): turning it on approves every item still
+      waiting for its first approval at once, and its audit event records how many
+      (`approvedPendingItems`); later new items are approved as listed, but a changed item is still quarantined, and
       `UPSTREAM_REQUIRE_TOOL_APPROVAL` overrides the flag. An approval that races a refresh which
       changed the item answers `409 fingerprint_mismatch`.
       `GET /api/v1/resources` (resources and templates) and `GET /api/v1/prompts` list the stored
@@ -223,7 +224,13 @@ only what the code in this repository does today.
       template is checked against its RFC 6570 expression type, and the template is expanded again
       from those values and must reproduce the URI exactly with the template's own scheme and
       authority, so no value can add `../` (also as `%2e%2e` or `%2f`), a `#`, a query or another
-      host. An unknown URI, prompt or connection answers not found and is audited as a denied probe.
+      host. Values of single-component expressions (`{var}`, `{?var}`, ...) that decode to
+      `:` `/` `?` `#` `[` `]` `@` `\` or `%` are refused even when correctly percent-encoded; an
+      upstream whose values need them declares `{+var}`. A template no expansion of which could be
+      read (no literal scheme, or a reserved expression in the authority) is not listed or
+      completed. An unknown URI, prompt or connection answers not found and is audited as a denied
+      probe after taking a unit of the operation's rate limit, so past the limit probes answer
+      `rate_limited` instead.
       A read, `prompts/get` and a federated `completion/complete` take the tool call path: the
       `tool_call` rate limit (completions have their own `completion` bucket, 300 a minute and
       20,000 a day),
