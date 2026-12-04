@@ -1,4 +1,5 @@
 import type { AddressInfo } from 'node:net';
+import { configWarnings } from '@agentkit-mcp/core';
 import { type Http2Bindings, type HttpBindings, serve } from '@hono/node-server';
 import { rememberClientAddress } from './client-address.js';
 import { createNodeGateway } from './gateway.js';
@@ -84,6 +85,7 @@ export async function startNodeServer(
     gateway.close();
     throw error;
   }
+  for (const message of configWarnings(gateway.config)) warn(`agentkit-mcp: ${message}`);
   if (!loopbackBind) {
     warn(
       `agentkit-mcp is listening on non-loopback address ${options.hostname}: other machines or containers ` +

@@ -1,5 +1,6 @@
 import {
   BUILTIN_SKILL_FILES,
+  configWarnings,
   createGatewayApp,
   createStaticSkillProvider,
   type GatewayConfig,
@@ -53,6 +54,8 @@ export interface Env {
   BUILD_WITH_AK_API_URL?: string;
   /** Resource indicator the delegated Build with AK token is requested for; the module stays off without it. */
   BUILD_WITH_AK_AUDIENCE?: string;
+  /** Pins a self-hosted instance to one owner: tokens of any other subject are refused. Unset on the hosted service. */
+  GATEWAY_OWNER_SUBJECT?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -111,11 +114,14 @@ function appFor(env: Env): Promise<App> {
     env.AGENTKIT_MCP_GATEWAY_CLIENT_SECRET,
     env.BUILD_WITH_AK_API_URL,
     env.BUILD_WITH_AK_AUDIENCE,
+    env.GATEWAY_OWNER_SUBJECT,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;
   const db = env.DB;
   const config = configFor(env);
+  // Once per isolate and configuration, like the app itself.
+  for (const message of configWarnings(config)) console.warn(message);
   skillsPromise ??= createStaticSkillProvider(BUILTIN_SKILL_FILES).catch((error: unknown) => {
     skillsPromise = undefined; // let the next request retry instead of failing forever
     throw error;
