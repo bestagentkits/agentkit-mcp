@@ -12,6 +12,7 @@ import { createCredentialVault, parseKeyring } from '../../upstream/credential-v
 import { createOAuthService, type OAuthService } from '../../upstream/oauth-service.js';
 import type { ModuleServices } from '../module.js';
 import { MAX_CONNECTIONS_PER_OWNER } from './limits.js';
+import { createProfileStore, type ProfileStore } from './profile-store.js';
 import {
   createRateLimiter,
   type RateLimitBucket,
@@ -81,6 +82,8 @@ export interface GatewayContext {
   connections: ConnectionStore;
   catalog: Catalog;
   approvals: ApprovalService;
+  /** Exposure profiles: which connections and tools hosts see, and the exposure mode. */
+  profiles: ProfileStore;
   /** Upstream OAuth: discovery, authorization flows, refresh and revocation. */
   oauth: OAuthService;
   /** Per-owner rate limits and budgets for tool calls and management changes. */
@@ -170,6 +173,7 @@ async function build(
     connections,
     oauth,
     catalog: createCatalog(db, now),
+    profiles: createProfileStore(db, now),
     approvals: createApprovalService(db, {
       now,
       ...(options.approvalTtlMs !== undefined ? { ttlMs: options.approvalTtlMs } : {}),

@@ -56,6 +56,11 @@ export interface ToolCallOptions extends CallOptions {
   onProgress?: (progress: UpstreamProgress) => void;
   /** Minimum milliseconds between relayed progress updates; default `PROGRESS_INTERVAL_MS`. */
   progressIntervalMs?: number;
+  /**
+   * Called when the upstream sends `notifications/tools/list_changed` during the call, so the caller
+   * can mark the catalog stale for the next refresh. Never changes the call itself.
+   */
+  onToolListChanged?: () => void;
 }
 
 export interface ListLimits extends CallOptions {
@@ -204,7 +209,11 @@ export function upstreamFailureCausedBy(error: unknown, match: (cause: unknown) 
 
 async function withUpstream<T>(
   target: UpstreamTarget,
-  options: CallOptions & { maxResponseBytes?: number; tooLarge?: (maxBytes: number) => UpstreamError },
+  options: CallOptions & {
+    maxResponseBytes?: number;
+    tooLarge?: (maxBytes: number) => UpstreamError;
+    onToolListChanged?: () => void;
+  },
   run: (op: Operation) => Promise<T>,
 ): Promise<{ session: UpstreamSession; value: T }> {
   const timeoutMs = options.timeoutMs ?? UPSTREAM_DEFAULTS.timeoutMs;
@@ -238,6 +247,8 @@ async function withUpstream<T>(
     onInsufficientScope: 'throw',
   });
   const client = new Client(target.clientInfo ?? DEFAULT_CLIENT_INFO, { capabilities: {} });
+  const onToolListChanged = options.onToolListChanged;
+  if (onToolListChanged) client.setNotificationHandler('notifications/tools/list_changed', () => onToolListChanged());
   let toolCall = false;
   const remainingMs = () => Math.max(1, timeoutMs - (Date.now() - startedAt));
   try {

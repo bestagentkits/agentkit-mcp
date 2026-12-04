@@ -34,6 +34,10 @@ export interface CatalogTool {
   pinned: boolean;
   /** When a refresh last saw the tool upstream (Unix ms). */
   discoveredAt: number;
+  /** Calls through the gateway that reached the upstream; ranks tools for hybrid exposure. */
+  useCount: number;
+  /** When the last such call started (Unix ms), or null. */
+  lastUsedAt: number | null;
 }
 
 export interface CatalogRow {
@@ -53,6 +57,9 @@ export interface CatalogRow {
   enabled: number;
   pinned: number;
   discovered_at: number;
+  /** Absent only on a row read before the usage columns were migrated. */
+  use_count?: number | null;
+  last_used_at?: number | null;
 }
 
 /** Longest tool title (characters) the catalog stores or shows; longer upstream titles are truncated. */
@@ -105,6 +112,8 @@ export function toCatalogTool(row: CatalogRow): CatalogTool {
     enabled: row.enabled === 1,
     pinned: row.pinned === 1,
     discoveredAt: row.discovered_at,
+    useCount: row.use_count ?? 0,
+    lastUsedAt: row.last_used_at ?? null,
   };
 }
 

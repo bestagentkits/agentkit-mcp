@@ -3,6 +3,7 @@ import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import { contextLoader, type GatewayModuleOptions } from './context.js';
+import { directToolSource } from './direct-tools.js';
 import {
   DAY_MS,
   DEFAULT_AUDIT_RETENTION_DAYS,
@@ -23,6 +24,7 @@ import {
 } from './scheduled-refresh.js';
 
 export { destinationPolicyFor, type GatewayContext, type GatewayModuleOptions } from './context.js';
+export { MAX_ALIAS_LENGTH, toolAlias } from './exposure.js';
 export {
   API_MUTATIONS_PER_DAY,
   API_MUTATIONS_PER_MINUTE,
@@ -35,6 +37,17 @@ export {
   TOOL_CALLS_PER_DAY,
   TOOL_CALLS_PER_MINUTE,
 } from './limits.js';
+export {
+  BUILTIN_DEFAULT_PROFILE,
+  DEFAULT_EXPOSURE_MODE,
+  DEFAULT_HYBRID_LIMIT,
+  EXPOSURE_MODES,
+  type ExposureMode,
+  type ExposureProfile,
+  MAX_DIRECT_TOOLS,
+  MAX_HYBRID_LIMIT,
+  MAX_PROFILES_PER_OWNER,
+} from './profile-store.js';
 export {
   DEFAULT_RATE_LIMITS,
   type RateLimitBucket,
@@ -144,7 +157,8 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
 
 /**
  * MCP over MCP: meta-tools to discover and invoke tools of the caller's connected upstream MCP
- * servers under policy and single-use approvals, plus the `/api/v1` management API. Needs a
+ * servers under policy and single-use approvals, upstream tools listed directly as the owner's
+ * exposure profile selects, plus the `/api/v1` management API. Needs a
  * database and the `DATA_ENCRYPTION_KEYS` keyring.
  */
 export function createGatewayModule(options: GatewayModuleOptions = {}): GatewayModuleWithMaintenance {
@@ -167,6 +181,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerDiagnoseTool(server, principal, context);
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
+    },
+    dynamicTools(services, principal) {
+      // A direct tool both reveals catalog metadata and invokes, so it needs both scopes.
+      if (!principal || !hasScope(principal, SCOPES.mcpDiscover) || !hasScope(principal, SCOPES.mcpInvoke)) {
+        return undefined;
+      }
+      return directToolSource(principal, () => load(services));
     },
     registerRoutes(app, services) {
       registerGatewayRoutes(app, services, load);

@@ -181,6 +181,17 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
       };
     },
 
+    /** Count one call that reached the upstream (one statement); ranks the tool for hybrid exposure. */
+    async recordUse(owner: string, connectionId: string, name: string): Promise<void> {
+      await db
+        .prepare(
+          `UPDATE catalog_tools SET use_count = use_count + 1, last_used_at = ?
+           WHERE owner = ? AND connection_id = ? AND name = ?`,
+        )
+        .bind(now(), owner, connectionId, name)
+        .run();
+    },
+
     async update(owner: string, connectionId: string, name: string, patch: ToolUpdate): Promise<ToolUpdateResult> {
       const current = await get(owner, connectionId, name);
       if (!current) return { ok: false, reason: 'not_found' };

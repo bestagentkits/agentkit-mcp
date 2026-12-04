@@ -29,10 +29,16 @@ export {
 export type { ModuleState, ResolvedRuntime } from './mcp-server.js';
 export { buildMcpServer, SERVER_NAME } from './mcp-server.js';
 export {
+  BUILTIN_DEFAULT_PROFILE,
   createGatewayModule,
   DEFAULT_AUDIT_RETENTION_DAYS,
+  DEFAULT_EXPOSURE_MODE,
+  DEFAULT_HYBRID_LIMIT,
   DEFAULT_RATE_LIMITS,
   destinationPolicyFor,
+  EXPOSURE_MODES,
+  type ExposureMode,
+  type ExposureProfile,
   type GatewayContext,
   type GatewayMaintenanceOptions,
   type GatewayMaintenanceResult,
@@ -40,10 +46,14 @@ export {
   type GatewayModuleWithMaintenance,
   type GatewayPurgeResult,
   gatewayModule,
+  MAX_ALIAS_LENGTH,
   MAX_BODY_BYTES,
   MAX_CONNECTIONS_PER_OWNER,
+  MAX_DIRECT_TOOLS,
+  MAX_HYBRID_LIMIT,
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
+  MAX_PROFILES_PER_OWNER,
   PURGE_AUDIT_ROUNDS,
   PURGE_COUNTER_ROUNDS,
   purgeExpiredGatewayData,
@@ -55,8 +65,14 @@ export {
   SCHEDULER_CLIENT_ID,
   type ScheduledRefreshOptions,
   type ScheduledRefreshResult,
+  toolAlias,
 } from './modules/gateway/index.js';
-export { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
+export {
+  type DynamicToolSource,
+  type GatewayModule,
+  MODULE_ROUTE_PREFIX,
+  type ModuleServices,
+} from './modules/module.js';
 export { DEFAULT_MODULES } from './modules/registry.js';
 export * from './net/index.js';
 export * from './policy/index.js';

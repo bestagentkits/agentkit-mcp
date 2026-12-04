@@ -238,6 +238,35 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'oauth_flows', column: 'attempts', definition: 'INTEGER NOT NULL DEFAULT 0' },
     ],
   },
+  {
+    // Exposure profiles (which connections and tools a host sees, and how) and per-tool usage that
+    // ranks the most-used tools for hybrid exposure. The partial unique index keeps at most one
+    // default profile per owner even when two changes race. Every statement is idempotent and the
+    // usage columns are added only when missing, so concurrent migrations cannot fail each other.
+    id: '0005_exposure_profiles',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS exposure_profiles (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        mode TEXT NOT NULL,
+        hybrid_limit INTEGER NOT NULL,
+        connections TEXT,
+        tools TEXT,
+        pinned TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner, name)
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS exposure_profiles_default ON exposure_profiles (owner) WHERE is_default = 1',
+    ],
+    columns: [
+      // Calls that reached the upstream through the gateway, and when the last one did.
+      { table: 'catalog_tools', column: 'use_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'catalog_tools', column: 'last_used_at', definition: 'INTEGER' },
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();
