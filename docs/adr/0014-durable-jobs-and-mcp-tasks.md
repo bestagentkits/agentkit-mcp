@@ -69,8 +69,11 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
    a resumed job 21 queries and 24 fetches (the recoverable-job query, claim, connection read and
    settlement on top of a scheduled connection's worst case). On `free` a run that refreshed a
    catalog leaves recovery for a later run, and one that deleted an idle tenant leaves the batch
-   too; neither is lost, since a poll resumes the job and the next run with room picks it up
-   before the TTL. A job resumed by the cron runs bounded by the scheduled refresh's request,
+   too. So on `free`, an instance busy enough that some catalog is due on every run never resumes
+   a job from the cron: only a status poll resumes it, and a job nobody polls expires at its TTL.
+   That is an accepted Workers Free limitation; the remedy is `SCHEDULED_RUN_BUDGET=paid` (Workers
+   Paid), whose 900 queries leave room for both job steps in every run while
+   `SCHEDULED_REFRESH_LIMIT` stays at 50 or below (11 + 50 × 17 + 3 + 21 = 885). A job resumed by the cron runs bounded by the scheduled refresh's request,
    redirect and byte limits; when they stop it, the job is paused, not failed: its lease ends at
    once and the attempt counts, so the next poll finishes it without those limits, and a job the
    cron keeps pausing still ends at its attempt limit.
