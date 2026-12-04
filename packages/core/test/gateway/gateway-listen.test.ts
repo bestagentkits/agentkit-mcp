@@ -106,6 +106,32 @@ describe('catalog change counters', () => {
     expect((await readCatalogRevision(h.db, 'user-1')).tools).toBe(afterPolicy.tools + 1);
   });
 
+  it('move both content lists when an item changes kind', async () => {
+    const { h, connectionId } = await setup();
+    await h.db
+      .prepare(
+        `INSERT INTO catalog_items (connection_id, owner, kind, item_key, definition, fingerprint, discovered_at)
+         VALUES (?, 'user-1', 'resource', 'doc', '{}', 'f1', 1)`,
+      )
+      .bind(connectionId)
+      .run();
+    const before = await readCatalogRevision(h.db, 'user-1');
+    for (const [from, to] of [
+      ['resource', 'prompt'],
+      ['prompt', 'resource'],
+    ] as const) {
+      const start = await readCatalogRevision(h.db, 'user-1');
+      await h.db
+        .prepare("UPDATE catalog_items SET kind = ? WHERE connection_id = ? AND kind = ? AND item_key = 'doc'")
+        .bind(to, connectionId, from)
+        .run();
+      const moved = await readCatalogRevision(h.db, 'user-1');
+      expect(moved.prompts).toBeGreaterThan(start.prompts);
+      expect(moved.resources).toBeGreaterThan(start.resources);
+      expect(moved.tools).toBe(before.tools);
+    }
+  });
+
   it('ignore writes that cannot change a list (a later use, a status refresh)', async () => {
     const { h } = await setup();
     await h.db.prepare("UPDATE catalog_tools SET use_count = 1 WHERE owner = 'user-1'").run();

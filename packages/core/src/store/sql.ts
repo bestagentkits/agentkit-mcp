@@ -395,11 +395,19 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS service_tenants_last_seen ON service_tenants (last_seen_at)',
     ],
   },
+  // Id 0010 is reserved for the durable jobs migration. Migrations apply in array order, and a
+  // database that already recorded 0011 applies a later-added 0010 after it, so 0010 must not depend
+  // on running before 0011.
   {
     // Per-owner change counters for `subscriptions/listen`: triggers bump `tools`, `prompts` or
     // `resources` whenever a write can change what that owner's lists return, so a listen stream
     // learns of a change with one indexed read instead of re-listing. The counters carry no data;
     // they only say that a list may differ. Every statement is idempotent.
+    //
+    // A trigger dies with its table: a later migration that rebuilds `catalog_tools`,
+    // `catalog_items`, `policies`, `exposure_profiles` or `upstream_connections` (create, copy,
+    // drop, rename) must recreate that table's `*_revision_*` triggers, or listen streams go quiet.
+    // The schema tests check every trigger exists after all migrations.
     id: '0011_catalog_revisions',
     statements: [
       `CREATE TABLE IF NOT EXISTS catalog_revisions (
@@ -432,7 +440,8 @@ function changed(columns: readonly string[]): string {
  * Triggers behind `catalog_revisions`. A tool row changes `tools/list` (direct and hybrid exposure)
  * when it appears, disappears or changes a listed or gating column; `use_count` matters only when it
  * first becomes positive (a hybrid profile fills with used tools; re-ranking by later use is not
- * signalled). Content rows bump `prompts` or `resources` by kind. Policies, exposure profiles and a
+ * signalled). Content rows bump `prompts` or `resources` by kind, and both when a row changes kind.
+ * Policies, exposure profiles and a
  * connection's name, enablement or approval settings can change every list, so they bump all three.
  */
 function revisionTriggers(): string[] {
@@ -486,6 +495,14 @@ function revisionTriggers(): string[] {
         `${when} AND (${changed(itemColumns)})`,
         bump('NEW.owner', columns),
       ),
+    ),
+    // A row moving between prompts and resources leaves one list and joins the other.
+    trigger(
+      'catalog_items_kind_revision_update',
+      'UPDATE',
+      'catalog_items',
+      'OLD.kind IS NOT NEW.kind',
+      bump('NEW.owner', ['prompts', 'resources']),
     ),
     ...(['policies', 'exposure_profiles'] as const).flatMap((table) => [
       trigger(`${table}_revision_insert`, 'INSERT', table, undefined, bump('NEW.owner', all)),
