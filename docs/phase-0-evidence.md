@@ -56,6 +56,24 @@ Staging runs `AUTH_MODE=optional` with `MODULES=gateway`
   [0005](adr/0005-separation-of-duties.md), [0006](adr/0006-optional-modules-and-skills-isolation.md),
   all proposed and awaiting owner acceptance.
 
+### MCP Events extension
+
+Checked 2026-12-04 (UTC) for the events spike ([ADR 0015](adr/0015-mcp-events-webhook-gateway.md)):
+
+| Source                                                                                | Observed                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [SEP-3415](https://modelcontextprotocol.io/seps/3415-events-extension)                | Status Final, created 2026-10-05. Extension id `io.modelcontextprotocol/events`; `events/list`, `events/poll`, `events/stream`, `events/subscribe`, `events/unsubscribe`; poll, push and webhook delivery; needs protocol 2026-07-28           |
+| [Extension overview](https://modelcontextprotocol.io/extensions/events/overview)      | Marked Beta. Webhooks are signed per Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`), plus `X-MCP-Subscription-Id`; the client supplies a `whsec_` secret; a verification challenge precedes delivery; no redirects |
+| [Reference repository](https://github.com/modelcontextprotocol/ext-events)            | Marked Experimental; no release and no conformance suite                                                                                                                                                                                       |
+| [Client matrix](https://modelcontextprotocol.io/extensions/client-matrix)             | A handful of clients list Events support, mostly webhook, some push or poll; none of the hosts in the [support matrix](support-matrix.md) is listed as tested against this gateway                                                             |
+| [One host's MCP Events guide](https://developers.openai.com/plugins/build/mcp-events) | Webhook delivery only, following the draft; the host itself calls `events/subscribe`                                                                                                                                                           |
+| TypeScript SDK                                                                        | The pinned 2.4.0 has no Events API; the status of upstream SDK work could not be verified from this environment                                                                                                                                |
+
+Conclusion: no stable native extension with a released SDK API or conformance suite exists, so the
+gateway does not advertise `io.modelcontextprotocol/events`. Native support is **not claimed**. The
+spike ships gateway-managed webhooks whose messages follow the SEP-3415 webhook wire format, behind
+`MCP_EVENTS_ENABLED` (off by default), verified in-process only.
+
 ## Criteria status
 
 | #   | Phase 0 criterion                                                                                                                                | Status            | Evidence and gap                                                                                                                                                                                                                                                                               |

@@ -106,6 +106,14 @@ capabilities the MCP server advertises.
   (scopes, money gating, idempotency and confirmation per grant and operation; no business logic)
   ([`account-contributor.test.ts`](../packages/core/test/first-party-api/account-contributor.test.ts)).
   No deployment enables the modules yet, and no host has called them against the real APIs.
+- **MCP Events are not native.** The `io.modelcontextprotocol/events` extension (SEP-3415) is not
+  advertised and no host has subscribed to it through the gateway; see the
+  [evidence](phase-0-evidence.md#mcp-events-extension). The gateway's own webhook delivery
+  (`MCP_EVENTS_ENABLED`, off by default) follows the extension's webhook wire format and is verified
+  in-process only (signatures against the Standard Webhooks test vector, verification, SSRF and
+  redirect refusal, retry, dead letters, dedupe, access rechecks and tenant isolation in
+  [`events-webhooks.test.ts`](../packages/core/test/events/events-webhooks.test.ts)). No deployment
+  enables it and no real receiver has been tested ([ADR 0015](adr/0015-mcp-events-webhook-gateway.md)).
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the
   gateway. Delivering a skill file is not proof that the host activates it.
 - **Node adapter without a host result.** The Node adapter (`apps/node`, Docker image) exists and
