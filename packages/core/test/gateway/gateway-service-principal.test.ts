@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_CONNECTIONS_PER_OWNER, MAX_POLICIES_PER_OWNER } from '../../src/modules/gateway/limits.js';
 import { auditRows, countRows, createGatewayHarness, payload } from './gateway-harness.js';
 
 const OWNER = 'user-1';
 const CLIENT = 'aksvc_CCCCCCCCCCCCCCCCCCCCCC';
+const SECOND = 'aksvc_EEEEEEEEEEEEEEEEEEEEEE';
+const THIRD = 'aksvc_FFFFFFFFFFFFFFFFFFFFFF';
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
 
@@ -102,6 +105,79 @@ describe('gateway: service principals', () => {
     expect(refusal).toMatchObject({ outcome: 'denied', principal_kind: 'service', client_id: CLIENT });
   });
 
+  it('cannot approve a tool definition it connected itself, but may still disable and enable it', async () => {
+    const h = await createGatewayHarness();
+    const manager = await serviceToken(h, MANAGE);
+    const id = (await h.addConnection(manager)).json.connection.id as string;
+    const [tool] = (await h.api('GET', `/connections/${id}/tools`, manager)).json.items;
+    const approve = await h.api('PATCH', `/connections/${id}/tools/${tool.name}`, manager, {
+      approve: true,
+      fingerprint: tool.fingerprint,
+    });
+    expect(approve.status).toBe(403);
+    expect(approve.json.error).toBe('principal_not_allowed');
+    const after = (await h.api('GET', `/connections/${id}/tools`, manager)).json.items[0];
+    expect(after).toMatchObject({ state: tool.state, approvedFingerprint: tool.approvedFingerprint });
+    const [refusal] = await actorRows(h, 'gateway.tool.update');
+    expect(refusal).toMatchObject({ outcome: 'denied', principal_kind: 'service' });
+    expect(JSON.parse(refusal?.detail ?? '{}').reason).toBe('principal_not_allowed');
+
+    const disable = await h.api('PATCH', `/connections/${id}/tools/${tool.name}`, manager, { enabled: false });
+    expect(disable.status).toBe(200);
+    expect(disable.json.tool.enabled).toBe(false);
+  });
+
+  it('cannot approve a quarantined resource or prompt', async () => {
+    const h = await createGatewayHarness();
+    const manager = await serviceToken(h, MANAGE);
+    const id = (await h.addConnection(manager)).json.connection.id as string;
+    const resource = await h.api('POST', '/resources/approve', manager, {
+      connectionId: id,
+      kind: 'resource',
+      key: 'file:///notes.txt',
+      fingerprint: 'sha256:reviewed',
+    });
+    expect(resource.status).toBe(403);
+    expect(resource.json.error).toBe('principal_not_allowed');
+    const prompt = await h.api('POST', '/prompts/approve', manager, {
+      connectionId: id,
+      name: 'summarize',
+      fingerprint: 'sha256:reviewed',
+    });
+    expect(prompt.status).toBe(403);
+    expect(prompt.json.error).toBe('principal_not_allowed');
+    const refusals = await actorRows(h, 'gateway.catalog_item.approve');
+    expect(refusals.map((row) => [row.outcome, JSON.parse(row.detail ?? '{}').reason])).toEqual([
+      ['denied', 'principal_not_allowed'],
+      ['denied', 'principal_not_allowed'],
+    ]);
+  });
+
+  it('cannot vouch for an upstream with trustAnnotations or autoApproveContent, but may turn them off', async () => {
+    const h = await createGatewayHarness();
+    const manager = await serviceToken(h, MANAGE);
+    const id = (await h.addConnection(manager)).json.connection.id as string;
+    for (const patch of [
+      { trustAnnotations: true },
+      { autoApproveContent: true },
+      { enabled: true, trustAnnotations: true },
+    ]) {
+      const refused = await h.api('PATCH', `/connections/${id}`, manager, patch);
+      expect(refused.status).toBe(403);
+      expect(refused.json.error).toBe('principal_not_allowed');
+    }
+    const connection = (await h.api('GET', `/connections/${id}`, manager)).json.connection;
+    expect(connection).toMatchObject({ trustAnnotations: false, autoApproveContent: false });
+    const off = await h.api('PATCH', `/connections/${id}`, manager, {
+      trustAnnotations: false,
+      autoApproveContent: false,
+    });
+    expect(off.status).toBe(200);
+    const refusals = (await actorRows(h, 'gateway.connection.update')).filter((row) => row.outcome === 'denied');
+    expect(refusals).toHaveLength(3);
+    expect(refusals.every((row) => JSON.parse(row.detail ?? '{}').reason === 'principal_not_allowed')).toBe(true);
+  });
+
   it('records the explicit actor on every audit event, never a token', async () => {
     const h = await createGatewayHarness();
     const manager = await serviceToken(h, MANAGE);
@@ -172,5 +248,81 @@ describe('gateway: approvals need a person', () => {
     });
     expect(person.status).toBe(200);
     expect(person.json.approval.status).toBe('approved');
+  });
+});
+
+describe('gateway: one budget per service owner', () => {
+  const OTHER_OWNER = 'user-2';
+  const ownedToken = (h: Harness, scope: string, client: string, owner: string) =>
+    h.issuer.sign(
+      { sub: client, client_id: client, principal_type: 'service', owner_type: 'user', owner_id: owner, scope },
+      { expiresIn: '60s' },
+    );
+
+  it('shares the tool call rate limit across every client of one owner', async () => {
+    const h = await createGatewayHarness({}, { rateLimits: { tool_call: [{ windowMs: 60_000, limit: 2 }] } });
+    for (const client of [CLIENT, SECOND]) {
+      expect((await h.addConnection(await serviceToken(h, MANAGE, client))).status).toBe(201);
+    }
+    const call = async (bearer: string) =>
+      (await h.mcp(bearer)).callTool({
+        name: 'mcp_call_tool',
+        arguments: { server: 'upstream', tool: 'echo', arguments: { text: 'hi' } },
+      });
+    const ok = async (bearer: string) => expect((await call(bearer)).isError).not.toBe(true);
+    await ok(await serviceToken(h, AGENT));
+    await ok(await serviceToken(h, AGENT, SECOND));
+    expect(payload(await call(await serviceToken(h, AGENT, SECOND))).error.code).toBe('rate_limited');
+    // Another owner's client, and the owner's own personal tenant, keep their own budgets.
+    expect((await h.addConnection(await ownedToken(h, MANAGE, THIRD, OTHER_OWNER))).status).toBe(201);
+    await ok(await ownedToken(h, AGENT, THIRD, OTHER_OWNER));
+    expect((await h.addConnection(await h.token(MANAGE, OWNER, 'console'))).status).toBe(201);
+    await ok(await h.token(AGENT, OWNER, 'agent'));
+  });
+
+  it('shares the management API mutation limit across every client of one owner', async () => {
+    const h = await createGatewayHarness({}, { rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 1 }] } });
+    const deny = { action: 'invoke', effect: 'deny' };
+    expect((await h.api('POST', '/policies', await serviceToken(h, MANAGE), deny)).status).toBe(201);
+    expect((await h.api('POST', '/policies', await serviceToken(h, MANAGE, SECOND), deny)).status).toBe(429);
+    expect((await h.api('POST', '/policies', await ownedToken(h, MANAGE, THIRD, OTHER_OWNER), deny)).status).toBe(201);
+  });
+
+  it('counts the connection and policy caps over every client of one owner', async () => {
+    const h = await createGatewayHarness();
+    // The first client is seen (recorded with its owner) by its first request, then fills both caps.
+    expect((await h.api('GET', '/connections', await serviceToken(h, MANAGE))).status).toBe(200);
+    const fill = (table: string, sql: string, n: number) =>
+      h.db.batch(Array.from({ length: n }, (_, i) => h.db.prepare(sql).bind(`${table}-${i}`, CLIENT, `c${i}`)));
+    await fill(
+      'connection',
+      `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, 'https://upstream.test/mcp', 'none', 'connected', 0, 1, 1)`,
+      MAX_CONNECTIONS_PER_OWNER,
+    );
+    await fill(
+      'policy',
+      `INSERT INTO policies (id, owner, level, target, action, effect, created_at)
+       VALUES (?, ?, 'user', '*', 'invoke', 'deny', 1 + length(?))`,
+      MAX_POLICIES_PER_OWNER,
+    );
+
+    const second = await serviceToken(h, MANAGE, SECOND);
+    const connection = await h.addConnection(second);
+    expect(connection.status).toBe(409);
+    expect(connection.json.error).toBe('limit_reached');
+    expect(connection.json.message).toContain("Your owner's service clients");
+    const imported = await h.api('POST', '/connections/import/preview', second, {
+      config: { mcpServers: { extra: { url: 'https://upstream.test/mcp' } } },
+    });
+    expect(imported.json.items[0].reason).toBe('limit_reached');
+    const policy = await h.api('POST', '/policies', second, { action: 'invoke', effect: 'deny' });
+    expect(policy.status).toBe(409);
+    expect(policy.json.error).toBe('limit_reached');
+
+    // A client of another owner is not affected.
+    const other = await ownedToken(h, MANAGE, THIRD, OTHER_OWNER);
+    expect((await h.addConnection(other)).status).toBe(201);
+    expect((await h.api('POST', '/policies', other, { action: 'invoke', effect: 'deny' })).status).toBe(201);
   });
 });

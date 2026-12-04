@@ -12,8 +12,17 @@ import { CredentialError, parseCredential, type UpstreamCredential } from '../..
 import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
-import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, parseBody } from './rest-helpers.js';
+import {
+  type ApiContext,
+  type ApiEnv,
+  apiError,
+  pageParams,
+  paginate,
+  parseBody,
+  refuseServicePrincipal,
+} from './rest-helpers.js';
 import { revokeConnectionGrant } from './rest-oauth.js';
+import { budgetScope, capHolder } from './service-tenants.js';
 import {
   auditRefresh,
   describeFailure,
@@ -141,11 +150,12 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const action = 'gateway.connection.add';
     const body = await parseBody(c, NewConnectionBody);
     if (!body.ok) return refuse(c, action, body);
-    if ((await countConnections(gateway.db, principal.subject)) >= MAX_CONNECTIONS_PER_OWNER) {
+    const scope = budgetScope(principal);
+    if ((await countConnections(gateway.db, scope)) >= MAX_CONNECTIONS_PER_OWNER) {
       return refuse(c, action, {
         status: 409,
         error: 'limit_reached',
-        message: `You already have ${MAX_CONNECTIONS_PER_OWNER} connections, the most allowed; delete one first`,
+        message: `${capHolder(principal)} ${MAX_CONNECTIONS_PER_OWNER} connections, the most allowed; delete one first`,
       });
     }
     try {
@@ -160,11 +170,11 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     if ('error' in credential) return refuse(c, action, credential);
     let created: UpstreamConnection;
     try {
-      created = await gateway.connections.add(principal.subject, {
-        name: body.data.name,
-        url: body.data.url,
-        credential,
-      });
+      created = await gateway.connections.add(
+        principal.subject,
+        { name: body.data.name, url: body.data.url, credential },
+        scope,
+      );
     } catch (error) {
       if (error instanceof ConnectionStoreError) {
         const status = error.code === 'name_taken' || error.code === 'limit_reached' ? 409 : 400;
@@ -195,6 +205,18 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const id = c.req.param('id');
     const body = await parseBody(c, ConnectionPatch);
     if (!body.ok) return refuse(c, action, body, id);
+    // Vouching for an upstream is a human review; turning either flag off stays open to everyone.
+    if (
+      principal.kind === 'service' &&
+      (body.data.trustAnnotations === true || body.data.autoApproveContent === true)
+    ) {
+      return refuseServicePrincipal(
+        c,
+        action,
+        'A service principal cannot set trustAnnotations or autoApproveContent; a person must vouch for the upstream',
+        { target: id },
+      );
+    }
     let credential: UpstreamCredential | undefined;
     if (body.data.credential !== undefined) {
       const parsed = credentialFrom(body.data.credential);

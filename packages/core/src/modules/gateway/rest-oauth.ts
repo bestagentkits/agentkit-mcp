@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { rateLimitNetwork } from '../../net/ip.js';
@@ -116,7 +117,7 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     const connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(404, 'not_found', 'No such connection');
     // Metered before any outbound request: each start may discover and register at a third party.
-    const limited = await gateway.rateLimiter.checkAndConsume(principal.subject, 'oauth_start');
+    const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'oauth_start');
     if (!limited.ok) {
       await auditRateLimited(gateway.audit, principal, action, limited, id);
       c.header('Retry-After', String(limited.retryAfter));

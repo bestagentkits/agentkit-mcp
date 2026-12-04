@@ -1,5 +1,6 @@
 import type { Context, Hono } from 'hono';
 import * as z from 'zod/v4';
+import { budgetOwner, type Principal } from '../../auth/principal.js';
 import { assertPublicDestination, type DestinationPolicy } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { CONNECTION_NAME, type UpstreamConnection } from '../../upstream/connection-model.js';
@@ -13,8 +14,9 @@ import {
 } from '../../upstream/credential.js';
 import { redactUpstreamUrl, UpstreamUrlError } from '../../upstream/upstream-url.js';
 import type { GatewayContext } from './context.js';
-import { MAX_CONNECTIONS_PER_OWNER } from './limits.js';
+import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, parseBody } from './rest-helpers.js';
+import { budgetScope, capHolder } from './service-tenants.js';
 
 /**
  * Import of an MCP client configuration (`{"mcpServers": {...}}`, or VS Code's `{"servers": {...}}`)
@@ -222,11 +224,14 @@ async function planEntry(policy: DestinationPolicy, key: string, raw: unknown): 
 }
 
 /** The full plan: per-entry checks, then name collisions and the per-owner connection limit. */
-async function plan(gateway: GatewayContext, owner: string, config: unknown, only?: readonly string[]) {
+async function plan(gateway: GatewayContext, principal: Principal, config: unknown, only?: readonly string[]) {
   const entries = serverEntries(config).filter(([key]) => !only || only.includes(key));
-  const connections = await gateway.connections.list(owner);
+  const connections = await gateway.connections.list(principal.subject);
   const existing = new Set(connections.map((connection) => connection.name));
-  let room = MAX_CONNECTIONS_PER_OWNER - connections.length;
+  // A service principal's room is what its owner's clients have left together.
+  const held =
+    budgetOwner(principal) === null ? connections.length : await countConnections(gateway.db, budgetScope(principal));
+  let room = MAX_CONNECTIONS_PER_OWNER - held;
   const policy = perRequestPolicy(gateway.destinationPolicy);
   const seen = new Set<string>();
   const planned: Planned[] = [];
@@ -245,7 +250,11 @@ async function plan(gateway: GatewayContext, owner: string, config: unknown, onl
     } else if (name && seen.has(name)) {
       next = refuse(next.item, 'duplicate_name', `Another entry in this config also maps to "${name}"`);
     } else if (name && room <= 0) {
-      next = refuse(next.item, 'limit_reached', `You can have at most ${MAX_CONNECTIONS_PER_OWNER} connections`);
+      next = refuse(
+        next.item,
+        'limit_reached',
+        `${capHolder(principal)} ${MAX_CONNECTIONS_PER_OWNER} connections, the most allowed`,
+      );
     }
     if (next.create) {
       seen.add(next.create.name);
@@ -328,7 +337,7 @@ export function registerImportRoutes(api: Hono<ApiEnv>): void {
     const body = await parseBody(c, ImportBody);
     if (!body.ok) return apiError(c, body.status, body.error, body.message);
     try {
-      const items = (await plan(c.var.gateway, c.var.principal.subject, body.data.config, body.data.only)).map(
+      const items = (await plan(c.var.gateway, c.var.principal, body.data.config, body.data.only)).map(
         (entry) => entry.item,
       );
       return c.json({ items, summary: summary(items) });
@@ -348,7 +357,7 @@ export function registerImportRoutes(api: Hono<ApiEnv>): void {
     }
     let planned: Planned[];
     try {
-      planned = await plan(gateway, principal.subject, body.data.config, body.data.only);
+      planned = await plan(gateway, principal, body.data.config, body.data.only);
     } catch (error) {
       if (!(error instanceof ConfigError)) throw error;
       await gateway.audit.record(principal, { action, outcome: 'denied', detail: { reason: 'invalid_config' } });
@@ -360,6 +369,7 @@ export function registerImportRoutes(api: Hono<ApiEnv>): void {
       added = await gateway.connections.addMany(
         principal.subject,
         creates.map((entry) => entry.create as NonNullable<Planned['create']>),
+        budgetScope(principal),
       );
     } catch (error) {
       return failedApply(c, planned, creates, error);

@@ -1,4 +1,4 @@
-import type { Principal } from '../auth/principal.js';
+import { type Principal, serviceOwnerLabel } from '../auth/principal.js';
 import { redactUrl } from '../net/redact-url.js';
 import type { SqlDatabase } from '../store/sql.js';
 import { stripSecrets } from '../upstream/upstream-error.js';
@@ -168,7 +168,7 @@ export function auditActor(principal: Principal | undefined): AuditActor {
   return {
     principalKind: principal?.kind ?? null,
     actorChain: principal?.actors?.length ? JSON.stringify(principal.actors) : null,
-    serviceOwner: principal?.serviceOwner ? `${principal.serviceOwner.type}:${principal.serviceOwner.id}` : null,
+    serviceOwner: principal?.serviceOwner ? serviceOwnerLabel(principal.serviceOwner) : null,
   };
 }
 

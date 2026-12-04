@@ -34,8 +34,35 @@ export interface Principal {
   kind: PrincipalKind;
   /** Delegation chain from the token's `act` claim, nearest actor first. Only on `delegated`. */
   actors?: string[];
-  /** Only on `service`, when the token names one. Informational: it grants nothing. */
+  /**
+   * Only on `service`, when the token names one. It grants nothing; it only groups the owner's
+   * service clients under one shared budget (see {@link budgetOwner}).
+   */
   serviceOwner?: ServiceOwner;
+}
+
+/** A service owner as stored and audited: `user:<id>` or `team:<id>`. */
+export function serviceOwnerLabel(owner: ServiceOwner): string {
+  return `${owner.type}:${owner.id}`;
+}
+
+/**
+ * The service owner whose clients share one budget, or null when the principal is budgeted alone.
+ * A service principal's per-owner limits (rate limits, connection, policy and profile caps) count
+ * every client of the account or team that owns it, so minting more clients never multiplies them.
+ * The owner's own personal tenant is budgeted separately.
+ */
+export function budgetOwner(principal: Principal): string | null {
+  return principal.kind === 'service' && principal.serviceOwner ? serviceOwnerLabel(principal.serviceOwner) : null;
+}
+
+/**
+ * The key a principal's rate limits are counted under: its subject, or for a service principal its
+ * owner's shared key. The prefix keeps a service owner apart from any user subject.
+ */
+export function rateLimitKey(principal: Principal): string {
+  const owner = budgetOwner(principal);
+  return owner === null ? principal.subject : `service-owner:${owner}`;
 }
 
 /**

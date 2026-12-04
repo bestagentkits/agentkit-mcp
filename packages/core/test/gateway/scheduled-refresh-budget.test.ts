@@ -207,7 +207,7 @@ describe('scheduled maintenance budget', () => {
     // The renewal costs the lease, the write storing the renewed grant (which releases the lease)
     // and one token request with its two DNS lookups.
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 10 + 7 * 2 + 2,
+      d1: 11 + 7 * 2 + 2,
       upstream: 4 * 2 + 1,
       doh: 2 * (4 * 2 + 1),
     });
@@ -239,15 +239,16 @@ describe('scheduled maintenance budget', () => {
     // Per connection: each wait is a refused lease and a re-read, then the lease and the write.
     const renewal = 2 * OAUTH_LEASE_WAITS + 2;
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 10 + 2 * (7 + renewal),
+      d1: 11 + 2 * (7 + renewal),
       upstream: 2 * (4 + 1),
       doh: 2 * 2 * (4 + 1),
     });
     expect(oauth.tokenRequests.map((form) => form.get('grant_type'))).toEqual(['refresh_token', 'refresh_token']);
     // The documented worst case adds the store's lost compare-and-swap rounds (two writes, two
     // reads and a final read, instead of one write): 7 + 4 + 1 + 5 = 17 queries per connection.
-    expect(counter.calls + 2 * 4).toBe(10 + 2 * 17);
-    expect(10 + 2 * 17).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+    expect(counter.calls + 2 * 4).toBe(11 + 2 * 17);
+    // A run that also deletes an idle service tenant spends 3 more: still within the limit.
+    expect(11 + 3 + 2 * 17).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
   });
 
   it('defers a connection whose grant another runtime keeps renewing, leaving its state alone', async () => {
@@ -278,7 +279,7 @@ describe('scheduled maintenance budget', () => {
       expect(row).toEqual({ failures: 0, attempted_at: null, lease_until: null, stale_since: null });
     // Per connection: the claim, the credential read, a refused lease and a re-read before each
     // pause and once more after the last, and the write undoing the claim.
-    expect(counter.calls).toBe(10 + 2 * (1 + 1 + 2 * (OAUTH_LEASE_WAITS + 1) + 1));
+    expect(counter.calls).toBe(11 + 2 * (1 + 1 + 2 * (OAUTH_LEASE_WAITS + 1) + 1));
   });
 
   it('moves a connection whose renewal is refused with invalid_grant to auth_required', async () => {
@@ -320,7 +321,7 @@ describe('scheduled maintenance budget', () => {
       complete: false,
     });
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 10 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit,
+      d1: 11 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit,
       upstream: SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
       doh: 2 * SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
     });
@@ -340,7 +341,7 @@ describe('scheduled maintenance budget', () => {
     // in the catalog batch, so the D1 count does not change.
     const requests = SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3;
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 10 + 7 * 2,
+      d1: 11 + 7 * 2,
       upstream: requests * 2,
       doh: 2 * requests * 2,
     });
@@ -380,9 +381,9 @@ describe('scheduled maintenance budget', () => {
     // 7 upstream requests and one token request, each with two DNS lookups: 24 of 50 subrequests.
     expect(fetches.upstream + fetches.doh).toBe(3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1));
     expect(FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION - (fetches.upstream + fetches.doh)).toBeGreaterThanOrEqual(25);
-    // The run's own 10 queries plus at most 17 for the connection: 27 of 50.
-    expect(counter.calls).toBeLessThanOrEqual(10 + 17);
-    expect(FREE_D1_QUERIES_PER_INVOCATION - counter.calls).toBeGreaterThanOrEqual(23);
+    // The run's own 11 queries plus at most 17 for the connection: 28 of 50.
+    expect(counter.calls).toBeLessThanOrEqual(11 + 17);
+    expect(FREE_D1_QUERIES_PER_INVOCATION - counter.calls).toBeGreaterThanOrEqual(22);
   });
 
   for (const kind of ['paginating', 'redirecting'] as const) {

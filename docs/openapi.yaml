@@ -290,7 +290,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -306,6 +306,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"
@@ -1084,7 +1085,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -1100,6 +1101,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"
@@ -1246,7 +1248,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -1262,6 +1264,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"
@@ -1408,7 +1411,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -1424,6 +1427,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"

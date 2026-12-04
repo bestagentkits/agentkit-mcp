@@ -1,3 +1,4 @@
+import { type OwnerScope, ownerScope } from '../../store/owner-scope.js';
 import type { SqlDatabase, SqlStatement } from '../../store/sql.js';
 
 /**
@@ -189,14 +190,20 @@ export function createProfileStore(db: SqlDatabase, now: () => number = Date.now
     /**
      * Create a profile (two queries). It becomes the default when `makeDefault` is set or the owner
      * has no default yet; making it the default and inserting it happen in one batch, guarded by the
-     * name and the per-owner cap, so a refused create never moves the default.
+     * name and the per-owner cap (counted over `scope`, by default the owner alone), so a refused
+     * create never moves the default.
      */
-    async create(owner: string, fields: ProfileFields, makeDefault: boolean): Promise<ProfileWriteResult> {
+    async create(
+      owner: string,
+      fields: ProfileFields,
+      makeDefault: boolean,
+      scope: OwnerScope = ownerScope(owner),
+    ): Promise<ProfileWriteResult> {
       const id = crypto.randomUUID();
       const at = now();
       const insertable = `NOT EXISTS (SELECT 1 FROM exposure_profiles WHERE owner = ? AND name = ?)
-        AND (SELECT COUNT(*) FROM exposure_profiles WHERE owner = ?) < ?`;
-      const guard = [owner, fields.name, owner, MAX_PROFILES_PER_OWNER] as const;
+        AND (SELECT COUNT(*) FROM exposure_profiles WHERE ${scope.sql}) < ?`;
+      const guard = [owner, fields.name, ...scope.params, MAX_PROFILES_PER_OWNER] as const;
       const statements: SqlStatement[] = [];
       if (makeDefault) {
         statements.push(

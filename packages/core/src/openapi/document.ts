@@ -208,7 +208,7 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'ConnectionPatchRequest',
     ok: { 200: 'ConnectionSetupResult' },
-    errors: { 400: ['invalid_credential'], 404: ['not_found'] },
+    errors: { 400: ['invalid_credential'], 403: ['principal_not_allowed'], 404: ['not_found'] },
   },
   {
     method: 'delete',
@@ -343,7 +343,7 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'ToolPatchRequest',
     ok: { 200: 'ToolEnvelope' },
-    errors: fromFailures(UPDATE_FAILURES),
+    errors: { ...fromFailures(UPDATE_FAILURES), 403: ['principal_not_allowed'] },
   },
   {
     method: 'get',
@@ -366,7 +366,7 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'ResourceApprovalRequest',
     ok: { 200: 'CatalogItemEnvelope' },
-    errors: fromFailures(CATALOG_ITEM_FAILURES),
+    errors: { ...fromFailures(CATALOG_ITEM_FAILURES), 403: ['principal_not_allowed'] },
   },
   {
     method: 'get',
@@ -389,7 +389,7 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'PromptApprovalRequest',
     ok: { 200: 'CatalogItemEnvelope' },
-    errors: fromFailures(CATALOG_ITEM_FAILURES),
+    errors: { ...fromFailures(CATALOG_ITEM_FAILURES), 403: ['principal_not_allowed'] },
   },
   {
     method: 'get',

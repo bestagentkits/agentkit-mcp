@@ -10,6 +10,7 @@ import { type ConnectionRow, toConnection, type UpstreamConnection } from '../..
 import { OAUTH_LEASE_WAIT_MS, OAUTH_LEASE_WAITS } from '../../upstream/connection-store.js';
 import { OAUTH_TIMEOUT_MS } from '../../upstream/oauth-http.js';
 import type { GatewayContext } from './context.js';
+import { SERVICE_TENANT_REFRESH_IDLE_MS } from './service-tenants.js';
 import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.js';
 
 /**
@@ -20,10 +21,12 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  *
  * A connection is due when it is enabled, not waiting for its owner to fix authentication, its
  * catalog is marked stale or was last refreshed before `now - maxAgeMs` (or never), and it is not
- * backing off after consecutive failures (15 minutes doubling per failure, at most a day). Due
- * connections are taken fairly across owners: each owner's oldest due connection first, then each
- * owner's second, and so on, ordered within a round by the later of the last successful refresh
- * and the last scheduled attempt.
+ * backing off after consecutive failures (15 minutes doubling per failure, at most a day). A
+ * service principal tenant not seen for a day is not due at all: its client may have been revoked,
+ * and refreshing for it would spend upstream traffic and credentials nobody uses. Due connections
+ * are taken fairly across owners, all the service tenants of one service owner counting as one
+ * owner: each owner's oldest due connection first, then each owner's second, and so on, ordered
+ * within a round by the later of the last successful refresh and the last scheduled attempt.
  *
  * Catalog-change signals: the upstream client opens a fresh session per operation and closes it as
  * soon as the operation returns, and it registers no notification handler, so in practice it never
@@ -61,12 +64,13 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * moves to `auth_required`, and its next use renews it.
  *
  * On Workers Free an invocation may make 50 external subrequests (the fetches) and, separately, 50
- * D1 queries. A run adds 10 D1 queries of its own, so at the default `limit` of 1 it makes at most
- * 27 D1 queries and 24 fetches even when its connection waits for a lease, renews under a race and
- * advertises every optional list: about half of each budget stays free for anything a later change
- * adds to this path. Throughput comes from the cron instead: every run takes the next due
- * connection in the fair rotation above, so the queue moves one connection per tick. A `limit` of 2
- * still fits (44 queries, 48 fetches) but leaves no headroom; raise it on Workers Paid.
+ * D1 queries. A run adds 11 D1 queries of its own (3 more when it deletes an idle service tenant),
+ * so at the default `limit` of 1 it makes at most 28 D1 queries (31) and 24 fetches even when its
+ * connection waits for a lease, renews under a race and advertises every optional list: about half
+ * of each budget stays free for anything a later change adds to this path. Throughput comes from
+ * the cron instead: every run takes the next due connection in the fair rotation above, so the
+ * queue moves one connection per tick. A `limit` of 2 still fits (45 queries, 48 with a tenant
+ * deletion, and 48 fetches) but leaves no headroom; raise it on Workers Paid.
  *
  * Connections are refreshed one at a time, so a run holds at most one claim: if the platform kills
  * the invocation (a CPU or memory limit), only the connection in flight is charged with the failure
@@ -215,12 +219,14 @@ async function selectDue(ctx: GatewayContext, run: Resolved): Promise<DueConnect
          SELECT c.*, s.attempted_at AS refresh_attempted_at,
            MAX(COALESCE(c.last_refreshed_at, 0), COALESCE(s.attempted_at, 0)) AS due_key,
            ROW_NUMBER() OVER (
-             PARTITION BY c.owner
+             PARTITION BY COALESCE('service-owner:' || t.service_owner, c.owner)
              ORDER BY MAX(COALESCE(c.last_refreshed_at, 0), COALESCE(s.attempted_at, 0)), c.id
            ) AS owner_rank
          FROM upstream_connections c
          LEFT JOIN catalog_refresh_state s ON s.connection_id = c.id AND s.owner = c.owner
+         LEFT JOIN service_tenants t ON t.subject = c.owner
          WHERE c.enabled = 1 AND c.status <> 'auth_required'
+           AND (t.subject IS NULL OR t.last_seen_at > ?)
            AND (s.stale_since IS NOT NULL OR c.last_refreshed_at IS NULL OR c.last_refreshed_at <= ?)
            AND (s.lease_until IS NULL OR s.lease_until <= ?)
            AND (s.failures IS NULL OR s.failures = 0 OR s.attempted_at IS NULL
@@ -230,6 +236,7 @@ async function selectDue(ctx: GatewayContext, run: Resolved): Promise<DueConnect
        LIMIT ?`,
     )
     .bind(
+      run.now - SERVICE_TENANT_REFRESH_IDLE_MS,
       run.now + SCHEDULE_GRACE_MS - run.maxAgeMs,
       ctx.now(),
       run.now + SCHEDULE_GRACE_MS,
@@ -243,7 +250,7 @@ async function selectDue(ctx: GatewayContext, run: Resolved): Promise<DueConnect
 }
 
 /** The audit principal for a scheduled action: the connection's owner, under the scheduler's client id. */
-function schedulerPrincipal(owner: string): Principal {
+export function schedulerPrincipal(owner: string): Principal {
   return { subject: owner, clientId: SCHEDULER_CLIENT_ID, scopes: [], expiresAt: 0, kind: 'system' };
 }
 
