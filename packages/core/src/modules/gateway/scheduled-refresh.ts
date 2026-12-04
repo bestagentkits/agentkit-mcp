@@ -61,9 +61,12 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * moves to `auth_required`, and its next use renews it.
  *
  * On Workers Free an invocation may make 50 external subrequests (the fetches) and, separately, 50
- * D1 queries. A run adds 10 D1 queries of its own, so at the default `limit` of 2 it makes at most
- * 44 D1 queries and 48 fetches even when both connections wait for a lease, renew under a race and
- * advertise every optional list.
+ * D1 queries. A run adds 10 D1 queries of its own, so at the default `limit` of 1 it makes at most
+ * 27 D1 queries and 24 fetches even when its connection waits for a lease, renews under a race and
+ * advertises every optional list: about half of each budget stays free for anything a later change
+ * adds to this path. Throughput comes from the cron instead: every run takes the next due
+ * connection in the fair rotation above, so the queue moves one connection per tick. A `limit` of 2
+ * still fits (44 queries, 48 fetches) but leaves no headroom; raise it on Workers Paid.
  *
  * Connections are refreshed one at a time, so a run holds at most one claim: if the platform kills
  * the invocation (a CPU or memory limit), only the connection in flight is charged with the failure
@@ -75,8 +78,11 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  */
 
 export const SCHEDULED_REFRESH_DEFAULTS = {
-  /** Most connections refreshed per run; fits the Workers Free per-invocation budget. */
-  limit: 2,
+  /**
+   * Most connections refreshed per run: one, which uses about half of the Workers Free
+   * per-invocation budget in the worst case and leaves the rest as headroom.
+   */
+  limit: 1,
   /** Budget for one connection: connect plus every `tools/list` page. */
   timeoutMs: 10_000,
   /** A catalog older than this is due even without a stale mark. */
