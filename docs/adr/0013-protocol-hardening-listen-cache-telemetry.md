@@ -86,6 +86,9 @@ recorded in the [evidence report](../phase-0-evidence.md#protocol-hardening-evid
    - Upstream requests carry a `traceparent` naming the upstream span. They never carry the
      caller's `tracestate` or `baggage`, which are neither recorded nor forwarded, so caller-chosen
      data never reaches the collector or a third-party upstream.
+   - The trace id travels too: a continued caller trace id reaches every upstream the request
+     touches, so those upstreams can link that caller's calls within one trace. That linkability is
+     the caller's choice (it sent the trace id); different callers never share one.
    - New spans cover the token check, each invoke policy decision and each listen poll, all
      labelled with fixed codes. No span or metric carries a subject, client id, service owner or
      client secret, whatever the principal kind.
