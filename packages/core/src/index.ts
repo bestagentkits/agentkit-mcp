@@ -51,6 +51,8 @@ export {
   isLoopback,
   MAX_SCHEDULED_REFRESH_LIMIT,
   parseConfig,
+  SCHEDULED_RUN_BUDGET_PLANS,
+  type ScheduledRunBudgetPlan,
   type SkillxConfig,
 } from './config.js';
 export {
@@ -84,12 +86,15 @@ export {
   createContributorModule,
 } from './modules/contributor/index.js';
 export {
+  affordableUnits,
   BUILTIN_DEFAULT_PROFILE,
   createGatewayModule,
+  createRunBudget,
   DEFAULT_AUDIT_RETENTION_DAYS,
   DEFAULT_EXPOSURE_MODE,
   DEFAULT_HYBRID_LIMIT,
   DEFAULT_RATE_LIMITS,
+  type DeferredStep,
   destinationPolicyFor,
   EXPOSURE_MODES,
   type ExposureMode,
@@ -116,11 +121,17 @@ export {
   RateLimitConfigError,
   type RateLimitDecision,
   type RateLimitRule,
+  type RunBudget,
+  type RunCost,
+  runBudgetFor,
   SCHEDULED_REFRESH_DEFAULTS,
   SCHEDULER_CLIENT_ID,
   type ScheduledRefreshOptions,
   type ScheduledRefreshResult,
   toolAlias,
+  UNBOUNDED_RUN_BUDGET,
+  WORKERS_FREE_RUN_BUDGET,
+  WORKERS_PAID_RUN_BUDGET,
 } from './modules/gateway/index.js';
 export {
   type CatalogRevision,

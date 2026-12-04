@@ -5,6 +5,7 @@ import type * as z from 'zod/v4';
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
 import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
+import type { jobView } from '../src/modules/gateway/rest-jobs.js';
 import type { approvalView, connectionView, toolDetail } from '../src/modules/gateway/views.js';
 import { buildOpenApiDocument, documentedOperations } from '../src/openapi/document.js';
 import type * as S from '../src/openapi/schemas.js';
@@ -32,7 +33,9 @@ const viewChecks: [
   Assignable<ReturnType<typeof approvalView>, z.infer<typeof S.ApprovalView>>,
   SameKeys<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
   Assignable<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
-] = [true, true, true, true, true, true, true, true, true, true];
+  SameKeys<ReturnType<typeof jobView>, z.infer<typeof S.JobView>>,
+  Assignable<ReturnType<typeof jobView>, z.infer<typeof S.JobView>>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true];
 
 describe('OpenAPI contract', () => {
   const yaml = toYaml(buildOpenApiDocument());

@@ -2,10 +2,18 @@ import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
+import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
+import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import {
+  gatewayJobRunner,
+  JOB_MAINTENANCE_COST,
+  JOB_RECOVERY_COST,
+  registerRefreshTask,
+} from './catalog-refresh-jobs.js';
 import { gatewayChangeFeed } from './change-feed.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
-import { contextLoader, type GatewayModuleOptions } from './context.js';
+import { contextLoader, type GatewayContext, type GatewayModuleOptions } from './context.js';
 import { directToolSource } from './direct-tools.js';
 import {
   DAY_MS,
@@ -21,13 +29,29 @@ import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { createRateLimiter, purgeExpiredRateLimits, resolveRateLimitRules } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
-  refreshLimitAfterTenantWork,
+  affordableUnits,
+  createRunBudget,
+  type RunBudget,
+  type RunCost,
+  runBudgetFor,
+  WORKERS_PAID_RUN_BUDGET,
+} from './run-budget.js';
+import {
+  capRefreshLimit,
   refreshStaleCatalogs,
+  SCHEDULED_REFRESH_STEP_COST,
   type ScheduledRefreshOptions,
   type ScheduledRefreshResult,
+  scheduledConnectionCost,
   schedulerPrincipal,
+  validRefreshLimit,
 } from './scheduled-refresh.js';
-import { purgeIdleServiceTenants, touchServiceTenant } from './service-tenants.js';
+import {
+  purgeIdleServiceTenants,
+  SERVICE_TENANT_STEP_COST,
+  SERVICE_TENANT_WORK_COST,
+  touchServiceTenant,
+} from './service-tenants.js';
 
 export { destinationPolicyFor, type GatewayContext, type GatewayModuleOptions } from './context.js';
 export { MAX_ALIAS_LENGTH, toolAlias } from './exposure.js';
@@ -63,6 +87,16 @@ export {
   type RateLimitRule,
 } from './rate-limit.js';
 export { MAX_BODY_BYTES } from './rest-helpers.js';
+export {
+  affordableUnits,
+  createRunBudget,
+  type RunBudget,
+  type RunCost,
+  runBudgetFor,
+  UNBOUNDED_RUN_BUDGET,
+  WORKERS_FREE_RUN_BUDGET,
+  WORKERS_PAID_RUN_BUDGET,
+} from './run-budget.js';
 export {
   SCHEDULED_REFRESH_DEFAULTS,
   SCHEDULER_CLIENT_ID,
@@ -125,6 +159,24 @@ export interface GatewayMaintenanceOptions extends ScheduledRefreshOptions {
   purgeAuditRounds?: number;
   /** Rate limit counter purge rounds (up to 500 counters each); defaults to {@link SCHEDULED_PURGE_COUNTER_ROUNDS}. */
   purgeCounterRounds?: number;
+  /**
+   * The run's per-invocation budget: D1 queries (each batched statement counted) and external
+   * fetches. Defaults to the configured `SCHEDULED_RUN_BUDGET` plan (`free`: 45 queries and 50
+   * fetches; `paid`: 900 and 900); a runtime without per-invocation limits (Node) passes
+   * `UNBOUNDED_RUN_BUDGET`.
+   */
+  runBudget?: RunCost;
+}
+
+/** Steps a run left for the next one because their worst case no longer fitted its budget. */
+export type DeferredStep = 'service_tenants' | 'refresh' | 'job_maintenance' | 'job_recovery';
+
+/**
+ * What the purge costs at most: the 2 schema checks of a run, then 2 statements per audit round and
+ * one per counter round. Charged whatever the budget, since retention never waits for the rest.
+ */
+export function scheduledPurgeCost(auditRounds: number, counterRounds: number): RunCost {
+  return { queries: 2 + 2 * auditRounds + counterRounds, fetches: 0 };
 }
 
 /** Most purge rounds of either kind one scheduled run accepts. */
@@ -144,9 +196,25 @@ export interface GatewayMaintenanceResult {
   purge: GatewayPurgeResult | null;
   /** Idle service principal tenants deleted (see `purgeIdleServiceTenants`). */
   serviceTenantsPurged: number | null;
+  /** Durable job upkeep: expired, settled and purged rows, plus abandoned jobs resumed. */
+  jobs: GatewayJobsResult | null;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('refresh' | 'purge' | 'service_tenants')[];
+  failed: ('refresh' | 'purge' | 'service_tenants' | 'jobs')[];
+  /** Steps left whole for the next run because the run budget could not afford them. */
+  deferred: DeferredStep[];
+  /** The run budget left after the run, worst cases charged; infinite when unbounded. */
+  budgetRemaining: RunCost;
 }
+
+/** What one scheduled job upkeep did; the maintenance counts are 0 when that step was deferred. */
+export interface GatewayJobsResult extends JobMaintenanceResult {
+  recovered: number;
+  /** Abandoned jobs given back unfinished because they did not fit the run's bounds. */
+  deferred: number;
+}
+
+/** Abandoned jobs one scheduled run resumes at most, whatever `SCHEDULED_REFRESH_LIMIT` says. */
+export const SCHEDULED_JOB_RECOVERY_LIMIT = 1;
 
 /** The gateway module plus the purge and the scheduled run bound to its configured retention and clock. */
 export interface GatewayModuleWithMaintenance extends GatewayModule {
@@ -156,12 +224,111 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * interval): purge expired audit events and rate limit counters whenever a database is bound,
    * then, when the module is enabled and available on this instance, delete idle service principal
    * tenants and refresh due catalogs, up to the
-   * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it. The purge is bounded
-   * to the Workers Free rounds unless `options` sets more. A failing step never skips the other;
+   * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it, then expire, settle
+   * and purge durable jobs and resume at most one abandoned job, whatever that limit. One run budget
+   * (`options.runBudget`, else the configured `SCHEDULED_RUN_BUDGET` plan) is spent across the steps in that order: each
+   * unit of work starts only when its worst case still fits, at least one connection is refreshed
+   * when one fits, and work that does not fit stays pending for the next run (`deferred`). The purge
+   * is bounded to the Workers Free rounds unless `options` sets more, and always runs. A failing step never skips the other;
    * out-of-range purge-round options throw before either runs, while an out-of-range refresh option
    * fails only the refresh step.
    */
   runScheduled(services: ModuleServices, options?: GatewayMaintenanceOptions): Promise<GatewayMaintenanceResult>;
+}
+
+/**
+ * The gateway's budgeted steps of one scheduled run, in order: idle service tenants (before the
+ * refresh, so a deleted tenant's connections are never refreshed in the same run), the catalog
+ * refresh, then job upkeep and recovery. A step whose worst case no longer fits is skipped whole
+ * and listed in `result.deferred`; a failing step never skips the others.
+ */
+/** `units` connections at `cost` each. */
+function connections(cost: RunCost, units: number): RunCost {
+  return { queries: cost.queries * units, fetches: cost.fetches * units };
+}
+
+async function runGatewaySteps(
+  load: (services: ModuleServices) => Promise<GatewayContext>,
+  services: ModuleServices,
+  budget: RunBudget,
+  /** The ceiling `budget` was created with. */
+  limits: RunCost,
+  result: GatewayMaintenanceResult,
+  runOptions: ScheduledRefreshOptions & { now: number },
+): Promise<void> {
+  const { db } = services;
+  if (!db) return;
+  const { now } = runOptions;
+  if (
+    budget.canAfford({
+      queries: SERVICE_TENANT_STEP_COST.queries + SERVICE_TENANT_WORK_COST.queries,
+      fetches: SERVICE_TENANT_STEP_COST.fetches + SERVICE_TENANT_WORK_COST.fetches,
+    })
+  ) {
+    budget.charge(SERVICE_TENANT_STEP_COST);
+    try {
+      await ensureSchema(db);
+      const purged = await purgeIdleServiceTenants(await load(services), schedulerPrincipal, now);
+      result.serviceTenantsPurged = purged.purged;
+      if (purged.worked) budget.charge(SERVICE_TENANT_WORK_COST);
+    } catch (error) {
+      console.error('scheduled service tenant purge failed', error instanceof Error ? error.name : 'unknown');
+      result.failed.push('service_tenants');
+      // It may have done any part of its work.
+      budget.charge(SERVICE_TENANT_WORK_COST);
+    }
+  } else {
+    result.deferred.push('service_tenants');
+  }
+
+  const connection = scheduledConnectionCost(runOptions.maxRequests);
+  const limit = runOptions.limit ?? services.config.scheduledRefreshLimit;
+  // An out-of-range limit still runs the step once, for its option check to fail it.
+  const affordable = affordableUnits(budget, SCHEDULED_REFRESH_STEP_COST, connection, validRefreshLimit(limit) ?? 1);
+  if (affordable > 0) {
+    budget.charge(SCHEDULED_REFRESH_STEP_COST);
+    const capped = capRefreshLimit(limit, affordable);
+    try {
+      await ensureSchema(db);
+      result.refresh = await refreshStaleCatalogs(await load(services), { ...runOptions, limit: capped });
+      budget.charge(connections(connection, result.refresh.selected));
+    } catch (error) {
+      console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
+      result.failed.push('refresh');
+      // It may have refreshed any of the connections it was allowed.
+      budget.charge(connections(connection, affordable));
+    }
+  } else {
+    result.deferred.push('refresh');
+  }
+
+  // Job upkeep after the refresh: expire, settle and purge in one batch, then resume at most one
+  // job a stopped runtime abandoned, bounded to the scheduled refresh's limits.
+  const jobs: GatewayJobsResult = { expired: 0, cancelled: 0, purged: 0, recovered: 0, deferred: 0 };
+  let ran = false;
+  try {
+    const runner = gatewayJobRunner(await load(services));
+    if (budget.canAfford(JOB_MAINTENANCE_COST)) {
+      budget.charge(JOB_MAINTENANCE_COST);
+      ran = true;
+      // A paid (or unbounded) budget deletes more expired rows in the same one statement.
+      const paid = limits.queries >= WORKERS_PAID_RUN_BUDGET.queries;
+      Object.assign(jobs, await runner.maintain(paid ? { purgeLimit: JOB_PAID_PURGE_LIMIT } : {}));
+    } else {
+      result.deferred.push('job_maintenance');
+    }
+    if (budget.canAfford(JOB_RECOVERY_COST)) {
+      budget.charge(JOB_RECOVERY_COST);
+      ran = true;
+      Object.assign(jobs, await runner.recover(SCHEDULED_JOB_RECOVERY_LIMIT, { bounded: true }));
+    } else {
+      result.deferred.push('job_recovery');
+    }
+    if (ran) result.jobs = jobs;
+  } catch (error) {
+    console.error('scheduled job upkeep failed', error instanceof Error ? error.name : 'unknown');
+    result.failed.push('jobs');
+  }
 }
 
 /**
@@ -201,6 +368,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerDiagnoseTool(server, principal, context);
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
+      if (services.config.mcpTasksEnabled) {
+        registerRefreshTask(server, principal, context, { startGraceMs: JOB_START_GRACE_MS });
+      }
     },
     dynamicTools(services, principal) {
       // A direct tool both reveals catalog metadata and invokes, so it needs both scopes.
@@ -231,15 +401,26 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), auditRetentionDays });
     },
     async runScheduled(services, maintenance = {}) {
-      const { purgeAuditRounds, purgeCounterRounds, ...runOptions } = maintenance;
+      const { purgeAuditRounds, purgeCounterRounds, runBudget, ...runOptions } = maintenance;
       const auditRounds = purgeRounds('purgeAuditRounds', purgeAuditRounds, SCHEDULED_PURGE_AUDIT_ROUNDS);
       const counterRounds = purgeRounds('purgeCounterRounds', purgeCounterRounds, SCHEDULED_PURGE_COUNTER_ROUNDS);
-      const result: GatewayMaintenanceResult = { refresh: null, purge: null, serviceTenantsPurged: null, failed: [] };
+      const limits = runBudget ?? runBudgetFor(services.config.scheduledRunBudget);
+      const budget = createRunBudget(limits);
+      const result: GatewayMaintenanceResult = {
+        refresh: null,
+        purge: null,
+        serviceTenantsPurged: null,
+        jobs: null,
+        failed: [],
+        deferred: [],
+        budgetRemaining: budget.remaining(),
+      };
       const { db } = services;
       if (!db) return result;
       const now = runOptions.now ?? (options.now ?? Date.now)();
       // Purge first, bounded to a few statements, so retention never depends on the refresh
       // fitting the invocation's budget; a backlog continues on the next run.
+      budget.charge(scheduledPurgeCost(auditRounds, counterRounds));
       try {
         result.purge = await purgeExpiredGatewayData(db, {
           now,
@@ -252,32 +433,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.failed.push('purge');
       }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
-        // Before the refresh, so a deleted tenant's connections are never refreshed in the same run.
-        // A run that worked on an idle tenant (or failed partway) refreshes one connection fewer.
-        let tenantWork = false;
-        try {
-          await ensureSchema(db);
-          const purged = await purgeIdleServiceTenants(await load(services), schedulerPrincipal, now);
-          result.serviceTenantsPurged = purged.purged;
-          tenantWork = purged.worked;
-        } catch (error) {
-          console.error('scheduled service tenant purge failed', error instanceof Error ? error.name : 'unknown');
-          result.failed.push('service_tenants');
-          tenantWork = true;
-        }
-        try {
-          await ensureSchema(db);
-          const limit = runOptions.limit ?? services.config.scheduledRefreshLimit;
-          result.refresh = await refreshStaleCatalogs(await load(services), {
-            ...runOptions,
-            limit: tenantWork ? refreshLimitAfterTenantWork(limit) : limit,
-            now,
-          });
-        } catch (error) {
-          console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
-          result.failed.push('refresh');
-        }
+        await runGatewaySteps(load, services, budget, limits, result, { ...runOptions, now });
       }
+      result.budgetRemaining = budget.remaining();
       return result;
     },
   };

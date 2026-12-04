@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
+import { JOB_STATUSES } from '../tasks/job-store.js';
 import type { ConnectionStoreErrorCode } from '../upstream/connection-model.js';
 import type { OAuthFlowErrorCode } from '../upstream/oauth-http.js';
 import type { UpstreamErrorCode } from '../upstream/upstream-error.js';
@@ -104,6 +105,11 @@ export const API_ERROR_CODES = [
     ...APPROVAL_FAILURE_CODES,
     ...OAUTH_FLOW_CODES,
     ...UPSTREAM_CODES,
+    // Background jobs.
+    'connection_disabled',
+    'idempotency_conflict',
+    'job_expired',
+    'job_finished',
     // Server side.
     'renewal_busy',
     'import_failed',
@@ -394,6 +400,35 @@ export const ToolList = z.object({ items: z.array(ToolDetail), nextOffset: nextO
 export const ToolEnvelope = z.object({ tool: ToolDetail });
 export const CatalogItemList = z.object({ items: z.array(CatalogItemView), nextOffset: nextOffset() });
 export const CatalogItemEnvelope = z.object({ item: CatalogItemView });
+export const JobView = z.object({
+  id: z.string().describe('Opaque job handle; the same id is the MCP `taskId` of a job created over MCP'),
+  kind: z.string().describe('What the job runs: `catalog_refresh` re-reads one connection catalog'),
+  connectionId: z.string().nullable(),
+  origin: z.enum(['mcp', 'rest']).describe('Where the job was created: an MCP task or this API'),
+  status: z.enum(JOB_STATUSES),
+  statusMessage: z.string().nullable(),
+  attempts: z.number().int().describe('Attempts started; above one means a stopped runtime interrupted it'),
+  cancelRequested: z.boolean(),
+  pollIntervalMs: z.number().int().nullable().describe('Suggested wait between polls while the job runs'),
+  createdAt: timestamp(),
+  updatedAt: timestamp(),
+  expiresAt: timestamp().describe('After this the job and its result read as expired (410)'),
+  result: objectRecord()
+    .nullable()
+    .optional()
+    .describe(
+      'On a completed job read by id: the `mcp_refresh_catalog` tool result (`isError: true` when the refresh failed)',
+    ),
+  error: z
+    .object({ code: z.number().int(), message: z.string(), data: objectRecord().optional() })
+    .nullable()
+    .optional()
+    .describe(
+      'On a failed job read by id: why the gateway could not finish it (`data.reason`: expired, timeout, outcome_unknown, attempts_exhausted or internal)',
+    ),
+});
+export const JobList = z.object({ items: z.array(JobView), nextOffset: nextOffset() });
+export const JobEnvelope = z.object({ job: JobView });
 export const ApprovalList = z.object({ items: z.array(ApprovalView), nextOffset: nextOffset() });
 export const ApprovalEnvelope = z.object({ approval: ApprovalView });
 export const PolicyList = z.object({ items: z.array(PolicyView), nextOffset: nextOffset() });

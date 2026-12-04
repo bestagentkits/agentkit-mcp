@@ -796,7 +796,12 @@ export function createFakeAccountApi() {
     throw new DOMException('The caller gave up', 'AbortError');
   }
 
-  async function api(request: Request, url: URL, which: 'account' | 'contributor'): Promise<Response> {
+  async function api(
+    request: Request,
+    url: URL,
+    which: 'account' | 'contributor',
+    signal: AbortSignal,
+  ): Promise<Response> {
     state.counts.api += 1;
     const base = which === 'account' ? ACCOUNT_BASE : CONTRIBUTOR_BASE;
     const path = url.pathname.slice(new URL(base).pathname.length);
@@ -900,14 +905,18 @@ export function createFakeAccountApi() {
       }
       const reply = route.handle(ctx);
       if (reply.status < 300) ledger.set(ledgerKey, { fingerprint, reply });
-      return committed(reply, request.signal);
+      return committed(reply, signal);
     }
     const reply = route.handle(ctx);
-    return route.mutation ? committed(reply, request.signal) : send(reply);
+    return route.mutation ? committed(reply, signal) : send(reply);
   }
 
   const fetchImpl = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
+    // A hang waits on the caller's own signal, never on request.signal. The Request follows the
+    // caller's signal only through a weakly held controller, so once the Request is unreachable a
+    // garbage collection can cut that link, and the hang would then outlive the caller's timeout.
+    const signal = init?.signal ?? request.signal;
     const url = new URL(request.url);
     if (url.href === `${ISSUER}/.well-known/oauth-authorization-server`) {
       state.counts.metadata += 1;
@@ -923,14 +932,14 @@ export function createFakeAccountApi() {
       url.href.startsWith(`${ACCOUNT_BASE}/`) ||
       url.href.startsWith(`${ACCOUNT_BASE}?`)
     ) {
-      return api(request, url, 'account');
+      return api(request, url, 'account', signal);
     }
     if (
       url.href === CONTRIBUTOR_BASE ||
       url.href.startsWith(`${CONTRIBUTOR_BASE}/`) ||
       url.href.startsWith(`${CONTRIBUTOR_BASE}?`)
     ) {
-      return api(request, url, 'contributor');
+      return api(request, url, 'contributor', signal);
     }
     return json({ error: 'unexpected host' }, 599);
   };

@@ -112,7 +112,7 @@ async function noteFailure(gateway: GatewayContext, connection: UpstreamConnecti
  * grant once and retry. A 401 is answered before the upstream acts, so retrying is safe. When the
  * authorization server refuses the renewal for good, its reason replaces the upstream's 401.
  */
-async function withRenewal<T extends TestOutcome | RefreshOutcome>(
+export async function withRenewal<T extends TestOutcome | RefreshOutcome>(
   gateway: GatewayContext,
   connection: UpstreamConnection,
   run: (connection: UpstreamConnection) => Promise<T>,

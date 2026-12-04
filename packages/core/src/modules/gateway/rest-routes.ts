@@ -10,6 +10,7 @@ import { registerCatalogItemRoutes } from './rest-catalog-items.js';
 import { registerConnectionRoutes } from './rest-connections.js';
 import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
+import { registerJobRoutes } from './rest-jobs.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerProfileRoutes } from './rest-profiles.js';
 import { registerToolRoutes } from './rest-tools.js';
@@ -79,6 +80,7 @@ export function registerGatewayRoutes(
   registerCatalogItemRoutes(api);
   registerApprovalRoutes(api);
   registerProfileRoutes(api);
+  registerJobRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     console.error('gateway api error', error instanceof Error ? error.name : 'unknown');

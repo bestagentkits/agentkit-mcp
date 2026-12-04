@@ -33,6 +33,8 @@ tags:
     description: "The owner's allow, deny and approve rules"
   - name: profiles
     description: "Exposure profiles: which upstream tools MCP clients see, and how"
+  - name: jobs
+    description: "Durable background jobs (also served as MCP tasks)"
   - name: oauth-public
     description: "Unauthenticated OAuth routes for browsers and authorization servers"
 paths:
@@ -1824,6 +1826,302 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /jobs:
+    get:
+      operationId: listJobs
+      tags:
+        - jobs
+      summary: "List the caller's unexpired background jobs, newest first"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/JobList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createJob
+      tags:
+        - jobs
+      summary: "Start a background job; reuse an idempotency key to retry the creation safely"
+      description: "Answers 202 with a new job, or 200 with the job an earlier request with the same `idempotencyKey` created for this token's subject, client and grant. At most 5 jobs run per owner; a job and its result are kept 60 minutes. Poll `GET /jobs/{id}`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewJobRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/JobEnvelope"
+        "202":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/JobEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `connection_disabled`, `idempotency_conflict`, `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - connection_disabled
+            - idempotency_conflict
+            - limit_reached
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /jobs/{id}:
+    get:
+      operationId: getJob
+      tags:
+        - jobs
+      summary: "Read one job with its result or error"
+      description: "A job whose connection was deleted reads as not found."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/JobEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "410":
+          description: "Error: `job_expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - job_expired
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /jobs/{id}/cancel:
+    post:
+      operationId: cancelJob
+      tags:
+        - jobs
+      summary: "Request cancellation of a running job"
+      description: "Cancellation is cooperative: a job no runtime holds is cancelled at once, a running one stops its attempt and may still end completed when its work had already finished. Nothing an attempt already changed is undone."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/JobEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `job_finished`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - job_finished
+        "410":
+          description: "Error: `job_expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - job_expired
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /profiles:
     get:
       operationId: listProfiles
@@ -2336,6 +2634,7 @@ components:
         - cancelled
         - client_registration_failed
         - client_required
+        - connection_disabled
         - discovery_failed
         - dns_failed
         - expired
@@ -2344,6 +2643,7 @@ components:
         - forbidden_host
         - forbidden_origin
         - gateway_unavailable
+        - idempotency_conflict
         - import_failed
         - insecure_scheme
         - insufficient_scope
@@ -2360,6 +2660,8 @@ components:
         - invalid_update
         - invalid_url
         - issuer_mismatch
+        - job_expired
+        - job_finished
         - limit_reached
         - mismatch
         - name_taken
@@ -3388,6 +3690,121 @@ components:
       required:
         - profile
       additionalProperties: false
+    JobView:
+      type: object
+      properties:
+        id:
+          type: string
+          description: "Opaque job handle; the same id is the MCP `taskId` of a job created over MCP"
+        kind:
+          type: string
+          description: "What the job runs: `catalog_refresh` re-reads one connection catalog"
+        connectionId:
+          type:
+            - string
+            - "null"
+        origin:
+          type: string
+          enum:
+            - mcp
+            - rest
+          description: "Where the job was created: an MCP task or this API"
+        status:
+          type: string
+          enum:
+            - working
+            - input_required
+            - completed
+            - failed
+            - cancelled
+        statusMessage:
+          type:
+            - string
+            - "null"
+        attempts:
+          type: integer
+          description: "Attempts started; above one means a stopped runtime interrupted it"
+        cancelRequested:
+          type: boolean
+        pollIntervalMs:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Suggested wait between polls while the job runs"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        expiresAt:
+          type: integer
+          description: "After this the job and its result read as expired (410)"
+        result:
+          description: "On a completed job read by id: the `mcp_refresh_catalog` tool result (`isError: true` when the refresh failed)"
+          anyOf:
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            - type: "null"
+        error:
+          description: "On a failed job read by id: why the gateway could not finish it (`data.reason`: expired, timeout, outcome_unknown, attempts_exhausted or internal)"
+          anyOf:
+            - type: object
+              properties:
+                code:
+                  type: integer
+                message:
+                  type: string
+                data:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+              required:
+                - code
+                - message
+              additionalProperties: false
+            - type: "null"
+      required:
+        - id
+        - kind
+        - connectionId
+        - origin
+        - status
+        - statusMessage
+        - attempts
+        - cancelRequested
+        - pollIntervalMs
+        - createdAt
+        - updatedAt
+        - expiresAt
+      additionalProperties: false
+    JobList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/JobView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    JobEnvelope:
+      type: object
+      properties:
+        job:
+          "$ref": "#/components/schemas/JobView"
+      required:
+        - job
+      additionalProperties: false
     ClientMetadataDocument:
       type: object
       propertyNames:
@@ -4027,4 +4444,27 @@ components:
             maxLength: 200
         isDefault:
           type: boolean
+      additionalProperties: false
+    NewJobRequest:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+            - catalog_refresh
+          description: "What to run; `catalog_refresh` re-reads one connection catalog"
+        connectionId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: "The connection the job acts on"
+        idempotencyKey:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: "^[\\x21-\\x7e]+$"
+          description: "Reuse the same key to retry a creation safely: the same principal gets the first job back"
+      required:
+        - kind
+        - connectionId
       additionalProperties: false

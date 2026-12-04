@@ -160,8 +160,8 @@ export async function createGatewayHarness(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
     { db: wrapDb ? wrapDb(db) : db, modules: [module, ...extraModules], ...appDeps },
   );
-  const token = (scope: string, sub = 'user-1', clientId = 'client-1') =>
-    issuer.sign({ scope, sub, client_id: clientId });
+  const token = (scope: string, sub = 'user-1', clientId = 'client-1', claims: Record<string, string> = {}) =>
+    issuer.sign({ scope, sub, client_id: clientId, ...claims });
   const bodies: string[] = [];
 
   async function api(method: string, path: string, bearer?: string, body?: unknown) {
