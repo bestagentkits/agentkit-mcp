@@ -20,7 +20,7 @@ const ToolRefs = z.array(z.string().max(200));
 const Mode = z.enum(['on_demand', 'direct', 'hybrid']) satisfies z.ZodType<(typeof EXPOSURE_MODES)[number]>;
 const HybridLimit = z.number().int().min(0).max(MAX_HYBRID_LIMIT);
 
-const NewProfileBody = z
+export const NewProfileBody = z
   .object({
     name: z.string().max(32),
     mode: Mode.default(DEFAULT_EXPOSURE_MODE),
@@ -32,7 +32,7 @@ const NewProfileBody = z
   })
   .strict();
 
-const ProfilePatch = z
+export const ProfilePatch = z
   .object({
     name: z.string().max(32).optional(),
     mode: Mode.optional(),
@@ -45,7 +45,7 @@ const ProfilePatch = z
   .strict()
   .refine((body) => Object.values(body).some((value) => value !== undefined), 'nothing to update');
 
-const WRITE_FAILURES = {
+export const PROFILE_WRITE_FAILURES = {
   not_found: [404, 'No such profile'],
   name_taken: [409, 'Another of your profiles already has this name'],
   limit_reached: [409, `You already have ${MAX_PROFILES_PER_OWNER} profiles, the most allowed; delete one first`],
@@ -135,7 +135,7 @@ async function answerWrite(
     if (result.reason === 'limit_reached') {
       await gateway.audit.record(principal, { action, outcome: 'denied', detail: { reason: result.reason } });
     }
-    const [code, message] = WRITE_FAILURES[result.reason];
+    const [code, message] = PROFILE_WRITE_FAILURES[result.reason];
     return apiError(c, code, result.reason, message);
   }
   const { profile } = result;

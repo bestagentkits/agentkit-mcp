@@ -6,11 +6,13 @@ import {
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
 } from '../modules/gateway/limits.js';
+import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
 import { APPROVAL_STATUSES, DECISION_FAILURES, DecisionBody, PolicyBody } from '../modules/gateway/rest-approvals.js';
 import { ConnectionPatch, NewConnectionBody } from '../modules/gateway/rest-connections.js';
 import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
 import { CompleteBody, FLOW_STATUS, StartBody } from '../modules/gateway/rest-oauth.js';
+import { NewProfileBody, PROFILE_WRITE_FAILURES, ProfilePatch } from '../modules/gateway/rest-profiles.js';
 import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import * as S from './schemas.js';
 
@@ -61,6 +63,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   ToolPatchRequest: ToolPatch,
   ApprovalDecisionRequest: DecisionBody,
   PolicyRequest: PolicyBody,
+  NewProfileRequest: NewProfileBody,
+  ProfilePatchRequest: ProfilePatch,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -95,6 +99,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ApprovalEnvelope: S.ApprovalEnvelope,
   PolicyList: S.PolicyList,
   PolicyEnvelope: S.PolicyEnvelope,
+  ProfileView: S.ProfileView,
+  ProfileList: S.ProfileList,
+  ProfileEnvelope: S.ProfileEnvelope,
   ClientMetadataDocument: S.ClientMetadataDocument,
   CapabilitiesDocument,
 };
@@ -123,6 +130,13 @@ function merge(...tables: Record<number, readonly string[]>[]): Record<number, s
   }
   return out;
 }
+
+/** Profile store refusals by status, restricted to the ones an operation can meet. */
+const profileFailures = (only: readonly (keyof typeof PROFILE_WRITE_FAILURES)[]) =>
+  byStatus(
+    Object.fromEntries(Object.entries(PROFILE_WRITE_FAILURES).map(([code, [status]]) => [code, status])),
+    only,
+  );
 
 const UPSTREAM_502 = S.UPSTREAM_CODES.filter((code) => code !== 'renewal_busy');
 
@@ -178,7 +192,8 @@ const OPERATIONS: readonly Operation[] = [
     path: '/connections/{id}',
     operationId: 'updateConnection',
     tag: 'connections',
-    summary: 'Enable or disable a connection, or replace its credential (which re-tests it)',
+    summary:
+      "Enable or disable a connection, trust its upstream's tool annotations, or replace its credential (which re-tests it)",
     description:
       'Without a credential the response is `{connection}`; with one it adds the test and refresh outcome (`catalog` or `error`).',
     access: 'manage',
@@ -370,6 +385,63 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'deletePolicy',
     tag: 'policies',
     summary: 'Delete a policy rule',
+    access: 'manage',
+    ok: { 204: null },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/profiles',
+    operationId: 'listProfiles',
+    tag: 'profiles',
+    summary: "List the caller's exposure profiles and the one MCP requests use now",
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'ProfileList' },
+  },
+  {
+    method: 'post',
+    path: '/profiles',
+    operationId: 'createProfile',
+    tag: 'profiles',
+    summary: 'Add an exposure profile; `isDefault: true` makes it the one default',
+    description: `At most ${MAX_PROFILES_PER_OWNER} profiles per owner. A refused create never moves the default.`,
+    access: 'manage',
+    body: 'NewProfileRequest',
+    ok: { 201: 'ProfileEnvelope' },
+    errors: merge({ 400: ['invalid_name', 'invalid_target'] }, profileFailures(['name_taken', 'limit_reached'])),
+  },
+  {
+    method: 'get',
+    path: '/profiles/{id}',
+    operationId: 'getProfile',
+    tag: 'profiles',
+    summary: 'Read one exposure profile',
+    access: 'manage',
+    ok: { 200: 'ProfileEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'patch',
+    path: '/profiles/{id}',
+    operationId: 'updateProfile',
+    tag: 'profiles',
+    summary: 'Change an exposure profile; only the lists being written are checked against your connections',
+    description:
+      'Demoting the default returns the owner to the built-in hybrid default, which reaches every connection.',
+    access: 'manage',
+    body: 'ProfilePatchRequest',
+    ok: { 200: 'ProfileEnvelope' },
+    errors: merge({ 400: ['invalid_name', 'invalid_target'] }, profileFailures(['not_found', 'name_taken'])),
+  },
+  {
+    method: 'delete',
+    path: '/profiles/{id}',
+    operationId: 'deleteProfile',
+    tag: 'profiles',
+    summary: 'Delete an exposure profile',
+    description:
+      'Deleting the default returns the owner to the built-in hybrid default, which reaches every connection.',
     access: 'manage',
     ok: { 204: null },
     errors: { 404: ['not_found'] },
@@ -622,6 +694,7 @@ export function buildOpenApiDocument() {
       { name: 'tools', description: "A connection's tool catalog" },
       { name: 'approvals', description: 'Human approval of single tool calls' },
       { name: 'policies', description: "The owner's allow, deny and approve rules" },
+      { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },
       { name: 'oauth-public', description: 'Unauthenticated OAuth routes for browsers and authorization servers' },
     ],
     paths,

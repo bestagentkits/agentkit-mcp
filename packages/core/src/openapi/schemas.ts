@@ -3,6 +3,7 @@ import type { ApprovalFailure } from '../policy/approvals.js';
 import type { ConnectionStoreErrorCode } from '../upstream/connection-model.js';
 import type { OAuthFlowErrorCode } from '../upstream/oauth-http.js';
 import type { UpstreamErrorCode } from '../upstream/upstream-error.js';
+import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 
 /**
  * Response and documentation schemas of the `/api/v1` management API. Request bodies are the zod
@@ -92,6 +93,9 @@ export const API_ERROR_CODES = [
     // Limits.
     'limit_reached',
     'rate_limited',
+    // Exposure profiles.
+    'invalid_name',
+    ...Object.keys(PROFILE_WRITE_FAILURES),
     // Domain refusals.
     ...CONNECTION_STORE_CODES,
     ...DESTINATION_CODES,
@@ -174,6 +178,9 @@ export const ConnectionView = z.object({
   authType: z.enum(['none', 'api_key', 'headers', 'oauth']),
   status: z.enum(['pending', 'connected', 'auth_required', 'error']),
   enabled: z.boolean(),
+  trustAnnotations: z
+    .boolean()
+    .describe("The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"),
   negotiatedVersion: z.string().nullable(),
   serverInfo: objectRecord().nullable(),
   lastError: z.string().nullable(),
@@ -246,6 +253,20 @@ export const PolicyView = z.object({
   createdAt: timestamp(),
 });
 
+export const ProfileView = z.object({
+  id: z.string().nullable().describe('Null for the built-in default profile'),
+  name: z.string(),
+  builtIn: z.boolean().describe('The built-in default, used while the owner stores no default'),
+  isDefault: z.boolean(),
+  mode: z.enum(['on_demand', 'direct', 'hybrid']),
+  hybridLimit: z.number().int(),
+  connections: z.array(z.string()).nullable().describe('Connection ids in scope, or null for every connection'),
+  tools: z.array(z.string()).nullable().describe('`<connectionId>/<toolName>` allow list, or null for every tool'),
+  pinned: z.array(z.string()).describe('`<connectionId>/<toolName>` tools hybrid mode always exposes'),
+  createdAt: timestamp().nullable(),
+  updatedAt: timestamp().nullable(),
+});
+
 const nextOffset = () => z.number().int().nullable().describe('Offset of the next page, or null on the last page');
 
 export const ConnectionList = z.object({
@@ -316,6 +337,12 @@ export const ApprovalList = z.object({ items: z.array(ApprovalView), nextOffset:
 export const ApprovalEnvelope = z.object({ approval: ApprovalView });
 export const PolicyList = z.object({ items: z.array(PolicyView), nextOffset: nextOffset() });
 export const PolicyEnvelope = z.object({ policy: PolicyView });
+export const ProfileList = z.object({
+  items: z.array(ProfileView),
+  nextOffset: nextOffset(),
+  effective: ProfileView.describe('The profile MCP requests use now: the stored default, or the built-in one'),
+});
+export const ProfileEnvelope = z.object({ profile: ProfileView });
 export const ClientMetadataDocument = objectRecord().describe(
   'OAuth client ID metadata document of this gateway (its client_id is this URL)',
 );

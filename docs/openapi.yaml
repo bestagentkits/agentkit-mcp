@@ -27,6 +27,8 @@ tags:
     description: "Human approval of single tool calls"
   - name: policies
     description: "The owner's allow, deny and approve rules"
+  - name: profiles
+    description: "Exposure profiles: which upstream tools MCP clients see, and how"
   - name: oauth-public
     description: "Unauthenticated OAuth routes for browsers and authorization servers"
 paths:
@@ -248,7 +250,7 @@ paths:
       operationId: updateConnection
       tags:
         - connections
-      summary: "Enable or disable a connection, or replace its credential (which re-tests it)"
+      summary: "Enable or disable a connection, trust its upstream's tool annotations, or replace its credential (which re-tests it)"
       description: "Without a credential the response is `{connection}`; with one it adds the test and refresh outcome (`catalog` or `error`)."
       security:
         - bearerAuth:
@@ -1488,6 +1490,347 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /profiles:
+    get:
+      operationId: listProfiles
+      tags:
+        - profiles
+      summary: "List the caller's exposure profiles and the one MCP requests use now"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ProfileList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createProfile
+      tags:
+        - profiles
+      summary: "Add an exposure profile; `isDefault: true` makes it the one default"
+      description: "At most 20 profiles per owner. A refused create never moves the default."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewProfileRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ProfileEnvelope"
+        "400":
+          description: "Invalid request: `invalid_name`, `invalid_request`, `invalid_target`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_name
+            - invalid_request
+            - invalid_target
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /profiles/{id}:
+    get:
+      operationId: getProfile
+      tags:
+        - profiles
+      summary: "Read one exposure profile"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ProfileEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    patch:
+      operationId: updateProfile
+      tags:
+        - profiles
+      summary: "Change an exposure profile; only the lists being written are checked against your connections"
+      description: "Demoting the default returns the owner to the built-in hybrid default, which reaches every connection."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ProfilePatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ProfileEnvelope"
+        "400":
+          description: "Invalid request: `invalid_name`, `invalid_request`, `invalid_target`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_name
+            - invalid_request
+            - invalid_target
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteProfile
+      tags:
+        - profiles
+      summary: "Delete an exposure profile"
+      description: "Deleting the default returns the owner to the built-in hybrid default, which reaches every connection."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /oauth/client-metadata.json:
     get:
       operationId: getOAuthClientMetadata
@@ -1815,6 +2158,9 @@ components:
             - error
         enabled:
           type: boolean
+        trustAnnotations:
+          type: boolean
+          description: "The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"
         negotiatedVersion:
           type:
             - string
@@ -1848,6 +2194,7 @@ components:
         - authType
         - status
         - enabled
+        - trustAnnotations
         - negotiatedVersion
         - serverInfo
         - lastError
@@ -2438,6 +2785,99 @@ components:
       required:
         - policy
       additionalProperties: false
+    ProfileView:
+      type: object
+      properties:
+        id:
+          description: "Null for the built-in default profile"
+          type:
+            - string
+            - "null"
+        name:
+          type: string
+        builtIn:
+          type: boolean
+          description: "The built-in default, used while the owner stores no default"
+        isDefault:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - on_demand
+            - direct
+            - hybrid
+        hybridLimit:
+          type: integer
+        connections:
+          anyOf:
+            - type: array
+              items:
+                type: string
+            - type: "null"
+          description: "Connection ids in scope, or null for every connection"
+        tools:
+          anyOf:
+            - type: array
+              items:
+                type: string
+            - type: "null"
+          description: "`<connectionId>/<toolName>` allow list, or null for every tool"
+        pinned:
+          type: array
+          items:
+            type: string
+          description: "`<connectionId>/<toolName>` tools hybrid mode always exposes"
+        createdAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        updatedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+      required:
+        - id
+        - name
+        - builtIn
+        - isDefault
+        - mode
+        - hybridLimit
+        - connections
+        - tools
+        - pinned
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    ProfileList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ProfileView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+        effective:
+          description: "The profile MCP requests use now: the stored default, or the built-in one"
+          "$ref": "#/components/schemas/ProfileView"
+      required:
+        - items
+        - nextOffset
+        - effective
+      additionalProperties: false
+    ProfileEnvelope:
+      type: object
+      properties:
+        profile:
+          "$ref": "#/components/schemas/ProfileView"
+      required:
+        - profile
+      additionalProperties: false
     ClientMetadataDocument:
       type: object
       propertyNames:
@@ -2676,6 +3116,8 @@ components:
       properties:
         enabled:
           type: boolean
+        trustAnnotations:
+          type: boolean
         credential:
           "$ref": "#/components/schemas/CredentialInput"
       additionalProperties: false
@@ -2779,4 +3221,93 @@ components:
       required:
         - action
         - effect
+      additionalProperties: false
+    NewProfileRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 32
+        mode:
+          default: hybrid
+          type: string
+          enum:
+            - on_demand
+            - direct
+            - hybrid
+        hybridLimit:
+          default: 20
+          type: integer
+          minimum: 0
+          maximum: 50
+        connections:
+          default: null
+          anyOf:
+            - maxItems: 50
+              type: array
+              items:
+                type: string
+                maxLength: 64
+            - type: "null"
+        tools:
+          default: null
+          anyOf:
+            - maxItems: 500
+              type: array
+              items:
+                type: string
+                maxLength: 200
+            - type: "null"
+        pinned:
+          default: []
+          maxItems: 50
+          type: array
+          items:
+            type: string
+            maxLength: 200
+        isDefault:
+          type: boolean
+      required:
+        - name
+      additionalProperties: false
+    ProfilePatchRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 32
+        mode:
+          type: string
+          enum:
+            - on_demand
+            - direct
+            - hybrid
+        hybridLimit:
+          type: integer
+          minimum: 0
+          maximum: 50
+        connections:
+          anyOf:
+            - maxItems: 50
+              type: array
+              items:
+                type: string
+                maxLength: 64
+            - type: "null"
+        tools:
+          anyOf:
+            - maxItems: 500
+              type: array
+              items:
+                type: string
+                maxLength: 200
+            - type: "null"
+        pinned:
+          maxItems: 50
+          type: array
+          items:
+            type: string
+            maxLength: 200
+        isDefault:
+          type: boolean
       additionalProperties: false
