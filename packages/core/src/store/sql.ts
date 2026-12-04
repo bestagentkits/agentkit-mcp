@@ -364,6 +364,47 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE catalog_refresh_state.owner = excluded.owner`,
     ],
   },
+  {
+    // Durable jobs (MCP Tasks and the management API's long operations). Each row is bound to the
+    // principal that created it (owner, client and grant) and carries the scope its reads need.
+    // `idempotency_key` is unique per principal, so a retried or duplicated creation finds the
+    // first job; `lease_id`/`lease_until` fence the one runner executing it, so a restarted runtime
+    // resumes or settles an abandoned job instead of running it twice. Every statement is
+    // idempotent, so concurrent migrations cannot fail each other.
+    id: '0009_durable_jobs',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        grant_id TEXT,
+        required_scope TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        target TEXT,
+        params TEXT NOT NULL,
+        request_digest TEXT NOT NULL,
+        idempotency_key TEXT,
+        origin TEXT NOT NULL,
+        status TEXT NOT NULL,
+        status_message TEXT,
+        result TEXT,
+        error TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        lease_id TEXT,
+        lease_until INTEGER,
+        cancel_requested_at INTEGER,
+        poll_interval_ms INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS jobs_idempotency
+       ON jobs (owner, client_id, COALESCE(grant_id, ''), idempotency_key) WHERE idempotency_key IS NOT NULL`,
+      'CREATE INDEX IF NOT EXISTS jobs_owner_status ON jobs (owner, status, created_at)',
+      "CREATE INDEX IF NOT EXISTS jobs_active ON jobs (status, lease_until) WHERE status IN ('working', 'input_required')",
+      'CREATE INDEX IF NOT EXISTS jobs_expires_at ON jobs (expires_at)',
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();

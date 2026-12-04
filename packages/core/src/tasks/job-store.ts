@@ -1,0 +1,453 @@
+import { canonicalJson } from '../policy/canonical-json.js';
+import type { SqlDatabase, SqlValue } from '../store/sql.js';
+
+/**
+ * Durable jobs: the storage and state machine behind MCP Tasks and the management API's long
+ * operations. A job is created `working`, is executed by at most one runner at a time under a
+ * fenced lease, and ends `completed`, `failed` or `cancelled`. The statuses are exactly the Tasks
+ * extension's (`input_required` is stored and served, but no job kind asks for input yet).
+ *
+ * Every row is bound to the principal that created it: owner (the token subject), client and grant.
+ * MCP reads match all three, so a handle never works for another tenant, another client of the same
+ * user, or a token from a grant issued after a revocation. Every read and write filters on that
+ * binding or on a fenced lease; nothing here trusts the job id alone.
+ */
+
+export const JOB_STATUSES = ['working', 'input_required', 'completed', 'failed', 'cancelled'] as const;
+export type JobStatus = (typeof JOB_STATUSES)[number];
+const ACTIVE = "('working', 'input_required')";
+
+export function isTerminal(status: JobStatus): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled';
+}
+
+/** Where a job was created. */
+export type JobOrigin = 'mcp' | 'rest';
+
+/** The principal a job is bound to. `grantId` is null for tokens that name no grant. */
+export interface JobPrincipal {
+  owner: string;
+  clientId: string;
+  grantId: string | null;
+}
+
+/** A JSON-RPC error object, as the Tasks extension's `failed` status carries it. */
+export interface JobError {
+  code: number;
+  message: string;
+  data?: Record<string, unknown>;
+}
+
+export interface Job {
+  id: string;
+  owner: string;
+  clientId: string;
+  grantId: string | null;
+  /** Scope a caller must still hold to read or cancel the job over MCP. */
+  requiredScope: string;
+  kind: string;
+  /** The resource the job acts on (for a catalog refresh, the connection id). */
+  target: string | null;
+  params: Record<string, unknown>;
+  idempotencyKey: string | null;
+  origin: JobOrigin;
+  status: JobStatus;
+  statusMessage: string | null;
+  /** The final result of a `completed` job (for a tool call, its `CallToolResult`). */
+  result: Record<string, unknown> | null;
+  /** The JSON-RPC error of a `failed` job. */
+  error: JobError | null;
+  /** Times a runner claimed the job; above zero means an attempt may have started. */
+  attempts: number;
+  leaseId: string | null;
+  leaseUntil: number | null;
+  cancelRequestedAt: number | null;
+  pollIntervalMs: number;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number;
+}
+
+interface JobRow {
+  id: string;
+  owner: string;
+  client_id: string;
+  grant_id: string | null;
+  required_scope: string;
+  kind: string;
+  target: string | null;
+  params: string;
+  idempotency_key: string | null;
+  origin: string;
+  status: string;
+  status_message: string | null;
+  result: string | null;
+  error: string | null;
+  attempts: number;
+  lease_id: string | null;
+  lease_until: number | null;
+  cancel_requested_at: number | null;
+  poll_interval_ms: number;
+  created_at: number;
+  updated_at: number;
+  expires_at: number;
+}
+
+function parseObject(text: string | null): Record<string, unknown> | null {
+  if (text === null) return null;
+  try {
+    const value: unknown = JSON.parse(text);
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function toJob(row: JobRow): Job {
+  const error = parseObject(row.error);
+  return {
+    id: row.id,
+    owner: row.owner,
+    clientId: row.client_id,
+    grantId: row.grant_id,
+    requiredScope: row.required_scope,
+    kind: row.kind,
+    target: row.target,
+    params: parseObject(row.params) ?? {},
+    idempotencyKey: row.idempotency_key,
+    origin: row.origin === 'rest' ? 'rest' : 'mcp',
+    status: (JOB_STATUSES as readonly string[]).includes(row.status) ? (row.status as JobStatus) : 'failed',
+    statusMessage: row.status_message,
+    result: parseObject(row.result),
+    error:
+      error && typeof error.code === 'number' && typeof error.message === 'string'
+        ? (error as unknown as JobError)
+        : null,
+    attempts: row.attempts,
+    leaseId: row.lease_id,
+    leaseUntil: row.lease_until,
+    cancelRequestedAt: row.cancel_requested_at,
+    pollIntervalMs: row.poll_interval_ms,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    expiresAt: row.expires_at,
+  };
+}
+
+/** An unguessable job handle: 256 random bits, base64url. */
+export function newJobId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+/** `sha256:<hex>` of what a creation asks for, so a reused idempotency key can be told apart. */
+async function requestDigest(kind: string, target: string | null, params: Record<string, unknown>): Promise<string> {
+  const bytes = new TextEncoder().encode(canonicalJson({ kind, target, params }));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
+export interface NewJob {
+  principal: JobPrincipal;
+  requiredScope: string;
+  kind: string;
+  target: string | null;
+  params: Record<string, unknown>;
+  /** Makes creation idempotent per principal: the same key returns the first job. */
+  idempotencyKey?: string | undefined;
+  origin: JobOrigin;
+  ttlMs: number;
+  pollIntervalMs: number;
+  statusMessage?: string;
+  /** Most unexpired `working` or `input_required` jobs the owner may hold; creation past it is refused. */
+  maxActivePerOwner: number;
+}
+
+export type CreateJobResult =
+  | { ok: true; job: Job; created: boolean }
+  | { ok: false; reason: 'quota_exceeded' | 'idempotency_conflict' };
+
+const SELECT_BY_KEY = 'SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND grant_id IS ? AND idempotency_key = ?';
+
+/**
+ * Create a job, durably, before anything runs it. With an idempotency key, a job the same principal
+ * already created with that key is returned instead (`created: false`) when it asked for the same
+ * thing, and refused as `idempotency_conflict` otherwise; an expired job frees its key. The owner's
+ * active-job quota is checked in the same statement as the insert, so concurrent creations cannot
+ * overshoot it.
+ */
+export async function createJob(db: SqlDatabase, input: NewJob, now: number): Promise<CreateJobResult> {
+  const { principal } = input;
+  const digest = await requestDigest(input.kind, input.target, input.params);
+  const key = input.idempotencyKey ?? null;
+  const existing = async (): Promise<CreateJobResult | undefined> => {
+    if (key === null) return undefined;
+    const row = await db
+      .prepare(SELECT_BY_KEY)
+      .bind(principal.owner, principal.clientId, principal.grantId, key)
+      .first<JobRow>();
+    if (!row) return undefined;
+    if (row.expires_at <= now) {
+      await db.prepare('DELETE FROM jobs WHERE id = ? AND expires_at <= ?').bind(row.id, now).run();
+      return undefined;
+    }
+    return (row as JobRow & { request_digest: string }).request_digest === digest
+      ? { ok: true, job: toJob(row), created: false }
+      : { ok: false, reason: 'idempotency_conflict' };
+  };
+  const found = await existing();
+  if (found) return found;
+  const id = newJobId();
+  const values: SqlValue[] = [
+    id,
+    principal.owner,
+    principal.clientId,
+    principal.grantId,
+    input.requiredScope,
+    input.kind,
+    input.target,
+    JSON.stringify(input.params),
+    digest,
+    key,
+    input.origin,
+    input.statusMessage ?? null,
+    input.pollIntervalMs,
+    now,
+    now,
+    now + input.ttlMs,
+    principal.owner,
+    now,
+    input.maxActivePerOwner,
+  ];
+  const inserted = await db
+    .prepare(
+      `INSERT INTO jobs (id, owner, client_id, grant_id, required_scope, kind, target, params, request_digest,
+         idempotency_key, origin, status, status_message, poll_interval_ms, created_at, updated_at, expires_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?
+       WHERE (SELECT COUNT(*) FROM jobs WHERE owner = ? AND status IN ${ACTIVE} AND expires_at > ?) < ?
+       ON CONFLICT DO NOTHING`,
+    )
+    .bind(...values)
+    .run();
+  if (inserted.meta.changes === 0) return (await existing()) ?? { ok: false, reason: 'quota_exceeded' };
+  const row = await db.prepare('SELECT * FROM jobs WHERE id = ?').bind(id).first<JobRow>();
+  if (!row) throw new Error('job vanished after insert');
+  return { ok: true, job: toJob(row), created: true };
+}
+
+/** A job read for a principal: found, expired (still stored), or neither. */
+export type JobLookup = { found: true; job: Job } | { found: false; expired: boolean };
+
+/** The principal's own job, matched on owner, client and grant. Other principals' jobs read as absent. */
+export async function findJobForPrincipal(
+  db: SqlDatabase,
+  principal: JobPrincipal,
+  id: string,
+  now: number,
+): Promise<JobLookup> {
+  const row = await db
+    .prepare('SELECT * FROM jobs WHERE id = ? AND owner = ? AND client_id = ? AND grant_id IS ?')
+    .bind(id, principal.owner, principal.clientId, principal.grantId)
+    .first<JobRow>();
+  if (!row) return { found: false, expired: false };
+  if (row.expires_at <= now) return { found: false, expired: true };
+  return { found: true, job: toJob(row) };
+}
+
+/** The owner's job, whichever of the owner's clients created it (the management API's view). */
+export async function findOwnedJob(db: SqlDatabase, owner: string, id: string, now: number): Promise<JobLookup> {
+  const row = await db.prepare('SELECT * FROM jobs WHERE id = ? AND owner = ?').bind(id, owner).first<JobRow>();
+  if (!row) return { found: false, expired: false };
+  if (row.expires_at <= now) return { found: false, expired: true };
+  return { found: true, job: toJob(row) };
+}
+
+/** One page of the owner's unexpired jobs, newest first. */
+export async function listOwnedJobs(
+  db: SqlDatabase,
+  owner: string,
+  page: { limit: number; offset: number },
+  now: number,
+): Promise<{ jobs: Job[]; nextOffset: number | null }> {
+  const { results } = await db
+    .prepare('SELECT * FROM jobs WHERE owner = ? AND expires_at > ? ORDER BY created_at DESC, id LIMIT ? OFFSET ?')
+    .bind(owner, now, page.limit + 1, page.offset)
+    .all<JobRow>();
+  const more = results.length > page.limit;
+  return {
+    jobs: results.slice(0, page.limit).map(toJob),
+    nextOffset: more ? page.offset + page.limit : null,
+  };
+}
+
+/**
+ * Record a cancellation request on an active job and return the job as it now stands. A job no
+ * runner holds (never claimed, or its runner's lease ran out) is cancelled at once; one a live
+ * runner holds stays active until that runner stops, and may still finish `completed` if its work
+ * was already done. Cancellation never undoes side effects an attempt already made.
+ */
+export async function requestCancel(db: SqlDatabase, id: string, now: number): Promise<Job | undefined> {
+  const row = await db
+    .prepare(
+      `UPDATE jobs SET
+         status = CASE WHEN lease_until IS NULL OR lease_until <= ?1 THEN 'cancelled' ELSE status END,
+         status_message = CASE WHEN lease_until IS NULL OR lease_until <= ?1
+           THEN CASE WHEN attempts > 0 THEN 'Cancelled; an interrupted attempt may have applied part of its work'
+                ELSE 'Cancelled before it started' END
+           ELSE 'Cancellation requested' END,
+         lease_id = CASE WHEN lease_until IS NULL OR lease_until <= ?1 THEN NULL ELSE lease_id END,
+         lease_until = CASE WHEN lease_until IS NULL OR lease_until <= ?1 THEN NULL ELSE lease_until END,
+         cancel_requested_at = COALESCE(cancel_requested_at, ?1),
+         updated_at = ?1
+       WHERE id = ?2 AND status IN ${ACTIVE} AND expires_at > ?1
+       RETURNING *`,
+    )
+    .bind(now, id)
+    .first<JobRow>();
+  return row ? toJob(row) : undefined;
+}
+
+/**
+ * Claim a `working` job for one attempt: free (never claimed, or its lease ran out), not
+ * cancelled and not expired. Counts the attempt up front, so a runner killed mid-attempt still
+ * leaves a record that an attempt may have started.
+ */
+export async function claimJob(
+  db: SqlDatabase,
+  id: string,
+  lease: { id: string; until: number },
+  now: number,
+): Promise<Job | undefined> {
+  const row = await db
+    .prepare(
+      `UPDATE jobs SET lease_id = ?, lease_until = ?, attempts = attempts + 1, updated_at = ?
+       WHERE id = ? AND status = 'working' AND cancel_requested_at IS NULL AND expires_at > ?
+         AND (lease_until IS NULL OR lease_until <= ?)
+       RETURNING *`,
+    )
+    .bind(lease.id, lease.until, now, id, now, now)
+    .first<JobRow>();
+  return row ? toJob(row) : undefined;
+}
+
+/** How an attempt ended. */
+export type JobSettlement =
+  | { status: 'completed'; result: Record<string, unknown>; message?: string }
+  | { status: 'failed'; error: JobError; message: string }
+  | { status: 'cancelled'; message: string };
+
+/**
+ * Record the end of an attempt, fenced by its lease: a runner whose lease was taken over (it ran
+ * past the lease and another runner claimed the job) changes nothing.
+ */
+export async function settleJob(
+  db: SqlDatabase,
+  id: string,
+  leaseId: string,
+  settlement: JobSettlement,
+  now: number,
+): Promise<Job | undefined> {
+  const row = await db
+    .prepare(
+      `UPDATE jobs SET status = ?, status_message = ?, result = ?, error = ?, lease_id = NULL, lease_until = NULL,
+         updated_at = ?
+       WHERE id = ? AND lease_id = ? AND status IN ${ACTIVE}
+       RETURNING *`,
+    )
+    .bind(
+      settlement.status,
+      settlement.message ?? null,
+      settlement.status === 'completed' ? JSON.stringify(settlement.result) : null,
+      settlement.status === 'failed' ? JSON.stringify(settlement.error) : null,
+      now,
+      id,
+      leaseId,
+    )
+    .first<JobRow>();
+  return row ? toJob(row) : undefined;
+}
+
+/**
+ * Jobs a runner should pick up: `working`, not cancelled, unexpired, and either abandoned (the
+ * lease ran out) or never started within `startGraceMs` of creation (the runtime that created it
+ * stopped before running it). Oldest first.
+ */
+export async function recoverableJobs(
+  db: SqlDatabase,
+  now: number,
+  startGraceMs: number,
+  limit: number,
+): Promise<Job[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT * FROM jobs WHERE status = 'working' AND cancel_requested_at IS NULL AND expires_at > ?1
+         AND (lease_until <= ?1 OR (lease_until IS NULL AND created_at <= ?2))
+       ORDER BY created_at LIMIT ?3`,
+    )
+    .bind(now, now - startGraceMs, limit)
+    .all<JobRow>();
+  return results.map(toJob);
+}
+
+/** Error data reasons the gateway itself records on a `failed` job. */
+export type JobFailureReason = 'expired' | 'timeout' | 'outcome_unknown' | 'attempts_exhausted' | 'internal';
+
+/** Failure codes: JSON-RPC internal error, with the reason in `data`. */
+export function jobError(reason: JobFailureReason, message: string): JobError {
+  return { code: -32603, message, data: { reason } };
+}
+
+/** What one maintenance pass changed. */
+export interface JobMaintenanceResult {
+  /** Active jobs past their TTL, now `failed` with reason `expired`. */
+  expired: number;
+  /** Jobs whose cancellation was requested while a runner held them, and whose runner is gone. */
+  cancelled: number;
+  /** Rows deleted because they expired more than the retention grace ago. */
+  purged: number;
+}
+
+/**
+ * Housekeeping in one batch: fail active jobs past their TTL, settle cancellations whose runner is
+ * gone, and delete jobs that expired more than `purgeGraceMs` ago (expired jobs already answer as
+ * expired; the grace only keeps the row for diagnostics). Each step touches at most `limit` rows.
+ */
+export async function maintainJobs(
+  db: SqlDatabase,
+  now: number,
+  options: { purgeGraceMs: number; limit: number },
+): Promise<JobMaintenanceResult> {
+  const expiredError = JSON.stringify(jobError('expired', 'The task expired before it finished'));
+  const [expired, cancelled, purged] = (await db.batch([
+    db
+      .prepare(
+        `UPDATE jobs SET status = 'failed', status_message = 'Expired before it finished', error = ?1,
+           lease_id = NULL, lease_until = NULL, updated_at = ?2
+         WHERE id IN (SELECT id FROM jobs WHERE status IN ${ACTIVE} AND expires_at <= ?2 LIMIT ?3)`,
+      )
+      .bind(expiredError, now, options.limit),
+    db
+      .prepare(
+        `UPDATE jobs SET status = 'cancelled',
+           status_message = 'Cancelled; the interrupted attempt may have applied part of its work',
+           lease_id = NULL, lease_until = NULL, updated_at = ?1
+         WHERE id IN (SELECT id FROM jobs WHERE status IN ${ACTIVE} AND cancel_requested_at IS NOT NULL
+           AND (lease_until IS NULL OR lease_until <= ?1) LIMIT ?2)`,
+      )
+      .bind(now, options.limit),
+    db
+      .prepare('DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE expires_at <= ? LIMIT ?)')
+      .bind(now - options.purgeGraceMs, options.limit),
+  ])) as Array<{ meta?: { changes?: number }; changes?: number | bigint } | undefined>;
+  return { expired: changesOf(expired), cancelled: changesOf(cancelled), purged: changesOf(purged) };
+}
+
+/** Rows changed by one batched statement: D1 reports `meta.changes`, `node:sqlite` `changes`. */
+function changesOf(result: { meta?: { changes?: number }; changes?: number | bigint } | undefined): number {
+  return Number(result?.meta?.changes ?? result?.changes ?? 0);
+}
