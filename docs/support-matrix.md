@@ -99,6 +99,12 @@ capabilities the MCP server advertises.
   enables the module yet: the authorization server must first let the gateway client exchange
   tokens for the Build with AK audience, so no host has called a Build with AK tool through the
   gateway.
+- **Account and Contributor are verified in-process only.** The `account_*` and `contributor_*`
+  tools, scope gating and challenges, token exchange per scope, tenant isolation, error mapping,
+  two-call confirmation, idempotency keys and handoff links are covered by UNIT against a fake
+  authorization server and a fake Account and Contributor API built from its OpenAPI contract
+  ([`account-contributor.test.ts`](../packages/core/test/first-party-api/account-contributor.test.ts)).
+  No deployment enables the modules yet, and no host has called them against the real APIs.
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the
   gateway. Delivering a skill file is not proof that the host activates it.
 - **Node adapter without a host result.** The Node adapter (`apps/node`, Docker image) exists and
