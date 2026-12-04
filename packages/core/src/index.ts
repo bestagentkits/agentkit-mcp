@@ -130,11 +130,15 @@ export {
   RateLimitConfigError,
   type RateLimitDecision,
   type RateLimitRule,
+  type RunBudget,
+  type RunCost,
   SCHEDULED_REFRESH_DEFAULTS,
   SCHEDULER_CLIENT_ID,
   type ScheduledRefreshOptions,
   type ScheduledRefreshResult,
   toolAlias,
+  UNBOUNDED_RUN_BUDGET,
+  WORKERS_FREE_RUN_BUDGET,
 } from './modules/gateway/index.js';
 export {
   type DynamicToolSource,

@@ -83,29 +83,44 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
    ([`webhook-delivery.ts`](../../packages/core/src/events/webhook-delivery.ts)). A failed attempt
    retries after 1, 2, 4 and 8 minutes (capped at 6 hours, rounded up to the cron cadence); the 5th
    failure, an expired event, a `410` or `413` answer, a refused destination or a redirect is a dead
-   letter. Receivers deduplicate on `webhook-id`. Node attempts 25 deliveries per run. On Workers
-   the allowance follows the work the run already did (`eventLimitAfterWork`): 5 deliveries
-   normally, 1 after idle service tenant work, and none after refreshing two connections at a refresh
-   limit of 2, when the deliveries wait for the next run. The step costs 1 D1 query, plus 3 + n
-   for n deliveries, and 3 fetches per delivery (a POST and two DNS-over-HTTPS lookups).
-   With events on, a refreshed connection can also record `mcp.tool.schema_changed` in its catalog
-   batch (2 statements), and a failed one `mcp.server.disconnected` in its failure batch, which
-   stays within that. Counting every batched statement as a query (the catalog writes as one, as
-   the refresh budget does), the whole run's worst cases on Workers Free (50 D1 queries, 50 external
-   subrequests per invocation), held by
-   [`scheduled-refresh-budget.test.ts`](../../packages/core/test/gateway/scheduled-refresh-budget.test.ts):
+   letter. Receivers deduplicate on `webhook-id`. Node attempts 25 deliveries per run.
 
-   | Run                                                      | D1 queries            | Fetches          |
-   | -------------------------------------------------------- | --------------------- | ---------------- |
-   | Default limit (1 connection), 5 deliveries               | 11 + 19 + 9 = 39      | 24 + 15 = 39     |
-   | Default limit with idle tenant work, 1 delivery          | 11 + 15 + 19 + 5 = 50 | 12 + 24 + 3 = 39 |
-   | Limit 2 with idle tenant work (1 connection), 1 delivery | 11 + 15 + 19 + 5 = 50 | 12 + 24 + 3 = 39 |
-   | Limit 2, two connections, no delivery                    | 11 + 2 × 19 + 1 = 50  | 2 × 24 = 48      |
+   **Run budget.** One budget object is created at the start of each scheduled run
+   ([`run-budget.ts`](../../packages/core/src/modules/gateway/run-budget.ts):
+   `createRunBudget({ queries, fetches })` with `canAfford`, `charge` and `remaining`). On Workers
+   its ceiling is 45 of the 50 D1 queries per invocation, leaving 5 for a cold-start migration
+   check and anything uncounted, and the 50 external subrequests; Node runs unbudgeted. The purge
+   is charged first. Each later step, in order the idle service tenant purge, the catalog refresh
+   (with at least one connection whenever the budget covers one) and event delivery, declares the
+   worst-case cost of one unit of its work and starts the unit only while the budget still covers
+   it; whatever it cannot cover stays due or pending, unclaimed, for the next run, so nothing is
+   lost. A later step (durable job recovery) plugs in between the refresh and event delivery with
+   its own unit cost. Declared costs, each batched statement counted as a query (the catalog
+   writes as one, as the refresh budget does):
 
-   A connection's 19 is the refresh budget's 17 (an OAuth renewal under a held lease with lost
-   compare-and-swap rounds and every optional catalog) plus the schema-changed event. The default
-   run leaves 11 queries and 11 subrequests of headroom; the others reach the query limit exactly,
-   which is why the allowance drops to 1 and to 0 there.
+   | Unit                                                              | D1 queries | Fetches |
+   | ----------------------------------------------------------------- | ---------- | ------- |
+   | Purge and schema checks (always)                                  | 7          | 0       |
+   | Tenant selection, then one idle tenant                            | 1, then 15 | 0, 12   |
+   | Refresh's own statements, then one connection (19 with events on) | 3, then 17 | 0, 24   |
+   | Events step (1 with nothing to claim), then one delivery          | 4, then 1  | 0, 3    |
+
+   A connection's 17 covers an OAuth renewal under a held lease with lost compare-and-swap rounds
+   and every optional catalog; with events on a schema-changed event adds 2 statements to its
+   catalog batch, and a failed refresh's `mcp.server.disconnected` costs less than that. Worst
+   cases, held by
+   [`scheduled-refresh-budget.test.ts`](../../packages/core/test/gateway/scheduled-refresh-budget.test.ts),
+   which also asserts that no run measurably spends more than it declared:
+
+   | Run                                 | Refreshed | Deliveries | D1 queries           | Fetches      |
+   | ----------------------------------- | --------- | ---------- | -------------------- | ------------ |
+   | Events off, limit 2                 | 2         | none       | 11 + 2 × 17 = 45     | 48           |
+   | Events off, limit 2, tenant work    | 1         | none       | 11 + 15 + 17 = 43    | 36           |
+   | Events on, default limit or limit 2 | 1         | 5          | 11 + 19 + 4 + 5 = 39 | 24 + 15 = 39 |
+   | Events on, tenant work              | 1         | waits      | 11 + 15 + 19 = 45    | 36           |
+
+   With events on, a limit of 2 refreshes 1 connection (a second would need 49 queries); the other
+   stays due for the next run.
 9. **Access is checked again at every attempt.** In the same query that loads the delivery, the
    subscription must still be active and owned by the event's owner, and the event's subject must
    still be visible to that owner (the approval or connection still exists). Otherwise the delivery

@@ -5,7 +5,12 @@ import { markCatalogStale } from '../../src/catalog/index.js';
 import { claimCatalogRefresh } from '../../src/catalog/refresh-state.js';
 import { parseConfig } from '../../src/config.js';
 import { contextLoader, type GatewayContext } from '../../src/modules/gateway/context.js';
-import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import {
+  createGatewayModule,
+  type GatewayModuleOptions,
+  UNBOUNDED_RUN_BUDGET,
+  WORKERS_FREE_RUN_BUDGET,
+} from '../../src/modules/gateway/index.js';
 import {
   refreshStaleCatalogs,
   SCHEDULED_MAX_RESPONSE_BYTES,
@@ -762,14 +767,19 @@ describe('gateway module scheduled run', () => {
 
   it('refreshes up to the configured SCHEDULED_REFRESH_LIMIT', async () => {
     const s = await setup({ SCHEDULED_REFRESH_LIMIT: '3' });
-    for (const name of ['a', 'b', 'c', 'd', 'e']) await s.addConnection(name, null);
+    for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) await s.addConnection(name, null);
     const module = createGatewayModule(s.options);
-    expect((await module.runScheduled(s.services, { now: NOW })).refresh).toMatchObject({ selected: 3 });
+    // The default Workers Free run budget covers 2 connections; the others stay due.
+    expect((await module.runScheduled(s.services, { now: NOW })).refresh).toMatchObject({ selected: 2 });
     // An explicit option still wins over the configuration.
     s.clock.now = NOW + 1;
     expect((await module.runScheduled(s.services, { now: NOW + 1, limit: 1 })).refresh).toMatchObject({
       selected: 1,
     });
+    // Without a per-invocation budget the configured limit applies in full.
+    s.clock.now = NOW + 2;
+    const run = await module.runScheduled(s.services, { now: NOW + 2, runBudget: UNBOUNDED_RUN_BUDGET });
+    expect(run.refresh).toMatchObject({ selected: 3 });
   });
 
   it('purges up to the requested rounds and refuses out-of-range purge rounds', async () => {
@@ -794,7 +804,14 @@ describe('gateway module scheduled run', () => {
   it('does nothing without a database', async () => {
     const s = await setup();
     const result = await createGatewayModule(s.options).runScheduled({ ...s.services, db: undefined });
-    expect(result).toEqual({ refresh: null, purge: null, events: null, serviceTenantsPurged: null, failed: [] });
+    expect(result).toEqual({
+      refresh: null,
+      purge: null,
+      events: null,
+      serviceTenantsPurged: null,
+      failed: [],
+      budgetRemaining: WORKERS_FREE_RUN_BUDGET,
+    });
   });
 });
 

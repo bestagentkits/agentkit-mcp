@@ -57,7 +57,8 @@ export interface GatewayConfig {
   skillx?: SkillxConfig;
   /**
    * `SCHEDULED_REFRESH_LIMIT`: most upstream catalogs one scheduled run refreshes. Absent means the
-   * gateway default, which fits the Workers Free per-invocation budget; raise it on Workers Paid.
+   * gateway default, which fits the Workers Free per-invocation budget. The scheduled run's budget
+   * (`runBudget`, Workers Free sized by default) may refresh fewer.
    */
   scheduledRefreshLimit?: number;
   /**

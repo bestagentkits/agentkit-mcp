@@ -22,12 +22,19 @@ export const MAX_RETRY_DELAY_MS = 6 * 60 * 60_000;
 /** One webhook request (DNS check, connect, response headers) is cut after this long. */
 export const WEBHOOK_TIMEOUT_MS = 5_000;
 /**
- * Default deliveries one scheduled run attempts. Each costs at most 3 outbound fetches (the POST and
- * its DNS-over-HTTPS A and AAAA lookups) and one D1 statement; a run adds the purge of one table,
- * the claim, the load and one subscription update, so 5 deliveries cost 9 D1 queries and 15 fetches
- * (see `scheduled-events-budget.test.ts` for the whole run).
+ * Most deliveries one scheduled run attempts by default; a budgeted run attempts fewer when its
+ * budget covers fewer ({@link EVENT_DELIVERY_COST}, {@link eventStepCost}).
  */
 export const DEFAULT_DELIVERIES_PER_RUN = 5;
+/** One delivery: its outcome statement, and the POST with its DNS-over-HTTPS A and AAAA lookups. */
+export const EVENT_DELIVERY_COST = { queries: 1, fetches: 3 } as const;
+/**
+ * The scheduled step's own statements when it claims anything: the purge of `purgeTables` tables,
+ * the claim, the load and the one subscription update. With nothing to claim it runs only the purge.
+ */
+export function eventStepCost(purgeTables: number): { queries: number; fetches: number } {
+  return { queries: purgeTables + 3, fetches: 0 };
+}
 /**
  * Pause before the second immediate attempt of a delivery whose first attempt failed in a way worth
  * retrying; after that the scheduled backoff applies.

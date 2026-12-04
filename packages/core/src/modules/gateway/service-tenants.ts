@@ -3,6 +3,7 @@ import { type OwnerScope, ownerScope } from '../../store/owner-scope.js';
 import type { SqlDatabase } from '../../store/sql.js';
 import type { GatewayContext } from './context.js';
 import { DAY_MS, HOUR_MS } from './limits.js';
+import type { RunBudget, RunCost } from './run-budget.js';
 import { revokeConnectionGrant } from './upstream-ops.js';
 
 /**
@@ -32,6 +33,18 @@ export const SERVICE_TENANT_PURGE_LIMIT = 1;
  * of revocation. A tenant holding more grants is revoked over several runs before it is deleted.
  */
 export const SERVICE_TENANT_REVOKE_LIMIT = 2;
+/** The tenant selection a budgeted run makes before any tenant work. */
+export const SERVICE_TENANT_SELECTION_COST: RunCost = { queries: 1, fetches: 0 };
+
+/**
+ * Worst case of the work on one idle tenant: a credential read per revoked grant, the 11-statement
+ * deletion batch, the check and the audit row; each revocation sends at most 2 requests, each with
+ * its two DNS lookups.
+ */
+export function serviceTenantUnitCost(revokeLimit = SERVICE_TENANT_REVOKE_LIMIT): RunCost {
+  return { queries: revokeLimit + 13, fetches: revokeLimit * 6 };
+}
+
 /** Entries one runtime remembers per database before it forgets them all and writes again. */
 const TOUCH_MEMORY_MAX = 10_000;
 
@@ -159,15 +172,29 @@ async function revokeGrant(gateway: GatewayContext, owner: string, connectionId:
  * D1 cost per run, each statement of a batch counted as one query: the selection, then per tenant
  * one credential read per revoked grant and either the 11-statement deletion batch, a check and an
  * audit row (13), or one credential delete and an audit row (2). With the default bounds that is
- * at most 1 + 2 + 13 = 16 queries and 12 outbound fetches.
+ * at most 1 + 2 + 13 = 16 queries and 12 outbound fetches. With a `budget`, the selection runs only
+ * when the budget covers it and one tenant ({@link serviceTenantUnitCost}), and each tenant is
+ * worked on only when the budget still covers it; a skipped tenant stays for a later run.
  */
 export async function purgeIdleServiceTenants(
   gateway: GatewayContext,
   principalFor: (subject: string) => Principal,
   now: number,
-  { limit = SERVICE_TENANT_PURGE_LIMIT, revokeLimit = SERVICE_TENANT_REVOKE_LIMIT } = {},
+  {
+    limit = SERVICE_TENANT_PURGE_LIMIT,
+    revokeLimit = SERVICE_TENANT_REVOKE_LIMIT,
+    budget,
+  }: { limit?: number; revokeLimit?: number; budget?: RunBudget } = {},
 ): Promise<ServiceTenantPurgeResult> {
   const { db, audit } = gateway;
+  const unit = serviceTenantUnitCost(revokeLimit);
+  if (budget) {
+    const selection = SERVICE_TENANT_SELECTION_COST;
+    if (!budget.canAfford({ queries: selection.queries + unit.queries, fetches: selection.fetches + unit.fetches })) {
+      return { purged: 0, grants: 0, worked: false };
+    }
+    budget.charge(selection);
+  }
   const cutoff = now - SERVICE_TENANT_PURGE_IDLE_MS;
   // One more grant than the run may revoke, to tell whether any would remain.
   const { results } = await db
@@ -191,6 +218,10 @@ export async function purgeIdleServiceTenants(
   const outcome: ServiceTenantPurgeResult = { purged: 0, grants: 0, worked: results.length > 0 };
   const idle = 'EXISTS (SELECT 1 FROM service_tenants WHERE subject = ? AND last_seen_at <= ?)';
   for (const tenant of results) {
+    if (budget) {
+      if (!budget.canAfford(unit)) break;
+      budget.charge(unit);
+    }
     const grants = JSON.parse(tenant.grants) as string[];
     const room = Math.max(0, revokeLimit - outcome.grants);
     const batch = grants.slice(0, room);

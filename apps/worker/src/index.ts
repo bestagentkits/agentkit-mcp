@@ -39,7 +39,8 @@ export interface Env {
   SKILLX_TOKEN?: string;
   /**
    * Most upstream catalogs one cron run refreshes (1 to 100). Unset keeps the gateway default,
-   * which fits the Workers Free per-invocation budget; raise it on Workers Paid.
+   * which fits the Workers Free per-invocation budget. The run budget, sized for Workers Free,
+   * refreshes at most 2 per run whatever this says.
    */
   SCHEDULED_REFRESH_LIMIT?: string;
   /** OTLP/HTTP base URL; set to export traces (off by default). */
