@@ -21,11 +21,10 @@ import {
 import { describeCapabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
 import {
-  LISTEN_FIXED_QUERIES,
-  LISTEN_INVOCATION_QUERY_BUDGET,
   LISTEN_MAX_POLLS,
   LISTEN_POLL_INTERVAL_MS,
   ListenStreamLimiter,
+  listenCanOpen,
   listenLimitResponse,
   listenMaxPolls,
   pollingEventBus,
@@ -337,9 +336,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     const { parsedBody } = facts;
     const id = typeof parsedBody === 'object' && parsedBody !== null ? Reflect.get(parsedBody, 'id') : undefined;
     if (!release) return listenLimitResponse(id);
-    if (schemaSpent + LISTEN_FIXED_QUERIES > LISTEN_INVOCATION_QUERY_BUDGET) {
-      // A cold start that spent the invocation's budget on migrations leaves no room for the
-      // stream's own reads: refuse it for a second; the client re-listens on the now warm instance.
+    if (!listenCanOpen(schemaSpent, feed.admitQueries ?? 0)) {
+      // A cold start that spent the invocation's budget on migrations leaves no poll for the
+      // stream: refuse it for a second, before admission charges the owner's rate limit; the
+      // client re-listens on the now warm instance.
       release();
       return listenLimitResponse(id, 1);
     }

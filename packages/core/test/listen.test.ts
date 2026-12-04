@@ -4,6 +4,7 @@ import {
   LISTEN_INVOCATION_QUERY_BUDGET,
   LISTEN_MAX_POLLS,
   ListenStreamLimiter,
+  listenCanOpen,
   listenMaxPolls,
   pollingEventBus,
 } from '../src/listen.js';
@@ -161,5 +162,18 @@ describe('listenMaxPolls', () => {
       expect(listenMaxPolls(spent)).toBeGreaterThanOrEqual(0);
     }
     expect(listenMaxPolls(1, 5)).toBe(5);
+  });
+
+  it('opens a stream only when a poll would be left after admission and the baseline read', () => {
+    expect(listenCanOpen(0, 1)).toBe(true);
+    // 47 spent plus one admission query leaves one poll after the baseline read.
+    expect(listenCanOpen(47, 1)).toBe(true);
+    // 48 or 49 spent would admit (and charge) a stream that completes without polling.
+    expect(listenCanOpen(48, 1)).toBe(false);
+    expect(listenCanOpen(49, 1)).toBe(false);
+    expect(listenCanOpen(46, 2)).toBe(true);
+    expect(listenCanOpen(47, 2)).toBe(false);
+    expect(listenCanOpen(49, 0)).toBe(false);
+    expect(listenCanOpen(48, 0)).toBe(true);
   });
 });

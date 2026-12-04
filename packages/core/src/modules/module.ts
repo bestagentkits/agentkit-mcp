@@ -90,6 +90,8 @@ export interface ChangeFeed {
    * every stream is admitted at no cost. Throws when storage fails, which refuses the stream.
    */
   admit?(): Promise<ListenAdmission>;
+  /** Storage queries {@link admit} makes, known before it runs. Absent means none. */
+  readonly admitQueries?: number;
 }
 
 /** Whether a listen stream may open, and the storage queries deciding that cost. */

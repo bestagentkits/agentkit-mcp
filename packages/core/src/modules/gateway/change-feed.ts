@@ -46,6 +46,7 @@ export function gatewayChangeFeed(
     revision: () => readCatalogRevision(db, owner),
     ...(admission
       ? {
+          admitQueries: admission.rules.listen.length,
           async admit(): Promise<ListenAdmission> {
             const queries = admission.rules.listen.length;
             const decision = await admission.rateLimiter.checkAndConsume(rateLimitKey(principal), 'listen');

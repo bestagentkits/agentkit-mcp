@@ -18,11 +18,14 @@ export const LISTEN_MAX_POLLS = 40;
 export const LISTEN_INVOCATION_QUERY_BUDGET = 50;
 
 /**
- * Queries a stream needs before its first poll at the default rules: one admission query (the
- * owner's rate limit) and the baseline read. A request that already spent more than the rest of the
- * budget on schema migrations does not open a stream.
+ * Whether a stream may open after `spent` storage queries in its invocation (schema migration) and
+ * the `admitQueries` its admission will make: only when at least one poll would be left after the
+ * baseline read. Checked before admission charges the owner's rate limit, so a stream that could
+ * never poll does not use up one of the owner's opens; the client re-listens on the warm instance.
  */
-export const LISTEN_FIXED_QUERIES = 2;
+export function listenCanOpen(spent: number, admitQueries: number): boolean {
+  return listenMaxPolls(spent + admitQueries) > 0;
+}
 
 /**
  * Every this many polls a stream re-checks that the caller's token still verifies (signature,
