@@ -806,6 +806,8 @@ describe('scheduled maintenance budget with an abandoned job', () => {
     expect(oauth.tokenRequests).toHaveLength(0);
     expect(fetches.upstream).toBe(0);
     expectWithinFreeLimits(counter, fetches, result);
+    // Nothing was sent and nothing changed, so, as for the scheduled refresh, no refresh audit row.
+    expect(await auditDetails(raw, 'gateway.connection.refresh')).toEqual([]);
     // Paused for a poll, not settled with a renewal_busy tool error.
     const paused = await job(raw);
     expect(paused).toMatchObject({ status: 'working', attempts: 2, lease_until: NOW, result: null });

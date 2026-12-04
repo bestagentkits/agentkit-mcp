@@ -152,11 +152,14 @@ async function refreshCatalog(
         maxResponseBytes: SCHEDULED_MAX_RESPONSE_BYTES,
       })
     : await withRenewal(gateway, connection, (current) => refreshConnection(gateway, current, options));
+  // Another runtime holds the grant's renewal: nothing was sent and nothing changed, so, as in the
+  // scheduled refresh, a paused attempt writes no refresh audit row.
+  if (bounded && !outcome.ok && isRenewalBusy(outcome.error)) throw new JobDeferred(outcome.error.message);
   await auditRefresh(gateway, principal, outcome);
   if (bounded && !outcome.ok && boundedDeferral(connection, outcome.error)) {
-    // The scheduled limits stopped it, another runtime holds its grant's renewal, or its grant needs
-    // a renewal the run does not make: give the job back for the next poll, which renews and
-    // retries without those limits.
+    // The scheduled limits stopped it, or its grant needs a renewal the run does not make: give the
+    // job back for the next poll, which renews and retries without those limits. The connection
+    // records the reason, so the attempt is audited as the scheduled refresh audits it.
     throw new JobDeferred(outcome.error.message);
   }
   if (outcome.ok) {

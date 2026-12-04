@@ -3,6 +3,7 @@ import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
 import { JOB_MAINTENANCE_COST } from '../../src/modules/gateway/catalog-refresh-jobs.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import { UNBOUNDED_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import {
   JOB_LEASE_MS,
   JOB_MAINTENANCE_LIMIT,
@@ -448,6 +449,7 @@ describe('MCP Tasks: crash recovery', () => {
   it.each([
     ['free', JOB_MAINTENANCE_LIMIT],
     ['paid', JOB_PAID_PURGE_LIMIT],
+    ['unbounded', JOB_PAID_PURGE_LIMIT],
   ] as const)(
     'purges up to its per-run limit of expired job rows on the %s budget, in one statement',
     async (plan, limit) => {
@@ -470,7 +472,7 @@ describe('MCP Tasks: crash recovery', () => {
           OAUTH_ISSUER: 'https://as.test',
           MODULES: 'gateway',
           DATA_ENCRYPTION_KEYS: KEYRING,
-          SCHEDULED_RUN_BUDGET: plan,
+          ...(plan === 'unbounded' ? {} : { SCHEDULED_RUN_BUDGET: plan }),
         },
         { version: '0.0.0-test' },
       );
@@ -480,7 +482,11 @@ describe('MCP Tasks: crash recovery', () => {
         audit: sqlAuditSink(counted.db),
         authenticate: async () => new Response(null, { status: 401 }),
       };
-      const result = await module.runScheduled(services, { now: h.clock.now });
+      // Node passes the unbounded budget; Workers derive theirs from SCHEDULED_RUN_BUDGET.
+      const result = await module.runScheduled(services, {
+        now: h.clock.now,
+        ...(plan === 'unbounded' ? { runBudget: UNBOUNDED_RUN_BUDGET } : {}),
+      });
       expect(result.failed).toEqual([]);
       expect(result.jobs).toMatchObject({ purged: limit });
       const left = await h.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE id LIKE 'old-%'").first<{ n: number }>();
