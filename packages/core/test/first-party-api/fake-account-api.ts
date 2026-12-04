@@ -878,7 +878,9 @@ export function createFakeAccountApi() {
         return send(err(400, 'idempotency_key_required', 'Send an Idempotency-Key header'));
       }
       const ledgerKey = `${grant.grantId}\n${operation}\n${idempotencyKey}`;
-      const fingerprint = `${path} ${JSON.stringify(body)}`;
+      // As the real API: a confirmed commit's record covers its target (the path), not the
+      // confirmation token, so the same key with a new token for the same target replays.
+      const fingerprint = route.mutation === 'destructive' ? path : `${path} ${JSON.stringify(body)}`;
       const stored = ledger.get(ledgerKey);
       if (stored) {
         if (stored.fingerprint !== fingerprint) {

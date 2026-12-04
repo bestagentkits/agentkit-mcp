@@ -308,6 +308,31 @@ describe('account and contributor modules: confirmation and idempotency', () => 
     expect(h.fake.state.executed).toEqual([]);
   });
 
+  it('binds a confirmed commit key to its target, not to the confirmation token, as the API does', async () => {
+    const h = await createAccountHarness();
+    const client = await h.mcp(await h.token('account:security:manage'));
+    const preview = payload(
+      await client.callTool({ name: 'account_revoke_device', arguments: { deviceId: U1.device } }),
+    );
+    const { idempotencyKey } = preview.confirm.arguments;
+    await client.callTool({ name: 'account_revoke_device', arguments: preview.confirm.arguments });
+    // The same key and target with another token replays the stored result.
+    const replay = payload(
+      await client.callTool({
+        name: 'account_revoke_device',
+        arguments: { deviceId: U1.device, confirmationToken: 'cfm.another-token', idempotencyKey },
+      }),
+    );
+    expect(replay).toMatchObject({ status: 'revoked', idempotency: { key: idempotencyKey, replayed: true } });
+    // The same key for another target is a different request.
+    const other = await client.callTool({
+      name: 'account_revoke_device',
+      arguments: { deviceId: idsFor('user-2').device, confirmationToken: 'cfm.another-token', idempotencyKey },
+    });
+    expect(payload(other).error).toMatchObject({ code: 'conflict', apiCode: 'idempotency_conflict' });
+    expect(h.fake.state.executed).toEqual(['revoke.device']);
+  });
+
   it('removes a team seat only after its confirmed second call', async () => {
     const h = await createAccountHarness();
     const client = await h.mcp(await h.token('account:teams:manage'));
