@@ -1,4 +1,4 @@
-import type { Principal } from '../auth/verifier.js';
+import { type Principal, serviceOwnerLabel } from '../auth/principal.js';
 import { redactUrl } from '../net/redact-url.js';
 import type { SqlDatabase } from '../store/sql.js';
 import { stripSecrets } from '../upstream/upstream-error.js';
@@ -152,6 +152,26 @@ export function withoutPayloads(sink: AuditSink): AuditSink {
   };
 }
 
+/**
+ * Who acted, beyond subject and client: the principal kind, a delegated principal's actor chain
+ * and the owner a service principal's token names. Identifiers only, never a token or secret.
+ */
+export interface AuditActor {
+  principalKind: string | null;
+  /** JSON array of actor ids, nearest first, or null. */
+  actorChain: string | null;
+  /** `user:<id>` or `team:<id>`, or null. */
+  serviceOwner: string | null;
+}
+
+export function auditActor(principal: Principal | undefined): AuditActor {
+  return {
+    principalKind: principal?.kind ?? null,
+    actorChain: principal?.actors?.length ? JSON.stringify(principal.actors) : null,
+    serviceOwner: principal?.serviceOwner ? serviceOwnerLabel(principal.serviceOwner) : null,
+  };
+}
+
 /** Writes structured audit lines to the runtime log (Workers Observability, container stdout). */
 export const logAuditSink: AuditSink = {
   async record(principal, event) {
@@ -161,6 +181,7 @@ export const logAuditSink: AuditSink = {
         at: new Date().toISOString(),
         subject: principal?.subject ?? null,
         clientId: principal?.clientId ?? null,
+        ...auditActor(principal),
         action: event.action,
         target: event.target ?? null,
         outcome: event.outcome,
@@ -178,16 +199,22 @@ export function sqlAuditSink(db: SqlDatabase): AuditSink {
       try {
         const id = crypto.randomUUID();
         const at = Date.now();
+        const actor = auditActor(principal);
         const statements = [
           db
             .prepare(
-              'INSERT INTO audit_events (id, at, subject, client_id, action, target, outcome, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+              `INSERT INTO audit_events
+                 (id, at, subject, client_id, principal_kind, actor_chain, service_owner, action, target, outcome, detail)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .bind(
               id,
               at,
               principal?.subject ?? null,
               principal?.clientId ?? null,
+              actor.principalKind,
+              actor.actorChain,
+              actor.serviceOwner,
               event.action,
               event.target ?? null,
               event.outcome,

@@ -1,5 +1,6 @@
 import { OAuthError } from '@modelcontextprotocol/server';
 import { Hono } from 'hono';
+import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
@@ -12,6 +13,7 @@ import { registerImportRoutes } from './rest-import.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerProfileRoutes } from './rest-profiles.js';
 import { registerToolRoutes } from './rest-tools.js';
+import { touchServiceTenant } from './service-tenants.js';
 
 /**
  * The JSON management API under `/api/v1`. Every route needs a valid Bearer token for this
@@ -45,6 +47,7 @@ export function registerGatewayRoutes(
       throw error;
     }
     c.set('principal', auth);
+    await touchServiceTenant(c.var.gateway.db, auth, c.var.gateway.now());
     // Separation of duties: any change made with a token that can also invoke tools is refused, so
     // an agent can neither lift controls on its own calls nor undo ones a person set.
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
@@ -54,7 +57,7 @@ export function registerGatewayRoutes(
         new URL(c.req.url).pathname,
       );
       if (refused) return refused;
-      const limited = await c.var.gateway.rateLimiter.checkAndConsume(auth.subject, 'api_mutation');
+      const limited = await c.var.gateway.rateLimiter.checkAndConsume(rateLimitKey(auth), 'api_mutation');
       if (!limited.ok) {
         const action = `gateway.api.${c.req.method.toLowerCase()}`;
         await auditRateLimited(c.var.gateway.audit, auth, action, limited, new URL(c.req.url).pathname);

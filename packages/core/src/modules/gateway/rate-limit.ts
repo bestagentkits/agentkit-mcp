@@ -1,5 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import type { AuditSink } from '../../audit/audit.js';
+import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { SqlDatabase } from '../../store/sql.js';
 import { toolError } from '../../tools/tool-results.js';
@@ -349,7 +350,7 @@ export async function consumeToolCall(
   ctx: { rateLimiter: RateLimiter; audit: AuditSink },
   principal: Principal,
 ): Promise<CallToolResult | null> {
-  const decision = await ctx.rateLimiter.checkAndConsume(principal.subject, 'tool_call');
+  const decision = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
   if (decision.ok) return null;
   await auditRateLimited(ctx.audit, principal, 'gateway.tool.invoke', decision);
   return rateLimitedToolResult(decision);

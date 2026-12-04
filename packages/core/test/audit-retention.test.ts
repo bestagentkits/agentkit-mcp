@@ -17,7 +17,13 @@ import { credentialSecrets, parseStoredCredential } from '../src/upstream/creden
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 3);
-const principal: Principal = { subject: 'user-1', clientId: 'client-1', scopes: [], expiresAt: NOW / 1000 + 300 };
+const principal: Principal = {
+  subject: 'user-1',
+  clientId: 'client-1',
+  scopes: [],
+  expiresAt: NOW / 1000 + 300,
+  kind: 'user',
+};
 
 async function freshDb() {
   const db = openNodeSqlite();

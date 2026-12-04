@@ -15,6 +15,7 @@ import {
   type ProfileWriteResult,
 } from './profile-store.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
+import { budgetScope } from './service-tenants.js';
 
 const ToolRefs = z.array(z.string().max(200));
 const Mode = z.enum(['on_demand', 'direct', 'hybrid']) satisfies z.ZodType<(typeof EXPOSURE_MODES)[number]>;
@@ -188,7 +189,13 @@ export function registerProfileRoutes(api: Hono<ApiEnv>): void {
     const { isDefault, ...rest } = body;
     const fields = await checkFields(c, rest);
     if (fields instanceof Response) return fields;
-    const result = await c.var.gateway.profiles.create(c.var.principal.subject, fields, isDefault === true);
+    const { principal } = c.var;
+    const result = await c.var.gateway.profiles.create(
+      principal.subject,
+      fields,
+      isDefault === true,
+      budgetScope(principal),
+    );
     return answerWrite(c, 'gateway.profile.add', result, 201);
   });
 

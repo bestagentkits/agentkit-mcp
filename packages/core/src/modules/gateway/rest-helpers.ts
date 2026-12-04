@@ -133,6 +133,26 @@ export async function refuseIfInvoker(c: ApiContext, action: string, target?: st
   );
 }
 
+/**
+ * Refuse a human-review gate to a service principal: it owns its whole tenant and can mint a
+ * manage-only token beside its invoke token, so separation of duties cannot stop it vouching for
+ * the upstreams it chose itself. The refusal is audited with the reason only, never submitted values.
+ */
+export async function refuseServicePrincipal(
+  c: ApiContext,
+  action: string,
+  message: string,
+  audit: { target?: string; detail?: Record<string, unknown> } = {},
+): Promise<Response> {
+  await c.var.gateway.audit.record(c.var.principal, {
+    action,
+    outcome: 'denied',
+    ...(audit.target !== undefined ? { target: audit.target } : {}),
+    detail: { reason: 'principal_not_allowed', ...audit.detail },
+  });
+  return apiError(c, 403, 'principal_not_allowed', message);
+}
+
 /** `limit` (1..100, default 50) and `offset` (>= 0) query parameters, or a 400 Response. */
 export function pageParams(c: Context): { limit: number; offset: number } | Response {
   const limit = intParam(c.req.query('limit'), 50);
