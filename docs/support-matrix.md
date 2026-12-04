@@ -102,7 +102,8 @@ capabilities the MCP server advertises.
 - **Account and Contributor are verified in-process only.** The `account_*` and `contributor_*`
   tools, scope gating and challenges, token exchange per scope, tenant isolation, error mapping,
   two-call confirmation, idempotency keys and handoff links are covered by UNIT against a fake
-  authorization server and a fake Account and Contributor API built from its OpenAPI contract
+  authorization server and a fake Account and Contributor API modelled on its OpenAPI contract
+  (scopes, money gating, idempotency and confirmation per grant and operation; no business logic)
   ([`account-contributor.test.ts`](../packages/core/test/first-party-api/account-contributor.test.ts)).
   No deployment enables the modules yet, and no host has called them against the real APIs.
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the

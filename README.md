@@ -520,18 +520,27 @@ only what the code in this repository does today.
     `account:financial:read`, which the gateway adds to the exchange for the reads that can show
     them.
   - Every change sends an `Idempotency-Key`: the caller's `idempotencyKey`, or one the gateway
-    generates per call and returns in `idempotency.key` (with `replayed`), so a retry with that key
-    never repeats the change. Upgrade quotes use `requestId` the same way. Removing a seat and
+    generates per call. The key used comes back as `idempotency.key` in the result (with
+    `replayed`) and in the error after a timeout, transport error, `5xx` or unreadable answer, so a
+    retry with it is the same request and the API replays a change that already completed instead
+    of making it again. The API's contract names one exception: a change whose result was never
+    recorded (for example, the server stopped mid-request) stops blocking its key after 60 seconds,
+    and a retry then runs it. Upgrade quotes use `requestId` the same way. The gateway never retries
+    a change itself. Removing a seat and
     revoking a device, CLI session, connected app or publication take two calls: the first changes
     nothing and returns the API's impact preview, a five-minute `confirmationToken` and `confirm`,
     the exact arguments of the second call; only that second call commits.
+  - The gateway checks what it can before any request, as the API does: UUID path ids, trimmed and
+    bounded strings, `http(s)` publication links, the channel rules of a publication and an
+    invitation's at-least-one product access.
   - Payments, refunds, payouts, bank or KYC data, raw license keys, API key creation or reveal,
     downloads, account deletion, accepting the contributor agreement and linking GitHub or Discord
     stay on the website: reads return the API's `WebsiteHandoff` link (`requiresHumanApproval:
     true`), and no tool performs them. No tool takes a user id or `viewAs`.
   - Same token exchange, caching, response cap, scrubbing and error envelope as Build with AK, with
     the API's code in `apiCode`; one audit event per call records the scopes, request count, status,
-    API code and confirmation phase, never arguments, results, keys or tokens. See
+    API code and confirmation phase, never arguments, results, keys or tokens. A result is JSON
+    text, also sent as structured content when it is an object of at most 64 KiB. See
     [ADR 0010](docs/adr/0010-first-party-account-and-contributor-modules.md).
   - Per call: a cold read makes 3 external subrequests, a cached one 1; each call writes 1 audit
     event.

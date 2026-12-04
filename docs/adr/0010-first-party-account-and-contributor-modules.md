@@ -24,8 +24,11 @@ exchange client and the first-party module pattern of [ADR 0009](0009-first-part
    have separate audiences and an operator may offer one without the other.
 2. **One tool per API operation, no business logic.** Tool names follow the operations
    (`account_*`, `contributor_*`). The gateway validates input shape (UUID path ids, enums, lengths
-   and the idempotency key alphabet from the contract) and passes the API's answer through
-   unchanged. Figures, eligibility, prices, tiers, thresholds and policy come only from the API; a
+   and the idempotency key alphabet from the contract, strings trimmed as the API trims them,
+   `http(s)` links, and the cross-field rules the API states: a publication's channel decides
+   whether it carries a link or a Markdown body, and an invitation grants at least one product)
+   and passes the API's answer through unchanged. Checking first spares an exchange and a request,
+   and names the argument; the API stays the authority and still refuses what the gateway misses. Figures, eligibility, prices, tiers, thresholds and policy come only from the API; a
    tool never computes or estimates them. No tool takes a user id or `viewAs`; unknown arguments
    are dropped by the input schema.
 3. **Least privilege per call, listing by consent.** Each tool declares every scope its operation
@@ -37,18 +40,25 @@ exchange client and the first-party module pattern of [ADR 0009](0009-first-part
    fields only to a person who granted them. The `contributor` module advertises
    `account:financial:read` too, because its revenue fields depend on it.
 4. **Idempotent changes.** Every mutation carries an `Idempotency-Key`: the caller's
-   `idempotencyKey`, or a new random one per call. The key used is returned in
-   `idempotency.key` with `replayed` (the API's `Idempotent-Replayed`), so a caller retries an
-   unclear failure with the same key and the API replays instead of acting twice. Upgrade quotes
-   use the body's `requestId` the same way, as the contract specifies. The gateway itself never
-   retries a change.
+   `idempotencyKey`, or a new random one per call. The key used is returned as `idempotency.key`
+   in the result, with `replayed` (the API's `Idempotent-Replayed`), and in the error envelope of
+   every failure after the key was chosen. That matters most for the unclear failures (timeout,
+   transport error, `5xx`, an oversize or unreadable answer), where the change may have committed
+   without the caller seeing it: a retry with the returned key is the same logical request, and the
+   API replays a completed change instead of making it again. The API keys these records by caller
+   (for a delegated token, the OAuth grant), operation and key. The contract names the exception:
+   a change whose result was never recorded stops blocking its key after a 60-second lease, and a
+   retry after that runs it again. Upgrade quotes use the body's `requestId` the same way, as the
+   contract specifies, and their errors carry it as `requestId`. The gateway itself never retries a
+   change.
 5. **Confirmation as a two-call tool.** Destructive operations (remove a seat, revoke a device, CLI
    session or connected app, withdraw a publication) keep the API's flow in one tool: the first call,
    without `confirmationToken`, sends `{}` and returns the API's preview (`impact`,
    `confirmationToken`, `expiresAt`) plus `confirm`, the exact arguments of the confirming call,
    including a pre-generated idempotency key so its retry is safe. The second call, with the token,
-   commits. The gateway keeps no state between the calls: the API binds the token to the caller,
-   target and target state, and answers `confirmation_stale` (a gateway code of its own, with
+   commits. The gateway keeps no state between the calls: the API binds the token to the caller
+   (the grant, so another connected app of the same person cannot use it), operation, target and
+   target state, and answers `confirmation_stale` (a gateway code of its own, with
    remediation to preview again) for anything else. These tools are annotated destructive and
    idempotent; changes are not read-only; reads are read-only.
 6. **Website-only stays website-only.** Payments and checkout, refunds, payouts, bank or KYC data,
@@ -62,6 +72,10 @@ exchange client and the first-party module pattern of [ADR 0009](0009-first-part
    the tool kit (read, change and confirmed-change builders, scope-gated registration and the
    scope challenge). Build with AK keeps its own client because its API's error body and
    idempotency semantics differ.
+8. **Results as text, structured when small.** A result is its JSON as text, the repository's
+   convention for older hosts, and also as structured content when it is an object of at most
+   64 KiB. A larger answer (an API response may reach 1 MiB) is sent once, as text only, rather than
+   twice: the tools declare no output schema, so the text is always the complete result.
 
 ## Operations without a tool
 
