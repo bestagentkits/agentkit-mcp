@@ -1056,10 +1056,14 @@ describe('scheduled run budget with MCP Events', () => {
     // A second connection never fits (11 + 2 × 19 = 49), nor a resumed job after one.
     expect(RUN_QUERIES + 2 * connection.queries).toBeGreaterThan(45);
     expect(RUN_QUERIES + connection.queries + JOB_MAINTENANCE_COST.queries + recovery.queries).toBeGreaterThan(45);
-    // After tenant work no connection fits (11 + 17 + 19 = 47): the batch and 5 deliveries do (40).
+    // After tenant work no connection fits (11 + 17 + 19 = 47), so the refresh step is deferred
+    // without charging its own 3; the batch and 5 deliveries fit (8 + 17 + 3 + 9 = 37), a resumed
+    // job does not.
     expect(RUN_QUERIES + TENANT_QUERIES + connection.queries).toBe(47);
-    expect(RUN_QUERIES + TENANT_QUERIES + JOB_MAINTENANCE_COST.queries + five.queries).toBe(40);
-    within(40, TENANT_FETCHES + five.fetches);
+    const afterTenant = RUN_QUERIES - 3 + TENANT_QUERIES + JOB_MAINTENANCE_COST.queries;
+    expect(afterTenant + five.queries).toBe(37);
+    within(37, TENANT_FETCHES + five.fetches);
+    expect(afterTenant + recovery.queries).toBeGreaterThan(45);
     // With no catalog due, a resumed job leaves room for 4 deliveries: 11 + 3 + 23 + 1 + 3 + 4 = 45.
     expect(RUN_QUERIES + JOB_MAINTENANCE_COST.queries + recovery.queries + declaredEvents(4).queries).toBe(45);
     within(45, recovery.fetches + declaredEvents(4).fetches);

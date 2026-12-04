@@ -339,7 +339,7 @@ only what the code in this repository does today.
     deleting an idle service tenant (45 queries, 36 fetches). With MCP Events on, a connection costs
     19 queries, so a run refreshes 1 connection and delivers up to 5 webhooks (42 queries, 39
     fetches), and after deleting an idle tenant it defers the refresh to the next run and still
-    delivers (40 queries). Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
+    delivers (37 queries). Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
     queries count separately against D1's own limit of 50 queries per invocation on Free (and the
     1,000 internal-service subrequests), so the default fits both. A renewal the authorization
     server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;
