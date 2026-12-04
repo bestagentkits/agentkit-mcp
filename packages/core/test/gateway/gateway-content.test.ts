@@ -489,6 +489,24 @@ describe('gateway content: scopes', () => {
     });
   }
 
+  it('answers every cacheable method as private with no lifetime, whatever an upstream claims', async () => {
+    const h = await setup();
+    const token = await h.token(AGENT, 'user-1', 'agent');
+    const calls: [string, Record<string, unknown>][] = [
+      ['server/discover', {}],
+      ['tools/list', {}],
+      ['prompts/list', {}],
+      ['resources/list', {}],
+      ['resources/templates/list', {}],
+      ['resources/read', { uri: README }],
+    ];
+    for (const [method, params] of calls) {
+      const res = await modern(h, token, method, params);
+      const body = (await res.json()) as { result?: Record<string, unknown> };
+      expect(body.result, method).toMatchObject({ ttlMs: 0, cacheScope: 'private' });
+    }
+  });
+
   it('challenges a token missing mcp:invoke for federated content and mcp:discover for first-party content', async () => {
     const h = await setup();
     const discoverOnly = await h.token(DISCOVER, 'user-1', 'browser');

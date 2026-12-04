@@ -7,7 +7,7 @@ import type {
   ListToolsResult,
   ServerContext,
 } from '@modelcontextprotocol/server';
-import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { McpServer, type McpServerOptions, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { type Principal, principalOf } from './auth/verifier.js';
 import type { Capabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
@@ -96,6 +96,27 @@ export function changeFeedFor(runtime: ResolvedRuntime, principal: Principal | u
 
 const principalFromContext = (ctx: unknown) => principalOf((ctx as ServerContext | undefined)?.http?.authInfo);
 
+/**
+ * Cache hints for every 2026-era cacheable result (`CacheableResult`, SEP-2549): private and with
+ * no lifetime. Every list and read depends on the caller's token, grants, policies and exposure
+ * profile, and a revoked grant or a changed catalog must take effect on the next request, so nothing
+ * the gateway answers may be reused, by a shared cache or by the client itself. Set explicitly
+ * rather than relying on the SDK defaults (which match today), and never taken from an upstream:
+ * federated results are rebuilt from their contents alone.
+ */
+const PRIVATE_NO_STORE_HINTS: NonNullable<McpServerOptions['cacheHints']> = Object.fromEntries(
+  (
+    [
+      'server/discover',
+      'tools/list',
+      'prompts/list',
+      'resources/list',
+      'resources/templates/list',
+      'resources/read',
+    ] as const
+  ).map((method) => [method, { ttlMs: 0, cacheScope: 'private' as const }]),
+);
+
 /** Build one MCP server instance. Called once per HTTP request (stateless). */
 export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: FactoryContext = {}): McpServer {
   const principal = principalOf(ctx.authInfo);
@@ -108,6 +129,7 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     {
       instructions: SERVER_INSTRUCTIONS,
       capabilities: { tools: { listChanged }, resources: { listChanged } },
+      cacheHints: PRIVATE_NO_STORE_HINTS,
     },
   );
   const staticTools = recordToolNames(server);
