@@ -42,11 +42,14 @@ describe('Origin validation and CORS on the MCP endpoint', () => {
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get('access-control-allow-origin')).toBe('https://app.example');
     expect(preflight.headers.get('access-control-allow-headers')).toMatch(/Authorization/);
+    // Stateless serving has no session or stream resumption to offer.
+    expect(preflight.headers.get('access-control-allow-headers')).not.toMatch(/Mcp-Session-Id|Last-Event-ID/i);
 
     const challenged = await fetchApp(RESOURCE, modern('tools/list', {}, { origin: 'https://app.example' }));
     expect(challenged.status).toBe(401);
     expect(challenged.headers.get('access-control-allow-origin')).toBe('https://app.example');
     expect(challenged.headers.get('access-control-expose-headers')).toMatch(/WWW-Authenticate/);
+    expect(challenged.headers.get('access-control-expose-headers')).not.toMatch(/Mcp-Session-Id/i);
   });
 
   it('offers browsers only the methods the stateless transport serves', async () => {

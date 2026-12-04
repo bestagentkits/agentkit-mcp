@@ -105,9 +105,9 @@ const MCP_CORS_HEADERS = {
   // Serving is stateless: the transport answers GET (no standalone SSE stream) and DELETE (no
   // session to end) with 405, so browsers are offered only what it serves.
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers':
-    'Authorization, Content-Type, Accept, Last-Event-ID, Mcp-Session-Id, Mcp-Protocol-Version, Mcp-Method, Mcp-Name',
-  'Access-Control-Expose-Headers': 'Mcp-Session-Id, Mcp-Protocol-Version, WWW-Authenticate',
+  // No session or stream resumption either, so Mcp-Session-Id and Last-Event-ID are not offered.
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Method, Mcp-Name',
+  'Access-Control-Expose-Headers': 'Mcp-Protocol-Version, WWW-Authenticate',
   'Access-Control-Max-Age': '600',
 };
 
