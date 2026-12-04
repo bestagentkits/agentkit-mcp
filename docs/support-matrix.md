@@ -106,14 +106,15 @@ capabilities the MCP server advertises.
   (scopes, money gating, idempotency and confirmation per grant and operation; no business logic)
   ([`account-contributor.test.ts`](../packages/core/test/first-party-api/account-contributor.test.ts)).
   No deployment enables the modules yet, and no host has called them against the real APIs.
-- **MCP Tasks are verified in-process only, and off by default.** With `MCP_TASKS_ENABLED=true`
-  the gateway advertises `io.modelcontextprotocol/tasks` (2026-07-28) and serves
+- **MCP Tasks are verified in-process only.** Off by default and on in staging: with
+  `MCP_TASKS_ENABLED=true` the gateway advertises `io.modelcontextprotocol/tasks` (2026-07-28) and serves
   `mcp_refresh_catalog` as a task with `tasks/get`, `tasks/update` and `tasks/cancel`. Task
   creation, polling, cancellation, the `-32021` refusal of undeclaring clients, handle binding,
   expiry and restart recovery are covered by UNIT with raw 2026-era requests
   ([`mcp-tasks-gateway.test.ts`](../packages/core/test/tasks/mcp-tasks-gateway.test.ts)), since the
   pinned SDK client refuses `resultType: "task"`. No host has created or polled a task through a
-  deployment. The 2025-11-25 experimental tasks, `notifications/tasks` and federated upstream tasks
+  deployment; on staging, anonymous callers hold no `mcp:discover`, so the tool and tasks need a
+  signed-in caller. The 2025-11-25 experimental tasks, `notifications/tasks` and federated upstream tasks
   are not served ([ADR 0014](adr/0014-durable-jobs-and-mcp-tasks.md#not-supported)).
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the
   gateway. Delivering a skill file is not proof that the host activates it.

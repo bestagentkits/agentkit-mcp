@@ -20,7 +20,7 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
 
 ## Decision
 
-1. **One durable job store, two front doors.** A `jobs` table (migration `0009_durable_jobs`) holds
+1. **One durable job store, two front doors.** A `jobs` table (migration `0010_durable_jobs`) holds
    every job with its principal binding, status, result or error, attempts, lease, poll hint and
    expiry ([`job-store.ts`](../../packages/core/src/tasks/job-store.ts)). The MCP Tasks extension
    and the management API (`/api/v1/jobs`) are two views of the same rows; a job's id is its
@@ -61,10 +61,12 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
    the attempt stops. Work that already finished is reported as finished.
 7. **TTL, retention and polling.** A job and its result are kept one hour (`ttlMs`), then read as
    expired; rows are purged a day later. The poll hint is two seconds while a job runs. The
-   scheduled run expires, settles and purges in one batch, and resumes at most one abandoned job,
-   only within what the catalog refresh step left of `SCHEDULED_REFRESH_LIMIT`, so the run stays
-   within the Workers Free per-invocation budget.
-8. **Opt-in advertisement.** `MCP_TASKS_ENABLED` (default off) gates the extension capability, the
+   scheduled run expires, settles and purges in one batch, and resumes at most one abandoned job
+   on its own allowance, apart from `SCHEDULED_REFRESH_LIMIT`, so due catalogs never starve
+   recovery. A resumed job costs the D1 queries of one connection refresh, so next to the default
+   refresh the run stays within the Workers Free per-invocation budget (46 of 50 queries in the
+   worst case); a larger `SCHEDULED_REFRESH_LIMIT` already assumes Workers Paid.
+8. **Opt-in advertisement.** `MCP_TASKS_ENABLED` (default off; staging turns it on) gates the extension capability, the
    `tasks/*` handlers and the `mcp_refresh_catalog` tool. A client that declares the extension on
    the request gets a task; any other client, including every 2025-era client, gets the same
    refresh synchronously. The job store and `/api/v1/jobs` run whenever the gateway does.
@@ -83,7 +85,8 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
 
 ## Consequences
 
-- One more table and one more maintenance batch per scheduled run (one D1 call).
+- One more table, and two more D1 calls per scheduled run: the maintenance batch and the query
+  for an abandoned job.
 - The SDK adds `content: []` to a `CreateTaskResult` on `tools/call` (its contentless-result
   normalization); the extension's result type allows extra fields, so declaring clients are not
   affected. Should the SDK gain a Tasks runtime, the handlers in
