@@ -90,8 +90,11 @@ export function requestBudget(
   options: {
     maxRedirects?: number;
     reseal?: boolean;
-    /** Called for each request the budget lets through, before it is sent. */
-    onSend?: (init: RequestInit | undefined) => void;
+    /**
+     * Called for each request the budget let through once a final (non-redirect) response
+     * arrived. A request refused after redirects only never reached a handler that answers it.
+     */
+    onAnswer?: (init: RequestInit | undefined) => void;
   } = {},
 ): RequestBudget {
   let used = 0;
@@ -112,9 +115,10 @@ export function requestBudget(
         throw refusal;
       }
       used += 1;
-      options.onSend?.(init);
       try {
-        return await inner(input, init);
+        const response = await inner(input, init);
+        options.onAnswer?.(init);
+        return response;
       } catch (error) {
         if (error instanceof SafeFetchError && error.code === 'too_many_redirects') refusals.add(error);
         throw error;

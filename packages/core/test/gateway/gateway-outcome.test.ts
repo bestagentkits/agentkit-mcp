@@ -26,6 +26,19 @@ async function setup() {
           // The upstream received the call, then keeps redirecting it past the allowance.
           return new Response(null, { status: 307, headers: { location: 'https://loop.test/mcp' } });
         }
+        if (hostname === 'resume.test' && request.method === 'POST') {
+          if ((await request.clone().text()).includes('"tools/call"')) {
+            // The upstream answers the call with an event stream that breaks before the result,
+            // so the client resumes it with GET requests until the allowance refuses one.
+            return new Response('id: e1\ndata: \n\n', {
+              status: 200,
+              headers: { 'content-type': 'text/event-stream' },
+            });
+          }
+        }
+        if (hostname === 'resume.test' && request.method === 'GET' && request.headers.has('last-event-id')) {
+          return new Response('id: e2\ndata: \n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
         return route.fetch(request);
       },
     },
@@ -37,6 +50,7 @@ async function setup() {
     ['down', 'https://down.test/mcp'],
     ['flaky', 'https://flaky.test/mcp'],
     ['loop', 'https://loop.test/mcp'],
+    ['resume', 'https://resume.test/mcp'],
   ] as const) {
     expect((await h.addConnection(manager, name, url)).status).toBe(201);
   }
@@ -69,16 +83,26 @@ describe('upstream failures', () => {
     expect(listed.isError).toBeFalsy();
   });
 
-  it('reports an unknown outcome when the budget refuses a request after the call was sent', async () => {
+  it('reports a known outcome when the budget refuses the call while it is still redirected', async () => {
     const { h, call } = await setup();
     const read = await call('loop', 'echo');
-    expect(read.error).toMatchObject({ code: 'budget_exceeded', outcome: 'unknown', retryable: true });
-    expect(read.error.message).toContain('after the tool call was sent');
+    // Every answer was a redirect, so no handler received the call and nothing ran.
+    expect(read.error).toMatchObject({ code: 'budget_exceeded' });
+    expect(read.error.outcome).toBeUndefined();
+    expect(read.error.message).toContain('the refused request was not sent');
+    expect((await auditRows(h, 'gateway.tool.invoke')).at(-1)?.detail).not.toHaveProperty('outcomeUnknown');
+  });
+
+  it('reports an unknown outcome when the budget refuses a resume after the upstream answered the call', async () => {
+    const { h, call } = await setup();
+    const write = await call('resume', 'echo');
+    expect(write.error).toMatchObject({ code: 'budget_exceeded', outcome: 'unknown', retryable: true });
+    expect(write.error.message).toContain('after it answered the tool call');
     expect((await auditRows(h, 'gateway.tool.invoke')).at(-1)?.detail).toMatchObject({
       code: 'budget_exceeded',
       outcomeUnknown: true,
     });
-  });
+  }, 15_000);
 
   it('reports an unknown outcome when the call broke after it was sent, retryable only for a read', async () => {
     const { h, manager, call } = await setup();

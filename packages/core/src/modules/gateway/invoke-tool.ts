@@ -256,14 +256,15 @@ export async function invokeTool(
     });
   }
   const startedAt = Date.now();
-  // Set once the `tools/call` request itself leaves the gateway: from then on the upstream may have
-  // run the tool, whatever ends the call (a later refused request included).
-  let callSent = false;
+  // Set once the upstream answered the `tools/call` request itself (a redirect is not an answer):
+  // from then on it may have run the tool, whatever ends the call (a refused resume included). A
+  // call that broke in transit is covered by `isOutcomeUnknown` instead.
+  let callAnswered = false;
   const budget = requestBudget(CALL_MAX_REQUESTS, {
     maxRedirects: CALL_MAX_REDIRECTS,
     reseal: true,
-    onSend: (init) => {
-      if (isToolCallRequest(init?.body)) callSent = true;
+    onAnswer: (init) => {
+      if (isToolCallRequest(init?.body)) callAnswered = true;
     },
   });
   let upstream: UpstreamTarget | undefined;
@@ -282,6 +283,8 @@ export async function invokeTool(
       {
         signal: request.mcpReq.signal,
         maxResultBytes: ctx.config.upstreamMaxResultBytes,
+        // The allowance never refills, so a refused resume would leave the call waiting out its deadline.
+        resumeFailureIsFinal: (error) => budget.caused(error),
         onToolListChanged: () => {
           listChanged = true;
         },
@@ -319,14 +322,15 @@ export async function invokeTool(
   } catch (error) {
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
     const refused = budget.caused(error);
-    const budgetFailure = callSent ? CALL_BUDGET_EXCEEDED_AFTER_SEND : CALL_BUDGET_EXCEEDED;
+    const budgetFailure = callAnswered ? CALL_BUDGET_EXCEEDED_AFTER_ANSWER : CALL_BUDGET_EXCEEDED;
     const failure = refused ? budgetFailure : describeFailure(error);
     span.end(failure.code);
     if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
     if (listChanged) await noteUse(ctx, owner, connection.id, null, true);
-    // Once the call went out, a refusal of a later request (the client resuming a broken response
-    // stream) leaves the outcome as open as a broken connection does.
-    const unknown = refused ? callSent : isOutcomeUnknown(error);
+    // Once the upstream answered the call, a refusal of a later request (the client resuming a
+    // broken response stream) leaves the outcome as open as a broken connection does. A call
+    // refused while it was still being redirected never reached a handler, so nothing ran.
+    const unknown = refused ? callAnswered : isOutcomeUnknown(error);
     await audit({
       outcome: 'error',
       target,
@@ -349,10 +353,10 @@ export async function invokeTool(
   }
 }
 
-/** The failure of a call whose `tools/call` request was sent before the budget refused a later request. */
-const CALL_BUDGET_EXCEEDED_AFTER_SEND = {
+/** The failure of a call the upstream answered before the budget refused a later request. */
+const CALL_BUDGET_EXCEEDED_AFTER_ANSWER = {
   code: CALL_BUDGET_EXCEEDED.code,
-  message: `The upstream needed more HTTP requests than one call allows (${CALL_MAX_REQUESTS} requests, each following at most ${CALL_MAX_REDIRECTS} redirects) after the tool call was sent, so its result was not received`,
+  message: `The upstream needed more HTTP requests than one call allows (${CALL_MAX_REQUESTS} requests, each following at most ${CALL_MAX_REDIRECTS} redirects) after it answered the tool call, so its result was not received`,
 };
 
 /** Whether a request body is a JSON-RPC `tools/call` request (alone or in a batch). */
