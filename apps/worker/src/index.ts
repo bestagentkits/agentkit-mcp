@@ -39,6 +39,10 @@ export interface Env {
    * which fits the Workers Free per-invocation budget; raise it on Workers Paid.
    */
   SCHEDULED_REFRESH_LIMIT?: string;
+  /** OTLP/HTTP base URL; set to export traces (off by default). */
+  OTEL_EXPORTER_OTLP_ENDPOINT?: string;
+  /** Secret: `key=value` export headers such as a collector API key. Never logged. */
+  OTEL_EXPORTER_OTLP_HEADERS?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -50,6 +54,9 @@ const VERSION = '0.0.0-development';
 interface WaitUntil {
   waitUntil(promise: Promise<unknown>): void;
 }
+
+/** What Hono expects as an execution context; only `waitUntil` is ever called. */
+type ExecutionContextLike = Parameters<App['fetch']>[2];
 
 /**
  * The context of the request this isolate started most recently. Concurrent requests may hand a
@@ -86,6 +93,8 @@ function appFor(env: Env): Promise<App> {
     env.SKILLX_PACKAGES,
     env.SKILLX_BASE_URL,
     Boolean(env.SKILLX_TOKEN),
+    env.OTEL_EXPORTER_OTLP_ENDPOINT,
+    env.OTEL_EXPORTER_OTLP_HEADERS,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;
@@ -181,6 +190,7 @@ export default {
         { status: 503, headers: { 'Retry-After': '5' } },
       );
     }
-    return app.fetch(request);
+    // The execution context lets the app hand trace exports to waitUntil, after the response.
+    return ctx ? app.fetch(request, {}, ctx as ExecutionContextLike) : app.fetch(request);
   },
 };

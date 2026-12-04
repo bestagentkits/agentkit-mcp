@@ -4,6 +4,7 @@ import * as z from 'zod/v4';
 import type { Principal } from '../../auth/verifier.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { rateLimitNetwork } from '../../net/ip.js';
+import { type Trace, traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { isFlowToken } from '../../upstream/oauth-flow-store.js';
 import { isOpaqueValue, isScope, OAUTH_LIMITS, type OAuthGrant } from '../../upstream/oauth-grant.js';
@@ -198,7 +199,7 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
         ...(previous ? { grantRevoked: revoked } : {}),
       },
     });
-    const outcome = await finishConnection(gateway, principal, connection);
+    const outcome = await finishConnection(gateway, principal, connection, traceOf(c.req.raw));
     return c.json(
       outcome.ok
         ? { connection: connectionView(outcome.connection), catalog: outcome.summary }
@@ -249,8 +250,13 @@ function callbackPrincipal(owner: string): Principal {
   return { subject: owner, clientId: 'oauth-callback', scopes: [], expiresAt: 0 };
 }
 
-async function finishConnection(gateway: GatewayContext, principal: Principal, connection: UpstreamConnection) {
-  const test = await testUpstream(gateway, connection);
+async function finishConnection(
+  gateway: GatewayContext,
+  principal: Principal,
+  connection: UpstreamConnection,
+  trace: Trace | undefined,
+) {
+  const test = await testUpstream(gateway, connection, trace);
   if (!test.ok) {
     if (isRenewalBusy(test.error)) return test;
     const updated = await gateway.connections.update(connection.owner, connection.id, {
@@ -258,7 +264,7 @@ async function finishConnection(gateway: GatewayContext, principal: Principal, c
     });
     return { ...test, connection: updated ?? test.connection };
   }
-  const refreshed = await refreshConnection(gateway, test.connection);
+  const refreshed = await refreshConnection(gateway, test.connection, { trace });
   await auditRefresh(gateway, principal, refreshed);
   return refreshed;
 }

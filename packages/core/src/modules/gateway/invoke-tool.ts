@@ -4,6 +4,8 @@ import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
+import { startUpstreamSpan } from '../../telemetry/instrument.js';
+import { traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import type { GatewayContext } from './context.js';
@@ -243,11 +245,16 @@ export async function invokeTool(
   const budget = requestBudget(CALL_MAX_REQUESTS, { maxRedirects: CALL_MAX_REDIRECTS, reseal: true });
   let upstream: UpstreamTarget | undefined;
   let listChanged = false;
+  const span = startUpstreamSpan(traceOf(request.http?.authInfo), {
+    operation: 'call_tool',
+    connectionId: connection.id,
+    toolName: tool.name,
+  });
   try {
     const progressToken = request.mcpReq._meta?.progressToken;
     upstream = await targetFor(ctx, connection, budget);
     const result = await callTool(
-      upstream,
+      { ...upstream, fetch: span.countBytes(upstream.fetch) },
       { name: tool.name, arguments: input.arguments },
       {
         signal: request.mcpReq.signal,
@@ -267,6 +274,7 @@ export async function invokeTool(
             }),
       },
     );
+    span.end(result.isError ? 'tool_error' : 'success');
     // The upstream accepted the credential (a tool-level error is still an authenticated
     // answer), so a connection marked rejected earlier works again, if it still holds it.
     if (connection.status === 'auth_required') {
@@ -288,6 +296,7 @@ export async function invokeTool(
   } catch (error) {
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
     const failure = budget.caused(error) ? CALL_BUDGET_EXCEEDED : describeFailure(error);
+    span.end(failure.code);
     if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
     if (listChanged) await noteUse(ctx, owner, connection.id, null, true);
     await audit({

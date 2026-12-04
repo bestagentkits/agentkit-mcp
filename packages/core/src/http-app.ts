@@ -5,7 +5,8 @@ import {
   originValidationResponse,
   requireBearerAuth,
 } from '@modelcontextprotocol/server';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
+import { matchedRoutes } from 'hono/route';
 import { type AuditSink, logAuditSink, sqlAuditSink } from './audit/audit.js';
 import { SCOPES } from './auth/scopes.js';
 import {
@@ -19,6 +20,8 @@ import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps
 import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
 import { ensureSchema, type SqlDatabase } from './store/sql.js';
+import { createGatewayTracer, finishTraceWithResponse, mcpRequestAttributes } from './telemetry/instrument.js';
+import { bindTrace, type Trace } from './telemetry/tracer.js';
 
 export interface GatewayAppDeps extends ServerDeps {
   /** Override token verification (tests). Defaults to JWKS verification against the configured issuer. */
@@ -32,6 +35,8 @@ export interface GatewayAppDeps extends ServerDeps {
    * in `MODULES` and available.
    */
   modules?: readonly GatewayModule[];
+  /** Fetch used to export traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (tests); defaults to the global fetch. */
+  otlpFetch?: typeof fetch;
 }
 
 /** Resolve module state once per app. Unknown ids in `MODULES` are a configuration error. */
@@ -102,6 +107,24 @@ export function isAllowedOrigin(origin: string, allowedOrigins: readonly string[
   } catch {
     return false;
   }
+}
+
+/** The runtime's `waitUntil` (Workers), or undefined where the process outlives the request (Node). */
+function waitUntilOf(c: Context): ((work: Promise<unknown>) => void) | undefined {
+  try {
+    const ctx = c.executionCtx;
+    return (work) => ctx.waitUntil(work);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The registered path of the route that answered (for example `/api/v1/connections/:id`), never the raw path. */
+function routeTemplate(c: Context): string {
+  const route = matchedRoutes(c)
+    .filter((match) => match.method !== 'ALL')
+    .at(-1);
+  return route?.path ?? 'unmatched';
 }
 
 /** RFC 9728 path-aware location of this resource's metadata. */
@@ -188,6 +211,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   const handler = handlerFor(runtime);
   const degradedHandler = handlerFor(degraded);
 
+  const tracer = createGatewayTracer(config, deps.otlpFetch);
   const app = new Hono();
 
   app.use('*', async (c, next) => {
@@ -233,7 +257,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   const corsHeaders = (origin: string | null): Record<string, string> =>
     origin ? { ...MCP_CORS_HEADERS, 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {};
 
-  app.all(mcpPath, async (c) => {
+  async function serveMcp(c: Context, trace: Trace | undefined): Promise<Response> {
     const request = c.req.raw;
     const origin = request.headers.get('origin');
     // An empty Origin header is treated as absent, as the SDK's validator does.
@@ -254,6 +278,8 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     if (auth instanceof Response) response = auth;
     else {
       authInfo = auth;
+      // Tool callbacks receive this same AuthInfo object, which is how upstream spans find the trace.
+      if (trace) bindTrace(trace, authInfo);
       const ready = await schemaReady();
       response = await (ready ? handler : degradedHandler).fetch(request, authInfo ? { authInfo } : undefined);
     }
@@ -261,6 +287,21 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     const headers = new Headers(response.headers);
     for (const [key, value] of Object.entries(cors)) headers.set(key, value);
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
+
+  app.all(mcpPath, async (c) => {
+    if (!tracer) return serveMcp(c, undefined);
+    const trace = tracer.startTrace(`${c.req.method} ${mcpPath}`, mcpRequestAttributes(c.req.raw, mcpPath));
+    let response: Response;
+    try {
+      response = await serveMcp(c, trace);
+    } catch (error) {
+      trace.root.setAttribute('error.type', error instanceof Error ? error.name : 'unknown');
+      trace.root.end('error');
+      void trace.finish();
+      throw error;
+    }
+    return finishTraceWithResponse(trace, response, waitUntilOf(c));
   });
 
   app.get('/', (c) =>
@@ -272,6 +313,22 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       source: 'https://github.com/bestagentkits/agentkit-mcp',
     }),
   );
+
+  if (tracer) {
+    // One server span per management API request, named by its route template so identifiers in
+    // the path never reach the span. The trace is bound to the Request the route handlers see.
+    app.use(`${MODULE_ROUTE_PREFIX}*`, async (c, next) => {
+      const trace = tracer.startTrace(`${c.req.method} ${MODULE_ROUTE_PREFIX}`, {
+        'http.request.method': c.req.method,
+      });
+      bindTrace(trace, c.req.raw);
+      await next();
+      const route = routeTemplate(c);
+      trace.root.setAttribute('http.route', route);
+      trace.root.rename(`${c.req.method} ${route}`);
+      c.res = finishTraceWithResponse(trace, c.res, waitUntilOf(c));
+    });
+  }
 
   const enabledWithRoutes = runtime.modules.filter((state) => state.enabled && state.module.registerRoutes);
   if (enabledWithRoutes.length > 0) {
