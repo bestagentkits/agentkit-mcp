@@ -199,6 +199,24 @@ describe('OTLP metrics', () => {
     }
   });
 
+  it('names a random per-instance service.instance.id on every trace and metrics export', async () => {
+    const { c, call } = await setup({ OTEL_METRICS_EXPORTER: 'otlp' });
+    const before = c.posted.length;
+    await call({});
+    await call({});
+    await settle(c.posted, before + 4);
+    type Resource = { resource: { attributes: { key: string; value: { stringValue?: string } }[] } };
+    const ids = c.posted.slice(before).map((post) => {
+      const body = JSON.parse(post.body) as { resourceSpans?: Resource[]; resourceMetrics?: Resource[] };
+      const [resource] = body.resourceSpans ?? body.resourceMetrics ?? [];
+      return resource?.resource.attributes.find((attribute) => attribute.key === 'service.instance.id')?.value
+        .stringValue;
+    });
+    expect(ids).toHaveLength(4);
+    expect(new Set(ids).size).toBe(1);
+    expect(ids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  });
+
   it('posts no metrics by default', async () => {
     const { c, call } = await setup();
     const before = c.posted.length;

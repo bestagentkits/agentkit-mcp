@@ -94,8 +94,13 @@ recorded in the [evidence report](../phase-0-evidence.md#protocol-hardening-evid
    `mcp.client.operation.duration` to `/v1/metrics` with each exported trace. They are labelled by
    method, protocol version, upstream operation, outcome and error type only, never by tool names,
    which are unbounded per owner. A runtime without a long-lived process (Workers) cannot aggregate
-   in memory, so each data point counts one operation. Deployments that prefer collector-side
-   aggregation can leave metrics off and derive them from the spans.
+   in memory, so each data point counts one operation, and the resource carries a random
+   per-instance `service.instance.id` so concurrent instances' delta points are not taken for one
+   writer's overlapping intervals. Metrics cover only operations whose trace is exported (every
+   authenticated request and error, a sample of anonymous traffic), so they lean towards
+   authenticated traffic. Deployments that need unbiased or collector-side aggregation can leave
+   metrics off and derive them from the spans (for example the collector's `spanmetrics`
+   connector).
 7. **Unknown write outcomes are surfaced, never retried.**
    - A `tools/call` that fails after its request left the gateway is answered with
      `outcome: "unknown"`. This covers a transport failure, a timeout, a cancellation, an

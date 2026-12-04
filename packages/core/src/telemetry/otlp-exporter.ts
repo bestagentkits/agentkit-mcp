@@ -20,7 +20,7 @@ export interface OtlpExporterOptions {
   metricsUrl?: string;
   /** Extra request headers (`OTEL_EXPORTER_OTLP_HEADERS`), for example a collector API key. */
   headers?: Readonly<Record<string, string>>;
-  /** Resource attributes: service name, version, deployment environment. */
+  /** Resource attributes: service name, version, instance id, deployment environment. */
   resource: Record<string, AttributeValue>;
   fetch?: typeof fetch;
   timeoutMs?: number;

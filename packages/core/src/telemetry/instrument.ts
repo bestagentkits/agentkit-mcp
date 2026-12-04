@@ -3,6 +3,12 @@ import type { InboundTraceContext, McpRequestFacts } from '../mcp-request.js';
 import { createOtlpExporter } from './otlp-exporter.js';
 import { type AttributeValue, createTracer, type Span, type Trace, type Tracer } from './tracer.js';
 
+/**
+ * `service.instance.id`: random once per process or isolate, so a collector tells the delta metric
+ * points of concurrent runtime instances apart. It names nothing about a caller or the host.
+ */
+const SERVICE_INSTANCE_ID = crypto.randomUUID();
+
 /** The tracer for this instance, or undefined when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset (the default). */
 export function createGatewayTracer(config: GatewayConfig, exportFetch?: typeof fetch): Tracer | undefined {
   if (!config.otlp) return undefined;
@@ -13,6 +19,7 @@ export function createGatewayTracer(config: GatewayConfig, exportFetch?: typeof 
     resource: {
       'service.name': 'agentkit-mcp',
       'service.version': config.version,
+      'service.instance.id': SERVICE_INSTANCE_ID,
       'deployment.environment.name': config.environment,
     },
     ...(exportFetch ? { fetch: exportFetch } : {}),
