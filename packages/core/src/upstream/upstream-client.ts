@@ -46,10 +46,13 @@ export interface CallOptions {
   /** Caller cancellation; aborting it aborts the in-flight upstream HTTP request. */
   signal?: AbortSignal;
   /**
-   * Whether a failed resume of a broken response stream (a GET carrying `Last-Event-ID`) can never
-   * succeed, for example because the caller's request allowance refused it. The SDK only reports
-   * a failed resume and keeps the request pending, so a permanent failure ends the operation at
-   * once with that failure instead of waiting for the deadline.
+   * Whether a failed resume of one of the operation's own broken response streams (a GET carrying
+   * the `Last-Event-ID` of an event that arrived on a POST response stream, or on an earlier resume
+   * of one) can never succeed, for example because the caller's request allowance refused it. The
+   * SDK only reports a failed resume and keeps the request pending, so a permanent failure ends the
+   * operation at once with that failure instead of waiting for the deadline. A failed reconnect of
+   * the standalone background stream never ends the operation: its `Last-Event-ID` names an event of
+   * that stream, and an id seen on both kinds of stream counts as the background stream's.
    */
   resumeFailureIsFinal?: (error: unknown) => boolean;
 }
@@ -247,9 +250,74 @@ export function upstreamFailureCausedBy(error: unknown, match: (cause: unknown) 
   return false;
 }
 
-/** Whether a request resumes a broken response stream: a GET carrying `Last-Event-ID`. */
-function isResume(init: RequestInit | undefined): boolean {
-  return (init?.method ?? 'GET').toUpperCase() === 'GET' && new Headers(init?.headers).has('last-event-id');
+/** Event ids remembered per operation; past this the streams can no longer be told apart. */
+const MAX_TRACKED_EVENT_IDS = 10_000;
+
+/** A pending line longer than this that does not start with `id` is cut to its first characters. */
+const MAX_PENDING_LINE = 64;
+
+/**
+ * Which stream each event id of one operation arrived on, so a resume (a GET carrying
+ * `Last-Event-ID`) can be told apart: the SDK resumes a broken POST response stream, the operation's
+ * own, with the id of that stream's last event, and reconnects the standalone background stream
+ * with the id of the background stream's last event. A resume continues the stream it resumes, so
+ * the events it delivers count for that stream too.
+ */
+class StreamLineage {
+  private readonly own = new Set<string>();
+  private readonly background = new Set<string>();
+  private overflowed = false;
+
+  /** The stream a request opens or continues. Unknown and ambiguous ids count as background. */
+  kindOf(init: RequestInit | undefined): 'own' | 'background' {
+    if ((init?.method ?? 'GET').toUpperCase() !== 'GET') return 'own';
+    const lastEventId = new Headers(init?.headers).get('last-event-id');
+    if (lastEventId === null || this.overflowed) return 'background';
+    return this.own.has(lastEventId) && !this.background.has(lastEventId) ? 'own' : 'background';
+  }
+
+  /** Whether a request resumes one of the operation's own response streams. */
+  isOwnResume(init: RequestInit | undefined, kind: 'own' | 'background'): boolean {
+    return kind === 'own' && (init?.method ?? 'GET').toUpperCase() === 'GET';
+  }
+
+  /** Pass an event-stream response through unchanged, recording the id of each of its events. */
+  track(response: Response, kind: 'own' | 'background'): Response {
+    const type = response.headers.get('content-type')?.toLowerCase() ?? '';
+    if (!response.ok || !response.body || !type.includes('text/event-stream')) return response;
+    const ids = kind === 'own' ? this.own : this.background;
+    const record = (line: string) => {
+      if (!line.startsWith('id:')) return;
+      // Header values lose surrounding whitespace, so ids are compared trimmed.
+      const id = line.slice(3).trim();
+      if (id === '' || id.includes('\0')) return;
+      if (ids.size >= MAX_TRACKED_EVENT_IDS) this.overflowed = true;
+      else ids.add(id);
+    };
+    const decoder = new TextDecoder();
+    let pending = '';
+    const scan = (text: string, final: boolean) => {
+      const lines = (pending + text).split(/\r\n|\r|\n/);
+      pending = final ? '' : (lines.pop() ?? '');
+      for (const line of lines) record(line);
+      // Only an `id` line is ever recorded, so a long line of another field keeps just its start.
+      if (pending.length > MAX_PENDING_LINE && !pending.startsWith('id')) pending = pending.slice(0, 2);
+    };
+    const traced = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform: (chunk, controller) => {
+          scan(decoder.decode(chunk, { stream: true }), false);
+          controller.enqueue(chunk);
+        },
+        flush: () => scan(decoder.decode(), true),
+      }),
+    );
+    return new Response(traced, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
 }
 
 async function withUpstream<T>(
@@ -277,7 +345,9 @@ async function withUpstream<T>(
   const signal = signals.length === 1 ? deadline : AbortSignal.any(signals);
   const observed: ResponseObservation = {};
   const upstreamFetch = target.fetch;
+  const lineage = options.resumeFailureIsFinal ? new StreamLineage() : undefined;
   const guardedFetch: FetchLike = async (input, init) => {
+    const kind = lineage?.kindOf(init) ?? 'background';
     let response: Response;
     try {
       response = await upstreamFetch(input, {
@@ -285,7 +355,7 @@ async function withUpstream<T>(
         signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
       });
     } catch (error) {
-      if (isResume(init) && resume.failure === undefined && options.resumeFailureIsFinal?.(error)) {
+      if (lineage?.isOwnResume(init, kind) && resume.failure === undefined && options.resumeFailureIsFinal?.(error)) {
         resume.failure = error;
         resume.controller.abort(error);
       }
@@ -293,7 +363,8 @@ async function withUpstream<T>(
     }
     observed.status = response.status;
     observed.challenged = response.headers.has('www-authenticate');
-    return budget ? budget.cap(response) : response;
+    const capped = budget ? budget.cap(response) : response;
+    return lineage ? lineage.track(capped, kind) : capped;
   };
   const headers = { ...(target.credential.type === 'none' ? {} : (target.credential.headers ?? {})) };
   const transport = new StreamableHTTPClientTransport(new URL(target.url), {
@@ -317,6 +388,8 @@ async function withUpstream<T>(
       instructions: client.getInstructions() ?? null,
     };
     const value = await run({ client, signal, remainingMs, enterToolCall: () => (toolCall = true) });
+    // A step that tolerates its own failure (an optional catalog list) still ends the operation.
+    if (resume.failure !== undefined) throw resume.failure;
     return { session, value };
   } catch (error) {
     if (budget?.exceeded) {

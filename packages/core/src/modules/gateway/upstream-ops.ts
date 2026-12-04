@@ -267,6 +267,9 @@ export async function refreshConnection(
       { ...target, fetch: span.instrumentFetch(target.fetch) },
       {
         ...callOptions,
+        // The allowance never refills, so a refused resume of the refresh's own response stream
+        // would leave it waiting out its deadline; a refused background reconnect still does not.
+        ...(budget ? { resumeFailureIsFinal: (error: unknown) => budget.caused(error) } : {}),
         catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },
       },
     );

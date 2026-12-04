@@ -336,8 +336,9 @@ only what the code in this repository does today.
     a token the upstream rejects with 401 is not renewed and retried within the run, so the
     connection moves to `auth_required` and its next use renews it.
     Not counted: the first run on a new or upgrading database, which also applies one batch per
-    pending migration. An upstream that needs more requests (several `tools/list` pages, or a
-    redirect) is not refreshed by the cron: it fails with `budget_exceeded`, keeps its connection
+    pending migration. An upstream that needs more requests (several `tools/list` pages, a
+    redirect, or a resume of a broken list response stream, which ends the refresh at once rather
+    than at its deadline) is not refreshed by the cron: it fails with `budget_exceeded`, keeps its connection
     status, shows the reason as the connection's `lastError` and backs off, and its owner refreshes
     it manually. An upstream that sends more than 1 MiB fails fast with `too_large` the same way:
     its status stays, `lastError` says the scheduled 1 MiB limit was exceeded, it backs off, and a
