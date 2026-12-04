@@ -1,0 +1,95 @@
+# ADR 0014: Durable jobs and the MCP Tasks extension
+
+Status: proposed. Records a decision already implemented; the owner accepts or revises it.
+
+## Context
+
+Some gateway operations outlive a comfortable request: a catalog refresh reads every page of an
+upstream's tools, resources and prompts and may renew an OAuth grant first. Callers need a handle
+they can poll, a way to cancel, and an answer that survives the runtime stopping. The gateway is
+stateless per request ([ADR 0001](0001-portable-stateless-gateway.md)): no Durable Objects and no
+session state, and every durable fact lives in D1 (Workers) or SQLite (Node).
+
+MCP standardizes this as the Tasks extension (`io.modelcontextprotocol/tasks`, SEP-2663,
+protocol revision 2026-07-28). The pinned SDK (`@modelcontextprotocol/*` 2.4.0) ships no Tasks
+runtime: it keeps only the deprecated 2025-11-25 task vocabulary, strips the 2025 `tasks`
+capability on the 2026 era, and its client refuses `resultType: "task"`. It does let a server
+register `tasks/get` and `tasks/cancel` on the 2026 era with an explicit schema, pass a
+non-`complete` `resultType` through on `tools/call`, and read the per-request client capabilities.
+The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-evidence.md#mcp-tasks-contract-evidence).
+
+## Decision
+
+1. **One durable job store, two front doors.** A `jobs` table (migration `0009_durable_jobs`) holds
+   every job with its principal binding, status, result or error, attempts, lease, poll hint and
+   expiry ([`job-store.ts`](../../packages/core/src/tasks/job-store.ts)). The MCP Tasks extension
+   and the management API (`/api/v1/jobs`) are two views of the same rows; a job's id is its
+   `taskId`. The row is written before the request answers, so the extension's "durably created
+   before responding" holds on both runtimes. D1 is durable on Workers, so the extension may be
+   advertised there too; a runtime without a database has no gateway module and advertises nothing.
+2. **Statuses follow the extension**: `working`, `input_required`, `completed`, `failed`,
+   `cancelled`, plus expiry. `failed` is only for gateway faults, as a JSON-RPC error `-32603`
+   with `data.reason` (`expired`, `timeout`, `outcome_unknown`, `attempts_exhausted`, `internal`).
+   An upstream failure is the tool's own answer, so the job is `completed` with `isError: true`,
+   as the extension specifies for tool errors. No job kind asks for input yet, so
+   `input_required` is never produced and `tasks/update` only acknowledges.
+3. **Handles are opaque and bound.** A job id is 32 random bytes (base64url). Over MCP a job is the
+   caller's only when owner, client and grant all match the token, the token still holds the scope
+   the creating tool needed, and the resource the job acted on still exists
+   (`JobKind.visible`); anything else, including an unknown id, answers `-32602 Task not found`,
+   so a handle never confirms another principal's task. Losing the scope, revoking the grant
+   (a new grant is a different binding) or deleting the connection makes the result unreadable.
+   The management API, under `mcp:manage`, sees every job of the token subject, as it does every
+   other owner resource.
+4. **Idempotent creation and quotas in one statement.** An optional idempotency key (1 to 128
+   visible ASCII characters) is unique per owner, client and grant; a replay with the same request
+   returns the first job, a different request under the same key is refused
+   (`idempotency_conflict`). The insert carries the per-owner limit of 5 active jobs in its
+   `WHERE`, so concurrent creations cannot exceed it.
+5. **Crash-safe leases, never a blind retry.** An attempt claims the job under a fenced two-minute
+   lease and counts the attempt before running; settlement is fenced by the lease id. A stopped
+   runtime leaves the lease to run out; the next `tasks/get` or `GET /jobs/{id}` poll, or the
+   scheduled run, resumes the job. A kind declares whether it is idempotent: an idempotent kind is
+   re-run up to its attempt limit, and a kind that is not is settled `failed` with
+   `outcome_unknown` instead of running again after an interrupted attempt. Each attempt has a
+   deadline within half the lease. Catalog refresh is idempotent (it replaces the catalog as a
+   whole), with three attempts and a one-minute deadline, and re-checks on every attempt that the
+   connection still exists and is enabled.
+6. **Cooperative cancellation that widens nothing.** Cancelling needs the same binding as a read
+   and changes only the job: a job no runtime holds is cancelled at once, a running attempt is
+   aborted when it runs in this runtime, and otherwise the request is recorded and honoured when
+   the attempt stops. Work that already finished is reported as finished.
+7. **TTL, retention and polling.** A job and its result are kept one hour (`ttlMs`), then read as
+   expired; rows are purged a day later. The poll hint is two seconds while a job runs. The
+   scheduled run expires, settles and purges in one batch, and resumes at most one abandoned job,
+   only within what the catalog refresh step left of `SCHEDULED_REFRESH_LIMIT`, so the run stays
+   within the Workers Free per-invocation budget.
+8. **Opt-in advertisement.** `MCP_TASKS_ENABLED` (default off) gates the extension capability, the
+   `tasks/*` handlers and the `mcp_refresh_catalog` tool. A client that declares the extension on
+   the request gets a task; any other client, including every 2025-era client, gets the same
+   refresh synchronously. The job store and `/api/v1/jobs` run whenever the gateway does.
+
+## Not supported
+
+- **The 2025-11-25 experimental tasks** (`tasks/list`, `tasks/result`, the `task` request
+  parameter, the `tasks` capability): the SDK keeps them only as deprecated vocabulary, the 2026
+  extension is not wire-compatible with them, and SEP-2663 removed them.
+- **Federated upstream tasks**: the SDK client refuses `resultType: "task"`, so the gateway cannot
+  hold an upstream task handle cleanly. Upstream calls stay synchronous.
+- **`notifications/tasks`** over `subscriptions/listen`: the gateway keeps no listener state; clients
+  poll.
+- **Input requests** (`input_required` with `inputRequests`): no job kind asks for input until the
+  shared approval service can carry a continuation.
+
+## Consequences
+
+- One more table and one more maintenance batch per scheduled run (one D1 call).
+- The SDK adds `content: []` to a `CreateTaskResult` on `tools/call` (its contentless-result
+  normalization); the extension's result type allows extra fields, so declaring clients are not
+  affected. Should the SDK gain a Tasks runtime, the handlers in
+  [`mcp-tasks.ts`](../../packages/core/src/tasks/mcp-tasks.ts) are the single place to switch.
+- On Workers an attempt runs in `waitUntil`; one that outlives it is resumed by a poll or the cron
+  after its lease. On Node a REST-started attempt is not tracked by the graceful shutdown, and the
+  same recovery covers it.
+- A new job kind must state whether it is idempotent, re-validate its target on every attempt, and
+  define its visibility rule, or its results could outlive their source.

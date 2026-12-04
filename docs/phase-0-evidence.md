@@ -83,3 +83,58 @@ Staging runs `AUTH_MODE=optional` with `MODULES=gateway`
   limits on `mcp_call_tool` and management changes, audit retention with a purge, and opt-in payload
   recording have landed; a 15-minute Worker cron now runs the purge and a scheduled catalog
   refresh; discovery is still unthrottled. See the [threat model](threat-model.md).)
+
+## MCP Tasks contract evidence
+
+> **Stateful record**, observed 2026-12-04 (UTC) against the SDK pinned in `pnpm-lock.yaml` and the
+> published extension. Re-check both before changing the Tasks wire shapes. The decision this
+> evidence supports is [ADR 0014](adr/0014-durable-jobs-and-mcp-tasks.md).
+
+### Sources
+
+| Source                                                                                                                             | What it fixes                                                                                  |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [SEP-2663: Tasks Extension](https://modelcontextprotocol.io/seps/2663-tasks-extension.md) (Final)                                  | Extension id, methods, statuses, error codes, the removal of `tasks/list` and `tasks/result`   |
+| [Tasks extension overview](https://modelcontextprotocol.io/extensions/tasks/overview.md)                                           | Capability negotiation per request, server-directed task creation, polling and cancellation    |
+| [`ext-tasks` schema 2026-07-28](https://raw.githubusercontent.com/modelcontextprotocol/ext-tasks/main/schema/2026-07-28/schema.ts) | `Task`, `CreateTaskResult`, `DetailedTask`, `tasks/get`, `tasks/update`, `tasks/cancel` shapes |
+| [2025-11-25 tasks utility](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks.md)                      | The experimental vocabulary the pinned SDK still names, not wire-compatible with the extension |
+| `@modelcontextprotocol/server`, `client`, `core` 2.4.0 tarballs, integrity matching `pnpm-lock.yaml`                               | What the SDK serves, strips and refuses (below)                                                |
+
+### The extension as implemented
+
+| Element                 | Spec (2026-07-28)                                                                                                          | Gateway                                                                                         |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Negotiation             | Client declares `extensions["io.modelcontextprotocol/tasks"]` in the request's client capabilities; server advertises it   | Read from the request envelope; advertised through `server/discover` capabilities when enabled  |
+| Task creation           | Only `tools/call`; the server alone decides; never to a client that did not declare the extension                          | `mcp_refresh_catalog` only; non-declaring clients get the synchronous result                    |
+| `CreateTaskResult`      | `Result & Task & {resultType: "task"}`                                                                                     | Same, plus the SDK's `content: []` (see gaps)                                                   |
+| `Task`                  | `taskId`, `status`, `statusMessage?`, `createdAt`, `lastUpdatedAt` (ISO 8601), `ttlMs` (number or null), `pollIntervalMs?` | Same; `pollIntervalMs` only while `working` or `input_required`                                 |
+| `tasks/get`             | `{taskId}`, answers `DetailedTask`: `result` when completed, `error` when failed, `inputRequests` when input_required      | Same; a completed result is the tool result with `resultType: "complete"`                       |
+| `tasks/update`          | `{taskId, inputResponses}`, empty acknowledgement; responses for keys not outstanding are ignored                          | Acknowledges; no job kind has outstanding input requests                                        |
+| `tasks/cancel`          | `{taskId}`, empty acknowledgement; cooperative                                                                             | Same                                                                                            |
+| Unknown or expired task | `-32602` `Failed to retrieve task: Task not found` (or `Task has expired`)                                                 | Same wording per method (`retrieve`, `update`, `cancel`); a foreign handle answers as not found |
+| Undeclared client       | `-32021` (missing required client capability) on `tasks/*`                                                                 | Same, with `data.requiredCapabilities.extensions`                                               |
+| `failed`                | Only for JSON-RPC errors; tool errors are `completed` with `isError`                                                       | Same; gateway faults are `-32603` with `data.reason`                                            |
+
+### What the pinned SDK does
+
+- Every task schema it exports (`TaskSchema` with `ttl` and `pollInterval`, `tasks/get`,
+  `tasks/result`, `tasks/list`, `tasks/cancel`, `notifications/tasks/status`, the `task` request
+  parameter, the `tasks` capability) is marked deprecated 2025-11-25 vocabulary with no SDK runtime.
+  On the 2026 era it strips the `tasks` capability and the tool `execution` field from outbound
+  results.
+- `isExtensionReusedRequestMethod` ("The names SEP-2663 re-defines for the Tasks extension on the
+  era that removed them from core") admits `tasks/get` and `tasks/cancel` on the 2026 era when they
+  are registered with an explicit params schema; `tasks/update` is an ordinary custom method.
+- `stampResultType` passes a `resultType` other than `complete` through on `tools/call`,
+  `prompts/get` and `resources/read`.
+- The client's result decoding refuses `resultType: "task"` with `SdkErrorCode.UnsupportedResultType`.
+
+### Gaps and how they are handled
+
+| Gap                                                                                                | Handling                                                                                             |
+| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| No server Tasks runtime in the SDK                                                                 | The three methods are registered by hand on the low-level server, following the 2026-07-28 schema    |
+| `normalizeContentlessToolResult` adds `content: []` to a `CreateTaskResult` (it has no `task` key) | Left as is: the result type allows extra fields; covered by a test of the task result shape          |
+| The SDK client refuses `resultType: "task"`                                                        | Federated upstream tasks are not supported; upstream calls stay synchronous                          |
+| `notifications/tasks` needs `subscriptions/listen` and listener state                              | Not served; the gateway is stateless and clients poll                                                |
+| The 2025-11-25 experimental methods                                                                | Not served: no 2025 request carries the per-request capabilities, so `tasks/*` answer `-32021` there |
