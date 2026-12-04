@@ -154,6 +154,9 @@ export const CapabilitiesDocument = z
       .describe('Change notifications; the 2025 era has no stream to carry them and never advertises listChanged'),
     telemetry: z.object({
       traces: z.boolean().describe('Whether this instance exports OpenTelemetry traces'),
+      metrics: z
+        .boolean()
+        .describe('Whether it also exports MCP operation duration metrics (OTEL_METRICS_EXPORTER=otlp)'),
       protocol: z.literal('otlp/http-json').nullable(),
     }),
   })
@@ -382,6 +385,8 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       maxStreamMs: LISTEN_POLL_INTERVAL_MS * LISTEN_MAX_POLLS,
       maxStreamsPerOwner: MAX_LISTEN_STREAMS_PER_OWNER,
     },
-    telemetry: config.otlp ? { traces: true, protocol: 'otlp/http-json' } : { traces: false, protocol: null },
+    telemetry: config.otlp
+      ? { traces: true, metrics: config.otlp.metricsUrl !== undefined, protocol: 'otlp/http-json' }
+      : { traces: false, metrics: false, protocol: null },
   };
 }

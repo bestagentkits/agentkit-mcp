@@ -185,7 +185,7 @@ export async function testUpstream(
   const span = startUpstreamSpan(trace, { operation: 'test', connectionId: connection.id });
   try {
     target = await targetFor(ctx, connection);
-    const result = await testConnection({ ...target, fetch: span.countBytes(target.fetch) });
+    const result = await testConnection({ ...target, fetch: span.instrumentFetch(target.fetch) });
     span.end('success');
     const updated = await ctx.connections.update(connection.owner, connection.id, {
       status: 'connected',
@@ -253,7 +253,7 @@ export async function refreshConnection(
   try {
     target = await targetFor(ctx, connection, budget);
     const listed = await listAllTools(
-      { ...target, fetch: span.countBytes(target.fetch) },
+      { ...target, fetch: span.instrumentFetch(target.fetch) },
       {
         ...callOptions,
         catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },

@@ -38,10 +38,14 @@ import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './
 import { DEFAULT_MODULES } from './modules/registry.js';
 import { ensureSchema, type SqlDatabase } from './store/sql.js';
 import {
+  type AuthorizationOutcome,
+  continueInboundTrace,
   createGatewayTracer,
   finishTraceWithError,
   finishTraceWithResponse,
   labelMcpRequest,
+  recordListenPoll,
+  traceAuthorization,
 } from './telemetry/instrument.js';
 import { bindTrace, type Trace, traceOf } from './telemetry/tracer.js';
 
@@ -99,6 +103,12 @@ export function resolveRuntime(
     protectedResourceMetadata: protectedResourceMetadataUrl(config),
   });
   return { services, modules, capabilities };
+}
+
+/** The fixed label an `authorize` span records for a token check's result. */
+function authorizationOutcome(result: AuthInfo | Response): AuthorizationOutcome {
+  if (result instanceof Response) return result.status === 503 ? 'unavailable' : 'refused';
+  return principalOf(result) ? 'authenticated' : 'anonymous';
 }
 
 /**
@@ -238,7 +248,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     if (origin && !isAllowedOrigin(origin, config.allowedOrigins)) {
       return Response.json({ error: { code: 'forbidden_origin', message: 'Origin not allowed' } }, { status: 403 });
     }
-    const auth = await authenticate(request);
+    const auth = await traceAuthorization(traceOf(request), () => authenticate(request), authorizationOutcome);
     if (auth instanceof Response) return auth;
     const principal = principalOf(auth);
     if (!principal) return unauthenticated();
@@ -274,6 +284,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     request: Request,
     authInfo: AuthInfo | undefined,
     facts: McpRequestFacts,
+    trace: Trace | undefined,
   ): Promise<Response | undefined> {
     if (facts.route !== 'modern' || facts.method !== 'subscriptions/listen') return undefined;
     const principal = principalOf(authInfo);
@@ -289,6 +300,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       expiresAtMs: principal.expiresAt * 1000,
       intervalMs: deps.listen?.intervalMs ?? LISTEN_POLL_INTERVAL_MS,
       maxPolls: deps.listen?.maxPolls ?? LISTEN_MAX_POLLS,
+      onPoll: (outcome: 'unchanged' | 'changed' | 'error') => recordListenPoll(trace, outcome),
     };
     const bus = pollingEventBus(options, () => {
       close().catch(() => undefined);
@@ -370,7 +382,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     let response: Response;
     const auth =
       config.authMode === 'required' || (config.authMode === 'optional' && hasToken)
-        ? await authenticate(request)
+        ? await traceAuthorization(trace, () => authenticate(request), authorizationOutcome)
         : undefined;
     if (auth instanceof Response) response = auth;
     else {
@@ -384,11 +396,14 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       const inspected = await inspectMcpRequest(request);
       if ('refusal' in inspected) response = inspected.refusal;
       else {
-        if (trace) labelMcpRequest(trace, inspected.facts);
+        if (trace) {
+          continueInboundTrace(trace, inspected.facts.trace);
+          labelMcpRequest(trace, inspected.facts);
+        }
         const ready = await schemaReady();
         const { parsedBody } = inspected.facts;
         response =
-          (ready ? await serveListen(request, authInfo, inspected.facts) : undefined) ??
+          (ready ? await serveListen(request, authInfo, inspected.facts, trace) : undefined) ??
           (await (ready ? handler : degradedHandler).fetch(request, {
             ...(authInfo ? { authInfo } : {}),
             ...(parsedBody !== undefined ? { parsedBody } : {}),

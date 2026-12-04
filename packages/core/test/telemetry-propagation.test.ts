@@ -1,0 +1,164 @@
+import { describe, expect, it } from 'vitest';
+import { OPERATION_DURATION_BUCKETS } from '../src/telemetry/otlp-exporter.js';
+import { createGatewayHarness } from './gateway/gateway-harness.js';
+import { RESOURCE, rpc } from './helpers.js';
+
+const ENDPOINT = 'https://otel.test';
+const INBOUND_TRACE = '0af7651916cd43dd8448eb211c80319c';
+const INBOUND_PARENT = 'b7ad6b7169203331';
+const BAGGAGE = `user=${crypto.randomUUID()}`;
+
+interface Posted {
+  url: string;
+  body: string;
+}
+
+/** A collector that keeps every export body, traces and metrics alike. */
+function collector() {
+  const posted: Posted[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    posted.push({ url: String(input), body: String(init?.body ?? '') });
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  return { posted, fetch: fetchImpl };
+}
+
+async function settle(posted: Posted[], count: number) {
+  for (let i = 0; i < 100 && posted.length < count; i++) await new Promise((r) => setTimeout(r, 5));
+}
+
+async function setup(env: Record<string, string> = {}) {
+  const c = collector();
+  const h = await createGatewayHarness({ OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, ...env }, {}, { otlpFetch: c.fetch });
+  expect((await h.addConnection(await h.token('mcp:manage'))).status).toBe(201);
+  const invoker = await h.token('mcp:invoke');
+  /** A 2026-era mcp_call_tool whose `_meta` carries trace context, with other carriers in headers. */
+  const call = async (meta: Record<string, string>, headers: Record<string, string> = {}) => {
+    const res = await h.fetchApp(RESOURCE, {
+      ...rpc('tools/call', {
+        name: 'mcp_call_tool',
+        arguments: { server: 'upstream', tool: 'echo', arguments: { text: 'x' } },
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientCapabilities': {},
+          ...meta,
+        },
+      }),
+      headers: {
+        ...rpc('tools/call').headers,
+        authorization: `Bearer ${invoker}`,
+        'mcp-protocol-version': '2026-07-28',
+        'mcp-method': 'tools/call',
+        'mcp-name': 'mcp_call_tool',
+        ...headers,
+      },
+    });
+    expect(res.status).toBe(200);
+    await res.text();
+  };
+  return { c, h, call };
+}
+
+type Span = { traceId: string; spanId: string; parentSpanId?: string; name: string };
+const spansOf = (body: string): Span[] =>
+  (JSON.parse(body) as { resourceSpans: { scopeSpans: { spans: Span[] }[] }[] }).resourceSpans.flatMap((r) =>
+    r.scopeSpans.flatMap((s) => s.spans),
+  );
+
+describe('W3C trace context', () => {
+  it('continues the trace a request carries in _meta and propagates only traceparent upstream', async () => {
+    const { c, h, call } = await setup();
+    const before = c.posted.length;
+    const sentBefore = h.upstream.requests.length;
+    await call(
+      { traceparent: `00-${INBOUND_TRACE}-${INBOUND_PARENT}-01`, tracestate: 'vendor=meta', baggage: BAGGAGE },
+      { traceparent: '00-11111111111111111111111111111111-2222222222222222-01', baggage: BAGGAGE },
+    );
+    await settle(c.posted, before + 1);
+    const spans = spansOf(c.posted[before]?.body ?? '{}');
+    const root = spans.find((span) => span.name === 'POST /mcp');
+    const upstream = spans.find((span) => span.name === 'upstream call_tool echo');
+    expect(root).toMatchObject({ traceId: INBOUND_TRACE, parentSpanId: INBOUND_PARENT });
+    expect(upstream?.traceId).toBe(INBOUND_TRACE);
+
+    const sent = h.upstream.requests.slice(sentBefore);
+    expect(sent.length).toBeGreaterThan(0);
+    for (const headers of sent) {
+      expect(headers.get('traceparent')).toBe(`00-${INBOUND_TRACE}-${upstream?.spanId}-01`);
+      expect(headers.get('tracestate')).toBeNull();
+      expect(headers.get('baggage')).toBeNull();
+    }
+    // Baggage is never recorded either.
+    expect(c.posted[before]?.body).not.toContain(BAGGAGE);
+  });
+
+  it('falls back to the HTTP traceparent header and ignores a malformed one', async () => {
+    const { c, call } = await setup();
+    let before = c.posted.length;
+    await call({}, { traceparent: `00-${INBOUND_TRACE}-${INBOUND_PARENT}-00` });
+    await settle(c.posted, before + 1);
+    expect(spansOf(c.posted[before]?.body ?? '{}')[0]).toMatchObject({
+      traceId: INBOUND_TRACE,
+      parentSpanId: INBOUND_PARENT,
+    });
+
+    before = c.posted.length;
+    await call({ traceparent: 'not-a-traceparent' });
+    await settle(c.posted, before + 1);
+    const root = spansOf(c.posted[before]?.body ?? '{}')[0];
+    expect(root?.traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(root?.traceId).not.toBe(INBOUND_TRACE);
+    expect(root?.parentSpanId).toBeUndefined();
+  });
+
+  it('sends no traceparent upstream when telemetry is off', async () => {
+    const h = await createGatewayHarness();
+    expect((await h.addConnection(await h.token('mcp:manage'))).status).toBe(201);
+    expect(h.upstream.requests.every((headers) => headers.get('traceparent') === null)).toBe(true);
+  });
+});
+
+describe('OTLP metrics', () => {
+  it('posts MCP operation duration histograms next to the traces when OTEL_METRICS_EXPORTER=otlp', async () => {
+    const { c, call } = await setup({ OTEL_METRICS_EXPORTER: 'otlp' });
+    const before = c.posted.length;
+    await call({});
+    await settle(c.posted, before + 2);
+    const metrics = c.posted.slice(before).find((post) => post.url === `${ENDPOINT}/v1/metrics`);
+    expect(metrics).toBeDefined();
+    const body = JSON.parse(metrics?.body ?? '{}') as {
+      resourceMetrics: {
+        scopeMetrics: {
+          metrics: {
+            name: string;
+            unit: string;
+            histogram: { aggregationTemporality: number; dataPoints: { count: string; explicitBounds: number[] }[] };
+          }[];
+        }[];
+      }[];
+    };
+    const found = body.resourceMetrics.flatMap((r) => r.scopeMetrics.flatMap((s) => s.metrics));
+    expect(found.map((metric) => metric.name).sort()).toEqual([
+      'mcp.client.operation.duration',
+      'mcp.server.operation.duration',
+    ]);
+    for (const metric of found) {
+      expect(metric.unit).toBe('s');
+      expect(metric.histogram.aggregationTemporality).toBe(1);
+      expect(metric.histogram.dataPoints[0]).toMatchObject({ count: '1', explicitBounds: OPERATION_DURATION_BUCKETS });
+    }
+    // Tool names, hashed ids and byte counts stay in the traces only.
+    for (const absent of ['echo', 'gateway.connection.hash', 'response_bytes']) {
+      expect(metrics?.body).not.toContain(absent);
+    }
+  });
+
+  it('posts no metrics by default', async () => {
+    const { c, call } = await setup();
+    const before = c.posted.length;
+    await call({});
+    await settle(c.posted, before + 1);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(c.posted.slice(before).map((post) => post.url)).toEqual([`${ENDPOINT}/v1/traces`]);
+  });
+});

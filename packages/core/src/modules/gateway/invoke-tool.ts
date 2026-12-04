@@ -4,7 +4,7 @@ import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
-import { startUpstreamSpan } from '../../telemetry/instrument.js';
+import { startUpstreamSpan, tracePolicyDecision } from '../../telemetry/instrument.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
@@ -141,7 +141,10 @@ export async function invokeTool(
         : 'List tools again, or inspect it with mcp_get_tool.',
     );
   }
-  const decision = await evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) });
+  const trace = traceOf(request.http?.authInfo);
+  const decision = await tracePolicyDecision(trace, 'invoke', () =>
+    evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) }),
+  );
   if (decision.effect === 'deny') {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
     return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
@@ -246,7 +249,7 @@ export async function invokeTool(
   const budget = requestBudget(CALL_MAX_REQUESTS, { maxRedirects: CALL_MAX_REDIRECTS, reseal: true });
   let upstream: UpstreamTarget | undefined;
   let listChanged = false;
-  const span = startUpstreamSpan(traceOf(request.http?.authInfo), {
+  const span = startUpstreamSpan(trace, {
     operation: 'call_tool',
     connectionId: connection.id,
     toolName: tool.name,
@@ -255,7 +258,7 @@ export async function invokeTool(
     const progressToken = request.mcpReq._meta?.progressToken;
     upstream = await targetFor(ctx, connection, budget);
     const result = await callTool(
-      { ...upstream, fetch: span.countBytes(upstream.fetch) },
+      { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
       { name: tool.name, arguments: input.arguments },
       {
         signal: request.mcpReq.signal,

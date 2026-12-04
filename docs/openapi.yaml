@@ -3672,6 +3672,9 @@ components:
             traces:
               type: boolean
               description: "Whether this instance exports OpenTelemetry traces"
+            metrics:
+              type: boolean
+              description: "Whether it also exports MCP operation duration metrics (OTEL_METRICS_EXPORTER=otlp)"
             protocol:
               anyOf:
                 - type: string
@@ -3679,6 +3682,7 @@ components:
                 - type: "null"
           required:
             - traces
+            - metrics
             - protocol
           additionalProperties: false
       required:

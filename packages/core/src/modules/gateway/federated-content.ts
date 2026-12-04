@@ -413,7 +413,7 @@ async function governed<T, R>(
   try {
     upstream = await targetFor(ctx, connection, budget);
     const result = await op.run(
-      { ...upstream, fetch: span.countBytes(upstream.fetch) },
+      { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
       { signal: request.mcpReq.signal, maxResultBytes: ctx.config.upstreamMaxResultBytes },
     );
     answered = true;
