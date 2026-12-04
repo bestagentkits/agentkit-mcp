@@ -100,12 +100,15 @@ export {
   createContributorModule,
 } from './modules/contributor/index.js';
 export {
+  affordableUnits,
   BUILTIN_DEFAULT_PROFILE,
   createGatewayModule,
+  createRunBudget,
   DEFAULT_AUDIT_RETENTION_DAYS,
   DEFAULT_EXPOSURE_MODE,
   DEFAULT_HYBRID_LIMIT,
   DEFAULT_RATE_LIMITS,
+  type DeferredStep,
   destinationPolicyFor,
   EXPOSURE_MODES,
   type ExposureMode,
@@ -134,6 +137,7 @@ export {
   type RateLimitRule,
   type RunBudget,
   type RunCost,
+  runBudgetFor,
   SCHEDULED_REFRESH_DEFAULTS,
   SCHEDULER_CLIENT_ID,
   type ScheduledRefreshOptions,
@@ -144,8 +148,11 @@ export {
   WORKERS_PAID_RUN_BUDGET,
 } from './modules/gateway/index.js';
 export {
+  type CatalogRevision,
+  type ChangeFeed,
   type DynamicToolSource,
   type GatewayModule,
+  type ListenAdmission,
   MODULE_ROUTE_PREFIX,
   type ModuleServices,
 } from './modules/module.js';

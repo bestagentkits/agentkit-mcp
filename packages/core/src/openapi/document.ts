@@ -8,6 +8,7 @@ import {
   MAX_DELIVERY_ATTEMPTS,
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
+import { JOB_TTL_MS, MAX_ACTIVE_JOBS_PER_OWNER } from '../modules/gateway/catalog-refresh-jobs.js';
 import {
   MAX_CONNECTIONS_PER_OWNER,
   MAX_PENDING_APPROVALS_PER_OWNER,
@@ -24,6 +25,7 @@ import { ConnectionPatch, NewConnectionBody } from '../modules/gateway/rest-conn
 import { EVENT_ROUTE_FAILURES, NewSubscriptionBody } from '../modules/gateway/rest-events.js';
 import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
+import { NewJobBody } from '../modules/gateway/rest-jobs.js';
 import { CompleteBody, FLOW_STATUS, StartBody } from '../modules/gateway/rest-oauth.js';
 import { NewProfileBody, PROFILE_WRITE_FAILURES, ProfilePatch } from '../modules/gateway/rest-profiles.js';
 import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
@@ -81,6 +83,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   NewEventSubscriptionRequest: NewSubscriptionBody,
   NewProfileRequest: NewProfileBody,
   ProfilePatchRequest: ProfilePatch,
+  NewJobRequest: NewJobBody,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -129,6 +132,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ProfileView: S.ProfileView,
   ProfileList: S.ProfileList,
   ProfileEnvelope: S.ProfileEnvelope,
+  JobView: S.JobView,
+  JobList: S.JobList,
+  JobEnvelope: S.JobEnvelope,
   ClientMetadataDocument: S.ClientMetadataDocument,
   CapabilitiesDocument,
 };
@@ -462,6 +468,51 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     ok: { 204: null },
     errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/jobs',
+    operationId: 'listJobs',
+    tag: 'jobs',
+    summary: "List the caller's unexpired background jobs, newest first",
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'JobList' },
+  },
+  {
+    method: 'post',
+    path: '/jobs',
+    operationId: 'createJob',
+    tag: 'jobs',
+    summary: 'Start a background job; reuse an idempotency key to retry the creation safely',
+    description: `Answers 202 with a new job, or 200 with the job an earlier request with the same \`idempotencyKey\` created for this token's subject, client and grant. At most ${MAX_ACTIVE_JOBS_PER_OWNER} jobs run per owner; a job and its result are kept ${JOB_TTL_MS / 60_000} minutes. Poll \`GET /jobs/{id}\`.`,
+    access: 'manage',
+    body: 'NewJobRequest',
+    ok: { 200: 'JobEnvelope', 202: 'JobEnvelope' },
+    errors: { 404: ['not_found'], 409: ['connection_disabled', 'limit_reached', 'idempotency_conflict'] },
+  },
+  {
+    method: 'get',
+    path: '/jobs/{id}',
+    operationId: 'getJob',
+    tag: 'jobs',
+    summary: 'Read one job with its result or error',
+    description: 'A job whose connection was deleted reads as not found.',
+    access: 'manage',
+    ok: { 200: 'JobEnvelope' },
+    errors: { 404: ['not_found'], 410: ['job_expired'] },
+  },
+  {
+    method: 'post',
+    path: '/jobs/{id}/cancel',
+    operationId: 'cancelJob',
+    tag: 'jobs',
+    summary: 'Request cancellation of a running job',
+    description:
+      'Cancellation is cooperative: a job no runtime holds is cancelled at once, a running one stops its attempt and may still end completed when its work had already finished. Nothing an attempt already changed is undone.',
+    access: 'manage',
+    ok: { 200: 'JobEnvelope' },
+    errors: { 404: ['not_found'], 409: ['job_finished'], 410: ['job_expired'] },
   },
   {
     method: 'get',
@@ -865,6 +916,7 @@ export function buildOpenApiDocument() {
       { name: 'approvals', description: 'Human approval of single tool calls' },
       { name: 'policies', description: "The owner's allow, deny and approve rules" },
       { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },
+      { name: 'jobs', description: 'Durable background jobs (also served as MCP tasks)' },
       {
         name: 'events',
         description: 'MCP Events webhook subscriptions and delivery diagnostics (only with MCP_EVENTS_ENABLED)',

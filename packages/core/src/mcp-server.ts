@@ -7,11 +7,12 @@ import type {
   ListToolsResult,
   ServerContext,
 } from '@modelcontextprotocol/server';
-import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
-import { principalOf } from './auth/verifier.js';
+import { McpServer, type McpServerOptions, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { type Principal, principalOf } from './auth/verifier.js';
 import type { Capabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
 import {
+  type ChangeFeed,
   type DynamicContentSource,
   type DynamicToolSource,
   type GatewayModule,
@@ -65,24 +66,89 @@ export interface ResolvedRuntime {
 /** Context the HTTP handler passes to the per-request factory. */
 export interface FactoryContext {
   authInfo?: AuthInfo | undefined;
+  /** The protocol era the SDK builds this instance for; `subscriptions/listen` exists only on `modern`. */
+  era?: 'legacy' | 'modern' | undefined;
+}
+
+/**
+ * The change feed for `subscriptions/listen`: the feed of every enabled module that serves this
+ * principal, summed counter by counter, or undefined when no module offers one. A module that does
+ * not serve the principal (a service principal on a person-only module) contributes nothing, so a
+ * listen stream never reports changes to lists the caller cannot see.
+ */
+export function changeFeedFor(runtime: ResolvedRuntime, principal: Principal | undefined): ChangeFeed | undefined {
+  const feeds = runtime.modules
+    .filter((state) => state.enabled && moduleServes(state.module, principal))
+    .flatMap((state) => state.module.changeFeed?.(runtime.services, principal) ?? []);
+  if (feeds.length === 0) return undefined;
+  if (feeds.length === 1) return feeds[0];
+  return {
+    // Every feed may admit, so the stream's admission can cost all of their queries.
+    admitQueries: feeds.reduce((sum, feed) => sum + (feed.admitQueries ?? 0), 0),
+    async admit() {
+      // Every feed admits in turn; the first refusal refuses the stream.
+      let queries = 0;
+      for (const feed of feeds) {
+        const admission = (await feed.admit?.()) ?? { ok: true, queries: 0 };
+        queries += admission.queries;
+        if (!admission.ok) return { ...admission, queries };
+      }
+      return { ok: true, queries };
+    },
+    async revision() {
+      const all = await Promise.all(feeds.map((feed) => feed.revision()));
+      return all.reduce(
+        (sum, r) => ({
+          tools: sum.tools + r.tools,
+          prompts: sum.prompts + r.prompts,
+          resources: sum.resources + r.resources,
+        }),
+        { tools: 0, prompts: 0, resources: 0 },
+      );
+    },
+  };
 }
 
 const principalFromContext = (ctx: unknown) => principalOf((ctx as ServerContext | undefined)?.http?.authInfo);
 
+/**
+ * Cache hints for every 2026-era cacheable result (`CacheableResult`, SEP-2549): private and with
+ * no lifetime. Every list and read depends on the caller's token, grants, policies and exposure
+ * profile, and a revoked grant or a changed catalog must take effect on the next request, so nothing
+ * the gateway answers may be reused, by a shared cache or by the client itself. Set explicitly
+ * rather than relying on the SDK defaults (which match today), and never taken from an upstream:
+ * federated results are rebuilt from their contents alone.
+ */
+const PRIVATE_NO_STORE_HINTS: NonNullable<McpServerOptions['cacheHints']> = Object.fromEntries(
+  (
+    [
+      'server/discover',
+      'tools/list',
+      'prompts/list',
+      'resources/list',
+      'resources/templates/list',
+      'resources/read',
+    ] as const
+  ).map((method) => [method, { ttlMs: 0, cacheScope: 'private' as const }]),
+);
+
 /** Build one MCP server instance. Called once per HTTP request (stateless). */
 export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: FactoryContext = {}): McpServer {
+  const principal = principalOf(ctx.authInfo);
+  // Serving is stateless. On the 2026 era a `subscriptions/listen` stream carries
+  // `notifications/*/list_changed` to a caller whose lists a module can change (see the HTTP app);
+  // the 2025 era has no stream to push them on (no session, GET answers 405), so it never claims them.
+  const listChanged = ctx.era === 'modern' && changeFeedFor(runtime, principal) !== undefined;
   const server = new McpServer(
     { name: SERVER_NAME, title: 'AgentKit MCP', version: deps.config.version },
-    // Serving is stateless: no session outlives its request, so there is never a stream to push
-    // `notifications/*/list_changed` on. Hosts see a changed set on their next list request.
     {
       instructions: SERVER_INSTRUCTIONS,
-      capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+      capabilities: { tools: { listChanged }, resources: { listChanged } },
+      cacheHints: PRIVATE_NO_STORE_HINTS,
     },
   );
   const staticTools = recordToolNames(server);
   if (deps.trackWork) trackToolCalls(server, deps.trackWork);
-  const principal = principalOf(ctx.authInfo);
   // Every skills path below reads through this one scope-checking provider.
   const skills = requireSkillsRead(deps.skills);
   createSkillsExtension(skills, principalFromContext).attach(server);
@@ -118,7 +184,7 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     if (contentSource) content.push(contentSource);
   }
   if (dynamic.length > 0) serveDynamicTools(server, staticTools, dynamic, deps.trackWork);
-  if (content.length > 0) serveDynamicContent(server, content, deps.trackWork);
+  if (content.length > 0) serveDynamicContent(server, content, deps.trackWork, listChanged);
   return server;
 }
 
@@ -227,12 +293,13 @@ async function chainedPage<T>(
  * own handlers are taken through `_getRequestHandler` and wrapped, a source answers first only for
  * an item it recognizes, and everything else reaches the SDK handler. Lists put the static entries
  * (unpaged) first, then each source's pages. Advertises `prompts` and `completions` (resources are
- * always advertised, for the skills), all with `listChanged: false` since serving is stateless.
+ * always advertised, for the skills), with `listChanged` as {@link buildMcpServer} decided.
  */
 function serveDynamicContent(
   server: McpServer,
   sources: readonly DynamicContentSource[],
   track: ((work: Promise<unknown>) => void) | undefined,
+  listChanged: boolean,
 ): void {
   // Justified cast: the accessor is `protected` on the SDK's Protocol class and has no public twin.
   const protocol = server.server as unknown as { _getRequestHandler(method: string): Handler | undefined };
@@ -245,7 +312,7 @@ function serveDynamicContent(
   const promptsStatic = sdk('prompts/list');
   const getStatic = sdk('prompts/get');
   const completeStatic = sdk('completion/complete');
-  server.server.registerCapabilities({ prompts: { listChanged: false }, completions: {} });
+  server.server.registerCapabilities({ prompts: { listChanged }, completions: {} });
   const tracked = <T>(work: Promise<T>): Promise<T> => {
     track?.(work.catch(() => undefined));
     return work;

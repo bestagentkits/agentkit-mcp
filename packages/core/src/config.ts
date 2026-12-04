@@ -46,6 +46,18 @@ export interface GatewayConfig {
   /** `UPSTREAM_REQUIRE_TOOL_APPROVAL`: newly discovered upstream tools stay quarantined until a manager approves them. */
   upstreamRequireToolApproval: boolean;
   /**
+   * `MCP_TASKS_ENABLED`: advertise the MCP Tasks extension, serve `tasks/get`, `tasks/update` and
+   * `tasks/cancel`, and register `mcp_refresh_catalog`. Off by default.
+   */
+  mcpTasksEnabled: boolean;
+  /**
+   * `MCP_EVENTS_ENABLED`: the gateway-owned MCP Events webhook delivery (event outbox, webhook
+   * subscriptions under `/api/v1/events`, scheduled delivery). Off by default; needs the `gateway`
+   * module. Not the native Events extension, which is never advertised in the capabilities or
+   * `initialize`. Off means no routes, no outbox writes and no deliveries.
+   */
+  mcpEventsEnabled: boolean;
+  /**
    * `UPSTREAM_MAX_RESULT_BYTES`: cap on the bytes an upstream may send for one tool call; a larger
    * result is refused with `too_large`. Positive integer up to {@link MAX_UPSTREAM_MAX_RESULT_BYTES}.
    */
@@ -109,12 +121,6 @@ export interface GatewayConfig {
    * deployment.
    */
   ownerSubject?: string;
-  /**
-   * `MCP_EVENTS_ENABLED`: the gateway-owned MCP Events webhook delivery (event outbox, webhook
-   * subscriptions under `/api/v1/events`, scheduled delivery). Off by default; needs the `gateway`
-   * module. Off means no routes, no outbox writes and no deliveries.
-   */
-  eventsEnabled: boolean;
 }
 
 export interface OtlpConfig {
@@ -128,6 +134,11 @@ export interface OtlpConfig {
    * anonymous traffic never adds collector volume; authenticated requests are always exported.
    */
   unauthenticatedSampleRatio: number;
+  /**
+   * OTLP/HTTP JSON metrics URL (endpoint plus `/v1/metrics`) when `OTEL_METRICS_EXPORTER=otlp`;
+   * absent (the default, `none`) means no metrics are sent.
+   */
+  metricsUrl?: string;
 }
 
 export interface GatewayClientConfig {
@@ -186,7 +197,8 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     version: env.APP_VERSION ?? defaults.version,
     upstreamAllowPrivateNetworks: parseBoolean(env, 'UPSTREAM_ALLOW_PRIVATE_NETWORKS'),
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
-    eventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
+    mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
+    mcpEventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
       env,
       'UPSTREAM_MAX_RESULT_BYTES',
@@ -209,7 +221,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (env.CONTRIBUTOR_API_AUDIENCE) config.contributorApiAudience = requireUrl(env, 'CONTRIBUTOR_API_AUDIENCE');
   const ownerSubject = parseOwnerSubject(env.GATEWAY_OWNER_SUBJECT);
   if (ownerSubject !== undefined) config.ownerSubject = ownerSubject;
-  if (config.eventsEnabled && !config.enabledModules.includes('gateway')) {
+  if (config.mcpEventsEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error('MCP_EVENTS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_EVENTS_ENABLED');
   }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
@@ -351,9 +363,14 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
   const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   const rawHeaders = env.OTEL_EXPORTER_OTLP_HEADERS?.trim();
   const rawRatio = env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO?.trim();
+  const metricsExporter = (env.OTEL_METRICS_EXPORTER?.trim() || 'none').toLowerCase();
+  if (metricsExporter !== 'none' && metricsExporter !== 'otlp') {
+    throw new Error('OTEL_METRICS_EXPORTER must be none or otlp');
+  }
   if (!endpoint) {
     if (rawHeaders) throw new Error('OTEL_EXPORTER_OTLP_HEADERS is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
     if (rawRatio) throw new Error('OTEL_UNAUTHENTICATED_SAMPLE_RATIO is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
+    if (metricsExporter === 'otlp') throw new Error('OTEL_METRICS_EXPORTER=otlp needs OTEL_EXPORTER_OTLP_ENDPOINT');
     return undefined;
   }
   if (rawRatio && !SAMPLE_RATIO.test(rawRatio)) {
@@ -403,6 +420,7 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
   const otlp = {
     tracesUrl: `${base}/v1/traces`,
     unauthenticatedSampleRatio: rawRatio ? Number(rawRatio) : 0,
+    ...(metricsExporter === 'otlp' ? { metricsUrl: `${base}/v1/metrics` } : {}),
   } as OtlpConfig;
   Object.defineProperty(otlp, 'headers', { value: Object.freeze(headers), enumerable: false });
   return otlp;

@@ -86,7 +86,7 @@ describe('capability registry', () => {
     expect(parsed.tools.map((tool) => tool.name)).not.toContain('mcp_call_tool');
     expect(parsed.upstream).toBeNull();
     expect(parsed.content).toEqual({ resources: true, prompts: false, completions: false, modules: [] });
-    expect(parsed.telemetry).toEqual({ traces: false, protocol: null });
+    expect(parsed.telemetry).toEqual({ traces: false, metrics: false, protocol: null });
   });
 
   it('records the scope each Build with AK tool needs and the module as a content source', async () => {
@@ -269,7 +269,7 @@ describe('capability registry', () => {
     const res = await built.fetchApp(URL_CAPABILITIES);
     const text = await res.text();
     const parsed = CapabilitiesDocument.strict().parse(JSON.parse(text));
-    expect(parsed.telemetry).toEqual({ traces: true, protocol: 'otlp/http-json' });
+    expect(parsed.telemetry).toEqual({ traces: true, metrics: false, protocol: 'otlp/http-json' });
     expect(text).not.toContain('collector.example.test');
     expect(text).not.toContain(COLLECTOR_KEY);
     expect(text).not.toContain(JSON.parse(KEYRING).k1);

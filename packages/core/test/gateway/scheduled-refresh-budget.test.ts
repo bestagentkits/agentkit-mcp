@@ -2,30 +2,51 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
 import { parseConfig } from '../../src/config.js';
-import { DEFAULT_DELIVERIES_PER_RUN } from '../../src/events/index.js';
+import {
+  DEFAULT_DELIVERIES_PER_RUN,
+  EVENT_DELIVERY_COST,
+  EVENT_DELIVERY_STEP_COST,
+  eventRetentionCost,
+} from '../../src/events/index.js';
 import { eventStatements } from '../../src/events/outbox.js';
+import {
+  JOB_MAINTENANCE_COST,
+  JOB_RECOVERY_COST,
+  jobRecoveryCost,
+} from '../../src/modules/gateway/catalog-refresh-jobs.js';
 import { diagnosticHint } from '../../src/modules/gateway/connection-health.js';
 import { contextLoader } from '../../src/modules/gateway/context.js';
-import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
-import { WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import {
+  createGatewayModule,
+  type GatewayMaintenanceResult,
+  type GatewayModuleOptions,
+} from '../../src/modules/gateway/index.js';
+import {
+  affordableUnits,
+  createRunBudget,
+  type RunCost,
+  WORKERS_FREE_RUN_BUDGET,
+  WORKERS_PAID_RUN_BUDGET,
+} from '../../src/modules/gateway/run-budget.js';
+import {
+  SCHEDULED_CONNECTION_QUERIES,
+  SCHEDULED_EVENT_QUERIES,
   SCHEDULED_REFRESH_DEFAULTS,
-  SCHEDULED_REFRESH_RUN_COST,
   scheduledConnectionCost,
 } from '../../src/modules/gateway/scheduled-refresh.js';
 import {
   SERVICE_TENANT_PURGE_IDLE_MS,
   SERVICE_TENANT_REVOKE_LIMIT,
-  SERVICE_TENANT_SELECTION_COST,
-  serviceTenantUnitCost,
+  SERVICE_TENANT_WORK_COST,
   touchServiceTenant,
 } from '../../src/modules/gateway/service-tenants.js';
 import { BUDGET_EXCEEDED } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import type { SqlStatement } from '../../src/store/sql.js';
-import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
+import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
+import { JOB_LEASE_MS } from '../../src/tasks/job-runner.js';
+import { claimJob, createJob } from '../../src/tasks/job-store.js';
 import { OAUTH_LEASE_WAITS } from '../../src/upstream/connection-store.js';
 import { parseCredential } from '../../src/upstream/credential.js';
 import { AS_ISSUER, createFakeOAuth, OAUTH_UPSTREAM_URL } from '../upstream/fake-oauth.js';
@@ -50,7 +71,7 @@ const RUN_QUERIES = 11;
 /** Worst case of one connection, OAuth renewal under a held lease and a lost race included. */
 const CONNECTION_QUERIES = 17;
 /** Worst case of the work on one idle service tenant: revocations, the deletion batch, check, audit. */
-const TENANT_QUERIES = SERVICE_TENANT_REVOKE_LIMIT + 11 + 1 + 1;
+const TENANT_QUERIES = SERVICE_TENANT_REVOKE_LIMIT + 13 + 1 + 1;
 /** Each revocation sends at most 2 requests, each with its two DNS lookups. */
 const TENANT_FETCHES = SERVICE_TENANT_REVOKE_LIMIT * 2 * 3;
 /** Owners with an active webhook subscription and more due deliveries than one run claims for them. */
@@ -58,14 +79,12 @@ const LISTENERS = 3;
 /** The webhook receiver of every listener; it accepts each delivery. */
 const WEBHOOK_URL = 'https://hooks.example.com/agentkit';
 /**
- * The events step at an allowance of `deliveries`, all due: the purge of one table, then the claim,
+ * The events steps at an allowance of `deliveries`, all due: the purge of one table, then the claim,
  * the load and one outcome batch of n + 1 statements. An allowance of 0 claims nothing.
  */
 const eventQueries = (deliveries: number) => 1 + (deliveries > 0 ? 3 + deliveries : 0);
 /** Each delivery is one POST with its two DNS lookups. */
 const eventFetches = (deliveries: number) => deliveries * 3;
-/** Worst-case fetches of one connection: 7 upstream requests and a token request, each with two lookups. */
-const CONNECTION_FETCHES = 3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1);
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -100,6 +119,12 @@ async function worstCaseRun(
     revocationDown?: boolean;
     /** Idle tenant credentials sealed under a key the keyring no longer holds. */
     unreadableGrants?: number;
+    /** A catalog refresh job on another owner-0 connection, abandoned by a stopped runtime. */
+    abandonedJob?: boolean;
+    /** Every connection was refreshed just now, so none is due. */
+    fresh?: boolean;
+    /** The OAuth upstream answers its first request with 401, then accepts the token again. */
+    rejectOnce?: boolean;
     /**
      * `MCP_EVENTS_ENABLED`, with {@link LISTENERS} owners each holding an active subscription and
      * three due deliveries; `connected` also marks every refreshed connection connected, so a failed
@@ -110,6 +135,8 @@ async function worstCaseRun(
     events?: { connected?: boolean; drift?: boolean };
     /** The OAuth upstream refuses every connection, so a refresh fails after renewing its grant. */
     upstreamDown?: boolean;
+    /** The run budget passed to the run; the configured `free` one when absent. */
+    runBudget?: RunCost;
   } = {},
 ) {
   const limit = contention.limit === undefined ? 2 : contention.limit;
@@ -127,10 +154,15 @@ async function worstCaseRun(
   });
   const oauth = createFakeOAuth({ now: NOW }, contention.content ? { content: {} } : {});
   const oauthHosts = new Set([new URL(OAUTH_UPSTREAM_URL).hostname, new URL(AS_ISSUER).hostname]);
+  let rejected = false;
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     fetches.upstream += 1;
     const request = new Request(input, init);
     const url = new URL(request.url);
+    if (contention.rejectOnce && !rejected && request.url.startsWith(OAUTH_UPSTREAM_URL)) {
+      rejected = true;
+      return new Response('expired', { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="upstream"' } });
+    }
     if (contention.upstreamDown && url.hostname === new URL(OAUTH_UPSTREAM_URL).hostname) {
       throw new TypeError('connection refused');
     }
@@ -153,11 +185,13 @@ async function worstCaseRun(
   const sleep = async () => {
     pauses += 1;
     if (contention.leaseKept || pauses % OAUTH_LEASE_WAITS !== 0) return;
-    // Only the connection this run has claimed, so the next one still finds its lease held.
+    // Only the connection this run has claimed (or a job it resumed), so the next one still finds
+    // its lease held.
     await raw
       .prepare(
         `UPDATE upstream_credentials SET refresh_lease_until = NULL WHERE connection_id IN (
-           SELECT connection_id FROM catalog_refresh_state WHERE lease_until IS NOT NULL)`,
+           SELECT connection_id FROM catalog_refresh_state WHERE lease_until IS NOT NULL
+           UNION SELECT target FROM jobs WHERE lease_id IS NOT NULL AND lease_id <> 'stopped-runtime')`,
       )
       .run();
   };
@@ -257,6 +291,28 @@ async function worstCaseRun(
       .bind(IDLE_CLIENT, contention.unreadableGrants)
       .run();
   }
+  if (owner0 === 'oauth_revoked') oauth.revokeAllRefreshTokens();
+  if (contention.leaseHeld) {
+    await raw
+      .prepare('UPDATE upstream_credentials SET refresh_lease_until = ?')
+      .bind(NOW + 30_000)
+      .run();
+  }
+  await markCatalogStale(raw, 'owner-gone', 'removed-connection', NOW - DAY);
+  const insert = raw.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES (?, ?, 'test', 'success')");
+  const payload = raw.prepare("INSERT INTO audit_payloads (event_id, at, payload) VALUES (?, ?, '{}')");
+  await raw.batch(
+    Array.from({ length: 1_500 }, (_, i) => [
+      insert.bind(`old-${i}`, NOW - 400 * DAY),
+      payload.bind(`old-${i}`, NOW - 400 * DAY),
+    ]).flat(),
+  );
+  // Expired rate limit counters past one delete batch.
+  const expiredCounter = raw.prepare(
+    "INSERT INTO rate_limit_counters (owner, bucket, window_ms, window_start, count, expires_at) VALUES ('o', 'tool_call', 60000, ?, 1, ?)",
+  );
+  await raw.batch(Array.from({ length: 600 }, (_, i) => expiredCounter.bind(i, NOW - DAY)));
+
   if (contention.events) {
     const events = setup.events;
     if (!events) throw new Error('events service missing with MCP_EVENTS_ENABLED');
@@ -303,28 +359,31 @@ async function worstCaseRun(
     }
     await raw.batch(statements);
   }
-  if (owner0 === 'oauth_revoked') oauth.revokeAllRefreshTokens();
-  if (contention.leaseHeld) {
-    await raw
-      .prepare('UPDATE upstream_credentials SET refresh_lease_until = ?')
-      .bind(NOW + 30_000)
-      .run();
+  if (contention.abandonedJob) {
+    // u2 is owner-0's second connection, so the job needs its own renewal on an OAuth upstream.
+    const target = [...ids.entries()].filter(([, owner]) => owner === 'owner-0')[1]?.[0];
+    if (!target) throw new Error('no second owner-0 connection');
+    const created = await createJob(
+      raw,
+      {
+        principal: { owner: 'owner-0', clientId: 'agent', grantId: null },
+        requiredScope: 'mcp:discover',
+        kind: 'catalog_refresh',
+        target,
+        params: {},
+        origin: 'mcp',
+        ttlMs: 60 * 60_000,
+        pollIntervalMs: 2_000,
+        maxActivePerOwner: 5,
+      },
+      NOW - JOB_LEASE_MS,
+    );
+    if (!created.ok) throw new Error(created.reason);
+    await claimJob(raw, created.job.id, { id: 'stopped-runtime', until: NOW - 1 }, NOW - JOB_LEASE_MS);
   }
-  await markCatalogStale(raw, 'owner-gone', 'removed-connection', NOW - DAY);
-  const insert = raw.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES (?, ?, 'test', 'success')");
-  const payload = raw.prepare("INSERT INTO audit_payloads (event_id, at, payload) VALUES (?, ?, '{}')");
-  await raw.batch(
-    Array.from({ length: 1_500 }, (_, i) => [
-      insert.bind(`old-${i}`, NOW - 400 * DAY),
-      payload.bind(`old-${i}`, NOW - 400 * DAY),
-    ]).flat(),
-  );
-  // Expired rate limit counters past one delete batch.
-  const expiredCounter = raw.prepare(
-    "INSERT INTO rate_limit_counters (owner, bucket, window_ms, window_start, count, expires_at) VALUES ('o', 'tool_call', 60000, ?, 1, ?)",
-  );
-  await raw.batch(Array.from({ length: 600 }, (_, i) => expiredCounter.bind(i, NOW - DAY)));
-
+  if (contention.fresh) {
+    await raw.prepare('UPDATE upstream_connections SET last_refreshed_at = ?').bind(NOW).run();
+  }
   // A fresh services object, as each cron invocation builds, so schema checks are counted too.
   const run = async () => {
     const { db, counter } = countingDatabase(raw);
@@ -332,6 +391,7 @@ async function worstCaseRun(
     const result = await createGatewayModule(options).runScheduled(services, {
       now: NOW,
       ...(limit === null ? {} : { limit }),
+      ...(contention.runBudget ? { runBudget: contention.runBudget } : {}),
     });
     return { result, counter };
   };
@@ -354,10 +414,22 @@ function queries(counter: Counter): number {
   return counter.executed - catalogExtra;
 }
 
-function expectWithinFreeLimits(counter: Counter, fetches: { upstream: number; doh: number }) {
+/**
+ * Within the Workers Free limits, and within the run budget: what the run actually made never
+ * exceeds the worst cases it charged, so the budget's accounting covers every query and fetch.
+ */
+function expectWithinFreeLimits(
+  counter: Counter,
+  fetches: { upstream: number; doh: number },
+  result: GatewayMaintenanceResult,
+) {
   expect(counter.calls).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
   expect(queries(counter)).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
   expect(fetches.upstream + fetches.doh).toBeLessThanOrEqual(FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION);
+  expect(queries(counter)).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries - result.budgetRemaining.queries);
+  expect(fetches.upstream + fetches.doh).toBeLessThanOrEqual(
+    WORKERS_FREE_RUN_BUDGET.fetches - result.budgetRemaining.fetches,
+  );
 }
 
 /** The audit details of one action, oldest first. */
@@ -394,7 +466,7 @@ describe('scheduled maintenance budget', () => {
   it('renews an expired OAuth grant within the budget and refreshes with the new token', async () => {
     const { raw, setup, ids, result, counter, fetches, oauth } = await worstCaseRun('oauth');
 
-    expectWithinFreeLimits(counter, fetches);
+    expectWithinFreeLimits(counter, fetches, result);
     expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2, failed: 0 });
     // The renewal costs the lease, the write storing the renewed grant (which releases the lease)
     // and one token request with its two DNS lookups.
@@ -425,7 +497,7 @@ describe('scheduled maintenance budget', () => {
       leaseHeld: true,
     });
 
-    expectWithinFreeLimits(counter, fetches);
+    expectWithinFreeLimits(counter, fetches, result);
     expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2, failed: 0 });
     expect(pauses()).toBe(2 * OAUTH_LEASE_WAITS);
     // Per connection: each wait is a refused lease and a re-read, then the lease and the write.
@@ -451,7 +523,7 @@ describe('scheduled maintenance budget', () => {
       leaseKept: true,
     });
 
-    expectWithinFreeLimits(counter, fetches);
+    expectWithinFreeLimits(counter, fetches, result);
     expect(result.refresh).toMatchObject({ selected: 2, refreshed: 0, failed: 0, deferred: 2, renewalBusy: 2 });
     expect(pauses()).toBe(2 * OAUTH_LEASE_WAITS);
     // Nothing was sent: no token request, no upstream request.
@@ -478,7 +550,7 @@ describe('scheduled maintenance budget', () => {
   it('moves a connection whose renewal is refused with invalid_grant to auth_required', async () => {
     const { raw, setup, ids, result, counter, fetches } = await worstCaseRun('oauth_revoked');
 
-    expectWithinFreeLimits(counter, fetches);
+    expectWithinFreeLimits(counter, fetches, result);
     expect(result.refresh).toMatchObject({ selected: 2, refreshed: 1, failed: 1 });
     expect(await refreshEvents(raw, ids)).toEqual(
       expect.arrayContaining([
@@ -502,6 +574,8 @@ describe('scheduled maintenance budget', () => {
     const { result, counter, fetches } = await worstCaseRun('healthy', { limit: null });
 
     expect(result.failed).toEqual([]);
+    // The job upkeep batch fits next to the connection; resuming a job at its worst case does not.
+    expect(result.deferred).toEqual(['job_recovery']);
     expect(result.refresh).toMatchObject({
       selected: SCHEDULED_REFRESH_DEFAULTS.limit,
       refreshed: SCHEDULED_REFRESH_DEFAULTS.limit,
@@ -514,11 +588,11 @@ describe('scheduled maintenance budget', () => {
       complete: false,
     });
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 11 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit,
+      d1: 11 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit + 1,
       upstream: SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
       doh: 2 * SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
     });
-    expectWithinFreeLimits(counter, fetches);
+    expectWithinFreeLimits(counter, fetches, result);
     // The audit purge runs before any refresh work, so retention never waits on the refresh budget.
     const purgeAt = counter.statements.findIndex((sql) => sql.startsWith('DELETE FROM audit_events'));
     const claimAt = counter.statements.findIndex((sql) => sql.startsWith('INSERT INTO catalog_refresh_state'));
@@ -538,7 +612,7 @@ describe('scheduled maintenance budget', () => {
       upstream: requests * 2,
       doh: 2 * requests * 2,
     });
-    expectWithinFreeLimits(counter, fetches);
+    expectWithinFreeLimits(counter, fetches, result);
     const stored = await raw.prepare('SELECT kind, COUNT(*) AS n FROM catalog_items GROUP BY kind ORDER BY kind').all();
     expect(stored.results).toEqual([
       { kind: 'prompt', n: 4 },
@@ -555,7 +629,7 @@ describe('scheduled maintenance budget', () => {
     });
 
     expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2, failed: 0 });
-    expectWithinFreeLimits(counter, fetches);
+    expectWithinFreeLimits(counter, fetches, result);
     // Per connection: 7 upstream requests and one token request, each with two DNS lookups.
     expect(fetches.upstream + fetches.doh).toBe(2 * 3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1));
   });
@@ -602,14 +676,17 @@ describe('scheduled maintenance budget', () => {
         serviceOwner: 'user:owner-9',
       }),
     ]);
-    // The tenant work costs exactly its documented share, each batched statement counted.
-    expect(queries(counter) - queries(baseline.counter)).toBe(TENANT_QUERIES);
+    // The tenant work costs exactly its documented share, each batched statement counted. Without
+    // it the baseline also ran the job upkeep batch, which the tenant run leaves for the next run.
+    expect(baseline.result.deferred).toEqual(['job_recovery']);
+    expect(result.deferred).toEqual(['job_maintenance', 'job_recovery']);
+    expect(queries(counter) - queries(baseline.counter)).toBe(TENANT_QUERIES - JOB_MAINTENANCE_COST.queries);
     const total = (f: typeof fetches) => f.upstream + f.doh;
     expect(total(fetches) - total(baseline.fetches)).toBe(TENANT_FETCHES);
-    expectWithinFreeLimits(counter, fetches);
-    // With the connection's lost compare-and-swap rounds as well: 11 + 15 + 17 = 43 of 50 queries,
+    expectWithinFreeLimits(counter, fetches, result);
+    // With the connection's lost compare-and-swap rounds as well: 11 + 17 + 17 = 45 of 45 queries,
     // and 12 + 24 = 36 of 50 fetches.
-    expect(RUN_QUERIES + TENANT_QUERIES + CONNECTION_QUERIES).toBe(43);
+    expect(RUN_QUERIES + TENANT_QUERIES + CONNECTION_QUERIES).toBe(45);
     expect(TENANT_FETCHES + 3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1)).toBe(36);
   });
 
@@ -617,7 +694,7 @@ describe('scheduled maintenance budget', () => {
     const worst = { owner1: 'oauth', leaseHeld: true, content: true, limit: 2 } as const;
     const plain = await worstCaseRun('oauth', worst);
     expect(plain.result.refresh).toMatchObject({ selected: 2, refreshed: 2 });
-    expectWithinFreeLimits(plain.counter, plain.fetches);
+    expectWithinFreeLimits(plain.counter, plain.fetches, plain.result);
 
     const { result, counter, fetches } = await worstCaseRun('oauth', {
       ...worst,
@@ -625,8 +702,8 @@ describe('scheduled maintenance budget', () => {
     });
     expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
     expect(result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
-    expectWithinFreeLimits(counter, fetches);
-    // At worst: 11 + 2 × 17 = 45 queries without tenant work, 11 + 15 + 17 = 43 with it.
+    expectWithinFreeLimits(counter, fetches, result);
+    // At worst: 11 + 2 × 17 = 45 queries without tenant work, 11 + 17 + 17 = 45 with it.
     expect(RUN_QUERIES + 2 * CONNECTION_QUERIES).toBe(45);
   });
 
@@ -638,7 +715,7 @@ describe('scheduled maintenance budget', () => {
     // The first run revokes as many as it may, drops those credentials and keeps the tenant.
     expect(result).toMatchObject({ serviceTenantsPurged: 0, failed: [] });
     expect(result.refresh).toMatchObject({ selected: 1 });
-    expectWithinFreeLimits(counter, fetches);
+    expectWithinFreeLimits(counter, fetches, result);
     expect(oauth.revoked).toHaveLength(2 * SERVICE_TENANT_REVOKE_LIMIT);
     expect(await idleRows(raw, 'upstream_credentials')).toBe(1);
     expect(await idleRows(raw, 'upstream_connections')).toBe(SERVICE_TENANT_REVOKE_LIMIT + 1);
@@ -665,7 +742,7 @@ describe('scheduled maintenance budget', () => {
     });
 
     expect(result).toMatchObject({ serviceTenantsPurged: 1, failed: [] });
-    expectWithinFreeLimits(counter, fetches);
+    expectWithinFreeLimits(counter, fetches, result);
     expect(await idleRows(raw, 'upstream_credentials')).toBe(0);
     expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
       expect.objectContaining({ grantsAttempted: 2, grantsConfirmed: 0, grantsUnreadable: 0 }),
@@ -697,7 +774,7 @@ describe('scheduled maintenance budget', () => {
     it(`stays within the budget with a ${kind} upstream and charges it to its own owner`, async () => {
       const { raw, setup, ids, result, counter, fetches } = await worstCaseRun(kind);
 
-      expectWithinFreeLimits(counter, fetches);
+      expectWithinFreeLimits(counter, fetches, result);
       expect(result.refresh).toMatchObject({ selected: 2, refreshed: 1, failed: 1 });
       expect(await refreshEvents(raw, ids)).toEqual(
         expect.arrayContaining([
@@ -730,17 +807,207 @@ describe('scheduled maintenance budget', () => {
   }
 });
 
-describe('scheduled maintenance run budget', () => {
+describe('scheduled maintenance budget with an abandoned job', () => {
+  const job = (raw: SqlDatabase) =>
+    raw.prepare('SELECT status, attempts, lease_until, status_message, result FROM jobs').first<{
+      status: string;
+      attempts: number;
+      lease_until: number | null;
+      status_message: string;
+      result: string;
+    }>();
+
+  it('resumes an abandoned job in its worst case when no catalog is due, within the budget', async () => {
+    // The job's connection is OAuth, waits for a held lease, renews and lists every optional catalog.
+    const { raw, result, counter, fetches } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      leaseHeld: true,
+      content: true,
+      limit: null,
+      abandonedJob: true,
+      fresh: true,
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(result.deferred).toEqual([]);
+    expect(result.refresh).toMatchObject({ selected: 0 });
+    expect(result.jobs).toMatchObject({ recovered: 1, deferred: 0 });
+    const resumed = await job(raw);
+    expect(resumed).toMatchObject({ status: 'completed', attempts: 2 });
+    // It renewed after the lease waits and refreshed, rather than answering renewal_busy.
+    expect(JSON.parse(resumed?.result ?? '{}').isError).toBeUndefined();
+    expectWithinFreeLimits(counter, fetches, result);
+    // 7 upstream requests and one token request, each with two DNS lookups, as a scheduled connection.
+    expect(fetches.upstream + fetches.doh).toBe(JOB_RECOVERY_COST.fetches);
+  });
+
+  it('leaves an abandoned job pending while the refresh takes the budget, then resumes it', async () => {
+    const { raw, result, counter, fetches, run } = await worstCaseRun('oauth', { limit: null, abandonedJob: true });
+
+    expect(result.failed).toEqual([]);
+    expect(result.refresh).toMatchObject({ selected: SCHEDULED_REFRESH_DEFAULTS.limit });
+    expect(result.deferred).toEqual(['job_recovery']);
+    expect(result.jobs).toMatchObject({ recovered: 0, deferred: 0 });
+    expectWithinFreeLimits(counter, fetches, result);
+    // Untouched, so nothing is lost: still working, its attempt not counted.
+    expect(await job(raw)).toMatchObject({ status: 'working', attempts: 1 });
+
+    // A later run with no catalog due resumes it.
+    await raw.prepare('UPDATE upstream_connections SET last_refreshed_at = ?').bind(NOW).run();
+    const next = await run();
+    expect(next.result.jobs).toMatchObject({ recovered: 1 });
+    expect(await job(raw)).toMatchObject({ status: 'completed', attempts: 2 });
+  });
+
+  it('gives back a resumed job whose OAuth upstream answers 401, without a second renewal or retry', async () => {
+    const { raw, result, counter, fetches, oauth, run } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      limit: null,
+      abandonedJob: true,
+      fresh: true,
+      rejectOnce: true,
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(result.jobs).toMatchObject({ recovered: 0, deferred: 1 });
+    // Only the renewal before listing: the 401 is neither renewed nor retried within the run.
+    expect(oauth.tokenRequests).toHaveLength(1);
+    expectWithinFreeLimits(counter, fetches, result);
+    expect(await job(raw)).toMatchObject({ status: 'working', attempts: 2, lease_until: NOW });
+
+    // Not lost, and not stopped by the cron either: its next attempt is its last, which the cron
+    // leaves to a status poll's unbounded attempt.
+    const next = await run();
+    expect(next.result.jobs).toMatchObject({ recovered: 0, deferred: 0 });
+    expect(await job(raw)).toMatchObject({ status: 'working', attempts: 2 });
+  });
+
+  it('gives back a resumed job whose grant another runtime keeps renewing, instead of ending it', async () => {
+    const { raw, result, counter, fetches, oauth } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      leaseHeld: true,
+      leaseKept: true,
+      limit: null,
+      abandonedJob: true,
+      fresh: true,
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(result.jobs).toMatchObject({ recovered: 0, deferred: 1 });
+    // Nothing was sent while the other runtime held the renewal.
+    expect(oauth.tokenRequests).toHaveLength(0);
+    expect(fetches.upstream).toBe(0);
+    expectWithinFreeLimits(counter, fetches, result);
+    // Nothing was sent and nothing changed, so, as for the scheduled refresh, no refresh audit row.
+    expect(await auditDetails(raw, 'gateway.connection.refresh')).toEqual([]);
+    // Paused for a poll, not settled with a renewal_busy tool error.
+    const paused = await job(raw);
+    expect(paused).toMatchObject({ status: 'working', attempts: 2, lease_until: NOW, result: null });
+    expect(paused?.status_message).toContain('Paused');
+  });
+
+  it('gives back a resumed job whose upstream needs more than the scheduled limits', async () => {
+    const { raw, result, counter, fetches } = await worstCaseRun('paginating', {
+      limit: null,
+      abandonedJob: true,
+      fresh: true,
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(result.jobs).toMatchObject({ recovered: 0, deferred: 1 });
+    expectWithinFreeLimits(counter, fetches, result);
+    // Released now for the next status poll to resume without the scheduled limits; never settled.
+    const paused = await job(raw);
+    expect(paused).toMatchObject({ status: 'working', attempts: 2, lease_until: NOW, result: null });
+    expect(paused?.status_message).toContain('Paused');
+  });
+});
+
+describe('scheduled run budget worst cases', () => {
+  const purge = 2 + 2 * 2 + 1;
+  const refreshStep = 3;
+  const tenantStep = 1;
+  const connection = scheduledConnectionCost();
+  const within = (queries: number, fetches: number) => {
+    expect(queries).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries);
+    expect(fetches).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.fetches);
+    expect(WORKERS_FREE_RUN_BUDGET).toEqual({ queries: 45, fetches: 50 });
+  };
+
+  it('documents the same unit costs the run charges', () => {
+    expect(SCHEDULED_CONNECTION_QUERIES).toBe(CONNECTION_QUERIES);
+    expect(connection).toEqual({ queries: 17, fetches: 24 });
+    expect(SERVICE_TENANT_WORK_COST).toEqual({ queries: TENANT_QUERIES, fetches: TENANT_FETCHES });
+    expect(purge + tenantStep + refreshStep).toBe(RUN_QUERIES);
+    expect(JOB_RECOVERY_COST).toEqual({ queries: 4 + CONNECTION_QUERIES, fetches: connection.fetches });
+  });
+
+  it('keeps every combination the budget lets through within 45 queries and 50 fetches', () => {
+    // Tenant work, then one connection; the job steps no longer fit.
+    within(RUN_QUERIES + TENANT_QUERIES + connection.queries, TENANT_FETCHES + connection.fetches);
+    expect(RUN_QUERIES + TENANT_QUERIES + connection.queries + JOB_MAINTENANCE_COST.queries).toBeGreaterThan(45);
+    // Two connections (a limit of 2) and nothing else.
+    within(RUN_QUERIES + 2 * connection.queries, 2 * connection.fetches);
+    // One connection and the job upkeep batch; resuming a job no longer fits.
+    within(RUN_QUERIES + connection.queries + JOB_MAINTENANCE_COST.queries, connection.fetches);
+    expect(RUN_QUERIES + connection.queries + JOB_MAINTENANCE_COST.queries + JOB_RECOVERY_COST.queries).toBeGreaterThan(
+      45,
+    );
+    // The job upkeep batch and one resumed job when no catalog is due.
+    within(RUN_QUERIES + JOB_MAINTENANCE_COST.queries + JOB_RECOVERY_COST.queries, JOB_RECOVERY_COST.fetches);
+    // With tenant work and no catalog due, the batch fits but a resumed job waits for the next run.
+    within(RUN_QUERIES + TENANT_QUERIES + JOB_MAINTENANCE_COST.queries, TENANT_FETCHES);
+    expect(RUN_QUERIES + TENANT_QUERIES + JOB_MAINTENANCE_COST.queries + JOB_RECOVERY_COST.queries).toBeGreaterThan(45);
+  });
+
+  it('leaves the paid budget room for both job steps up to a refresh limit of 36, after tenant work', () => {
+    expect(WORKERS_PAID_RUN_BUDGET).toEqual({ queries: 900, fetches: 900 });
+    // Charges the steps in the run's order at their worst case and reports what each one got.
+    const run = (limit: number) => {
+      const budget = createRunBudget(WORKERS_PAID_RUN_BUDGET);
+      const charge = (cost: RunCost) => budget.charge(cost);
+      charge({ queries: purge, fetches: 0 });
+      charge({ queries: tenantStep, fetches: 0 });
+      charge(SERVICE_TENANT_WORK_COST);
+      const refreshed = affordableUnits(budget, { queries: refreshStep, fetches: 0 }, connection, limit);
+      charge({ queries: refreshStep + refreshed * connection.queries, fetches: refreshed * connection.fetches });
+      const maintained = budget.canAfford(JOB_MAINTENANCE_COST);
+      if (maintained) charge(JOB_MAINTENANCE_COST);
+      const recovered = budget.canAfford(JOB_RECOVERY_COST);
+      if (recovered) charge(JOB_RECOVERY_COST);
+      return { refreshed, maintained, recovered, remaining: budget.remaining() };
+    };
+
+    // Fetches bind first: 12 + 36 × 24 + 24 = 900, against 11 + 17 + 36 × 17 + 3 + 21 = 664 queries.
+    expect(TENANT_FETCHES + 36 * connection.fetches + JOB_RECOVERY_COST.fetches).toBe(900);
+    expect(RUN_QUERIES + TENANT_QUERIES + 36 * connection.queries + JOB_MAINTENANCE_COST.queries).toBe(643);
+    expect(run(36)).toEqual({
+      refreshed: 36,
+      maintained: true,
+      recovered: true,
+      remaining: { queries: 236, fetches: 0 },
+    });
+    // A 37th connection takes the resumed job's fetches; a larger limit is capped there too.
+    expect(run(37)).toMatchObject({ refreshed: 37, maintained: true, recovered: false });
+    expect(run(100)).toMatchObject({ refreshed: 37, maintained: true, recovered: false });
+  });
+});
+
+describe('scheduled run budget with MCP Events', () => {
   // The worst connection: OAuth, waits for a held lease, renews and lists every optional catalog.
   const worst = { owner1: 'oauth', leaseHeld: true, content: true } as const;
   // Every refreshed connection redefines its tools, so the catalog batch also records an event.
   const events = { connected: true, drift: true } as const;
   const total = (f: { upstream: number; doh: number }) => f.upstream + f.doh;
   const ceiling = WORKERS_FREE_RUN_BUDGET;
-  /** A schema-changed event adds its two statements to the catalog batch of a connection. */
-  const EVENT_CONNECTION_QUERIES = CONNECTION_QUERIES + 2;
-  /** The purge and the tenant selection, charged before anything else in a default run. */
-  const PURGE_QUERIES = 2 + 2 * 2 + 1;
+  const connection = scheduledConnectionCost(SCHEDULED_REFRESH_DEFAULTS.maxRequests, true);
+  const recovery = jobRecoveryCost(true);
+  const retention = eventRetentionCost('rotate').queries;
+  /** The events steps at `n` deliveries, as declared: the retention, then the step and n deliveries. */
+  const declaredEvents = (n: number) => ({
+    queries: retention + EVENT_DELIVERY_STEP_COST.queries + n * EVENT_DELIVERY_COST.queries,
+    fetches: n * EVENT_DELIVERY_COST.fetches,
+  });
 
   type Run = Awaited<ReturnType<typeof worstCaseRun>>;
   /** The run charged its budget at least what it measurably spent, and stayed within the ceiling. */
@@ -764,26 +1031,41 @@ describe('scheduled maintenance run budget', () => {
     return row?.n ?? 0;
   }
 
-  it('declares the worst cases of every step within 45 queries and 50 fetches', () => {
-    expect(ceiling).toEqual({ queries: 45, fetches: 50 });
-    expect(serviceTenantUnitCost()).toEqual({ queries: TENANT_QUERIES, fetches: TENANT_FETCHES });
-    const connection = scheduledConnectionCost(SCHEDULED_REFRESH_DEFAULTS.maxRequests, false);
-    expect(connection).toEqual({ queries: CONNECTION_QUERIES, fetches: CONNECTION_FETCHES });
-    expect(scheduledConnectionCost(SCHEDULED_REFRESH_DEFAULTS.maxRequests, true).queries).toBe(
-      EVENT_CONNECTION_QUERIES,
+  it('declares the unit costs the run charges with events on', () => {
+    expect(SCHEDULED_EVENT_QUERIES).toBe(2);
+    expect(connection).toEqual({ queries: CONNECTION_QUERIES + 2, fetches: 24 });
+    expect(recovery).toEqual({ queries: JOB_RECOVERY_COST.queries + 2, fetches: JOB_RECOVERY_COST.fetches });
+    expect(jobRecoveryCost(false)).toEqual(JOB_RECOVERY_COST);
+    expect(eventRetentionCost('rotate')).toEqual({ queries: 1, fetches: 0 });
+    expect(eventRetentionCost('all')).toEqual({ queries: 3, fetches: 0 });
+    expect(EVENT_DELIVERY_STEP_COST).toEqual({ queries: 3, fetches: 0 });
+    expect(EVENT_DELIVERY_COST).toEqual({ queries: 1, fetches: 3 });
+    expect(declaredEvents(DEFAULT_DELIVERIES_PER_RUN)).toEqual({ queries: 9, fetches: 15 });
+  });
+
+  it('keeps every combination the budget lets through within 45 queries and 50 fetches', () => {
+    const within = (queries: number, fetches: number) => {
+      expect(queries).toBeLessThanOrEqual(ceiling.queries);
+      expect(fetches).toBeLessThanOrEqual(ceiling.fetches);
+    };
+    const five = declaredEvents(DEFAULT_DELIVERIES_PER_RUN);
+    // One connection, the job upkeep batch and 5 deliveries: 11 + 19 + 3 + 9 = 42, 24 + 15 = 39.
+    expect(RUN_QUERIES + connection.queries + JOB_MAINTENANCE_COST.queries + five.queries).toBe(42);
+    within(42, connection.fetches + five.fetches);
+    expect(connection.fetches + five.fetches).toBe(39);
+    // A second connection never fits (11 + 2 × 19 = 49), nor a resumed job after one.
+    expect(RUN_QUERIES + 2 * connection.queries).toBeGreaterThan(45);
+    expect(RUN_QUERIES + connection.queries + JOB_MAINTENANCE_COST.queries + recovery.queries).toBeGreaterThan(45);
+    // After tenant work no connection fits (11 + 17 + 19 = 47): the batch and 5 deliveries do (40).
+    expect(RUN_QUERIES + TENANT_QUERIES + connection.queries).toBe(47);
+    expect(RUN_QUERIES + TENANT_QUERIES + JOB_MAINTENANCE_COST.queries + five.queries).toBe(40);
+    within(40, TENANT_FETCHES + five.fetches);
+    // With no catalog due, a resumed job leaves room for 4 deliveries: 11 + 3 + 23 + 1 + 3 + 4 = 45.
+    expect(RUN_QUERIES + JOB_MAINTENANCE_COST.queries + recovery.queries + declaredEvents(4).queries).toBe(45);
+    within(45, recovery.fetches + declaredEvents(4).fetches);
+    expect(RUN_QUERIES + JOB_MAINTENANCE_COST.queries + recovery.queries + declaredEvents(5).queries).toBeGreaterThan(
+      45,
     );
-    expect(PURGE_QUERIES + SERVICE_TENANT_SELECTION_COST.queries + SCHEDULED_REFRESH_RUN_COST.queries).toBe(
-      RUN_QUERIES,
-    );
-    // Without events: 2 connections (11 + 2 × 17 = 45, 48 fetches), 1 after tenant work (11 + 15 + 17 = 43).
-    expect(RUN_QUERIES + 2 * CONNECTION_QUERIES).toBe(45);
-    expect(RUN_QUERIES + TENANT_QUERIES + 2 * CONNECTION_QUERIES).toBeGreaterThan(45);
-    // With events: 1 connection and 5 deliveries (11 + 19 + 4 + 5 = 39, 24 + 15 = 39 fetches); after
-    // tenant work the connection takes the rest (11 + 15 + 19 = 45) and delivery waits.
-    expect(RUN_QUERIES + EVENT_CONNECTION_QUERIES + eventQueries(DEFAULT_DELIVERIES_PER_RUN)).toBe(39);
-    expect(CONNECTION_FETCHES + eventFetches(DEFAULT_DELIVERIES_PER_RUN)).toBe(39);
-    expect(RUN_QUERIES + 2 * EVENT_CONNECTION_QUERIES).toBeGreaterThan(45);
-    expect(RUN_QUERIES + TENANT_QUERIES + EVENT_CONNECTION_QUERIES).toBe(45);
   });
 
   const matrix = [
@@ -793,32 +1075,34 @@ describe('scheduled maintenance run budget', () => {
     ['limit 2 with tenant work', { ...worst, limit: 2, idleTenantGrants: SERVICE_TENANT_REVOKE_LIMIT }],
   ] as const;
   for (const [name, contention] of matrix) {
-    for (const withEvents of [false, true]) {
-      it(`spends no more than it declares at ${name}${withEvents ? ' with events' : ''}`, async () => {
-        const run = await worstCaseRun('oauth', { ...contention, ...(withEvents ? { events } : {}) });
-        expect(run.result.failed).toEqual([]);
-        expectWithinDeclared(run);
-      });
-    }
+    it(`spends no more than it declares at ${name}`, async () => {
+      const run = await worstCaseRun('oauth', { ...contention, events });
+      expect(run.result.failed).toEqual([]);
+      expectWithinDeclared(run);
+    });
   }
 
-  it('delivers due webhooks after the refresh at the default limit', async () => {
+  it('delivers due webhooks after the refresh and the job upkeep at the default limit', async () => {
     const baseline = await worstCaseRun('oauth', { ...worst, limit: null });
     const run = await worstCaseRun('oauth', { ...worst, limit: null, events });
     const { result, counter, fetches, webhooks } = run;
 
+    expect(result.failed).toEqual([]);
     expect(result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
+    expect(result.deferred).toEqual(['job_recovery']);
     expect(result.events).toMatchObject({ claimed: DEFAULT_DELIVERIES_PER_RUN, delivered: DEFAULT_DELIVERIES_PER_RUN });
     expect(webhooks).toHaveLength(DEFAULT_DELIVERIES_PER_RUN);
-    // The event the refresh recorded, then the events step: purge, claim, load, outcome batch.
+    // The event the refresh recorded, then the events steps: purge, claim, load, outcome batch.
     expect(queries(counter) - queries(baseline.counter)).toBe(2 + eventQueries(DEFAULT_DELIVERIES_PER_RUN));
     expect(total(fetches) - total(baseline.fetches)).toBe(eventFetches(DEFAULT_DELIVERIES_PER_RUN));
-    expect(expectWithinDeclared(run)).toEqual({ queries: 39, fetches: 39 });
-    // The claim follows the refresh, so an event it records can go out in the same run.
+    expect(expectWithinDeclared(run)).toEqual({ queries: 42, fetches: 39 });
+    // The claim follows the refresh and the job upkeep, so an event they record goes out in this run.
     const refreshAt = counter.statements.findIndex((sql) => sql.startsWith('INSERT INTO catalog_refresh_state'));
+    const upkeepAt = counter.statements.findIndex((sql) => /^UPDATE jobs\b/.test(sql));
     const claimAt = counter.statements.findIndex((sql) => sql.startsWith('UPDATE event_deliveries SET lease_until'));
     expect(refreshAt).toBeGreaterThanOrEqual(0);
-    expect(claimAt).toBeGreaterThan(refreshAt);
+    expect(upkeepAt).toBeGreaterThan(refreshAt);
+    expect(claimAt).toBeGreaterThan(upkeepAt);
   });
 
   it('refreshes one connection of a limit of 2 with events on and leaves the other due', async () => {
@@ -826,7 +1110,7 @@ describe('scheduled maintenance run budget', () => {
 
     expect(run.result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
     expect(run.result.events).toMatchObject({ claimed: DEFAULT_DELIVERIES_PER_RUN });
-    expect(expectWithinDeclared(run)).toEqual({ queries: 39, fetches: 39 });
+    expect(expectWithinDeclared(run)).toEqual({ queries: 42, fetches: 39 });
     // Nothing is left claimed: the connection the budget did not cover is refreshed by the next run.
     const leased = await run.raw
       .prepare('SELECT COUNT(*) AS n FROM catalog_refresh_state WHERE lease_until IS NOT NULL')
@@ -837,23 +1121,47 @@ describe('scheduled maintenance run budget', () => {
   });
 
   for (const limit of [null, 2] as const) {
-    it(`leaves due webhooks pending after idle tenant work at refresh limit ${limit ?? 'default'}`, async () => {
-      const contention = { ...worst, limit, idleTenantGrants: SERVICE_TENANT_REVOKE_LIMIT };
-      const baseline = await worstCaseRun('oauth', contention);
-      const run = await worstCaseRun('oauth', { ...contention, events });
+    it(`defers the refresh after idle tenant work and still delivers at refresh limit ${limit ?? 'default'}`, async () => {
+      const run = await worstCaseRun('oauth', {
+        ...worst,
+        limit,
+        idleTenantGrants: SERVICE_TENANT_REVOKE_LIMIT,
+        events,
+      });
 
-      expect(run.result).toMatchObject({ serviceTenantsPurged: 1, failed: [], events: null });
-      expect(run.result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
-      expect(run.webhooks).toHaveLength(0);
-      // Only the refresh's event; the events step, purge included, waits for the next run.
-      expect(queries(run.counter) - queries(baseline.counter)).toBe(2);
-      expect(expectWithinDeclared(run)).toEqual({ queries: 45, fetches: TENANT_FETCHES + CONNECTION_FETCHES });
-      expect(await pendingDeliveries(run.raw)).toBe(LISTENERS * 3);
-      // The next run, with no tenant left, delivers them.
+      expect(run.result).toMatchObject({ serviceTenantsPurged: 1, failed: [], refresh: null });
+      expect(run.result.deferred).toEqual(['refresh', 'job_recovery']);
+      expect(run.result.events).toMatchObject({ delivered: DEFAULT_DELIVERIES_PER_RUN });
+      expect(run.webhooks).toHaveLength(DEFAULT_DELIVERIES_PER_RUN);
+      expect(expectWithinDeclared(run)).toEqual({
+        queries: RUN_QUERIES - 3 + TENANT_QUERIES + JOB_MAINTENANCE_COST.queries + 9,
+        fetches: TENANT_FETCHES + 15,
+      });
+      expect(await pendingDeliveries(run.raw)).toBe(LISTENERS * 3 - DEFAULT_DELIVERIES_PER_RUN);
+      // Nothing is lost: the next run, with no tenant left, refreshes and delivers the rest.
       const next = await run.run();
-      expect(next.result.events).toMatchObject({ delivered: DEFAULT_DELIVERIES_PER_RUN });
+      expect(next.result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
+      expect(next.result.events).toMatchObject({ delivered: LISTENERS * 3 - DEFAULT_DELIVERIES_PER_RUN });
     });
   }
+
+  it('resumes an abandoned job and delivers what is left of the budget when no catalog is due', async () => {
+    const run = await worstCaseRun('oauth', {
+      ...worst,
+      limit: null,
+      abandonedJob: true,
+      fresh: true,
+      events,
+    });
+
+    expect(run.result.failed).toEqual([]);
+    expect(run.result.deferred).toEqual([]);
+    expect(run.result.refresh).toMatchObject({ selected: 0 });
+    expect(run.result.jobs).toMatchObject({ recovered: 1 });
+    // 11 + 3 + 23 + 1 + 3 = 41 leaves 4 queries: 4 deliveries instead of 5.
+    expect(run.result.events).toMatchObject({ claimed: 4, delivered: 4 });
+    expect(expectWithinDeclared(run)).toEqual({ queries: 45, fetches: recovery.fetches + 12 });
+  });
 
   it('records mcp.server.disconnected for a failed refresh within what it declares', async () => {
     const run = await worstCaseRun('oauth', { ...worst, limit: null, upstreamDown: true, events: { connected: true } });
@@ -864,5 +1172,40 @@ describe('scheduled maintenance run budget', () => {
       .all<{ type: string; owner: string }>();
     expect(results).toEqual([{ type: 'mcp.server.disconnected', owner: expect.stringMatching(/^owner-[01]$/) }]);
     expectWithinDeclared(run);
+  });
+
+  it('purges one events table per run on the free budget and all three on the paid one', async () => {
+    const purges = (run: Run) => run.counter.statements.filter((sql) => /^DELETE FROM event_/.test(sql)).length;
+    const free = await worstCaseRun('healthy', { limit: null, events });
+    expect(purges(free)).toBe(1);
+    const paid = await worstCaseRun('healthy', { limit: null, events, runBudget: WORKERS_PAID_RUN_BUDGET });
+    expect(paid.result.failed).toEqual([]);
+    expect(purges(paid)).toBe(3);
+    expect(paid.result.deferred).toEqual([]);
+  });
+
+  it('leaves the paid budget room for both job steps and 5 deliveries up to a refresh limit of 35', () => {
+    const run = (limit: number) => {
+      const budget = createRunBudget(WORKERS_PAID_RUN_BUDGET);
+      budget.charge({ queries: RUN_QUERIES - 3, fetches: 0 });
+      budget.charge(SERVICE_TENANT_WORK_COST);
+      const refreshed = affordableUnits(budget, { queries: 3, fetches: 0 }, connection, limit);
+      budget.charge({ queries: 3 + refreshed * connection.queries, fetches: refreshed * connection.fetches });
+      for (const cost of [JOB_MAINTENANCE_COST, recovery, eventRetentionCost('all')]) {
+        if (budget.canAfford(cost)) budget.charge(cost);
+      }
+      const delivered = affordableUnits(
+        budget,
+        EVENT_DELIVERY_STEP_COST,
+        EVENT_DELIVERY_COST,
+        DEFAULT_DELIVERIES_PER_RUN,
+      );
+      return { refreshed, delivered };
+    };
+    // Fetches bind: 12 + 35 × 24 + 24 + 15 = 891 of 900, against 730 queries.
+    expect(TENANT_FETCHES + 35 * connection.fetches + recovery.fetches + 15).toBe(891);
+    expect(run(35)).toEqual({ refreshed: 35, delivered: DEFAULT_DELIVERIES_PER_RUN });
+    // A 36th connection and the resumed job take every fetch; delivery waits for the next run.
+    expect(run(36)).toEqual({ refreshed: 36, delivered: 0 });
   });
 });

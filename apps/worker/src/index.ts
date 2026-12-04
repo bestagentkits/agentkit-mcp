@@ -32,6 +32,8 @@ export interface Env {
   UPSTREAM_ALLOW_PRIVATE_NETWORKS?: string;
   UPSTREAM_REQUIRE_TOOL_APPROVAL?: string;
   UPSTREAM_MAX_RESULT_BYTES?: string;
+  /** `true` advertises the MCP Tasks extension and serves catalog refreshes as tasks. */
+  MCP_TASKS_ENABLED?: string;
   /** Comma-separated exact SkillX pins served next to the built-in skills. */
   SKILLX_PACKAGES?: string;
   SKILLX_BASE_URL?: string;
@@ -51,6 +53,8 @@ export interface Env {
   OTEL_EXPORTER_OTLP_HEADERS?: string;
   /** Fraction, 0 to 1, of unauthenticated requests whose traces are exported; defaults to 0 (none). */
   OTEL_UNAUTHENTICATED_SAMPLE_RATIO?: string;
+  /** `otlp` to also export request duration metrics to the same endpoint; defaults to `none`. */
+  OTEL_METRICS_EXPORTER?: string;
   /** The gateway's OAuth client for RFC 8693 token exchange (needed by the build_with_ak, account and contributor modules). */
   AGENTKIT_MCP_GATEWAY_CLIENT_ID?: string;
   /** Secret: the token-exchange client secret. Never logged. */
@@ -130,12 +134,14 @@ function appFor(env: Env): Promise<App> {
     env.UPSTREAM_ALLOW_PRIVATE_NETWORKS,
     env.UPSTREAM_REQUIRE_TOOL_APPROVAL,
     env.UPSTREAM_MAX_RESULT_BYTES,
+    env.MCP_TASKS_ENABLED,
     env.SKILLX_PACKAGES,
     env.SKILLX_BASE_URL,
     Boolean(env.SKILLX_TOKEN),
     env.OTEL_EXPORTER_OTLP_ENDPOINT,
     env.OTEL_EXPORTER_OTLP_HEADERS,
     env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO,
+    env.OTEL_METRICS_EXPORTER,
     // Kept in memory only, like the keyring, so a rotated secret rebuilds the app.
     env.AGENTKIT_MCP_GATEWAY_CLIENT_ID,
     env.AGENTKIT_MCP_GATEWAY_CLIENT_SECRET,
@@ -188,11 +194,14 @@ const noRequestAuth: ModuleServices['authenticate'] = async () =>
   Response.json({ error: { code: 'unauthorized', message: 'Not available to scheduled runs' } }, { status: 401 });
 
 /**
- * One cron run: purge expired audit events and rate limit counters, deliver due MCP Events webhooks
- * (with `MCP_EVENTS_ENABLED`), then refresh due upstream catalogs (when the gateway module is
- * enabled), at most `SCHEDULED_REFRESH_LIMIT` of them. Bounded
- * by the gateway's per-run limits, and safe to overlap with a slow previous run. Throws after both
- * steps when one failed, so the invocation shows as failed in Workers Observability; errors are
+ * One cron run: purge expired audit events and rate limit counters, then (when the gateway module
+ * is enabled) delete idle service tenants, refresh due upstream catalogs, at most
+ * `SCHEDULED_REFRESH_LIMIT` of them, expire, settle and purge durable jobs and resume one a
+ * stopped isolate abandoned, then (with `MCP_EVENTS_ENABLED`) purge expired events data and
+ * deliver due MCP Events webhooks. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by default)
+ * bounds the steps together; work that does not fit waits for the next run, listed under
+ * `deferred`. Safe to overlap with a slow previous run. Throws after every
+ * step when one failed, so the invocation shows as failed in Workers Observability; errors are
  * logged by name only.
  */
 async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
@@ -214,7 +223,11 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
       type: 'scheduled_maintenance',
       refresh: result.refresh,
       purge: result.purge,
+      serviceTenantsPurged: result.serviceTenantsPurged,
+      jobs: result.jobs,
       events: result.events,
+      deferred: result.deferred,
+      budgetRemaining: result.budgetRemaining,
       failed: result.failed,
     }),
   );

@@ -124,14 +124,14 @@ export async function createNodeGateway(
       ...(gatewayOn
         ? {
             purgeExpired: () => gatewayModule.purgeExpired(db),
-            // Node has no per-invocation limits: the purge keeps its full size and the run is unbudgeted.
+            // Node has no per-invocation limit, so the purge keeps its full size and the run budget
+            // is unbounded: SCHEDULED_REFRESH_LIMIT alone bounds the refresh.
             runScheduled: () =>
               gatewayModule.runScheduled(services, {
                 runBudget: UNBOUNDED_RUN_BUDGET,
                 purgeAuditRounds: PURGE_AUDIT_ROUNDS,
                 purgeCounterRounds: PURGE_COUNTER_ROUNDS,
                 eventDeliveryLimit: NODE_EVENT_DELIVERIES_PER_RUN,
-                eventPurge: 'all',
               }),
           }
         : {}),

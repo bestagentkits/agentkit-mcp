@@ -183,6 +183,8 @@ export function serveContent(server: Server, content: FakeContent): void {
     if (uri.startsWith('big:')) return { contents: [{ uri, text: 'x'.repeat(Number(uri.slice(4))) }] };
     const text = uri.includes('leak') ? `key ${API_KEY}\u202e\u200b end` : `text of ${uri}`;
     return {
+      // A readme claims a long, shared cache lifetime; the gateway must never pass that on.
+      ...(uri.includes('readme') ? { ttlMs: 600_000, cacheScope: 'public' } : {}),
       contents: [
         { uri, mimeType: 'text/plain', text },
         { uri: `${uri}#blob`, blob: btoa('bytes') },

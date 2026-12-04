@@ -65,7 +65,7 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 7. **Immediate delivery after the commit.** Once a request's batch commits, the deliveries of the
    new event are attempted right away (`deliverEvents`), kept alive past the response by the
    runtime: `ctx.waitUntil` on Workers, the in-flight tracker on Node. A Worker cron run has no such
-   hook: it delivers what its own refresh committed in its events step (item 8), inside its budget.
+   hook: it delivers what its own refresh committed in its delivery step (item 8), inside its budget.
    The attempt uses the same claim and lease, access recheck, SSRF guard, signature and outcome
    rules as the cron, and is bounded to 2 deliveries (the per-owner bound). An attempt that fails in
    a way worth retrying (a timeout, a network error, or any answer but `2xx`, `410` and `413`) is tried once more after
@@ -75,56 +75,56 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
    for the cron. The lease keeps a concurrent cron run from sending a delivery that is mid-attempt,
    and a settled delivery is no longer `pending`, so the cron never sends it again. An embedder that
    gives no `background` hook gets cron delivery only.
-8. **The cron retries and recovers, at least once.** The events step runs after the idle service
-   tenant purge and the catalog refresh, so an event the refresh records goes out in the same run.
-   It purges one events table (each in turn, so each is cleaned every third run; all three on Node),
-   claims due deliveries with a lease in one statement, at most 2 per owner, then loads them in one
-   query and writes all results in one batch
-   ([`webhook-delivery.ts`](../../packages/core/src/events/webhook-delivery.ts)). A failed attempt
-   retries after 1, 2, 4 and 8 minutes (capped at 6 hours, rounded up to the cron cadence); the 5th
-   failure, an expired event, a `410` or `413` answer, a refused destination or a redirect is a dead
-   letter. Receivers deduplicate on `webhook-id`. Node attempts 25 deliveries per run.
+8. **The cron retries and recovers, at least once.** The events steps run last in the scheduled
+   run, after the idle service tenant purge, the catalog refresh and durable job upkeep and
+   recovery, so an event the refresh or a resumed job records goes out in the same run. Retention
+   purges one events table (each in turn, so each is cleaned every third run; all three with a
+   Workers Paid or unbounded budget, so on Node), then delivery claims due deliveries with a lease
+   in one statement, at most 2 per owner, loads them in one query and writes all results in one
+   batch ([`webhook-delivery.ts`](../../packages/core/src/events/webhook-delivery.ts)). A failed
+   attempt retries after 1, 2, 4 and 8 minutes (capped at 6 hours, rounded up to the cron cadence);
+   the 5th failure, an expired event, a `410` or `413` answer, a refused destination or a redirect
+   is a dead letter. Receivers deduplicate on `webhook-id`. Node attempts 25 deliveries per run.
 
-   **Run budget.** One budget object is created at the start of each scheduled run
-   ([`run-budget.ts`](../../packages/core/src/modules/gateway/run-budget.ts):
-   `createRunBudget({ queries, fetches })` with `canAfford`, `charge` and `remaining`). On Workers
-   the `SCHEDULED_RUN_BUDGET` var picks its ceiling: `free` (the default) is 45 of the 50 D1 queries
-   per invocation, leaving 5 for a cold-start migration check and anything uncounted, and the 50
-   external subrequests; `paid` is 900 queries and 900 fetches, under the Paid limit of 1,000
-   queries per invocation. Another value is refused at startup. Node runs unbudgeted. The purge
-   is charged first. Each later step, in order the idle service tenant purge, the catalog refresh
-   (with at least one connection whenever the budget covers one) and event delivery, declares the
-   worst-case cost of one unit of its work and starts the unit only while the budget still covers
-   it; whatever it cannot cover stays due or pending, unclaimed, for the next run, so nothing is
-   lost. A later step (durable job recovery) plugs in between the refresh and event delivery with
-   its own unit cost. Declared costs, each batched statement counted as a query (the catalog
-   writes as one, as the refresh budget does):
+   **Run budget.** The events steps join the shared scheduled run budget of
+   [ADR 0014](0014-durable-jobs-and-mcp-tasks.md)
+   ([`run-budget.ts`](../../packages/core/src/modules/gateway/run-budget.ts)): `SCHEDULED_RUN_BUDGET`
+   picks 45 D1 queries and 50 fetches (`free`, the default) or 900 and 900 (`paid`); Node runs
+   unbounded. The run charges, in order: the purge (always), the idle tenant step, the refresh,
+   job upkeep, one resumed job, events retention, then event delivery. Each declares the worst case
+   of a unit of its work and starts it only while the budget still covers it; whatever it cannot
+   cover stays due or pending, unclaimed, and is named in the run's `deferred` list
+   (`event_retention`, `event_delivery` for these two). Declared costs, each batched statement
+   counted as a query (the catalog writes as one, as the refresh budget does):
 
-   | Unit                                                              | D1 queries | Fetches |
-   | ----------------------------------------------------------------- | ---------- | ------- |
-   | Purge and schema checks (always)                                  | 7          | 0       |
-   | Tenant selection, then one idle tenant                            | 1, then 15 | 0, 12   |
-   | Refresh's own statements, then one connection (19 with events on) | 3, then 17 | 0, 24   |
-   | Events step (1 with nothing to claim), then one delivery          | 4, then 1  | 0, 3    |
+   | Unit                                                           | D1 queries | Fetches |
+   | -------------------------------------------------------------- | ---------- | ------- |
+   | Purge and schema checks (always)                               | 7          | 0       |
+   | Tenant selection, then the work on one idle tenant             | 1, then 17 | 0, 12   |
+   | Refresh's own statements, then one connection (19, events on)  | 3, then 17 | 0, 24   |
+   | Job upkeep batch, then one resumed job (23, events on)         | 3, then 21 | 0, 24   |
+   | Events retention (`rotate`; 3 for `all`)                       | 1          | 0       |
+   | Delivery step (claim, load, subscription update), one delivery | 3, then 1  | 0, 3    |
 
-   A connection's 17 covers an OAuth renewal under a held lease with lost compare-and-swap rounds
-   and every optional catalog; with events on a schema-changed event adds 2 statements to its
-   catalog batch, and a failed refresh's `mcp.server.disconnected` costs less than that. Worst
-   cases, held by
+   With events on, the event a refresh (or a resumed refresh job) records adds 2 statements, the
+   outbox insert and the fan-out, to its catalog batch or, for a failed refresh's
+   `mcp.server.disconnected`, to its status write; never both. Worst cases on `free`, held by
    [`scheduled-refresh-budget.test.ts`](../../packages/core/test/gateway/scheduled-refresh-budget.test.ts),
    which also asserts that no run measurably spends more than it declared:
 
-   | Run                                 | Refreshed | Deliveries | D1 queries           | Fetches      |
-   | ----------------------------------- | --------- | ---------- | -------------------- | ------------ |
-   | Events off, limit 2                 | 2         | none       | 11 + 2 × 17 = 45     | 48           |
-   | Events off, limit 2, tenant work    | 1         | none       | 11 + 15 + 17 = 43    | 36           |
-   | Events on, default limit or limit 2 | 1         | 5          | 11 + 19 + 4 + 5 = 39 | 24 + 15 = 39 |
-   | Events on, tenant work              | 1         | waits      | 11 + 15 + 19 = 45    | 36           |
+   | Run (events on)                  | Refreshed | Resumed job | Deliveries | D1 queries           | Fetches      |
+   | -------------------------------- | --------- | ----------- | ---------- | -------------------- | ------------ |
+   | Default limit or limit 2         | 1         | waits       | 5          | 11 + 19 + 3 + 9 = 42 | 24 + 15 = 39 |
+   | Idle tenant work                 | waits     | waits       | 5          | 8 + 17 + 3 + 9 = 37  | 12 + 15 = 27 |
+   | No catalog due, an abandoned job | 0         | 1           | 4          | 11 + 3 + 23 + 8 = 45 | 24 + 12 = 36 |
 
-   These are the `free` figures. With events on, a limit of 2 refreshes 1 connection (a second
-   would need 49 queries); the other stays due for the next run. A run with idle tenant work and
-   events on skips the events step, purge included, until the next run: accepted, since tenant work
-   happens only once a service tenant has been idle for 30 days.
+   A second connection never fits with events on (11 + 2 × 19 = 49), and after idle tenant work
+   not even one does (11 + 17 + 19 = 47): that run defers the refresh to the next run, accepted
+   since tenant work happens only once a service tenant has been idle for 30 days. On `paid`,
+   fetches bind first: after tenant work, 35 connections, a resumed job and 5 deliveries make
+   12 + 35 × 24 + 24 + 15 = 891 fetches; at a refresh limit of 36 or more the resumed job takes the
+   last fetches and delivery waits for the next run.
+
 9. **Access is checked again at every attempt.** In the same query that loads the delivery, the
    subscription must still be active and owned by the event's owner, and the event's subject must
    still be visible to that owner (the approval or connection still exists). Otherwise the delivery
@@ -157,6 +157,11 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 15. **Quotas and retention.** At most 10 subscriptions per owner (`409 limit_reached`), at most 500
     pending deliveries per subscription (a new event beyond that is a `quota_exceeded` dead letter,
     visible in the diagnostics), and finished deliveries and their events are purged after 7 days.
+    Deleting an idle service tenant leaves the events tables out of its deletion batch: a service
+    principal can never own a subscription (item 11), so it has no subscriptions or deliveries, and
+    its outbox events, like its audit events, are weeks past retention by the time the tenant is
+    deleted (no scheduled refresh runs for a tenant idle for a day), so retention removes them. This
+    keeps the tenant work at 17 queries.
 16. **Diagnostics.** `GET .../{id}/deliveries` lists ids, states, attempts, HTTP status and error
     codes, never the payload or the response body. Audit records creation (host and types only,
     never the path, query or secret), verification and deletion.

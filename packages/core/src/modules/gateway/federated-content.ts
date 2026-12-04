@@ -414,8 +414,13 @@ async function governed<T, R>(
   try {
     upstream = await targetFor(ctx, connection, budget);
     const result = await op.run(
-      { ...upstream, fetch: span.countBytes(upstream.fetch) },
-      { signal: request.mcpReq.signal, maxResultBytes: ctx.config.upstreamMaxResultBytes },
+      { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
+      {
+        signal: request.mcpReq.signal,
+        maxResultBytes: ctx.config.upstreamMaxResultBytes,
+        // The allowance never refills, so a refused resume would leave the read waiting out its deadline.
+        resumeFailureIsFinal: (error) => budget.caused(error),
+      },
     );
     answered = true;
     span.end('success');

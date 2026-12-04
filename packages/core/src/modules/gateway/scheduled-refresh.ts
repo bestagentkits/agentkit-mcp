@@ -10,7 +10,7 @@ import { type ConnectionRow, toConnection, type UpstreamConnection } from '../..
 import { OAUTH_LEASE_WAIT_MS, OAUTH_LEASE_WAITS } from '../../upstream/connection-store.js';
 import { OAUTH_TIMEOUT_MS } from '../../upstream/oauth-http.js';
 import type { GatewayContext } from './context.js';
-import { affordableUnits, type RunBudget, type RunCost } from './run-budget.js';
+import type { RunCost } from './run-budget.js';
 import { SERVICE_TENANT_REFRESH_IDLE_MS } from './service-tenants.js';
 import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.js';
 
@@ -73,17 +73,25 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * query on the assumption that the documented rule holds: its statement count follows the
  * upstream's lists, at most one per listed tool (the client refuses more than 1,000), one per stored
  * tool it marks stale, and up to 153 for prompts and resources (per list, one stale mark and at most
- * 50 items). Event statements a producer adds to that batch (a `mcp.tool.schema_changed`, with
- * `MCP_EVENTS_ENABLED`) count each.
+ * 50 items). Counted that way, the refresh step adds 3 D1 queries of its own (orphan cleanup,
+ * selection, summary; {@link SCHEDULED_REFRESH_STEP_COST}) and each connection at most
+ * {@link SCHEDULED_CONNECTION_QUERIES} queries and 3 × (`maxRequests` + 3 + 1) fetches
+ * ({@link scheduledConnectionCost}: 17 and 24 by default). With `MCP_EVENTS_ENABLED` the event a
+ * refresh may commit adds its {@link SCHEDULED_EVENT_QUERIES} statements, counted each: 19 queries.
  *
- * A budgeted run (the Worker's, see `run-budget.ts`) charges the refresh's own statements
- * ({@link SCHEDULED_REFRESH_RUN_COST}: orphan cleanup, selection, summary) and then selects only as
- * many connections, up to `limit`, as the budget left by the earlier steps covers at
- * {@link scheduledConnectionCost} each, at least one when it covers one; the rest stay due for the
- * next run, unclaimed. Throughput comes from the cron: every run takes the next due connection in
- * the fair rotation above. On the Workers Free ceiling of 45 queries, a run without tenant work
- * fits 2 connections (2 + 4 + 1 purge statements, the tenant selection, these 3 and 2 × 17 = 45
- * queries, 48 fetches), and 1 with tenant work or with events on.
+ * The scheduled maintenance run spends one run budget (`run-budget.ts`, 45 queries and 50 fetches on
+ * Workers Free) across its steps in order: purge, idle service tenants, this refresh, durable jobs,
+ * then MCP Events retention and delivery. The refresh takes as many connections as `limit` allows
+ * and the budget still affords at their worst case ({@link capRefreshLimit}), and none when not even
+ * one fits: the due connections stay due for the next run. At the default `limit` of 1 a run makes
+ * at most 28 D1 queries and 24 fetches with the purge (30 with events on), even when its connection
+ * waits for a lease, renews under a race and advertises every optional list, and at most 45 queries
+ * and 36 fetches after work on an idle service tenant. With events on, a run that worked on an idle
+ * tenant cannot afford a connection (7 + 1 + 17 + 3 + 19 = 47) and defers the refresh to the next
+ * run. Throughput comes from the cron instead: every run takes the next due connection in the fair
+ * rotation above, so the queue moves one connection per tick. A `limit` of 2 fits only without
+ * tenant work and with events off (45 queries and 48 fetches); a larger `limit` takes effect only
+ * with a larger run budget (`SCHEDULED_RUN_BUDGET=paid` on Workers Paid, or Node's unbounded one).
  *
  * Connections are refreshed one at a time, so a run holds at most one claim: if the platform kills
  * the invocation (a CPU or memory limit), only the connection in flight is charged with the failure
@@ -129,21 +137,58 @@ const BOUNDS = {
  */
 export const SCHEDULED_MAX_RESPONSE_BYTES = 1024 * 1024;
 
-/** The refresh's own statements in a run that refreshes anything: orphan cleanup, selection, summary audit. */
-export const SCHEDULED_REFRESH_RUN_COST: RunCost = { queries: 3, fetches: 0 };
+/** The refresh step's own queries whatever it refreshes: orphan cleanup, the selection and the summary. */
+export const SCHEDULED_REFRESH_STEP_COST: RunCost = { queries: 3, fetches: 0 };
 
 /**
- * Worst case of one connection (see the module comment): 7 queries, an OAuth renewal after every
- * lease wait (2 per wait, then the lease and the write) and a lost compare-and-swap race (4 more),
- * plus the 2 statements of a `mcp.tool.schema_changed` event when events are on (a failed refresh's
- * `mcp.server.disconnected` costs less than that); `maxRequests` upstream requests, every optional
- * list and a token request, each with its two DNS lookups.
+ * D1 queries one connection costs at worst (see the module comment): 7 for the refresh itself, a
+ * refused lease write and a re-read before each of the `OAUTH_LEASE_WAITS` pauses, the lease and
+ * the write storing the renewed grant, and 4 more for a lost compare-and-swap round: 17.
  */
-export function scheduledConnectionCost(maxRequests: number, events: boolean): RunCost {
+export const SCHEDULED_CONNECTION_QUERIES = 7 + 2 * OAUTH_LEASE_WAITS + 2 + 4;
+
+/**
+ * D1 statements an MCP Events producer adds to one connection's refresh with `MCP_EVENTS_ENABLED`:
+ * the outbox insert and the fan-out of a `mcp.tool.schema_changed` in the catalog batch, or of a
+ * `mcp.server.disconnected` in a failed refresh's status write (never both).
+ */
+export const SCHEDULED_EVENT_QUERIES = 2;
+
+/**
+ * Worst case of one scheduled connection: {@link SCHEDULED_CONNECTION_QUERIES} queries, plus
+ * {@link SCHEDULED_EVENT_QUERIES} when `events` are on, and each of its `maxRequests` requests, the
+ * 3 optional lists and the token request with their two DNS lookups. A `maxRequests` outside its
+ * bounds costs as the default, for the option check to refuse.
+ */
+export function scheduledConnectionCost(
+  maxRequests: number = SCHEDULED_REFRESH_DEFAULTS.maxRequests,
+  events = false,
+): RunCost {
+  const [min, max] = BOUNDS.maxRequests;
+  const requests =
+    Number.isSafeInteger(maxRequests) && maxRequests >= min && maxRequests <= max
+      ? maxRequests
+      : SCHEDULED_REFRESH_DEFAULTS.maxRequests;
   return {
-    queries: 7 + 2 * OAUTH_LEASE_WAITS + 2 + 4 + (events ? 2 : 0),
-    fetches: 3 * (maxRequests + 3 + 1),
+    queries: SCHEDULED_CONNECTION_QUERIES + (events ? SCHEDULED_EVENT_QUERIES : 0),
+    fetches: 3 * (requests + 3 + 1),
   };
+}
+
+/** The refresh limit `limit` asks for (the default when unset), or undefined when out of range. */
+export function validRefreshLimit(limit: number | undefined): number | undefined {
+  const value = limit ?? SCHEDULED_REFRESH_DEFAULTS.limit;
+  return Number.isSafeInteger(value) && value >= 1 && value <= MAX_SCHEDULED_REFRESH_LIMIT ? value : undefined;
+}
+
+/**
+ * The refresh limit a run uses: the configured or requested `limit`, at most `affordable`
+ * connections. A limit that is not a whole number in range is returned unchanged, for the option
+ * check to refuse.
+ */
+export function capRefreshLimit(limit: number | undefined, affordable: number): number {
+  const valid = validRefreshLimit(limit);
+  return valid === undefined ? (limit ?? SCHEDULED_REFRESH_DEFAULTS.limit) : Math.min(valid, affordable);
 }
 
 /**
@@ -298,7 +343,8 @@ async function refreshOne(
   const leaseUntil = claimedAt + connectionBudgetMs(run, connection) + LEASE_MARGIN_MS;
   // The claim re-checks ownership, enabled and auth state, so a connection the owner disabled,
   // removed or must re-authenticate since the selection is skipped without another read.
-  if (!(await claimCatalogRefresh(ctx.db, connection.owner, connection.id, claimedAt, leaseUntil))) return 'skipped';
+  if (!(await claimCatalogRefresh(ctx.db, connection.owner, connection.id, claimedAt, leaseUntil, priorAttemptedAt)))
+    return 'skipped';
   let outcome: Awaited<ReturnType<typeof refreshConnection>>;
   try {
     // The bookkeeping write inside releases the lease.
@@ -329,16 +375,14 @@ async function refreshOne(
  * Refresh the catalogs of up to `limit` due connections, one at a time, each within `timeoutMs`,
  * starting none whose `timeoutMs` would end past `deadlineMs`. One connection failing (upstream
  * error, timeout or a storage error) never stops the others; each refresh is audited on the owner's
- * behalf and a run that did anything is audited with its totals. With a `budget`, only the
- * connections it covers are selected (see the module comment), and none when it covers no
- * connection, in which case nothing is read or written.
+ * behalf and a run that did anything is audited with its totals.
  */
 export async function refreshStaleCatalogs(
   ctx: GatewayContext,
   options: ScheduledRefreshOptions = {},
-  budget?: RunBudget,
 ): Promise<ScheduledRefreshResult> {
   const run = resolveOptions(ctx, options);
+  const deadline = ctx.now() + run.deadlineMs;
   const totals: ScheduledRefreshResult = {
     selected: 0,
     refreshed: 0,
@@ -347,15 +391,9 @@ export async function refreshStaleCatalogs(
     deferred: 0,
     renewalBusy: 0,
     quarantined: 0,
-    orphansDeleted: 0,
+    orphansDeleted: await purgeOrphanedRefreshState(ctx.db),
   };
-  const cost = scheduledConnectionCost(run.maxRequests, ctx.events !== undefined);
-  const limit = budget ? affordableUnits(budget, SCHEDULED_REFRESH_RUN_COST, cost, run.limit) : run.limit;
-  if (limit === 0) return totals;
-  budget?.charge(SCHEDULED_REFRESH_RUN_COST);
-  const deadline = ctx.now() + run.deadlineMs;
-  totals.orphansDeleted = await purgeOrphanedRefreshState(ctx.db);
-  const due = await selectDue(ctx, { ...run, limit });
+  const due = await selectDue(ctx, run);
   totals.selected = due.length;
   // Sequential on purpose: one claim in flight at a time (see the module comment).
   for (const entry of due) {
@@ -363,7 +401,6 @@ export async function refreshStaleCatalogs(
       totals.deferred += 1;
       continue;
     }
-    budget?.charge(cost);
     let result: ConnectionResult;
     try {
       result = await refreshOne(ctx, run, entry, totals);

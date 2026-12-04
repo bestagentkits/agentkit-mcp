@@ -140,10 +140,13 @@ export async function createGatewayHarness(
   // Fake-upstream options plus the app dependencies a test may inject (the OTLP export fetch).
   // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one).
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
-    Pick<GatewayAppDeps, 'otlpFetch'> & { wrapDb?: (db: SqlDatabase) => SqlDatabase } = {},
+    Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> & { wrapDb?: (db: SqlDatabase) => SqlDatabase } = {},
 ) {
-  const { otlpFetch, wrapDb, ...upstreamOptions } = extra;
-  const appDeps: Pick<GatewayAppDeps, 'otlpFetch'> = otlpFetch ? { otlpFetch } : {};
+  const { otlpFetch, wrapDb, listen, ...upstreamOptions } = extra;
+  const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> = {
+    ...(otlpFetch ? { otlpFetch } : {}),
+    ...(listen ? { listen } : {}),
+  };
   const tools = { current: defaultTools() };
   const db = openNodeSqlite();
   const upstream = createFakeUpstream({ ...upstreamOptions, requiredKey: API_KEY, tools: () => tools.current });
@@ -152,8 +155,8 @@ export async function createGatewayHarness(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
     { db: wrapDb ? wrapDb(db) : db, modules: [module], ...appDeps },
   );
-  const token = (scope: string, sub = 'user-1', clientId = 'client-1') =>
-    issuer.sign({ scope, sub, client_id: clientId });
+  const token = (scope: string, sub = 'user-1', clientId = 'client-1', claims: Record<string, string> = {}) =>
+    issuer.sign({ scope, sub, client_id: clientId, ...claims });
   const bodies: string[] = [];
 
   async function api(method: string, path: string, bearer?: string, body?: unknown) {

@@ -18,7 +18,13 @@ import {
 import * as z from 'zod/v4';
 import { DEFAULT_UPSTREAM_MAX_RESULT_BYTES } from '../config.js';
 import { credentialSecrets, type UpstreamCredential } from './credential.js';
-import { classifyUpstreamError, type ResponseObservation, scrubUpstreamText, UpstreamError } from './upstream-error.js';
+import {
+  classifyUpstreamError,
+  noteToolCallFailure,
+  type ResponseObservation,
+  scrubUpstreamText,
+  UpstreamError,
+} from './upstream-error.js';
 
 /**
  * Client for one upstream Streamable HTTP MCP server. Each operation opens a fresh session,
@@ -39,6 +45,13 @@ export interface CallOptions {
   timeoutMs?: number;
   /** Caller cancellation; aborting it aborts the in-flight upstream HTTP request. */
   signal?: AbortSignal;
+  /**
+   * Whether a failed resume of a broken response stream (a GET carrying `Last-Event-ID`) can never
+   * succeed, for example because the caller's request allowance refused it. The SDK only reports
+   * a failed resume and keeps the request pending, so a permanent failure ends the operation at
+   * once with that failure instead of waiting for the deadline.
+   */
+  resumeFailureIsFinal?: (error: unknown) => boolean;
 }
 
 /** One progress update relayed from the upstream, already validated and scrubbed. */
@@ -234,6 +247,11 @@ export function upstreamFailureCausedBy(error: unknown, match: (cause: unknown) 
   return false;
 }
 
+/** Whether a request resumes a broken response stream: a GET carrying `Last-Event-ID`. */
+function isResume(init: RequestInit | undefined): boolean {
+  return (init?.method ?? 'GET').toUpperCase() === 'GET' && new Headers(init?.headers).has('last-event-id');
+}
+
 async function withUpstream<T>(
   target: UpstreamTarget,
   options: CallOptions & {
@@ -249,19 +267,30 @@ async function withUpstream<T>(
   const tooLarge = options.tooLarge ?? tooLargeResult;
   const budget =
     options.maxResponseBytes === undefined ? undefined : new ByteBudget(options.maxResponseBytes, tooLarge);
+  const resume = { controller: new AbortController(), failure: undefined as unknown };
   const signals = [
     deadline,
     ...(options.signal ? [options.signal] : []),
     ...(budget ? [budget.controller.signal] : []),
+    ...(options.resumeFailureIsFinal ? [resume.controller.signal] : []),
   ];
   const signal = signals.length === 1 ? deadline : AbortSignal.any(signals);
   const observed: ResponseObservation = {};
   const upstreamFetch = target.fetch;
   const guardedFetch: FetchLike = async (input, init) => {
-    const response = await upstreamFetch(input, {
-      ...init,
-      signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
-    });
+    let response: Response;
+    try {
+      response = await upstreamFetch(input, {
+        ...init,
+        signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
+      });
+    } catch (error) {
+      if (isResume(init) && resume.failure === undefined && options.resumeFailureIsFinal?.(error)) {
+        resume.failure = error;
+        resume.controller.abort(error);
+      }
+      throw error;
+    }
     observed.status = response.status;
     observed.challenged = response.headers.has('www-authenticate');
     return budget ? budget.cap(response) : response;
@@ -293,16 +322,20 @@ async function withUpstream<T>(
     if (budget?.exceeded) {
       const capped = tooLarge(budget.maxBytes);
       responseCapFailures.add(capped);
+      if (toolCall) noteToolCallFailure(capped);
       throw capped;
     }
-    const classified = classifyUpstreamError(error, {
+    // A request that ended because its stream could not be resumed failed with the resume's error.
+    const failure = resume.failure !== undefined ? resume.failure : error;
+    const classified = classifyUpstreamError(failure, {
       toolCall,
       deadline,
       callerSignal: options.signal,
       observed,
       secrets: credentialSecrets(target.credential),
     });
-    if (classified !== error) failureSources.set(classified, error);
+    if (classified !== failure) failureSources.set(classified, failure);
+    if (toolCall) noteToolCallFailure(classified);
     throw classified;
   } finally {
     // Closing is best effort: the result (or classified error) is already determined.

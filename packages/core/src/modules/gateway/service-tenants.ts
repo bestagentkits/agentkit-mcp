@@ -3,7 +3,7 @@ import { type OwnerScope, ownerScope } from '../../store/owner-scope.js';
 import type { SqlDatabase } from '../../store/sql.js';
 import type { GatewayContext } from './context.js';
 import { DAY_MS, HOUR_MS } from './limits.js';
-import type { RunBudget, RunCost } from './run-budget.js';
+import type { RunCost } from './run-budget.js';
 import { revokeConnectionGrant } from './upstream-ops.js';
 
 /**
@@ -33,17 +33,8 @@ export const SERVICE_TENANT_PURGE_LIMIT = 1;
  * of revocation. A tenant holding more grants is revoked over several runs before it is deleted.
  */
 export const SERVICE_TENANT_REVOKE_LIMIT = 2;
-/** The tenant selection a budgeted run makes before any tenant work. */
-export const SERVICE_TENANT_SELECTION_COST: RunCost = { queries: 1, fetches: 0 };
-
-/**
- * Worst case of the work on one idle tenant: a credential read per revoked grant, the 11-statement
- * deletion batch, the check and the audit row; each revocation sends at most 2 requests, each with
- * its two DNS lookups.
- */
-export function serviceTenantUnitCost(revokeLimit = SERVICE_TENANT_REVOKE_LIMIT): RunCost {
-  return { queries: revokeLimit + 13, fetches: revokeLimit * 6 };
-}
+/** The tenant step's own query whatever it finds: the idle tenant selection. */
+export const SERVICE_TENANT_STEP_COST: RunCost = { queries: 1, fetches: 0 };
 
 /** Entries one runtime remembers per database before it forgets them all and writes again. */
 const TOUCH_MEMORY_MAX = 10_000;
@@ -100,7 +91,19 @@ export async function touchServiceTenant(db: SqlDatabase, principal: Principal, 
   memory.set(principal.subject, now);
 }
 
-/** Tables holding a tenant's gateway state, deleted with it; audit events stay until retention. */
+/**
+ * Tables holding a tenant's gateway state, deleted with it; audit events stay until retention.
+ * Deleting rows from the catalog, policy, profile and connection tables fires the change-counter
+ * triggers, which recreate the owner's `catalog_revisions` row, so any path that deletes an owner's
+ * state removes that row after these tables and before the row that marks the tenant itself.
+ *
+ * The MCP Events tables are not listed. A service principal can never create a webhook
+ * subscription (the API refuses every non-user principal), so `event_subscriptions` and the
+ * `event_deliveries` fanned out to subscriptions never hold a service tenant's rows. What
+ * `event_outbox` holds for one is a retention-bound log, like audit events: no scheduled refresh
+ * runs for a tenant idle for a day, so by the time it is deleted its events are weeks past
+ * `EVENT_RETENTION_MS` and, with no delivery pending, the events retention step deletes them.
+ */
 const TENANT_TABLES = [
   'upstream_credentials',
   'catalog_tools',
@@ -112,7 +115,20 @@ const TENANT_TABLES = [
   'policies',
   'exposure_profiles',
   'upstream_connections',
+  'jobs',
 ] as const;
+
+/**
+ * Worst case of the work one run does on idle service tenants, past the selection: a credential
+ * read for each grant it may revoke, then per tenant the deletion batch (each tenant table, the
+ * change counters and the tenant row), the check and the audit row (17 by default), and each
+ * revocation's 2 requests with their two DNS lookups (12). Charged only when the run worked on a
+ * tenant (or the step failed partway), but it must fit before the step starts.
+ */
+export const SERVICE_TENANT_WORK_COST: RunCost = {
+  queries: SERVICE_TENANT_REVOKE_LIMIT + SERVICE_TENANT_PURGE_LIMIT * (TENANT_TABLES.length + 2 + 1 + 1),
+  fetches: SERVICE_TENANT_REVOKE_LIMIT * 2 * 3,
+};
 
 /** What one purge did. */
 export interface ServiceTenantPurgeResult {
@@ -164,37 +180,24 @@ async function revokeGrant(gateway: GatewayContext, owner: string, connectionId:
  * deleted, the step is audited as `gateway.service_tenant.revoke`, and a later run continues.
  *
  * Once no unrevoked grant remains, the tenant is deleted: its connections, sealed upstream
- * credentials and OAuth clients, catalogs, approvals, policies and profiles, in one atomic batch.
+ * credentials and OAuth clients, catalogs, approvals, policies, profiles and change counters, in one
+ * atomic batch.
  * Every statement re-checks the idle time, so a client that calls again meanwhile keeps everything
  * (a grant already revoked stays revoked; the client re-authorizes it). Each deletion is audited as
  * a system action on the tenant.
  *
  * D1 cost per run, each statement of a batch counted as one query: the selection, then per tenant
- * one credential read per revoked grant and either the 11-statement deletion batch, a check and an
- * audit row (13), or one credential delete and an audit row (2). With the default bounds that is
- * at most 1 + 2 + 13 = 16 queries and 12 outbound fetches. With a `budget`, the selection runs only
- * when the budget covers it and one tenant ({@link serviceTenantUnitCost}), and each tenant is
- * worked on only when the budget still covers it; a skipped tenant stays for a later run.
+ * one credential read per revoked grant and either the 13-statement deletion batch, a check and an
+ * audit row (15), or one credential delete and an audit row (2). With the default bounds that is
+ * at most 1 + 2 + 15 = 18 queries and 12 outbound fetches.
  */
 export async function purgeIdleServiceTenants(
   gateway: GatewayContext,
   principalFor: (subject: string) => Principal,
   now: number,
-  {
-    limit = SERVICE_TENANT_PURGE_LIMIT,
-    revokeLimit = SERVICE_TENANT_REVOKE_LIMIT,
-    budget,
-  }: { limit?: number; revokeLimit?: number; budget?: RunBudget } = {},
+  { limit = SERVICE_TENANT_PURGE_LIMIT, revokeLimit = SERVICE_TENANT_REVOKE_LIMIT } = {},
 ): Promise<ServiceTenantPurgeResult> {
   const { db, audit } = gateway;
-  const unit = serviceTenantUnitCost(revokeLimit);
-  if (budget) {
-    const selection = SERVICE_TENANT_SELECTION_COST;
-    if (!budget.canAfford({ queries: selection.queries + unit.queries, fetches: selection.fetches + unit.fetches })) {
-      return { purged: 0, grants: 0, worked: false };
-    }
-    budget.charge(selection);
-  }
   const cutoff = now - SERVICE_TENANT_PURGE_IDLE_MS;
   // One more grant than the run may revoke, to tell whether any would remain.
   const { results } = await db
@@ -218,10 +221,6 @@ export async function purgeIdleServiceTenants(
   const outcome: ServiceTenantPurgeResult = { purged: 0, grants: 0, worked: results.length > 0 };
   const idle = 'EXISTS (SELECT 1 FROM service_tenants WHERE subject = ? AND last_seen_at <= ?)';
   for (const tenant of results) {
-    if (budget) {
-      if (!budget.canAfford(unit)) break;
-      budget.charge(unit);
-    }
     const grants = JSON.parse(tenant.grants) as string[];
     const room = Math.max(0, revokeLimit - outcome.grants);
     const batch = grants.slice(0, room);
@@ -259,6 +258,10 @@ export async function purgeIdleServiceTenants(
       ...TENANT_TABLES.map((table) =>
         db.prepare(`DELETE FROM ${table} WHERE owner = ? AND ${idle}`).bind(tenant.subject, tenant.subject, cutoff),
       ),
+      // After every table whose deletes fire the change-counter triggers, so none recreates the row.
+      db
+        .prepare(`DELETE FROM catalog_revisions WHERE owner = ? AND ${idle}`)
+        .bind(tenant.subject, tenant.subject, cutoff),
       db.prepare('DELETE FROM service_tenants WHERE subject = ? AND last_seen_at <= ?').bind(tenant.subject, cutoff),
     ]);
     // The tenant row goes last in the same transaction, so a row still there means the client called

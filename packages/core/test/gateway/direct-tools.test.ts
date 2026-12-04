@@ -37,6 +37,24 @@ function entry(name: string, patch: Partial<DirectTool['tool']> = {}): DirectToo
 }
 
 describe('direct tool definitions', () => {
+  it('leaves out x-mcp-header annotations but keeps a property that happens to carry that name', () => {
+    const definition = directToolDefinition(
+      entry('t', {
+        inputSchema: {
+          type: 'object',
+          properties: {
+            region: { type: 'string', 'x-mcp-header': 'Region' },
+            'x-mcp-header': { type: 'string' },
+          },
+        },
+      }),
+    );
+    expect(definition.inputSchema).toEqual({
+      type: 'object',
+      properties: { region: { type: 'string' }, 'x-mcp-header': { type: 'string' } },
+    });
+  });
+
   it('strips hidden characters and caps the free text of the title, description and schema', () => {
     const definition = directToolDefinition(
       entry('t', {

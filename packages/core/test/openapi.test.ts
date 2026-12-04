@@ -6,6 +6,7 @@ import type { deliveryView, subscriptionView } from '../src/events/subscription-
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
 import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
+import type { jobView } from '../src/modules/gateway/rest-jobs.js';
 import type { approvalView, connectionView, toolDetail } from '../src/modules/gateway/views.js';
 import { buildOpenApiDocument, documentedOperations } from '../src/openapi/document.js';
 import type * as S from '../src/openapi/schemas.js';
@@ -33,11 +34,13 @@ const viewChecks: [
   Assignable<ReturnType<typeof approvalView>, z.infer<typeof S.ApprovalView>>,
   SameKeys<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
   Assignable<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
+  SameKeys<ReturnType<typeof jobView>, z.infer<typeof S.JobView>>,
+  Assignable<ReturnType<typeof jobView>, z.infer<typeof S.JobView>>,
   SameKeys<ReturnType<typeof subscriptionView>, z.infer<typeof S.EventSubscriptionView>>,
   Assignable<ReturnType<typeof subscriptionView>, z.infer<typeof S.EventSubscriptionView>>,
   SameKeys<ReturnType<typeof deliveryView>, z.infer<typeof S.EventDeliveryView>>,
   Assignable<ReturnType<typeof deliveryView>, z.infer<typeof S.EventDeliveryView>>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true];
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
 
 describe('OpenAPI contract', () => {
   const yaml = toYaml(buildOpenApiDocument());

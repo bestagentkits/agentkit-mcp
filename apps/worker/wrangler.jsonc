@@ -40,7 +40,9 @@
         "OAUTH_ISSUER": "https://staging.agentkit.best",
         "AUTH_MODE": "optional",
         "DEPLOY_ENV": "staging",
-        "MODULES": "gateway"
+        "MODULES": "gateway",
+        // Advertises the MCP Tasks extension and serves catalog refreshes as tasks (see README).
+        "MCP_TASKS_ENABLED": "true"
       },
       // DATA_ENCRYPTION_KEYS (and DATA_ENCRYPTION_KEY_ID once rotated) are Worker secrets.
       // The build_with_ak module stays off until the authorization server lets the gateway client

@@ -194,6 +194,21 @@ describe('MCP Events: feature flag', () => {
     expect(s.receiver.received).toEqual([]);
   });
 
+  it('never advertises the native Events extension, whether the webhook gateway is on or off', async () => {
+    const native = 'io.modelcontextprotocol/events';
+    for (const env of [{}, ENV]) {
+      const s = await setup(env);
+      const registry = (await (await s.fetchApp('https://gw.test/api/v1/capabilities')).json()) as {
+        extensions: { id: string }[];
+      };
+      expect(registry.extensions.map((extension) => extension.id)).not.toContain(native);
+      const client = await s.mcp(s.manager);
+      expect(client.getServerCapabilities()?.extensions ?? {}).not.toHaveProperty([native]);
+      // The webhook routes follow the flag alone.
+      expect((await s.api('GET', '/events/types', s.manager)).status).toBe(env === ENV ? 200 : 404);
+    }
+  });
+
   it('refuses MCP_EVENTS_ENABLED without the gateway module', () => {
     expect(() =>
       parseConfig({ MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, MCP_EVENTS_ENABLED: 'true' }, { version: 't' }),

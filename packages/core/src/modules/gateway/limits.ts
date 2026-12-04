@@ -50,8 +50,22 @@ export const OAUTH_STARTS_PER_HOUR = 30;
  * (opening the callback, pressing confirm). One authorization needs two.
  */
 export const OAUTH_CALLBACKS_PER_MINUTE = 20;
+/**
+ * `subscriptions/listen` streams one owner may open per hour, counted in the database across every
+ * runtime instance. A stream lasts up to about 20 minutes, so this bounds an owner to about 10 open
+ * streams across instances; one client re-listening on 4 streams uses 12 an hour.
+ */
+export const LISTEN_OPENS_PER_HOUR = 30;
 /** Daily budget of management API changes per owner. */
 export const API_MUTATIONS_PER_DAY = 1_000;
+/**
+ * `mcp_refresh_catalog` calls one owner may start per minute. A bucket of its own, so an agent that
+ * refreshes in a loop spends only its refreshes, never the management budget a person needs to set
+ * a control.
+ */
+export const CATALOG_REFRESHES_PER_MINUTE = 10;
+/** Daily budget of `mcp_refresh_catalog` calls per owner; it also bounds the job rows they create. */
+export const CATALOG_REFRESHES_PER_DAY = 300;
 
 /** Days an audit event (and any recorded payload) is kept before the purge removes it. */
 export const DEFAULT_AUDIT_RETENTION_DAYS = 90;

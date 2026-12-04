@@ -176,7 +176,7 @@ async function build(
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
   // With events off nothing below writes to the outbox: no hooks are installed.
-  const events = config.eventsEnabled
+  const events = config.mcpEventsEnabled
     ? createEventsService({
         db,
         vault,

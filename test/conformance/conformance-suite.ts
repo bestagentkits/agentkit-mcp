@@ -384,6 +384,74 @@ export function defineConformanceSuite(adapterName: string, startAdapter: Adapte
           expect((await errorOf(res)).error.code).toBe(HEADER_MISMATCH);
         });
 
+        it('refuses a 2026-era request whose Mcp-Name is missing or disagrees with the body', async () => {
+          const params = { name: 'server_info', arguments: {} };
+          for (const headers of [{}, { 'mcp-name': 'skills_read' }, { 'mcp-name': '=?base64?not base64?=' }] as Record<
+            string,
+            string
+          >[]) {
+            const res = await fetchApp(RESOURCE, modernInit('tools/call', params, headers));
+            expect(res.status, JSON.stringify(headers)).toBe(400);
+            expect((await errorOf(res)).error.code).toBe(HEADER_MISMATCH);
+          }
+        });
+
+        it('serves a 2026-era tools/call whose Mcp-Name matches, plain or Base64-encoded', async () => {
+          const params = { name: 'server_info', arguments: {} };
+          for (const name of ['server_info', `=?base64?${btoa('server_info')}?=`]) {
+            const res = await fetchApp(RESOURCE, modernInit('tools/call', params, { 'mcp-name': name }));
+            expect(res.status, name).toBe(200);
+            expect((await readMessage(res)).result?.content).toBeDefined();
+          }
+        });
+
+        it('refuses a legacy request whose Mcp-Method or Mcp-Name disagrees with the body', async () => {
+          const cases: [string, Record<string, unknown>, Record<string, string>][] = [
+            ['tools/list', {}, { 'mcp-method': 'tools/call' }],
+            ['tools/call', { name: 'server_info', arguments: {} }, { 'mcp-name': 'skills_read' }],
+            ['tools/call', { name: 'server_info', arguments: {} }, { 'mcp-name': '=?base64?%%%?=' }],
+            ['resources/read', { uri: 'skill://a/SKILL.md' }, { 'mcp-name': 'skill://b/SKILL.md' }],
+          ];
+          for (const [method, params, headers] of cases) {
+            const res = await fetchApp(RESOURCE, rpcInit(method, params, headers));
+            expect(res.status, JSON.stringify(headers)).toBe(400);
+            const { error } = await errorOf(res);
+            expect(error.code).toBe(HEADER_MISMATCH);
+            // The refusal names the header, never a value from the body.
+            expect(error.message).not.toContain('skill://');
+          }
+        });
+
+        it('refuses a routing header on a legacy batch, which no single header can describe', async () => {
+          const res = await fetchApp(RESOURCE, {
+            method: 'POST',
+            headers: { ...MCP_HEADERS, 'mcp-method': 'tools/list' },
+            body: JSON.stringify([
+              { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+              { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+            ]),
+          });
+          expect(res.status).toBe(400);
+          expect((await errorOf(res)).error.code).toBe(HEADER_MISMATCH);
+        });
+
+        it('serves a legacy request whose routing headers agree with the body', async () => {
+          const res = await fetchApp(
+            RESOURCE,
+            rpcInit(
+              'tools/call',
+              { name: 'server_info', arguments: {} },
+              {
+                'mcp-method': 'tools/call',
+                'mcp-name': `=?base64?${btoa('server_info')}?=`,
+              },
+            ),
+          );
+          expect(res.status).toBe(200);
+          const message = await readMessage(res);
+          expect(message.error, JSON.stringify(message.error)).toBeUndefined();
+        });
+
         it('refuses a 2026-era request naming an unknown revision and lists the supported ones', async () => {
           const res = await fetchApp(RESOURCE, modernInit('tools/list', {}, {}, '2099-01-01'));
           expect(res.status).toBe(400);
@@ -606,6 +674,50 @@ export function defineConformanceSuite(adapterName: string, startAdapter: Adapte
         const servers = await client.callTool({ name: 'mcp_list_servers', arguments: {} });
         expect(servers.isError).toBeFalsy();
         await client.close();
+      });
+
+      it('opens a 2026-era listen stream for a caller whose lists can change, and no other', async () => {
+        const notifications = { toolsListChanged: true, promptsListChanged: true, resourcesListChanged: true };
+        const discover = await readMessage(
+          await fetchApp(
+            RESOURCE,
+            modernInit('server/discover', {}, { authorization: `Bearer ${await token('mcp:discover')}` }),
+          ),
+        );
+        expect(discover.result?.capabilities).toMatchObject({ tools: { listChanged: true } });
+
+        const res = await fetchApp(
+          RESOURCE,
+          modernInit(
+            'subscriptions/listen',
+            { notifications },
+            { authorization: `Bearer ${await token('mcp:discover')}` },
+          ),
+        );
+        expect(res.headers.get('content-type')).toContain('text/event-stream');
+        const reader = res.body?.getReader();
+        if (!reader) throw new Error('no listen stream');
+        let text = '';
+        while (!text.includes('\n\n')) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          text += new TextDecoder().decode(chunk.value);
+        }
+        const ack = JSON.parse(
+          text
+            .split('\n')
+            .find((line) => line.startsWith('data: '))
+            ?.slice(6) ?? '{}',
+        );
+        expect(ack).toMatchObject({ method: 'notifications/subscriptions/acknowledged', params: { notifications } });
+        await reader.cancel();
+
+        // An anonymous caller is acknowledged with nothing honored, and the stream completes at once.
+        const anonymous = await (
+          await fetchApp(RESOURCE, modernInit('subscriptions/listen', { notifications }))
+        ).text();
+        expect(anonymous).toContain('"notifications":{}');
+        expect(anonymous).toContain('"resultType":"complete"');
       });
     });
   });

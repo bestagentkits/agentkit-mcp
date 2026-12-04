@@ -23,17 +23,21 @@ export const MAX_RETRY_DELAY_MS = 6 * 60 * 60_000;
 export const WEBHOOK_TIMEOUT_MS = 5_000;
 /**
  * Most deliveries one scheduled run attempts by default; a budgeted run attempts fewer when its
- * budget covers fewer ({@link EVENT_DELIVERY_COST}, {@link eventStepCost}).
+ * budget covers fewer ({@link EVENT_DELIVERY_COST}, {@link EVENT_DELIVERY_STEP_COST}).
  */
 export const DEFAULT_DELIVERIES_PER_RUN = 5;
 /** One delivery: its outcome statement, and the POST with its DNS-over-HTTPS A and AAAA lookups. */
 export const EVENT_DELIVERY_COST = { queries: 1, fetches: 3 } as const;
 /**
- * The scheduled step's own statements when it claims anything: the purge of `purgeTables` tables,
- * the claim, the load and the one subscription update. With nothing to claim it runs only the purge.
+ * The scheduled delivery step's own statements when it claims anything: the claim, the load and the
+ * one subscription update. With nothing to claim it runs only the claim.
  */
-export function eventStepCost(purgeTables: number): { queries: number; fetches: number } {
-  return { queries: purgeTables + 3, fetches: 0 };
+export const EVENT_DELIVERY_STEP_COST = { queries: 3, fetches: 0 } as const;
+/** How a scheduled run cleans expired events data: every table, or the one whose turn it is. */
+export type EventPurgeMode = 'all' | 'rotate';
+/** The events retention step's statements: one bounded delete per table it cleans. */
+export function eventRetentionCost(mode: EventPurgeMode): { queries: number; fetches: number } {
+  return { queries: mode === 'all' ? EVENT_PURGE_TABLES.length : 1, fetches: 0 };
 }
 /**
  * Pause before the second immediate attempt of a delivery whose first attempt failed in a way worth
@@ -481,26 +485,32 @@ export function createEventDelivery(options: EventsServiceOptions) {
   }
 
   /**
-   * One scheduled delivery run: purge expired events data (`purge`: every table, or by default the
-   * one table whose turn it is, so each table is cleaned every third run), claim due deliveries (at
-   * most {@link DELIVERIES_PER_OWNER_PER_RUN} per owner, at most `limit`; 0 claims none), attempt them
-   * one at a time and record every outcome in one batch. At-least-once: a run killed after a POST
-   * leaves the claim to expire and the delivery is sent again with the same `webhook-id`, which the
-   * receiver deduplicates.
+   * One scheduled delivery run: purge expired events data (`purge`: every table, by default the one
+   * table whose turn it is, so each table is cleaned every third run, or `none`), claim due
+   * deliveries (at most {@link DELIVERIES_PER_OWNER_PER_RUN} per owner, at most `limit`; 0 claims
+   * none), attempt them one at a time and record every outcome in one batch. At-least-once: a run
+   * killed after a POST leaves the claim to expire and the delivery is sent again with the same
+   * `webhook-id`, which the receiver deduplicates.
    */
   async function deliverDue(run: {
     now: number;
     limit?: number;
-    purge?: 'all' | 'rotate';
+    purge?: EventPurgeMode | 'none';
   }): Promise<EventDeliveryResult> {
     const limit = run.limit ?? DEFAULT_DELIVERIES_PER_RUN;
     if (!Number.isSafeInteger(limit) || limit < 0 || limit > MAX_DELIVERIES_PER_RUN) {
       throw new RangeError(`event delivery limit must be an integer from 0 to ${MAX_DELIVERIES_PER_RUN}`);
     }
     const tables: readonly EventPurgeTable[] =
-      run.purge === 'all'
-        ? EVENT_PURGE_TABLES
-        : [EVENT_PURGE_TABLES[Math.floor(run.now / PURGE_ROTATION_MS) % EVENT_PURGE_TABLES.length] as EventPurgeTable];
+      run.purge === 'none'
+        ? []
+        : run.purge === 'all'
+          ? EVENT_PURGE_TABLES
+          : [
+              EVENT_PURGE_TABLES[
+                Math.floor(run.now / PURGE_ROTATION_MS) % EVENT_PURGE_TABLES.length
+              ] as EventPurgeTable,
+            ];
     const purged = await purgeExpiredEvents(db, run.now, 500, tables);
     const ids = limit === 0 ? [] : await claim(run.now, limit);
     const { retriable: _retriable, ...counts } = await runClaimed(ids, run.now);
