@@ -60,7 +60,31 @@ export interface GatewayConfig {
    * gateway default, which fits the Workers Free per-invocation budget; raise it on Workers Paid.
    */
   scheduledRefreshLimit?: number;
+  /**
+   * The gateway's confidential OAuth client (`AGENTKIT_MCP_GATEWAY_CLIENT_ID` and the
+   * `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET` Worker secret) for RFC 8693 delegated token exchange: it
+   * trades a caller's AgentKit MCP token for a short-lived token for a first-party API audience.
+   * Absent unless both are set; first-party modules that need it are unavailable without it. The
+   * secret is non-enumerable, so serializing or logging the config never shows it.
+   */
+  gatewayClient?: GatewayClientConfig;
+  /** `BUILD_WITH_AK_API_URL`: base URL of the Build with AK REST API. Defaults to `<issuer>/api/build-with-ak`. */
+  buildWithAkApiUrl: string;
+  /**
+   * `BUILD_WITH_AK_AUDIENCE`: the `resource` (audience) requested at token exchange for the Build
+   * with AK API. Defaults to {@link GatewayConfig.buildWithAkApiUrl}.
+   */
+  buildWithAkAudience: string;
 }
+
+export interface GatewayClientConfig {
+  clientId: string;
+  /** Non-enumerable: never serialized or logged. */
+  readonly clientSecret: string;
+}
+
+/** Shortest accepted `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET`; the AgentKit authorization server refuses shorter ones. */
+export const MIN_GATEWAY_CLIENT_SECRET_LENGTH = 32;
 
 /** Upper bound of `SCHEDULED_REFRESH_LIMIT` (and of the scheduled refresh `limit` option). */
 export const MAX_SCHEDULED_REFRESH_LIMIT = 100;
@@ -111,7 +135,15 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
       DEFAULT_UPSTREAM_MAX_RESULT_BYTES,
       MAX_UPSTREAM_MAX_RESULT_BYTES,
     ),
+    buildWithAkApiUrl: '',
+    buildWithAkAudience: '',
   };
+  config.buildWithAkApiUrl = env.BUILD_WITH_AK_API_URL
+    ? requireUrl(env, 'BUILD_WITH_AK_API_URL')
+    : `${config.issuer}/api/build-with-ak`;
+  config.buildWithAkAudience = env.BUILD_WITH_AK_AUDIENCE
+    ? requireUrl(env, 'BUILD_WITH_AK_AUDIENCE')
+    : config.buildWithAkApiUrl;
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
   }
@@ -128,6 +160,8 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (skillx) config.skillx = skillx;
   const refreshLimit = parseScheduledRefreshLimit(env.SCHEDULED_REFRESH_LIMIT);
   if (refreshLimit !== undefined) config.scheduledRefreshLimit = refreshLimit;
+  const gatewayClient = parseGatewayClient(env);
+  if (gatewayClient) config.gatewayClient = gatewayClient;
   return config;
 }
 
@@ -175,6 +209,31 @@ function parseSkillx(env: Record<string, string | undefined>): SkillxConfig | un
     identities.add(identity);
   }
   return { baseUrl, packages: refs };
+}
+
+/**
+ * The token-exchange client: both variables or neither. The secret must be at least
+ * {@link MIN_GATEWAY_CLIENT_SECRET_LENGTH} characters without whitespace. Errors never echo a value.
+ */
+function parseGatewayClient(env: Record<string, string | undefined>): GatewayClientConfig | undefined {
+  const clientId = env.AGENTKIT_MCP_GATEWAY_CLIENT_ID?.trim();
+  const secret = env.AGENTKIT_MCP_GATEWAY_CLIENT_SECRET;
+  if (!clientId && !secret) return undefined;
+  if (!clientId)
+    throw new Error('AGENTKIT_MCP_GATEWAY_CLIENT_SECRET is set but AGENTKIT_MCP_GATEWAY_CLIENT_ID is missing');
+  if (!secret)
+    throw new Error('AGENTKIT_MCP_GATEWAY_CLIENT_ID is set but AGENTKIT_MCP_GATEWAY_CLIENT_SECRET is missing');
+  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(clientId)) {
+    throw new Error('AGENTKIT_MCP_GATEWAY_CLIENT_ID must be 1 to 128 letters, digits, ".", "_", ":" or "-"');
+  }
+  if (secret.length < MIN_GATEWAY_CLIENT_SECRET_LENGTH || secret.length > 512 || /\s/.test(secret)) {
+    throw new Error(
+      `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET must be ${MIN_GATEWAY_CLIENT_SECRET_LENGTH} to 512 characters without whitespace`,
+    );
+  }
+  const client = { clientId } as GatewayClientConfig;
+  Object.defineProperty(client, 'clientSecret', { value: secret, enumerable: false });
+  return client;
 }
 
 /**

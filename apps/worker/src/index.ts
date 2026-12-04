@@ -39,6 +39,14 @@ export interface Env {
    * which fits the Workers Free per-invocation budget; raise it on Workers Paid.
    */
   SCHEDULED_REFRESH_LIMIT?: string;
+  /** The gateway's OAuth client for RFC 8693 token exchange (needed by the build_with_ak module). */
+  AGENTKIT_MCP_GATEWAY_CLIENT_ID?: string;
+  /** Secret: the token-exchange client secret. Never logged. */
+  AGENTKIT_MCP_GATEWAY_CLIENT_SECRET?: string;
+  /** Build with AK REST API base URL; defaults to `${OAUTH_ISSUER}/api/build-with-ak`. */
+  BUILD_WITH_AK_API_URL?: string;
+  /** Resource indicator the delegated Build with AK token is requested for; defaults to the API URL. */
+  BUILD_WITH_AK_AUDIENCE?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -86,6 +94,11 @@ function appFor(env: Env): Promise<App> {
     env.SKILLX_PACKAGES,
     env.SKILLX_BASE_URL,
     Boolean(env.SKILLX_TOKEN),
+    // Kept in memory only, like the keyring, so a rotated secret rebuilds the app.
+    env.AGENTKIT_MCP_GATEWAY_CLIENT_ID,
+    env.AGENTKIT_MCP_GATEWAY_CLIENT_SECRET,
+    env.BUILD_WITH_AK_API_URL,
+    env.BUILD_WITH_AK_AUDIENCE,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;
