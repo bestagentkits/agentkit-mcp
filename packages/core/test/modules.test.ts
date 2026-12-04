@@ -86,15 +86,18 @@ describe('schema migrations', () => {
     const first = openNodeSqlite(file);
     const second = openNodeSqlite(file);
     try {
-      // The second runtime has found the last migration's columns missing; the first one then
-      // applies it before the second runs that batch, so its duplicate ALTER TABLE statements fail.
+      // The second runtime has found the columns of the last migration that adds any missing; the
+      // first one then applies everything before the second runs that batch, so its duplicate
+      // ALTER TABLE statements fail.
+      const raced = MIGRATIONS.findLastIndex((migration) => (migration.columns?.length ?? 0) > 0) + 1;
+      expect(raced).toBeGreaterThan(0);
       let batches = 0;
       let failedBatches = 0;
       const racing: SqlDatabase = {
         prepare: (sql) => second.prepare(sql),
         batch: async (statements) => {
           batches += 1;
-          if (batches === MIGRATIONS.length) await ensureSchema(first);
+          if (batches === raced) await ensureSchema(first);
           try {
             return await second.batch(statements);
           } catch (error) {

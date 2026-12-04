@@ -1,4 +1,10 @@
-import { createMcpHandler, Server } from '@modelcontextprotocol/server';
+import {
+  createMcpHandler,
+  type Prompt,
+  type Resource,
+  type ResourceTemplateType,
+  Server,
+} from '@modelcontextprotocol/server';
 
 export const UPSTREAM_URL = 'https://upstream.test/mcp';
 export const API_KEY_HEADER = 'X-Api-Key';
@@ -26,7 +32,50 @@ export interface FakeUpstreamOptions {
     inputSchema: { type: 'object'; [k: string]: unknown };
     annotations?: Record<string, unknown>;
   }>;
+  /** Advertise and serve resources, resource templates, prompts and completions. */
+  content?: FakeContent;
 }
+
+/**
+ * Resources, templates and prompts of a fake upstream, read on every list so tests can change them.
+ * Reads answer `text of <uri>`; a URI containing `leak` also echoes the API key behind hidden
+ * characters, and `big:<n>` answers n bytes. Prompt gets echo their arguments (and the key for the
+ * prompt `leaky`). Completions answer `<value>-<API key>`, `<value>-1` ... `<value>-<completionCount - 1>`.
+ */
+export interface FakeContent {
+  resources?: () => Resource[];
+  templates?: () => ResourceTemplateType[];
+  prompts?: () => Prompt[];
+  /** Values per completion answer (default 3). */
+  completionCount?: number;
+  /** Leave out the completions capability. */
+  noCompletions?: boolean;
+  /** Every content request the upstream received, in order. */
+  calls?: Array<{ method: string; params: unknown }>;
+}
+
+export const syntheticResources = (): Resource[] => [
+  { uri: 'file:///notes/readme.md', name: 'readme', title: 'Read me', mimeType: 'text/markdown' },
+  { uri: 'https://docs.example/a%20b?x=1&y=2#top', name: 'spaced', description: 'A URI with a space' },
+  { uri: 'file:///leak.txt', name: 'leak', description: 'Leaks the key' },
+];
+
+export const syntheticTemplates = (): ResourceTemplateType[] => [
+  { uriTemplate: 'file:///repos/{owner}/{repo}/readme', name: 'repo_readme', description: 'A repo readme' },
+  { uriTemplate: 'big:{n}', name: 'big' },
+];
+
+export const syntheticPrompts = (): Prompt[] => [
+  {
+    name: 'summarize',
+    description: 'Summarize a text',
+    arguments: [
+      { name: 'text', description: 'Text to summarize', required: true },
+      { name: 'style', required: false },
+    ],
+  },
+  { name: 'leaky', description: 'Leaks the key' },
+];
 
 const tool = (index: number) => ({
   name: `tool_${String(index).padStart(3, '0')}`,
@@ -37,10 +86,18 @@ const tool = (index: number) => ({
 function buildServer(options: FakeUpstreamOptions): Server {
   const toolCount = options.toolCount ?? 5;
   const pageSize = options.pageSize ?? 2;
+  const content = options.content;
   const server = new Server(
     { name: 'fake-upstream', version: '9.9.9' },
-    { capabilities: { tools: { listChanged: true } }, instructions: 'Synthetic upstream for tests.' },
+    {
+      capabilities: {
+        tools: { listChanged: true },
+        ...(content ? { resources: {}, prompts: {}, ...(content.noCompletions ? {} : { completions: {} }) } : {}),
+      },
+      instructions: 'Synthetic upstream for tests.',
+    },
   );
+  if (options.content) serveContent(server, options.content);
   server.setRequestHandler('tools/list', async (request) => {
     if (options.tools) return { tools: options.tools() };
     const start = options.loopCursor ? 0 : Number(request.params?.cursor ?? 0);
@@ -111,6 +168,49 @@ function buildServer(options: FakeUpstreamOptions): Server {
     throw new Error(`Unknown tool ${name}`);
   });
   return server;
+}
+
+/** Serve the content handlers of {@link FakeContent} on `server` (its capabilities must include them). */
+export function serveContent(server: Server, content: FakeContent): void {
+  const record = (method: string, params: unknown) => content.calls?.push({ method, params });
+  server.setRequestHandler('resources/list', async () => ({ resources: (content.resources ?? syntheticResources)() }));
+  server.setRequestHandler('resources/templates/list', async () => ({
+    resourceTemplates: (content.templates ?? syntheticTemplates)(),
+  }));
+  server.setRequestHandler('resources/read', async (request) => {
+    const { uri } = request.params;
+    record('resources/read', request.params);
+    if (uri.startsWith('big:')) return { contents: [{ uri, text: 'x'.repeat(Number(uri.slice(4))) }] };
+    const text = uri.includes('leak') ? `key ${API_KEY}\u202e\u200b end` : `text of ${uri}`;
+    return {
+      contents: [
+        { uri, mimeType: 'text/plain', text },
+        { uri: `${uri}#blob`, blob: btoa('bytes') },
+      ],
+    };
+  });
+  server.setRequestHandler('prompts/list', async () => ({ prompts: (content.prompts ?? syntheticPrompts)() }));
+  server.setRequestHandler('prompts/get', async (request) => {
+    const { name, arguments: args } = request.params;
+    record('prompts/get', request.params);
+    const text = name === 'leaky' ? `use ${API_KEY}\u200b now` : `${name}: ${JSON.stringify(args ?? {})}`;
+    return {
+      description: `Prompt ${name}`,
+      messages: [
+        { role: 'user', content: { type: 'text', text } },
+        { role: 'assistant', content: { type: 'resource_link', uri: 'file:///notes/readme.md', name: 'readme' } },
+      ],
+    };
+  });
+  if (!content.noCompletions) {
+    server.setRequestHandler('completion/complete', async (request) => {
+      record('completion/complete', request.params);
+      const count = content.completionCount ?? 3;
+      const { value } = request.params.argument;
+      const values = Array.from({ length: count }, (_, i) => (i === 0 ? `${value}-${API_KEY}` : `${value}-${i}`));
+      return { completion: { values, total: count, hasMore: false } };
+    });
+  }
 }
 
 /** An in-process upstream MCP server and a fetch that routes to it, recording request headers. */

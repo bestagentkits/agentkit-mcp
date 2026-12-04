@@ -1,9 +1,16 @@
 import {
   type CallToolResult,
   Client,
+  type CompleteRequest,
+  type CompleteResult,
   type FetchLike,
+  type GetPromptResult,
   type Implementation,
   type ListToolsResult,
+  type Prompt,
+  type ReadResourceResult,
+  type Resource,
+  type ResourceTemplateType as ResourceTemplate,
   type ServerCapabilities,
   StreamableHTTPClientTransport,
   type Tool,
@@ -74,6 +81,18 @@ export interface ListLimits extends CallOptions {
    * before it is parsed. Unset, only the fetch's own response limit applies.
    */
   maxResponseBytes?: number;
+  /**
+   * Also read the first page of `prompts/list`, `resources/list` and `resources/templates/list`,
+   * each only when the upstream advertises the capability, after the tools. These lists are
+   * optional: a failure of one leaves it `null` (unknown) instead of failing the listing, and only
+   * the caller's own cancellation still fails it.
+   */
+  catalogLists?: {
+    /** Items kept per list; the rest of the page is dropped. */
+    maxItems: number;
+    /** Called with the number of optional lists about to be requested, before the first one. */
+    beforeLists?: (count: number) => void;
+  };
 }
 
 export interface UpstreamSession {
@@ -93,6 +112,13 @@ export interface ListAllToolsResult extends UpstreamSession {
   tools: Tool[];
   pages: number;
   bytes: number;
+  /**
+   * The optional lists (see `ListLimits.catalogLists`): empty when the upstream does not offer the
+   * capability, `null` when it was not requested or could not be read.
+   */
+  prompts: Prompt[] | null;
+  resources: Resource[] | null;
+  resourceTemplates: ResourceTemplate[] | null;
 }
 
 export const UPSTREAM_DEFAULTS = {
@@ -302,12 +328,60 @@ export async function testConnection(target: UpstreamTarget, options: CallOption
   return { ...session, tools: value.tools, hasMoreTools: Boolean(value.nextCursor) };
 }
 
-/** Read every `tools/list` page within page, count, byte and time limits; exceeding one is `too_large`. */
+type CatalogLists = Pick<ListAllToolsResult, 'prompts' | 'resources' | 'resourceTemplates'>;
+
+const NO_LISTS: CatalogLists = { prompts: null, resources: null, resourceTemplates: null };
+
+/**
+ * The first page of each optional list the upstream advertises, at most `maxItems` items each. A
+ * list that fails is `null`, so a misbehaving optional method never costs the tool catalog; only
+ * the caller's own cancellation is rethrown.
+ */
+async function listCatalogExtras(
+  op: Operation,
+  capabilities: ServerCapabilities | undefined,
+  options: NonNullable<ListLimits['catalogLists']>,
+  callerSignal: AbortSignal | undefined,
+): Promise<CatalogLists> {
+  const offersPrompts = Boolean(capabilities?.prompts);
+  const offersResources = Boolean(capabilities?.resources);
+  options.beforeLists?.((offersPrompts ? 1 : 0) + (offersResources ? 2 : 0));
+  const firstPage = async <T>(read: () => Promise<T[]>): Promise<T[] | null> => {
+    try {
+      return (await read()).slice(0, options.maxItems);
+    } catch (error) {
+      if (callerSignal?.aborted) throw error;
+      return null;
+    }
+  };
+  const request = { signal: op.signal, timeout: op.remainingMs() };
+  return {
+    prompts: offersPrompts
+      ? await firstPage(async () => (await op.client.request({ method: 'prompts/list', params: {} }, request)).prompts)
+      : [],
+    resources: offersResources
+      ? await firstPage(
+          async () => (await op.client.request({ method: 'resources/list', params: {} }, request)).resources,
+        )
+      : [],
+    resourceTemplates: offersResources
+      ? await firstPage(
+          async () =>
+            (await op.client.request({ method: 'resources/templates/list', params: {} }, request)).resourceTemplates,
+        )
+      : [],
+  };
+}
+
+/**
+ * Read every `tools/list` page within page, count, byte and time limits; exceeding one is
+ * `too_large`. With `catalogLists`, also read the optional prompt and resource lists.
+ */
 export async function listAllTools(target: UpstreamTarget, limits: ListLimits = {}): Promise<ListAllToolsResult> {
   const maxPages = limits.maxPages ?? UPSTREAM_DEFAULTS.maxPages;
   const maxTools = limits.maxTools ?? UPSTREAM_DEFAULTS.maxTools;
   const maxBytes = limits.maxBytes ?? UPSTREAM_DEFAULTS.maxBytes;
-  const { maxResponseBytes } = limits;
+  const { maxResponseBytes, catalogLists } = limits;
   if (maxResponseBytes !== undefined && (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0)) {
     throw new RangeError('maxResponseBytes must be a positive integer');
   }
@@ -315,26 +389,31 @@ export async function listAllTools(target: UpstreamTarget, limits: ListLimits = 
     const tools: Tool[] = [];
     let bytes = 0;
     let pages = 0;
-    if (!op.client.getServerCapabilities()?.tools) return { tools, pages, bytes };
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      if (pages >= maxPages) throw new UpstreamError('too_large', `Upstream tool list exceeds ${maxPages} pages`);
-      const page = await listPage(op, cursor);
-      pages += 1;
-      bytes += new TextEncoder().encode(JSON.stringify(page.tools)).length;
-      if (bytes > maxBytes) throw new UpstreamError('too_large', `Upstream tool list exceeds ${maxBytes} bytes`);
-      tools.push(...page.tools);
-      if (tools.length > maxTools) throw new UpstreamError('too_large', `Upstream lists more than ${maxTools} tools`);
-      cursor = page.nextCursor || undefined;
-      if (cursor !== undefined) {
-        if (seenCursors.has(cursor)) throw new UpstreamError('protocol_error', 'Upstream repeated a pagination cursor');
-        seenCursors.add(cursor);
-      }
-    } while (cursor !== undefined);
-    return { tools, pages, bytes };
+    const capabilities = op.client.getServerCapabilities();
+    if (capabilities?.tools) {
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        if (pages >= maxPages) throw new UpstreamError('too_large', `Upstream tool list exceeds ${maxPages} pages`);
+        const page = await listPage(op, cursor);
+        pages += 1;
+        bytes += new TextEncoder().encode(JSON.stringify(page.tools)).length;
+        if (bytes > maxBytes) throw new UpstreamError('too_large', `Upstream tool list exceeds ${maxBytes} bytes`);
+        tools.push(...page.tools);
+        if (tools.length > maxTools) throw new UpstreamError('too_large', `Upstream lists more than ${maxTools} tools`);
+        cursor = page.nextCursor || undefined;
+        if (cursor !== undefined) {
+          if (seenCursors.has(cursor)) {
+            throw new UpstreamError('protocol_error', 'Upstream repeated a pagination cursor');
+          }
+          seenCursors.add(cursor);
+        }
+      } while (cursor !== undefined);
+    }
+    const lists = catalogLists ? await listCatalogExtras(op, capabilities, catalogLists, limits.signal) : NO_LISTS;
+    return { tools, pages, bytes, lists };
   });
-  return { ...session, ...value };
+  return { ...session, tools: value.tools, pages: value.pages, bytes: value.bytes, ...value.lists };
 }
 
 /**
@@ -428,4 +507,90 @@ export async function callTool(
   } finally {
     relay?.settle();
   }
+}
+
+export interface ContentCallOptions extends CallOptions {
+  /**
+   * Cap on every byte the upstream sends during the operation (handshake, notifications and the
+   * answer). Past it the operation is refused with `too_large`; nothing is truncated.
+   */
+  maxResultBytes?: number;
+}
+
+function tooLargeContent(maxBytes: number): UpstreamError {
+  return new UpstreamError(
+    'too_large',
+    `Upstream answer exceeded ${maxBytes} bytes and was discarded. Ask for less data, for example a narrower resource.`,
+  );
+}
+
+/** One request to the upstream under the result byte cap; JSON-RPC errors become `protocol_error`. */
+async function contentCall<T>(
+  target: UpstreamTarget,
+  options: ContentCallOptions,
+  run: (op: Operation) => Promise<T>,
+): Promise<T> {
+  const maxResultBytes = options.maxResultBytes ?? UPSTREAM_DEFAULTS.maxResultBytes;
+  if (!Number.isSafeInteger(maxResultBytes) || maxResultBytes <= 0) {
+    throw new RangeError('maxResultBytes must be a positive integer');
+  }
+  const { value } = await withUpstream(
+    target,
+    { ...options, maxResponseBytes: maxResultBytes, tooLarge: tooLargeContent },
+    run,
+  );
+  return value;
+}
+
+function missingCapability(what: string): UpstreamError {
+  return new UpstreamError('protocol_error', `The upstream server no longer offers ${what}; refresh the connection`);
+}
+
+/** Read one upstream resource (`resources/read`) and return its raw result, capped. */
+export function readResource(
+  target: UpstreamTarget,
+  uri: string,
+  options: ContentCallOptions = {},
+): Promise<ReadResourceResult> {
+  return contentCall(target, options, (op) => {
+    if (!op.client.getServerCapabilities()?.resources) throw missingCapability('resources');
+    return op.client.request(
+      { method: 'resources/read', params: { uri } },
+      { signal: op.signal, timeout: op.remainingMs() },
+    );
+  });
+}
+
+/** Get one upstream prompt (`prompts/get`) with string arguments and return its raw result, capped. */
+export function getPrompt(
+  target: UpstreamTarget,
+  name: string,
+  args: Record<string, string>,
+  options: ContentCallOptions = {},
+): Promise<GetPromptResult> {
+  return contentCall(target, options, (op) => {
+    if (!op.client.getServerCapabilities()?.prompts) throw missingCapability('prompts');
+    return op.client.request(
+      { method: 'prompts/get', params: { name, arguments: args } },
+      { signal: op.signal, timeout: op.remainingMs() },
+    );
+  });
+}
+
+/**
+ * Ask the upstream for argument completions (`completion/complete`). An upstream that does not offer
+ * completions answers no values, as the protocol allows.
+ */
+export function completeArgument(
+  target: UpstreamTarget,
+  params: CompleteRequest['params'],
+  options: ContentCallOptions = {},
+): Promise<CompleteResult> {
+  return contentCall(target, options, async (op) => {
+    if (!op.client.getServerCapabilities()?.completions) return { completion: { values: [] } };
+    return op.client.request(
+      { method: 'completion/complete', params },
+      { signal: op.signal, timeout: op.remainingMs() },
+    );
+  });
 }

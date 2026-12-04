@@ -45,7 +45,7 @@ type Upstream = 'healthy' | 'paginating' | 'redirecting' | 'oauth' | 'oauth_revo
  */
 async function worstCaseRun(
   owner0: Upstream,
-  contention: { owner1?: Upstream; leaseHeld?: boolean; leaseKept?: boolean } = {},
+  contention: { owner1?: Upstream; leaseHeld?: boolean; leaseKept?: boolean; content?: boolean } = {},
 ) {
   const raw = openNodeSqlite();
   await ensureSchema(raw);
@@ -58,7 +58,7 @@ async function worstCaseRun(
       return dohAnswer(new URL(String(input)));
     },
   });
-  const oauth = createFakeOAuth({ now: NOW });
+  const oauth = createFakeOAuth({ now: NOW }, contention.content ? { content: {} } : {});
   const oauthHosts = new Set([new URL(OAUTH_UPSTREAM_URL).hostname, new URL(AS_ISSUER).hostname]);
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     fetches.upstream += 1;
@@ -109,7 +109,11 @@ async function worstCaseRun(
       host,
       kind === 'paginating'
         ? createFakeUpstream({ requiredKey: API_KEY, toolCount: 9, pageSize: 2 })
-        : createFakeUpstream({ requiredKey: API_KEY, tools: () => defaultTools() }),
+        : createFakeUpstream({
+            requiredKey: API_KEY,
+            tools: () => defaultTools(),
+            ...(contention.content ? { content: {} } : {}),
+          }),
     );
     if (kind === 'redirecting') redirecting.add(host);
     const oauthKind = kind === 'oauth' || kind === 'oauth_revoked';
@@ -315,6 +319,40 @@ describe('scheduled maintenance budget', () => {
     const claimAt = counter.statements.findIndex((sql) => sql.startsWith('INSERT INTO catalog_refresh_state'));
     expect(purgeAt).toBeGreaterThanOrEqual(0);
     expect(purgeAt).toBeLessThan(claimAt);
+  });
+
+  it('lists the optional catalogs of upstreams that advertise them within the budget', async () => {
+    const { raw, result, counter, fetches } = await worstCaseRun('healthy', { content: true });
+
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2, failed: 0 });
+    // One more request per advertised list (prompts, resources, templates); the items are written
+    // in the catalog batch, so the D1 count does not change.
+    const requests = SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3;
+    expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
+      d1: 10 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit,
+      upstream: requests * SCHEDULED_REFRESH_DEFAULTS.limit,
+      doh: 2 * requests * SCHEDULED_REFRESH_DEFAULTS.limit,
+    });
+    expectWithinFreeLimits(counter, fetches);
+    const stored = await raw.prepare('SELECT kind, COUNT(*) AS n FROM catalog_items GROUP BY kind ORDER BY kind').all();
+    expect(stored.results).toEqual([
+      { kind: 'prompt', n: 4 },
+      { kind: 'resource', n: 6 },
+      { kind: 'resource_template', n: 4 },
+    ]);
+  });
+
+  it('renews OAuth grants under a held lease and lists every optional catalog within the budget', async () => {
+    const { result, counter, fetches } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      leaseHeld: true,
+      content: true,
+    });
+
+    expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2, failed: 0 });
+    expectWithinFreeLimits(counter, fetches);
+    // Per connection: 7 upstream requests and one token request, each with two DNS lookups.
+    expect(fetches.upstream + fetches.doh).toBe(2 * 3 * (SCHEDULED_REFRESH_DEFAULTS.maxRequests + 3 + 1));
   });
 
   for (const kind of ['paginating', 'redirecting'] as const) {

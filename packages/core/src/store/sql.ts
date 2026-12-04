@@ -315,6 +315,24 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE catalog_refresh_state.owner = excluded.owner`,
     ],
   },
+  {
+    // Upstream resources, resource templates and prompts, cached by the catalog refresh next to the
+    // tools so listing them costs reads only. `item_key` is the resource URI, the URI template or the
+    // prompt name; `definition` is the capped, scrubbed JSON the gateway lists.
+    id: '0006_catalog_items',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS catalog_items (
+        connection_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        discovered_at INTEGER NOT NULL,
+        PRIMARY KEY (connection_id, kind, item_key)
+      )`,
+      'CREATE INDEX IF NOT EXISTS catalog_items_owner ON catalog_items (owner, kind)',
+    ],
+  },
 ];
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();

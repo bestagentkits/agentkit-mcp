@@ -17,6 +17,11 @@ import { toolFingerprint, toolNameHash } from './fingerprint.js';
 export interface RefreshOptions {
   /** New tools start quarantined (no approved fingerprint) until a manager approves them. */
   requireApprovalForNewTools?: boolean;
+  /**
+   * More statements for the same connection run in the same atomic batch (the resource and prompt
+   * catalog, see `catalogItemStatements`).
+   */
+  alsoRun?: readonly SqlStatement[];
 }
 
 export interface RefreshSummary {
@@ -164,6 +169,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
         );
       }
       summary.total = seen.size;
+      statements.push(...(options.alsoRun ?? []));
       if (statements.length > 0) await db.batch(statements);
       return summary;
     },

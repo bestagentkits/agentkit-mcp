@@ -1,4 +1,5 @@
 import { createMcpHandler, Server } from '@modelcontextprotocol/server';
+import { type FakeContent, serveContent } from './fake-upstream.js';
 
 /**
  * An in-process OAuth-protected upstream MCP server and its authorization server, for exercising
@@ -35,6 +36,8 @@ export interface FakeOAuthOptions {
   hugeMetadata?: boolean;
   /** The registration endpoint answers with a redirect instead of registering. */
   registrationRedirect?: boolean;
+  /** Also advertise and serve resources, templates, prompts and completions. */
+  content?: FakeContent;
 }
 
 interface CodeGrant {
@@ -91,7 +94,9 @@ export function createFakeOAuth(clock: { now: number }, options: FakeOAuthOption
 
   const mcp = createMcpHandler(
     () => {
-      const server = new Server({ name: 'oauth-upstream', version: '1.0.0' }, { capabilities: { tools: {} } });
+      const capabilities = options.content ? { tools: {}, resources: {}, prompts: {}, completions: {} } : { tools: {} };
+      const server = new Server({ name: 'oauth-upstream', version: '1.0.0' }, { capabilities });
+      if (options.content) serveContent(server, options.content);
       server.setRequestHandler('tools/list', async () => ({
         tools: [
           {

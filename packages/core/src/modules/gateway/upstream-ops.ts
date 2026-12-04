@@ -1,9 +1,10 @@
 import type { Principal } from '../../auth/verifier.js';
+import { catalogItemStatements, MAX_CATALOG_ITEMS_PER_LIST } from '../../catalog/catalog-items.js';
 import type { RefreshSummary } from '../../catalog/index.js';
 import { resetRefreshFailures, settleCatalogRefresh } from '../../catalog/refresh-state.js';
 import { SafeFetchError } from '../../net/errors.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
-import { describeCredential, type UpstreamCredential } from '../../upstream/credential.js';
+import { credentialSecrets, describeCredential, type UpstreamCredential } from '../../upstream/credential.js';
 import {
   type CallOptions,
   exceededResponseCap,
@@ -55,6 +56,8 @@ export interface RequestBudget {
   wrap(inner: typeof fetch): typeof fetch;
   /** Requests sent so far; a refused request is not counted. */
   used(): number;
+  /** Raise the allowance by `extra` requests (the optional catalog lists an upstream advertises). */
+  allow(extra: number): void;
   maxRedirects: number;
   /** Whether reading the credential may re-seal one sealed under an old key (one more write). */
   reseal: boolean;
@@ -84,14 +87,18 @@ export function requestBudget(
   options: { maxRedirects?: number; reseal?: boolean } = {},
 ): RequestBudget {
   let used = 0;
+  let allowance = maxRequests;
   const refusals = new WeakSet<Error>();
   return {
+    allow: (extra) => {
+      allowance += extra;
+    },
     maxRedirects: options.maxRedirects ?? 0,
     reseal: options.reseal ?? false,
     caused: (error) => upstreamFailureCausedBy(error, (cause) => cause instanceof Error && refusals.has(cause)),
     used: () => used,
     wrap: (inner) => async (input, init) => {
-      if (used >= maxRequests) {
+      if (used >= allowance) {
         const refusal = new Error('upstream request budget exceeded');
         refusals.add(refusal);
         throw refusal;
@@ -195,8 +202,9 @@ export interface RefreshOptions extends CallOptions {
   /** The scheduler's lease on this connection, released by the same bookkeeping write. */
   leaseUntil?: number;
   /**
-   * Most upstream HTTP requests this refresh may make (the scheduled run's per-connection budget).
-   * Set, it also refuses redirects and skips re-sealing an old-key credential. An `oauth` grant
+   * Most upstream HTTP requests this refresh may make (the scheduled run's per-connection budget),
+   * plus one for each optional catalog list the upstream advertises (`prompts/list`,
+   * `resources/list` and `resources/templates/list`, so at most 3 more). Set, it also refuses redirects and skips re-sealing an old-key credential. An `oauth` grant
    * that is expired or about to expire is still renewed first, outside this allowance: one token
    * request to the grant's token endpoint (redirects refused) and the write that stores the
    * renewed grant. A renewal refused for good moves the connection to `auth_required`. A refresh that fails
@@ -213,7 +221,9 @@ export interface RefreshOptions extends CallOptions {
 }
 
 /**
- * Read every upstream tool and replace the connection's catalog atomically. `options.timeoutMs`
+ * Read every upstream tool, and the first page of the upstream's prompts, resources and resource
+ * templates when it offers them, and replace the connection's catalog atomically (a resource or
+ * prompt list that could not be read keeps its stored rows). `options.timeoutMs`
  * bounds connect plus listing (the scheduled refresh passes its per-connection budget).
  *
  * Success clears the stored stale mark (unless a newer one arrived meanwhile) and the failure
@@ -233,9 +243,21 @@ export async function refreshConnection(
   let target: UpstreamTarget | undefined;
   try {
     target = await targetFor(ctx, connection, budget);
-    const listed = await listAllTools(target, callOptions);
+    const listed = await listAllTools(target, {
+      ...callOptions,
+      catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },
+    });
+    const items = catalogItemStatements(
+      ctx.db,
+      connection.owner,
+      connection.id,
+      listed,
+      ctx.now(),
+      credentialSecrets(target.credential),
+    );
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
+      alsoRun: items,
     });
     const updated = await ctx.connections.update(connection.owner, connection.id, {
       status: 'connected',

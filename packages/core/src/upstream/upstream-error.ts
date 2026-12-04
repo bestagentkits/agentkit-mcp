@@ -174,6 +174,15 @@ export function scrubUpstreamText(text: string, secrets: readonly string[]): str
   return truncateCodePoints(stripSecrets(visible, secrets).trim(), MAX_UPSTREAM_TEXT);
 }
 
+/**
+ * Make longer upstream content (a resource's text, a prompt message) safe to pass on without
+ * reformatting it: remove hidden characters first, so one inside a credential cannot hide it, then
+ * credential values (also encoded). Line breaks and length are kept; the caller caps the size.
+ */
+export function scrubUpstreamContent(text: string, secrets: readonly string[]): string {
+  return stripSecrets(text.replace(HIDDEN_CHARACTERS, ''), secrets);
+}
+
 function httpError(status: number, observed: ResponseObservation): UpstreamError {
   if (status === 401 || (status === 403 && observed.challenged)) {
     return new UpstreamError(
