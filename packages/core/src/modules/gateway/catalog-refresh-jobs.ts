@@ -2,7 +2,7 @@ import type { AuthInfo, CallToolResult, McpServer, ServerContext } from '@modelc
 import * as z from 'zod/v4';
 import { hasScope, SCOPES, type Scope } from '../../auth/scopes.js';
 import { type Principal, principalOf } from '../../auth/verifier.js';
-import { createJobRunner, type JobKind, type JobRunner } from '../../tasks/job-runner.js';
+import { createJobRunner, JobDeferred, type JobKind, type JobRunner } from '../../tasks/job-runner.js';
 import {
   type CreateJobResult,
   createJob,
@@ -23,7 +23,21 @@ import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { enabledServer, guarded, isToolResult, ServerRef } from './meta-shared.js';
 import { withRenewal } from './rest-connections.js';
-import { auditRefresh, isRenewalBusy, RENEWAL_BUSY_RETRY_AFTER_S, refreshConnection } from './upstream-ops.js';
+import type { RunCost } from './run-budget.js';
+import {
+  SCHEDULED_CONNECTION_QUERIES,
+  SCHEDULED_MAX_RESPONSE_BYTES,
+  SCHEDULED_REFRESH_DEFAULTS,
+  scheduledConnectionCost,
+} from './scheduled-refresh.js';
+import {
+  auditRefresh,
+  BUDGET_EXCEEDED,
+  isRenewalBusy,
+  RENEWAL_BUSY_RETRY_AFTER_S,
+  refreshConnection,
+  SCHEDULED_TOO_LARGE,
+} from './upstream-ops.js';
 import { connectionView } from './views.js';
 
 /** The job kind of a catalog refresh (upstream discovery). */
@@ -44,6 +58,26 @@ const REFRESH_MAX_ATTEMPTS = 3;
 /** Upstream deadline inside one attempt, leaving the rest for an OAuth renewal and the writes. */
 const REFRESH_UPSTREAM_TIMEOUT_MS = 30_000;
 
+/**
+ * Worst case of the scheduled run's job upkeep batch (expire, settle cancellations, purge), each
+ * of its 3 statements counted as a query.
+ */
+export const JOB_MAINTENANCE_COST: RunCost = { queries: 3, fetches: 0 };
+
+/**
+ * Worst case of resuming one abandoned catalog refresh job inside a scheduled run: the query for a
+ * recoverable job, the claim, the connection read and the settlement (or release) next to what a
+ * scheduled connection refresh costs at worst. A bounded attempt keeps to the scheduled request,
+ * redirect and byte limits, so its fetches are a scheduled connection's; its catalog read, catalog
+ * batch, connection update, bookkeeping and audit row match the scheduled refresh's, and its
+ * renewal has the same lease waits and compare-and-swap rounds. Gateway job kinds are all catalog
+ * refreshes today; a costlier kind must raise this.
+ */
+export const JOB_RECOVERY_COST: RunCost = {
+  queries: 1 + 1 + 1 + 1 + SCHEDULED_CONNECTION_QUERIES,
+  fetches: scheduledConnectionCost().fetches,
+};
+
 /** Idempotency keys: 1 to 128 visible ASCII characters. */
 export const IdempotencyKey = z
   .string()
@@ -57,13 +91,18 @@ export function jobPrincipal(principal: Principal): JobPrincipal {
   return { owner: principal.subject, clientId: principal.clientId, grantId: principal.grantId ?? null };
 }
 
-/** A principal for the audit trail of a job run, which has no live token. */
+/**
+ * A principal for the audit trail of a job run. The run has no live token (it may resume in
+ * another runtime), so it is the gateway acting for the job's owner (`system`), with the client and
+ * grant that created the job.
+ */
 function auditPrincipal(job: Job): Principal {
   return {
     subject: job.owner,
     clientId: job.clientId,
     scopes: [],
     expiresAt: 0,
+    kind: 'system',
     ...(job.grantId ? { grantId: job.grantId } : {}),
   };
 }
@@ -79,6 +118,7 @@ async function refreshCatalog(
   connectionId: string,
   principal: Principal,
   signal?: AbortSignal,
+  bounded = false,
 ): Promise<CallToolResult> {
   const connection = await gateway.connections.get(owner, connectionId);
   if (!connection?.enabled) {
@@ -89,9 +129,24 @@ async function refreshCatalog(
     );
   }
   const outcome = await withRenewal(gateway, connection, (current) =>
-    refreshConnection(gateway, current, { timeoutMs: REFRESH_UPSTREAM_TIMEOUT_MS, ...(signal ? { signal } : {}) }),
+    refreshConnection(gateway, current, {
+      timeoutMs: REFRESH_UPSTREAM_TIMEOUT_MS,
+      ...(signal ? { signal } : {}),
+      // A bounded attempt (a scheduled run's recovery) keeps to the scheduled refresh's limits.
+      ...(bounded
+        ? { maxRequests: SCHEDULED_REFRESH_DEFAULTS.maxRequests, maxResponseBytes: SCHEDULED_MAX_RESPONSE_BYTES }
+        : {}),
+    }),
   );
   await auditRefresh(gateway, principal, outcome);
+  if (
+    bounded &&
+    !outcome.ok &&
+    (outcome.error.code === BUDGET_EXCEEDED.code || outcome.error.code === SCHEDULED_TOO_LARGE.code)
+  ) {
+    // The scheduled limits, not the upstream, stopped it: give the job back for an unbounded poll.
+    throw new JobDeferred(outcome.error.message);
+  }
   if (outcome.ok) {
     return jsonResult({
       server: outcome.connection.name,
@@ -107,7 +162,12 @@ async function refreshCatalog(
   return toolError(outcome.error.code, outcome.error.message);
 }
 
-/** The catalog refresh as a job kind: idempotent (it replaces the catalog as a whole), so resumable. */
+/**
+ * The catalog refresh as a job kind: idempotent (it replaces the catalog as a whole), so resumable.
+ * A bounded attempt that the scheduled limits stop is deferred, not settled: the connection shows
+ * the same `budget_exceeded` or `too_large` reason a scheduled refresh records, and the next status
+ * poll resumes the job without those limits.
+ */
 function catalogRefreshKind(gateway: GatewayContext): JobKind {
   return {
     kind: CATALOG_REFRESH_JOB,
@@ -117,9 +177,9 @@ function catalogRefreshKind(gateway: GatewayContext): JobKind {
     async visible(job) {
       return job.target !== null && (await gateway.connections.get(job.owner, job.target)) !== null;
     },
-    async run(job, signal) {
+    async run(job, signal, { bounded }) {
       if (job.target === null) return toolError('server_not_found', 'The task names no server');
-      return refreshCatalog(gateway, job.owner, job.target, auditPrincipal(job), signal) as unknown as Record<
+      return refreshCatalog(gateway, job.owner, job.target, auditPrincipal(job), signal, bounded) as unknown as Record<
         string,
         unknown
       >;

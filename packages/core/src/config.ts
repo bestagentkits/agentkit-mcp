@@ -62,9 +62,16 @@ export interface GatewayConfig {
   skillx?: SkillxConfig;
   /**
    * `SCHEDULED_REFRESH_LIMIT`: most upstream catalogs one scheduled run refreshes. Absent means the
-   * gateway default, which fits the Workers Free per-invocation budget; raise it on Workers Paid.
+   * gateway default, which fits the Workers Free per-invocation budget. The scheduled run's budget
+   * ({@link scheduledRunBudget}) may refresh fewer.
    */
   scheduledRefreshLimit?: number;
+  /**
+   * `SCHEDULED_RUN_BUDGET`: the per-invocation budget of one scheduled run, `free` (the default:
+   * 45 D1 queries and 50 fetches, Workers Free) or `paid` (900 and 900, under the Workers Paid limit
+   * of 1,000 queries per invocation). Absent means `free`.
+   */
+  scheduledRunBudget?: ScheduledRunBudgetPlan;
   /**
    * OpenTelemetry trace export (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`,
    * `OTEL_UNAUTHENTICATED_SAMPLE_RATIO`). Absent means telemetry is off, the default.
@@ -130,6 +137,10 @@ export interface GatewayClientConfig {
 
 /** Shortest accepted `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET`; the AgentKit authorization server refuses shorter ones. */
 export const MIN_GATEWAY_CLIENT_SECRET_LENGTH = 32;
+
+/** Values of `SCHEDULED_RUN_BUDGET`. */
+export const SCHEDULED_RUN_BUDGET_PLANS = ['free', 'paid'] as const;
+export type ScheduledRunBudgetPlan = (typeof SCHEDULED_RUN_BUDGET_PLANS)[number];
 
 /** Upper bound of `SCHEDULED_REFRESH_LIMIT` (and of the scheduled refresh `limit` option). */
 export const MAX_SCHEDULED_REFRESH_LIMIT = 100;
@@ -213,6 +224,8 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (skillx) config.skillx = skillx;
   const refreshLimit = parseScheduledRefreshLimit(env.SCHEDULED_REFRESH_LIMIT);
   if (refreshLimit !== undefined) config.scheduledRefreshLimit = refreshLimit;
+  const runBudget = parseScheduledRunBudget(env.SCHEDULED_RUN_BUDGET);
+  if (runBudget !== undefined) config.scheduledRunBudget = runBudget;
   const otlp = parseOtlp(env);
   if (otlp) config.otlp = otlp;
   const gatewayClient = parseGatewayClient(env);
@@ -422,6 +435,18 @@ function parseOwnerSubject(raw: string | undefined): string | undefined {
     throw new Error('GATEWAY_OWNER_SUBJECT must be a single subject id without whitespace or control characters');
   }
   return value;
+}
+
+/** `free` or `paid`, case-insensitive; errors never echo the value. */
+function parseScheduledRunBudget(raw: string | undefined): ScheduledRunBudgetPlan | undefined {
+  const value = raw?.trim().toLowerCase();
+  if (value === undefined || value === '') return undefined;
+  if (!(SCHEDULED_RUN_BUDGET_PLANS as readonly string[]).includes(value)) {
+    throw new Error(
+      `SCHEDULED_RUN_BUDGET must be one of ${SCHEDULED_RUN_BUDGET_PLANS.join(', ')}: free for Workers Free (the default), paid for Workers Paid`,
+    );
+  }
+  return value as ScheduledRunBudgetPlan;
 }
 
 /** A whole number from 1 to {@link MAX_SCHEDULED_REFRESH_LIMIT}; errors never echo the value. */

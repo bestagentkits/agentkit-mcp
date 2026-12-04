@@ -6,6 +6,7 @@ import { claimCatalogRefresh } from '../../src/catalog/refresh-state.js';
 import { parseConfig } from '../../src/config.js';
 import { contextLoader, type GatewayContext } from '../../src/modules/gateway/context.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import { WORKERS_FREE_RUN_BUDGET, WORKERS_PAID_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import {
   refreshStaleCatalogs,
   SCHEDULED_MAX_RESPONSE_BYTES,
@@ -765,14 +766,30 @@ describe('gateway module scheduled run', () => {
     }
   });
 
-  it('refreshes up to the configured SCHEDULED_REFRESH_LIMIT', async () => {
+  it('refreshes up to the configured SCHEDULED_REFRESH_LIMIT within the run budget', async () => {
     const s = await setup({ SCHEDULED_REFRESH_LIMIT: '3' });
-    for (const name of ['a', 'b', 'c', 'd', 'e']) await s.addConnection(name, null);
+    for (const name of ['a', 'b', 'c', 'd', 'e', 'f']) await s.addConnection(name, null);
     const module = createGatewayModule(s.options);
-    expect((await module.runScheduled(s.services, { now: NOW })).refresh).toMatchObject({ selected: 3 });
-    // An explicit option still wins over the configuration.
+    // Workers Free affords two connections at their worst case; the third stays due.
+    const free = await module.runScheduled(s.services, { now: NOW });
+    expect(free.refresh).toMatchObject({ selected: 2 });
+    expect(free.deferred).toEqual(['job_maintenance', 'job_recovery']);
+    expect(free.budgetRemaining.queries).toBeLessThan(3);
+    // The paid budget lets the configured limit decide.
     s.clock.now = NOW + 1;
-    expect((await module.runScheduled(s.services, { now: NOW + 1, limit: 1 })).refresh).toMatchObject({
+    const paid = await module.runScheduled(s.services, { now: NOW + 1, runBudget: WORKERS_PAID_RUN_BUDGET });
+    expect(paid.refresh).toMatchObject({ selected: 3 });
+    expect(paid.deferred).toEqual([]);
+    expect(paid.jobs).toMatchObject({ recovered: 0, deferred: 0 });
+    // So does SCHEDULED_RUN_BUDGET=paid in the configuration.
+    const configured = await setup({ SCHEDULED_REFRESH_LIMIT: '3', SCHEDULED_RUN_BUDGET: 'paid' });
+    for (const name of ['a', 'b', 'c', 'd']) await configured.addConnection(name, null);
+    const run = await createGatewayModule(configured.options).runScheduled(configured.services, { now: NOW });
+    expect(run.refresh).toMatchObject({ selected: 3 });
+    expect(run.budgetRemaining.queries).toBeGreaterThan(WORKERS_FREE_RUN_BUDGET.queries);
+    // An explicit option still wins over the configuration.
+    s.clock.now = NOW + 2;
+    expect((await module.runScheduled(s.services, { now: NOW + 2, limit: 1 })).refresh).toMatchObject({
       selected: 1,
     });
   });
@@ -799,7 +816,15 @@ describe('gateway module scheduled run', () => {
   it('does nothing without a database', async () => {
     const s = await setup();
     const result = await createGatewayModule(s.options).runScheduled({ ...s.services, db: undefined });
-    expect(result).toEqual({ refresh: null, purge: null, serviceTenantsPurged: null, jobs: null, failed: [] });
+    expect(result).toEqual({
+      refresh: null,
+      purge: null,
+      serviceTenantsPurged: null,
+      jobs: null,
+      failed: [],
+      deferred: [],
+      budgetRemaining: WORKERS_FREE_RUN_BUDGET,
+    });
   });
 });
 

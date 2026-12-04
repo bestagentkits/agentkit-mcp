@@ -373,6 +373,29 @@ export async function settleJob(
 }
 
 /**
+ * Give a claimed job back unfinished, fenced by its lease: the lease ends now, so a poll or the next
+ * recovery pass may claim it again, and the attempt stays counted, so a job that keeps being given
+ * back still ends at its kind's attempt limit. A runner whose lease was taken over changes nothing.
+ */
+export async function releaseJob(
+  db: SqlDatabase,
+  id: string,
+  leaseId: string,
+  message: string,
+  now: number,
+): Promise<Job | undefined> {
+  const row = await db
+    .prepare(
+      `UPDATE jobs SET status_message = ?, lease_id = NULL, lease_until = ?, updated_at = ?
+       WHERE id = ? AND lease_id = ? AND status IN ${ACTIVE}
+       RETURNING *`,
+    )
+    .bind(message, now, now, id, leaseId)
+    .first<JobRow>();
+  return row ? toJob(row) : undefined;
+}
+
+/**
  * Jobs a runner should pick up: `working`, not cancelled, unexpired, and either abandoned (the
  * lease ran out) or never started within `startGraceMs` of creation (the runtime that created it
  * stopped before running it). Oldest first.

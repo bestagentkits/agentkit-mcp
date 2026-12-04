@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
-import { createJobRunner, JOB_LEASE_MS, JOB_START_GRACE_MS, type JobKind } from '../../src/tasks/job-runner.js';
+import {
+  createJobRunner,
+  JOB_LEASE_MS,
+  JOB_START_GRACE_MS,
+  JobDeferred,
+  type JobKind,
+} from '../../src/tasks/job-runner.js';
 import { claimJob, createJob, type Job } from '../../src/tasks/job-store.js';
 
 const PRINCIPAL = { owner: 'alice', clientId: 'app', grantId: null };
@@ -104,7 +110,7 @@ describe('job runner', () => {
     const h = await setup([kind({ run: async () => ({ content: [], resumed: true }) })]);
     const job = await h.create();
     await h.abandon(job);
-    expect(await h.runner.recover(5)).toEqual({ recovered: 1 });
+    expect(await h.runner.recover(5)).toEqual({ recovered: 1, deferred: 0 });
     const { results } = await h.db.prepare('SELECT status, attempts, result FROM jobs').all<Record<string, unknown>>();
     expect(results[0]).toMatchObject({ status: 'completed', attempts: 2 });
     expect(JSON.parse(String(results[0]?.result))).toMatchObject({ resumed: true });
@@ -113,9 +119,70 @@ describe('job runner', () => {
   it('starts a job its creating runtime never started once the start grace passed', async () => {
     const h = await setup([kind({ run: async () => ({ content: [] }) })]);
     await h.create();
-    expect(await h.runner.recover(5)).toEqual({ recovered: 0 });
+    expect(await h.runner.recover(5)).toEqual({ recovered: 0, deferred: 0 });
     h.clock.now += JOB_START_GRACE_MS;
-    expect(await h.runner.recover(5)).toEqual({ recovered: 1 });
+    expect(await h.runner.recover(5)).toEqual({ recovered: 1, deferred: 0 });
+  });
+
+  it('gives back a bounded attempt that does not fit, for an unbounded poll to finish', async () => {
+    const seen: boolean[] = [];
+    const h = await setup([
+      kind({
+        run: async (_job, _signal, { bounded }) => {
+          seen.push(bounded);
+          if (bounded) throw new JobDeferred();
+          return { content: [], finished: true };
+        },
+      }),
+    ]);
+    const job = await h.create();
+    await h.abandon(job);
+    expect(await h.runner.recover(5, { bounded: true })).toEqual({ recovered: 0, deferred: 1 });
+    // Released at once and the attempt still counted; not settled.
+    const paused = await h.db
+      .prepare('SELECT status, attempts, lease_id, lease_until, status_message FROM jobs')
+      .first<Record<string, unknown>>();
+    expect(paused).toMatchObject({ status: 'working', attempts: 2, lease_id: null, lease_until: h.clock.now });
+    expect(String(paused?.status_message)).toContain('Paused');
+    // A poll's unbounded attempt finishes it.
+    expect(await h.runner.execute(job.id)).toMatchObject({ status: 'completed', result: { finished: true } });
+    expect(seen).toEqual([true, false]);
+  });
+
+  it('stops a job given back on every bounded attempt at its attempt limit', async () => {
+    const h = await setup([
+      kind({
+        run: async () => {
+          throw new JobDeferred();
+        },
+      }),
+    ]);
+    const job = await h.create();
+    h.clock.now += JOB_START_GRACE_MS;
+    for (let i = 0; i < 3; i++)
+      expect(await h.runner.recover(5, { bounded: true })).toEqual({ recovered: 0, deferred: 1 });
+    expect(await h.runner.recover(5, { bounded: true })).toEqual({ recovered: 1, deferred: 0 });
+    const settled = await h.db.prepare('SELECT status, error FROM jobs WHERE id = ?').bind(job.id).first<{
+      status: string;
+      error: string;
+    }>();
+    expect(settled?.status).toBe('failed');
+    expect(JSON.parse(settled?.error ?? '{}')).toMatchObject({ data: { reason: 'attempts_exhausted' } });
+  });
+
+  it('treats a deferral outside a bounded attempt as a gateway fault', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const h = await setup([
+      kind({
+        run: async () => {
+          throw new JobDeferred();
+        },
+      }),
+    ]);
+    const settled = await h.runner.execute((await h.create()).id);
+    expect(settled?.status).toBe('failed');
+    expect(settled?.error?.data).toEqual({ reason: 'internal' });
+    error.mockRestore();
   });
 
   it('never re-runs a non-idempotent job after an interrupted attempt: the outcome is unknown', async () => {

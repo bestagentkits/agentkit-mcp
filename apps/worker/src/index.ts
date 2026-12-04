@@ -42,6 +42,8 @@ export interface Env {
    * which fits the Workers Free per-invocation budget; raise it on Workers Paid.
    */
   SCHEDULED_REFRESH_LIMIT?: string;
+  /** `free` (default: 45 D1 queries, 50 fetches per cron run) or `paid` (900 and 900) on Workers Paid. */
+  SCHEDULED_RUN_BUDGET?: string;
   /** OTLP/HTTP base URL; set to export traces (off by default). */
   OTEL_EXPORTER_OTLP_ENDPOINT?: string;
   /** Secret: `key=value` export headers such as a collector API key. Never logged. */
@@ -170,10 +172,12 @@ const noRequestAuth: ModuleServices['authenticate'] = async () =>
   Response.json({ error: { code: 'unauthorized', message: 'Not available to scheduled runs' } }, { status: 401 });
 
 /**
- * One cron run: purge expired audit events and rate limit counters, then refresh due upstream
- * catalogs (when the gateway module is enabled), at most `SCHEDULED_REFRESH_LIMIT` of them, then
- * expire, settle and purge durable jobs and resume one a stopped isolate abandoned. Bounded
- * by the gateway's per-run limits, and safe to overlap with a slow previous run. Throws after both
+ * One cron run: purge expired audit events and rate limit counters, then (when the gateway module
+ * is enabled) delete idle service tenants, refresh due upstream catalogs, at most
+ * `SCHEDULED_REFRESH_LIMIT` of them, then expire, settle and purge durable jobs and resume one a
+ * stopped isolate abandoned. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by default) bounds
+ * the steps together; work that does not fit waits for the next run, listed under `deferred`. Safe
+ * to overlap with a slow previous run. Throws after both
  * steps when one failed, so the invocation shows as failed in Workers Observability; errors are
  * logged by name only.
  */
@@ -196,7 +200,10 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
       type: 'scheduled_maintenance',
       refresh: result.refresh,
       purge: result.purge,
+      serviceTenantsPurged: result.serviceTenantsPurged,
       jobs: result.jobs,
+      deferred: result.deferred,
+      budgetRemaining: result.budgetRemaining,
       failed: result.failed,
     }),
   );

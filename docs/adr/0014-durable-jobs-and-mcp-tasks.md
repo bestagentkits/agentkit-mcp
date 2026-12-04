@@ -61,11 +61,19 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
    the attempt stops. Work that already finished is reported as finished.
 7. **TTL, retention and polling.** A job and its result are kept one hour (`ttlMs`), then read as
    expired; rows are purged a day later. The poll hint is two seconds while a job runs. The
-   scheduled run expires, settles and purges in one batch, and resumes at most one abandoned job
-   on its own allowance, apart from `SCHEDULED_REFRESH_LIMIT`, so due catalogs never starve
-   recovery. A resumed job costs the D1 queries of one connection refresh, so next to the default
-   refresh the run stays within the Workers Free per-invocation budget (46 of 50 queries in the
-   worst case); a larger `SCHEDULED_REFRESH_LIMIT` already assumes Workers Paid.
+   scheduled run expires, settles and purges in one batch and resumes at most one abandoned job,
+   whatever `SCHEDULED_REFRESH_LIMIT` says, both through the run budget it shares with the purge,
+   the idle service tenant purge and the catalog refresh (`run-budget.ts`; `SCHEDULED_RUN_BUDGET`
+   `free`, the default, allows 45 D1 queries and 50 fetches, each batched statement counted). The
+   job steps come last and run only while their worst case still fits: the batch costs 3 queries,
+   a resumed job 21 queries and 24 fetches (the recoverable-job query, claim, connection read and
+   settlement on top of a scheduled connection's worst case). On `free` a run that refreshed a
+   catalog leaves recovery for a later run, and one that deleted an idle tenant leaves the batch
+   too; neither is lost, since a poll resumes the job and the next run with room picks it up
+   before the TTL. A job resumed by the cron runs bounded by the scheduled refresh's request,
+   redirect and byte limits; when they stop it, the job is paused, not failed: its lease ends at
+   once and the attempt counts, so the next poll finishes it without those limits, and a job the
+   cron keeps pausing still ends at its attempt limit.
 8. **Opt-in advertisement.** `MCP_TASKS_ENABLED` (default off; staging turns it on) gates the extension capability, the
    `tasks/*` handlers and the `mcp_refresh_catalog` tool. A client that declares the extension on
    the request gets a task; any other client, including every 2025-era client, gets the same

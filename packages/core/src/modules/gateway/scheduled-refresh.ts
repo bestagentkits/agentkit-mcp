@@ -10,6 +10,7 @@ import { type ConnectionRow, toConnection, type UpstreamConnection } from '../..
 import { OAUTH_LEASE_WAIT_MS, OAUTH_LEASE_WAITS } from '../../upstream/connection-store.js';
 import { OAUTH_TIMEOUT_MS } from '../../upstream/oauth-http.js';
 import type { GatewayContext } from './context.js';
+import type { RunCost } from './run-budget.js';
 import { SERVICE_TENANT_REFRESH_IDLE_MS } from './service-tenants.js';
 import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.js';
 
@@ -72,20 +73,22 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * query on the assumption that the documented rule holds: its statement count follows the
  * upstream's lists, at most one per listed tool (the client refuses more than 1,000), one per stored
  * tool it marks stale, and up to 153 for prompts and resources (per list, one stale mark and at most
- * 50 items). Counted that way, a run adds 11 D1 queries of its own,
- * each a single statement (2 schema checks, 4 audit and 1 counter purge statements, the idle service
- * tenant selection, orphan cleanup, selection, summary). Work on an idle service tenant adds at most
- * 15 queries (a credential read for each of at most `SERVICE_TENANT_REVOKE_LIMIT` (2) revoked
- * grants, the 11-statement deletion batch, a check and the audit row) and 12 fetches (each
- * revocation sends at most 2 requests with their DNS lookups), and a run that does any refreshes one
- * connection fewer, but at least one ({@link refreshLimitAfterTenantWork}). So at the default
- * `limit` of 1 a run makes at most 28 D1 queries and 24 fetches without tenant work, even when its
- * connection waits for a lease, renews under a race and advertises every optional list, and at most
- * 43 queries and 36 fetches with it. Throughput comes from the cron instead: every run takes the
- * next due connection in the fair rotation above, so the queue moves one connection per tick. A
- * `limit` of 2, the most that fits Workers Free, makes at most 45 queries and 48 fetches (43 and 36
- * with tenant work, which leaves it one connection) and leaves no headroom; a larger `limit` needs
- * Workers Paid.
+ * 50 items). Counted that way, the refresh step adds 3 D1 queries of its own (orphan cleanup,
+ * selection, summary; {@link SCHEDULED_REFRESH_STEP_COST}) and each connection at most
+ * {@link SCHEDULED_CONNECTION_QUERIES} queries and 3 × (`maxRequests` + 3 + 1) fetches
+ * ({@link scheduledConnectionCost}: 17 and 24 by default).
+ *
+ * The scheduled maintenance run spends one run budget (`run-budget.ts`, 45 queries and 50 fetches on
+ * Workers Free) across its steps in order: purge, idle service tenants, this refresh, durable jobs.
+ * The refresh takes as many connections as `limit` allows and the budget still affords at their
+ * worst case ({@link capRefreshLimit}), and none when not even one fits: the due connections stay
+ * due for the next run. At the default `limit` of 1 a run makes at most 28 D1 queries and 24
+ * fetches with the purge, even when its connection waits for a lease, renews under a race and
+ * advertises every optional list, and at most 43 queries and 36 fetches after work on an idle
+ * service tenant. Throughput comes from the cron instead: every run takes the next due connection
+ * in the fair rotation above, so the queue moves one connection per tick. A `limit` of 2 fits only
+ * without tenant work (45 queries and 48 fetches); a larger `limit` takes effect only with a larger
+ * run budget (`SCHEDULED_RUN_BUDGET=paid` on Workers Paid, or Node's unbounded one).
  *
  * Connections are refreshed one at a time, so a run holds at most one claim: if the platform kills
  * the invocation (a CPU or memory limit), only the connection in flight is charged with the failure
@@ -131,15 +134,44 @@ const BOUNDS = {
  */
 export const SCHEDULED_MAX_RESPONSE_BYTES = 1024 * 1024;
 
+/** The refresh step's own queries whatever it refreshes: orphan cleanup, the selection and the summary. */
+export const SCHEDULED_REFRESH_STEP_COST: RunCost = { queries: 3, fetches: 0 };
+
 /**
- * The refresh limit of a run that already worked on an idle service tenant (revocations and the
- * deletion batch, see the module comment): one connection fewer, but at least one, so the tenant
- * work takes the place of a connection within the per-invocation budget. A limit that is not a
- * whole number in range is returned unchanged, for the option check to refuse.
+ * D1 queries one connection costs at worst (see the module comment): 7 for the refresh itself, a
+ * refused lease write and a re-read before each of the `OAUTH_LEASE_WAITS` pauses, the lease and
+ * the write storing the renewed grant, and 4 more for a lost compare-and-swap round: 17.
  */
-export function refreshLimitAfterTenantWork(limit: number | undefined): number {
+export const SCHEDULED_CONNECTION_QUERIES = 7 + 2 * OAUTH_LEASE_WAITS + 2 + 4;
+
+/**
+ * Worst case of one scheduled connection: {@link SCHEDULED_CONNECTION_QUERIES} queries, and each of
+ * its `maxRequests` requests, the 3 optional lists and the token request with their two DNS
+ * lookups. A `maxRequests` outside its bounds costs as the default, for the option check to refuse.
+ */
+export function scheduledConnectionCost(maxRequests: number = SCHEDULED_REFRESH_DEFAULTS.maxRequests): RunCost {
+  const [min, max] = BOUNDS.maxRequests;
+  const requests =
+    Number.isSafeInteger(maxRequests) && maxRequests >= min && maxRequests <= max
+      ? maxRequests
+      : SCHEDULED_REFRESH_DEFAULTS.maxRequests;
+  return { queries: SCHEDULED_CONNECTION_QUERIES, fetches: 3 * (requests + 3 + 1) };
+}
+
+/** The refresh limit `limit` asks for (the default when unset), or undefined when out of range. */
+export function validRefreshLimit(limit: number | undefined): number | undefined {
   const value = limit ?? SCHEDULED_REFRESH_DEFAULTS.limit;
-  return Number.isSafeInteger(value) && value >= 2 && value <= MAX_SCHEDULED_REFRESH_LIMIT ? value - 1 : value;
+  return Number.isSafeInteger(value) && value >= 1 && value <= MAX_SCHEDULED_REFRESH_LIMIT ? value : undefined;
+}
+
+/**
+ * The refresh limit a run uses: the configured or requested `limit`, at most `affordable`
+ * connections. A limit that is not a whole number in range is returned unchanged, for the option
+ * check to refuse.
+ */
+export function capRefreshLimit(limit: number | undefined, affordable: number): number {
+  const valid = validRefreshLimit(limit);
+  return valid === undefined ? (limit ?? SCHEDULED_REFRESH_DEFAULTS.limit) : Math.min(valid, affordable);
 }
 
 /**

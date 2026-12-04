@@ -524,7 +524,11 @@ queries, each a single statement (2 schema checks, 4 audit and 1 counter purge s
 service tenant selection, orphan cleanup, selection, summary). Work on an idle service tenant adds
 at most 15 (a credential read for each of at most 2 revoked grants, the 11-statement delete batch, a
 check and the audit event) and 12 fetches (each revocation sends at most 2 requests with their DNS
-lookups), and a run that does any refreshes one connection fewer, but at least one. So the default
+lookups). One run budget (`run-budget.ts`; `SCHEDULED_RUN_BUDGET=free`, the default, allows 45 D1
+queries and 50 fetches) is spent across the steps in order, purge, idle tenants, refresh, durable
+jobs, and a unit of work starts only while its worst case still fits, so after tenant work the
+refresh takes one connection, and the job upkeep batch (3 queries) and one resumed job (21 queries,
+24 fetches, bounded by the scheduled refresh's request and byte limits) run only when they fit. So the default
 run makes at most 18 D1 queries and 21 fetches without OAuth or tenant work. An `oauth` connection whose access token is expired or about
 to expire is renewed before listing, outside the 4-request allowance (otherwise the cron could
 never refresh a connection with short-lived tokens): one token request to the grant's stored token
@@ -534,8 +538,9 @@ twice for 1 s, each after a refused lease write and a re-read (4 D1 queries), an
 re-authorization racing the race-safe store costs at most 4 more. An OAuth connection therefore
 costs at most 17 D1 queries and 24 fetches, and the default run at most 28 D1 queries and 24
 fetches, about half of each limit, or 43 D1 queries and 36 fetches in a run that also works on an
-idle tenant. A limit of 2, the most that fits Workers Free, still fits (45 D1 queries and 48
-fetches; 43 and 36 with tenant work, which leaves it one connection) but leaves no headroom. A
+idle tenant. A limit of 2 takes two connections only without tenant work (45 D1 queries and 48
+fetches) and leaves no headroom; a larger limit takes effect with `SCHEDULED_RUN_BUDGET=paid` (900
+queries and 900 fetches, Workers Paid). A
 renewal refused for good (`invalid_grant`, `invalid_client`, `unauthorized_client`) drops the
 refresh token and moves the connection to `auth_required`; a 401 from the upstream is not renewed
 and retried within the run (that would double the request allowance), so the connection moves to
