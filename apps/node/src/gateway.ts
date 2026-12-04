@@ -14,6 +14,7 @@ import {
   PURGE_COUNTER_ROUNDS,
   parseConfig,
   sqlAuditSink,
+  UNBOUNDED_RUN_BUDGET,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
@@ -108,11 +109,13 @@ export async function createNodeGateway(
       ...(gatewayOn
         ? {
             purgeExpired: () => gatewayModule.purgeExpired(db),
-            // Node has no per-invocation query limit, so the purge keeps its full size.
+            // Node has no per-invocation limit, so the purge keeps its full size and the run budget
+            // is unbounded: SCHEDULED_REFRESH_LIMIT alone bounds the refresh.
             runScheduled: () =>
               gatewayModule.runScheduled(services, {
                 purgeAuditRounds: PURGE_AUDIT_ROUNDS,
                 purgeCounterRounds: PURGE_COUNTER_ROUNDS,
+                runBudget: UNBOUNDED_RUN_BUDGET,
               }),
           }
         : {}),

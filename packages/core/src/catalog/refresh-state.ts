@@ -113,6 +113,9 @@ export async function settleCatalogRefresh(
  * authentication, and no other run holds an unexpired lease (compared against `at`, the claim
  * time). Returns false otherwise, so concurrent or retried runs skip it. A successful claim stamps
  * `attempted_at` and counts the attempt as a failure until a successful settle resets the count.
+ * When `expectedAttemptedAt` is given, the claim also requires `attempted_at` to still hold the value
+ * the caller selected the connection with, so a run whose selection went stale while another run
+ * claimed, refreshed and released the connection does not refresh it a second time.
  */
 export async function claimCatalogRefresh(
   db: SqlDatabase,
@@ -120,6 +123,7 @@ export async function claimCatalogRefresh(
   connectionId: string,
   at: number,
   leaseUntil: number,
+  expectedAttemptedAt?: number | null,
 ): Promise<boolean> {
   const result = await db
     .prepare(
@@ -129,9 +133,18 @@ export async function claimCatalogRefresh(
        ON CONFLICT (connection_id) DO UPDATE SET lease_until = excluded.lease_until,
          attempted_at = excluded.attempted_at, failures = catalog_refresh_state.failures + 1
        WHERE catalog_refresh_state.owner = excluded.owner
-         AND (catalog_refresh_state.lease_until IS NULL OR catalog_refresh_state.lease_until <= ?)`,
+         AND (catalog_refresh_state.lease_until IS NULL OR catalog_refresh_state.lease_until <= ?)
+         AND (? = 0 OR catalog_refresh_state.attempted_at IS ?)`,
     )
-    .bind(leaseUntil, at, owner, connectionId, at)
+    .bind(
+      leaseUntil,
+      at,
+      owner,
+      connectionId,
+      at,
+      expectedAttemptedAt === undefined ? 0 : 1,
+      expectedAttemptedAt ?? null,
+    )
     .run();
   return result.meta.changes > 0;
 }

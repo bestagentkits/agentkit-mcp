@@ -84,7 +84,7 @@ the tool disappears without it.
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `server`        | Name, version, build commit when known, deployment environment                                                                                                                                                                                                                                                                                                                                                                     |
 | `protocol`      | MCP revisions served (newest first), Streamable HTTP, the endpoint, and that the 2025 era is served statelessly                                                                                                                                                                                                                                                                                                                    |
-| `extensions`    | `io.modelcontextprotocol/skills` and the compatibility tools that cover hosts without it                                                                                                                                                                                                                                                                                                                                           |
+| `extensions`    | `io.modelcontextprotocol/skills` and the compatibility tools that cover hosts without it; `io.modelcontextprotocol/tasks` while `MCP_TASKS_ENABLED` is on and the gateway runs                                                                                                                                                                                                                                                     |
 | `modules`       | Each module, whether it runs here, why not, and `servicePrincipals`: whether a service principal (OAuth client credentials) may use it                                                                                                                                                                                                                                                                                             |
 | `tools`         | Every tool this instance can serve, the module that registers it and the scopes an authenticated caller needs for it; module tools only while their module runs                                                                                                                                                                                                                                                                    |
 | `content`       | Whether resources, prompts and completions are served (resources always, for the skills) and the running modules that serve them                                                                                                                                                                                                                                                                                                   |
@@ -140,6 +140,16 @@ capabilities the MCP server advertises.
   (scopes, money gating, idempotency and confirmation per grant and operation; no business logic)
   ([`account-contributor.test.ts`](../packages/core/test/first-party-api/account-contributor.test.ts)).
   No deployment enables the modules yet, and no host has called them against the real APIs.
+- **MCP Tasks are verified in-process only.** Off by default and on in staging: with
+  `MCP_TASKS_ENABLED=true` the gateway advertises `io.modelcontextprotocol/tasks` (2026-07-28) and serves
+  `mcp_refresh_catalog` as a task with `tasks/get`, `tasks/update` and `tasks/cancel`. Task
+  creation, polling, cancellation, the `-32021` refusal of undeclaring clients, handle binding,
+  expiry and restart recovery are covered by UNIT with raw 2026-era requests
+  ([`mcp-tasks-gateway.test.ts`](../packages/core/test/tasks/mcp-tasks-gateway.test.ts)), since the
+  pinned SDK client refuses `resultType: "task"`. No host has created or polled a task through a
+  deployment; on staging, anonymous callers hold no `mcp:discover`, so the tool and tasks need a
+  signed-in caller. The 2025-11-25 experimental tasks, `notifications/tasks` and federated upstream tasks
+  are not served ([ADR 0014](adr/0014-durable-jobs-and-mcp-tasks.md#not-supported)).
 - **Change notifications are verified in-process and over local HTTP only.** The listen
   acknowledgement is checked on both adapters (CONF). Notifications after a change, per-owner
   isolation, graceful completion and the stream cap are checked in-process (UNIT,
