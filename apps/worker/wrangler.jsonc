@@ -46,6 +46,8 @@
       // exchange tokens for the Build with AK audience; enabling it needs the
       // AGENTKIT_MCP_GATEWAY_CLIENT_ID var, the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET secret and
       // BUILD_WITH_AK_AUDIENCE set to the audience the authorization server issues for.
+      // The account and contributor modules follow the same rule with ACCOUNT_API_AUDIENCE and
+      // CONTRIBUTOR_API_AUDIENCE.
       "d1_databases": [
         {
           "binding": "DB",
