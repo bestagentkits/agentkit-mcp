@@ -1,5 +1,6 @@
 import type { ParsedUriTemplate } from '../../catalog/catalog-items.js';
 import { CONNECTION_NAME } from '../../upstream/connection-model.js';
+import { matchUriTemplate } from './uri-template.js';
 
 /**
  * The gateway's resource URI scheme. First-party resources live under `agentkit-mcp://gateway/`;
@@ -55,46 +56,11 @@ export function unwrapResourceUri(rest: string): string | null {
 
 /**
  * The upstream URI a host meant when it expanded a wrapped template into `rest`, or null when
- * `rest` is not an expansion of it. The encoded literal text must appear in order (the first at the
- * start and the last at the end), each later one at its leftmost occurrence; the text between them
- * is the host's expansion of the expressions, which is put between the original literals unchanged.
- * Because an expression expands the same way inside either template, the result is exactly the
- * original template's expansion, except when an expanded value itself contains the next literal's
- * encoded text: then the leftmost split still yields a URI that matches the original template, with
- * the value's boundary moved. Linear in the length of `rest`; nothing backtracks.
+ * `rest` is not exactly an RFC 6570 expansion of it whose values keep to their expression types and
+ * whose URI keeps the template's scheme, authority and path structure (see `uri-template.ts`). The
+ * wrapped template's literal text is percent-encoded and its expressions are the original ones, so
+ * the values recovered from `rest` expand the original template into the URI the upstream reads.
  */
 export function expandFromWrapped(rest: string, template: ParsedUriTemplate): string | null {
-  // Adjacent expressions share one gap: how the text splits between them does not change the result.
-  const segments: Array<{ literal: string } | { gap: true }> = [];
-  for (const part of template.parts) {
-    if ('literal' in part) segments.push({ literal: part.literal });
-    else if (!('gap' in (segments.at(-1) ?? {}))) segments.push({ gap: true });
-  }
-  let position = 0;
-  let original = '';
-  for (let index = 0; index < segments.length; index++) {
-    const segment = segments[index];
-    if (!segment) return null;
-    if ('gap' in segment) {
-      const next = segments[index + 1];
-      if (!next || !('literal' in next)) {
-        original += rest.slice(position);
-        position = rest.length;
-        continue;
-      }
-      const encoded = encodeURIComponent(next.literal);
-      const isLast = index + 1 === segments.length - 1;
-      const at = isLast ? rest.length - encoded.length : rest.indexOf(encoded, position);
-      if (at < position || !rest.startsWith(encoded, at)) return null;
-      original += rest.slice(position, at);
-      position = at;
-      continue;
-    }
-    const encoded = encodeURIComponent(segment.literal);
-    if (!rest.startsWith(encoded, position)) return null;
-    if (index === segments.length - 1 && position + encoded.length !== rest.length) return null;
-    original += segment.literal;
-    position += encoded.length;
-  }
-  return position === rest.length ? original : null;
+  return matchUriTemplate(rest, template, encodeURIComponent);
 }

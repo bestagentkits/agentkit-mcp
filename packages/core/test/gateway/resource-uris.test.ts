@@ -9,25 +9,26 @@ import {
   expandFromWrapped,
   isGatewayUri,
   splitUpstreamUri,
-  UPSTREAM_URI_PREFIX,
   unwrapResourceUri,
   wrapResourceUri,
-  wrapUriTemplate,
 } from '../../src/modules/gateway/resource-uris.js';
 
 const SECRET = 'synthetic-secret-value-01';
 
-/** The wrapped remainder a host produces by expanding the wrapped template with `values`. */
-function hostExpansion(template: string, values: Record<string, string>): string {
+const enc = encodeURIComponent;
+
+/** The wrapped remainder of `template`: its literal text encoded, the expansions given in order. */
+function wrappedRest(template: string, ...expansions: string[]): string {
   const parsed = parseUriTemplate(template);
   if (!parsed) throw new Error('bad template');
-  const wrapped = wrapUriTemplate('c', parsed).slice(`${UPSTREAM_URI_PREFIX}c/`.length);
-  return wrapped.replace(/\{([^}]*)\}/g, (_, body: string) => {
-    const operator = /^[?&]/.test(body) ? body[0] : '';
-    const names = body.replace(/^[+#./;?&]/, '').split(',');
-    if (operator) return `${operator}${names.map((name) => `${name}=${values[name] ?? ''}`).join('&')}`;
-    return names.map((name) => values[name] ?? '').join(',');
-  });
+  let next = 0;
+  return parsed.parts.map((part) => ('literal' in part ? enc(part.literal) : (expansions[next++] ?? ''))).join('');
+}
+
+function expand(template: string, rest: string): string | null {
+  const parsed = parseUriTemplate(template);
+  if (!parsed) throw new Error('bad template');
+  return expandFromWrapped(rest, parsed);
 }
 
 describe('gateway resource URIs', () => {
@@ -51,25 +52,84 @@ describe('gateway resource URIs', () => {
   });
 
   it.each([
-    ['file:///repos/{owner}/{repo}/readme', { owner: 'octo', repo: 'hello' }, 'file:///repos/octo/hello/readme'],
-    ['https://api.example/items{?q,page}', { q: 'cats', page: '2' }, 'https://api.example/items?q=cats&page=2'],
-    ['big:{n}', { n: '100' }, 'big:100'],
-    ['{scheme}://host/{path}', { scheme: 'https', path: 'a' }, 'https://host/a'],
-  ])('recovers the original expansion of %s', (template, values, expected) => {
-    const parsed = parseUriTemplate(template);
-    expect(parsed).not.toBeNull();
-    if (!parsed) return;
-    expect(expandFromWrapped(hostExpansion(template, values), parsed)).toBe(expected);
+    ['file:///repos/{owner}/{repo}/readme', ['octo', 'hello'], 'file:///repos/octo/hello/readme'],
+    ['https://api.example/items{?q,page}', ['?q=cats&page=2'], 'https://api.example/items?q=cats&page=2'],
+    ['https://api.example/items{?q,page}', ['?page=2'], 'https://api.example/items?page=2'],
+    ['https://api.example/items{?q,page}', [''], 'https://api.example/items'],
+    ['https://api.example/s{?q}', ['?q=two%20words%2Bmore'], 'https://api.example/s?q=two%20words%2Bmore'],
+    ['big:{n}', ['100'], 'big:100'],
+    ['https://{tenant}.api.example/v1/data', ['acme'], 'https://acme.api.example/v1/data'],
+    ['file:///docs{/path*}', ['/a/b/c.md'], 'file:///docs/a/b/c.md'],
+    ['file:///docs/{+path}', ['guides/intro.md'], 'file:///docs/guides/intro.md'],
+    ['https://api.example/q{?x}{&y}', ['?x=1', '&y=2'], 'https://api.example/q?x=1&y=2'],
+    ['file:///notes/{name}{.ext}', ['todo', '.md'], 'file:///notes/todo.md'],
+    ['https://api.example/v{;ver}/x', [';ver=2'], 'https://api.example/v;ver=2/x'],
+    ['https://api.example/page{#section}', ['#a/b?c'], 'https://api.example/page#a/b?c'],
+    ['https://api.example/x/{id:3}', ['abc'], 'https://api.example/x/abc'],
+    ['https://api.example/x/{a,b}', ['1,2'], 'https://api.example/x/1,2'],
+    ['https://api.example/list/{items}', ['a,b,c'], 'https://api.example/list/a,b,c'],
+    ['https://api.example/u/{name}', ['caf%C3%A9'], 'https://api.example/u/caf%C3%A9'],
+  ])('recovers the original expansion of %s', (template, expansions, expected) => {
+    expect(expand(template, wrappedRest(template, ...expansions))).toBe(expected);
   });
 
   it('refuses a remainder that is not an expansion of the template', () => {
-    const parsed = parseUriTemplate('file:///repos/{owner}/readme');
-    if (!parsed) throw new Error('bad template');
-    expect(expandFromWrapped(encodeURIComponent('file:///other/x/readme'), parsed)).toBeNull();
+    const template = 'file:///repos/{owner}/readme';
+    expect(expand(template, enc('file:///other/x/readme'))).toBeNull();
+    expect(expand(template, `${enc('file:///repos/')}x${enc('/readme')}tail`)).toBeNull();
+    expect(expand(template, enc('file:///repos/'))).toBeNull();
+  });
+
+  it('refuses path traversal and fragment truncation through a simple expression', () => {
+    const template = 'file:///repos/{owner}/{repo}/readme';
+    // The text between the literals is not what a simple expansion produces: `..`, raw `/` and `#`.
+    expect(expand(template, `${enc('file:///repos/')}..${enc('/')}../etc/passwd#${enc('/readme')}`)).toBeNull();
+    expect(expand(template, wrappedRest(template, '..', 'x'))).toBeNull();
+    expect(expand(template, wrappedRest(template, '.', 'x'))).toBeNull();
+    expect(expand(template, wrappedRest(template, 'a', '../../etc'))).toBeNull();
+    expect(expand(template, wrappedRest(template, 'a', 'b#frag'))).toBeNull();
+    expect(expand(template, wrappedRest(template, 'a', 'b?x=1'))).toBeNull();
+  });
+
+  it('refuses a host swap through an expression in the authority', () => {
+    const template = 'https://{tenant}.api.example/v1/data';
+    expect(expand(template, `${enc('https://')}evil.test/x?${enc('.api.example/v1/data')}`)).toBeNull();
+    expect(expand(template, wrappedRest(template, 'evil.test%2Fx%3F'))).toBeNull();
+    expect(expand(template, wrappedRest(template, 'user@evil.test'))).toBeNull();
+    expect(expand(template, wrappedRest(template, 'evil.test:8080'))).toBeNull();
+    expect(expand(template, wrappedRest(template, 'evil.test%3A8080'))).toBeNull();
+    // A reserved expansion in the authority could name any host: the template never matches.
+    expect(expand('https://{+host}/x', wrappedRest('https://{+host}/x', 'api.example'))).toBeNull();
+    // Nor does a template whose scheme is an expression.
+    expect(expand('{scheme}://host/{path}', `https${enc('://host/')}a`)).toBeNull();
+    // A path expansion cannot open an authority the template does not have.
+    expect(expand('opaque:{/a}{/b}', 'opaque%3A//evil.test')).toBeNull();
+  });
+
+  it('refuses percent-encoded dot-segments, slashes and non-canonical encodings', () => {
+    const template = 'file:///repos/{owner}/{repo}/readme';
+    expect(expand(template, wrappedRest(template, '%2e%2e', 'x'))).toBeNull();
+    expect(expand(template, wrappedRest(template, '%2E%2E', 'x'))).toBeNull();
+    expect(expand(template, wrappedRest(template, 'a%2fb', 'x'))).toBeNull();
+    expect(expand(template, wrappedRest(template, 'a%2Fb', 'x'))).toBeNull();
+    expect(expand(template, wrappedRest(template, 'a%5Cb', 'x'))).toBeNull();
+    expect(expand(template, wrappedRest(template, 'a%252Fb', 'x'))).toBeNull();
+    // `-` is unreserved: an expander never encodes it, so `%2D` is no expansion.
+    expect(expand(template, wrappedRest(template, 'a%2Db', 'x'))).toBeNull();
+    // Lowercase hex is no expansion either.
+    expect(expand(template, wrappedRest(template, 'caf%c3%a9', 'x'))).toBeNull();
+    expect(expand('file:///docs{/path*}', wrappedRest('file:///docs{/path*}', '/a/../../etc'))).toBeNull();
+    expect(expand('file:///docs{/path*}', wrappedRest('file:///docs{/path*}', '/a/%2e%2e'))).toBeNull();
+  });
+
+  it('keeps a reserved expansion inside the path', () => {
+    const template = 'file:///docs/{+path}';
+    for (const path of ['../etc/passwd', 'a/./b', 'a/%2e%2e/b', 'a/b%2Fc', 'a/b#x', 'a?b', 'a%5C..']) {
+      expect(expand(template, wrappedRest(template, path)), path).toBeNull();
+    }
     expect(
-      expandFromWrapped(`${encodeURIComponent('file:///repos/')}x${encodeURIComponent('/readme')}tail`, parsed),
-    ).toBeNull();
-    expect(expandFromWrapped(encodeURIComponent('file:///repos/'), parsed)).toBeNull();
+      expand('https://api.example/x{?q}{+rest}', wrappedRest('https://api.example/x{?q}{+rest}', '?q=1', '?y')),
+    ).toBe('https://api.example/x?q=1?y');
   });
 
   it('parses RFC 6570 templates and refuses malformed ones', () => {
