@@ -371,7 +371,7 @@ export const MIGRATIONS: readonly Migration[] = [
     // first job; `lease_id`/`lease_until` fence the one runner executing it, so a restarted runtime
     // resumes or settles an abandoned job instead of running it twice. Every statement is
     // idempotent, so concurrent migrations cannot fail each other.
-    id: '0009_durable_jobs',
+    id: '0010_durable_jobs',
     statements: [
       `CREATE TABLE IF NOT EXISTS jobs (
         id TEXT PRIMARY KEY,
