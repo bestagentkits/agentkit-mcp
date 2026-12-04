@@ -1,3 +1,4 @@
+import { MAX_BODY_BYTES } from '@agentkit-mcp/core';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startTestIssuer, type TestIssuer } from './test-issuer.js';
@@ -23,12 +24,56 @@ export interface AdapterInstance {
 export type AdapterFactory = (env: Record<string, string>) => Promise<AdapterInstance>;
 
 const MCP_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+const API = 'http://127.0.0.1:8787/api/v1';
+/** A browser origin the header scenarios allow through `ALLOWED_ORIGINS`. */
+const ALLOWED_ORIGIN = 'https://app.example';
+/** The SDK transport's request body cap. */
+const MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
+/** JSON-RPC codes: parse error, header and body disagree, unsupported protocol version (2026 era). */
+const PARSE_ERROR = -32700;
+const HEADER_MISMATCH = -32020;
+const UNSUPPORTED_VERSION = -32022;
 
 function rpcInit(method: string, params: Record<string, unknown> = {}, headers: Record<string, string> = {}) {
   return {
     method: 'POST',
     headers: { ...MCP_HEADERS, ...headers },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  };
+}
+
+/**
+ * A 2026-era request: the revision in the body envelope and, unless overridden, the same revision
+ * in MCP-Protocol-Version and the method in Mcp-Method. An empty header value removes the header.
+ */
+function modernInit(
+  method: string,
+  params: Record<string, unknown> = {},
+  headers: Record<string, string> = {},
+  version = '2026-07-28',
+) {
+  const merged: Record<string, string> = {
+    ...MCP_HEADERS,
+    'mcp-protocol-version': version,
+    'mcp-method': method,
+    ...headers,
+  };
+  for (const [key, value] of Object.entries(merged)) if (value === '' && key !== 'origin') delete merged[key];
+  return {
+    method: 'POST',
+    headers: merged,
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method,
+      params: {
+        ...params,
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': version,
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
+      },
+    }),
   };
 }
 
@@ -59,8 +104,9 @@ const toolNames = async (client: Client) => (await client.listTools()).tools.map
 
 /**
  * MCP-level checks every runtime adapter must pass with the same configuration: discovery and
- * initialize, tools/list, skills resources, auth refusal, the skills:read scope challenge, and a
- * gateway storage round-trip.
+ * initialize, tools/list, skills resources, auth refusal, the skills:read scope challenge, request
+ * and header handling in both protocol eras (MCP-Protocol-Version, Origin, Accept, body size,
+ * methods), and a gateway storage round-trip.
  */
 export function defineConformanceSuite(adapterName: string, startAdapter: AdapterFactory): void {
   describe(`conformance: ${adapterName}`, () => {
@@ -268,6 +314,249 @@ export function defineConformanceSuite(adapterName: string, startAdapter: Adapte
 
       it('keeps /healthz public', async () => {
         expect((await fetchApp('http://127.0.0.1:8787/healthz')).status).toBe(200);
+      });
+    });
+
+    describe('request and header handling (AUTH_MODE=optional, ALLOWED_ORIGINS set)', () => {
+      const fetchApp = scenario({
+        AUTH_MODE: 'optional',
+        ALLOWED_ORIGINS: ALLOWED_ORIGIN,
+        MODULES: 'gateway',
+        DATA_ENCRYPTION_KEYS: KEYRING,
+      });
+      const legacyInit = (headers: Record<string, string> = {}, clientName = 'legacy') =>
+        rpcInit(
+          'initialize',
+          { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: clientName, version: '1' } },
+          headers,
+        );
+      const errorOf = async (res: Response) => (await res.json()) as { error: { code: number; message: string } };
+
+      describe('MCP-Protocol-Version', () => {
+        it('serves a legacy request without the header (the transport default revision)', async () => {
+          const message = await readMessage(await fetchApp(RESOURCE, rpcInit('tools/list')));
+          expect(message.error, JSON.stringify(message.error)).toBeUndefined();
+          expect(message.result?.tools).toBeDefined();
+        });
+
+        it('serves a legacy request naming a supported revision', async () => {
+          const res = await fetchApp(RESOURCE, rpcInit('tools/list', {}, { 'mcp-protocol-version': '2025-11-25' }));
+          expect(res.status).toBe(200);
+          expect((await readMessage(res)).result?.tools).toBeDefined();
+        });
+
+        it('refuses a legacy request naming an unsupported revision with 400', async () => {
+          const res = await fetchApp(RESOURCE, rpcInit('tools/list', {}, { 'mcp-protocol-version': '1999-01-01' }));
+          expect(res.status).toBe(400);
+          expect((await errorOf(res)).error.message).toContain('Unsupported protocol version');
+        });
+
+        it('negotiates a legacy initialize naming an unknown revision down to the latest legacy one', async () => {
+          const res = await fetchApp(
+            RESOURCE,
+            rpcInit('initialize', {
+              protocolVersion: '1999-01-01',
+              capabilities: {},
+              clientInfo: { name: 'x', version: '1' },
+            }),
+          );
+          expect(res.status).toBe(200);
+          expect((await readMessage(res)).result?.protocolVersion).toBe('2025-11-25');
+        });
+
+        it('serves a 2026-era request whose header matches its body', async () => {
+          const res = await fetchApp(RESOURCE, modernInit('tools/list'));
+          expect(res.status).toBe(200);
+          expect((await readMessage(res)).result?.tools).toBeDefined();
+        });
+
+        it('refuses a 2026-era request without the header, or with one that disagrees with the body', async () => {
+          for (const headers of [{ 'mcp-protocol-version': '' }, { 'mcp-protocol-version': '2025-11-25' }]) {
+            const res = await fetchApp(RESOURCE, modernInit('tools/list', {}, headers));
+            expect(res.status, JSON.stringify(headers)).toBe(400);
+            expect((await errorOf(res)).error.code).toBe(HEADER_MISMATCH);
+          }
+        });
+
+        it('refuses a 2026-era request whose Mcp-Method header disagrees with the body', async () => {
+          const res = await fetchApp(RESOURCE, modernInit('tools/list', {}, { 'mcp-method': 'tools/call' }));
+          expect(res.status).toBe(400);
+          expect((await errorOf(res)).error.code).toBe(HEADER_MISMATCH);
+        });
+
+        it('refuses a 2026-era request naming an unknown revision and lists the supported ones', async () => {
+          const res = await fetchApp(RESOURCE, modernInit('tools/list', {}, {}, '2099-01-01'));
+          expect(res.status).toBe(400);
+          const body = (await res.json()) as { error: { code: number; data: { supported: string[] } } };
+          expect(body.error.code).toBe(UNSUPPORTED_VERSION);
+          expect(body.error.data.supported).toContain('2026-07-28');
+        });
+      });
+
+      describe('Origin validation', () => {
+        const ERAS = {
+          legacy: (headers: Record<string, string>) => legacyInit(headers),
+          '2026': (headers: Record<string, string>) => modernInit('tools/list', {}, headers),
+        };
+        for (const [era, request] of Object.entries(ERAS)) {
+          it(`refuses a foreign, a port-mismatched and an opaque Origin with 403 (${era} era)`, async () => {
+            for (const origin of ['https://evil.example', `${ALLOWED_ORIGIN}:8443`, 'null']) {
+              const res = await fetchApp(RESOURCE, request({ origin }));
+              expect(res.status, origin).toBe(403);
+              expect(res.headers.get('access-control-allow-origin'), origin).toBeNull();
+              await res.body?.cancel();
+            }
+          });
+
+          it(`serves an allowed Origin with CORS headers echoing it (${era} era)`, async () => {
+            const res = await fetchApp(RESOURCE, request({ origin: ALLOWED_ORIGIN }));
+            expect(res.status).toBe(200);
+            expect(res.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+            expect(res.headers.get('access-control-allow-methods')).toBe('POST, OPTIONS');
+            expect(res.headers.get('vary')).toContain('Origin');
+            expect(res.headers.get('access-control-expose-headers')).toContain('WWW-Authenticate');
+            await res.body?.cancel();
+          });
+        }
+
+        it('treats an empty Origin as absent', async () => {
+          const res = await fetchApp(RESOURCE, legacyInit({ origin: '' }));
+          expect(res.status).toBe(200);
+          expect(res.headers.get('access-control-allow-origin')).toBeNull();
+          await res.body?.cancel();
+        });
+
+        it('answers a CORS preflight from an allowed Origin without credentials, and refuses a foreign one', async () => {
+          const preflight = (origin: string) =>
+            fetchApp(RESOURCE, {
+              method: 'OPTIONS',
+              headers: {
+                origin,
+                'access-control-request-method': 'POST',
+                'access-control-request-headers': 'authorization, mcp-protocol-version',
+              },
+            });
+          const allowed = await preflight(ALLOWED_ORIGIN);
+          expect(allowed.status).toBe(204);
+          expect(allowed.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+          expect(allowed.headers.get('access-control-allow-headers')).toContain('Mcp-Protocol-Version');
+          expect(allowed.headers.get('access-control-allow-headers')).toContain('Authorization');
+          // Only what the stateless transport serves: GET and DELETE answer 405 (see below).
+          expect(allowed.headers.get('access-control-allow-methods')).toBe('POST, OPTIONS');
+          const foreign = await preflight('https://evil.example');
+          expect(foreign.status).toBe(403);
+          expect(foreign.headers.get('access-control-allow-origin')).toBeNull();
+          await foreign.body?.cancel();
+        });
+
+        it('refuses a foreign Origin on the management API before authentication', async () => {
+          const res = await fetchApp(`${API}/policies`, {
+            headers: { origin: 'https://evil.example', authorization: `Bearer ${await token('mcp:manage')}` },
+          });
+          expect(res.status).toBe(403);
+          expect(await res.json()).toMatchObject({ error: { code: 'forbidden_origin' } });
+        });
+      });
+
+      describe('Accept negotiation', () => {
+        it('refuses a legacy POST that does not accept both JSON and SSE with 406', async () => {
+          for (const accept of ['application/json', 'text/event-stream', 'text/html', '*/*']) {
+            const res = await fetchApp(RESOURCE, legacyInit({ accept }));
+            expect(res.status, accept).toBe(406);
+            expect((await errorOf(res)).error.message).toContain('Not Acceptable');
+          }
+        });
+
+        it('refuses a legacy POST without an Accept header with 406', async () => {
+          const init = legacyInit();
+          const headers = new Headers(init.headers);
+          headers.delete('accept');
+          const res = await fetchApp(RESOURCE, { ...init, headers });
+          expect(res.status).toBe(406);
+          await res.body?.cancel();
+        });
+
+        it('answers a legacy POST accepting both as a single SSE event', async () => {
+          const res = await fetchApp(RESOURCE, legacyInit());
+          expect(res.status).toBe(200);
+          expect(res.headers.get('content-type')).toContain('text/event-stream');
+          expect((await readMessage(res)).result?.protocolVersion).toBe('2025-11-25');
+        });
+
+        it('answers a 2026-era request with plain JSON, including for a client that accepts only JSON', async () => {
+          for (const accept of [MCP_HEADERS.accept, 'application/json']) {
+            const res = await fetchApp(RESOURCE, modernInit('tools/list', {}, { accept }));
+            expect(res.status, accept).toBe(200);
+            expect(res.headers.get('content-type'), accept).toContain('application/json');
+            expect((await res.json()).result.tools).toBeDefined();
+          }
+        });
+
+        it('refuses a body that is not application/json with 415', async () => {
+          const res = await fetchApp(RESOURCE, legacyInit({ 'content-type': 'text/plain' }));
+          expect(res.status).toBe(415);
+          await res.body?.cancel();
+        });
+
+        it('answers malformed JSON with a JSON-RPC parse error', async () => {
+          const res = await fetchApp(RESOURCE, { method: 'POST', headers: MCP_HEADERS, body: '{not json' });
+          expect(res.status).toBe(400);
+          expect((await errorOf(res)).error.code).toBe(PARSE_ERROR);
+        });
+      });
+
+      describe('request size', () => {
+        const oversizeName = 'x'.repeat(MCP_MAX_BODY_BYTES + 1);
+
+        it('refuses an MCP body over 4 MiB with 413 in the legacy era', async () => {
+          const res = await fetchApp(RESOURCE, legacyInit({}, oversizeName));
+          expect(res.status).toBe(413);
+          expect((await errorOf(res)).error.message).toContain('Payload Too Large');
+        });
+
+        it('refuses an MCP body over 4 MiB with 413 in the 2026 era', async () => {
+          const res = await fetchApp(RESOURCE, modernInit('tools/list', { padding: oversizeName }));
+          expect(res.status).toBe(413);
+          await res.body?.cancel();
+        });
+
+        it('serves a body well under the limit', async () => {
+          const res = await fetchApp(RESOURCE, legacyInit({}, 'x'.repeat(1024 * 1024)));
+          expect(res.status).toBe(200);
+          await res.body?.cancel();
+        });
+
+        it('refuses a management API body over its limit with 413 payload_too_large', async () => {
+          const res = await fetchApp(`${API}/policies`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${await token('mcp:manage')}` },
+            body: JSON.stringify({ action: 'invoke', effect: 'deny', padding: 'x'.repeat(MAX_BODY_BYTES) }),
+          });
+          expect(res.status).toBe(413);
+          expect(await res.json()).toMatchObject({ error: 'payload_too_large' });
+        });
+      });
+
+      describe('method not allowed', () => {
+        for (const method of ['GET', 'DELETE', 'PUT', 'PATCH']) {
+          it(`answers ${method} on the stateless MCP endpoint with 405 and Allow: POST`, async () => {
+            const res = await fetchApp(RESOURCE, {
+              method,
+              headers: MCP_HEADERS,
+              ...(method === 'PUT' || method === 'PATCH' ? { body: legacyInit().body } : {}),
+            });
+            expect(res.status).toBe(405);
+            expect(res.headers.get('allow')).toBe('POST');
+            await res.body?.cancel();
+          });
+        }
+
+        it('opens no SSE stream for a GET that accepts text/event-stream', async () => {
+          const res = await fetchApp(RESOURCE, { method: 'GET', headers: { accept: 'text/event-stream' } });
+          expect(res.status).toBe(405);
+          expect(res.headers.get('content-type')).not.toContain('text/event-stream');
+          await res.body?.cancel();
+        });
       });
     });
 

@@ -21,7 +21,9 @@ for (const group of ['packages', 'apps', 'test']) {
   }
 }
 
-const docsOnly = (f) => /\.(md|mdx)$/.test(f) || f.startsWith('docs/') || f === 'LICENSE';
+// Documents that tests read (the committed OpenAPI contract and the error table it must cover).
+const testInputs = new Set(['docs/openapi.yaml', 'docs/auth-contract.md']);
+const docsOnly = (f) => !testInputs.has(f) && (/\.(md|mdx)$/.test(f) || f.startsWith('docs/') || f === 'LICENSE');
 const relevant = changed.filter((f) => !docsOnly(f));
 if (relevant.length === 0) {
   console.log('Only documentation changed; no tests to run.');

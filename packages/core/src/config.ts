@@ -60,6 +60,24 @@ export interface GatewayConfig {
    * gateway default, which fits the Workers Free per-invocation budget; raise it on Workers Paid.
    */
   scheduledRefreshLimit?: number;
+  /**
+   * OpenTelemetry trace export (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`,
+   * `OTEL_UNAUTHENTICATED_SAMPLE_RATIO`). Absent means telemetry is off, the default.
+   */
+  otlp?: OtlpConfig;
+}
+
+export interface OtlpConfig {
+  /** OTLP/HTTP JSON traces URL: the configured endpoint plus `/v1/traces`. */
+  tracesUrl: string;
+  /** Extra export headers, typically a collector API key. A secret: non-enumerable, never logged. */
+  headers: Readonly<Record<string, string>>;
+  /**
+   * `OTEL_UNAUTHENTICATED_SAMPLE_RATIO`: fraction, 0 to 1, of requests that never resolved a principal
+   * (anonymous, unmatched, refused with 401 or 403) whose traces are still exported. Defaults to 0, so
+   * anonymous traffic never adds collector volume; authenticated requests are always exported.
+   */
+  unauthenticatedSampleRatio: number;
 }
 
 /** Upper bound of `SCHEDULED_REFRESH_LIMIT` (and of the scheduled refresh `limit` option). */
@@ -128,6 +146,8 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (skillx) config.skillx = skillx;
   const refreshLimit = parseScheduledRefreshLimit(env.SCHEDULED_REFRESH_LIMIT);
   if (refreshLimit !== undefined) config.scheduledRefreshLimit = refreshLimit;
+  const otlp = parseOtlp(env);
+  if (otlp) config.otlp = otlp;
   return config;
 }
 
@@ -198,6 +218,83 @@ function checkKeyring(raw: string, keyId: string | undefined): string | undefine
     throw new Error('DATA_ENCRYPTION_KEY_ID is required when DATA_ENCRYPTION_KEYS holds several keys');
   }
   return keyId;
+}
+
+const OTLP_HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const OTLP_HEADER_VALUE = /^[\t\x20-\x7e]*$/;
+/** Headers the exporter or the HTTP stack owns. */
+const OTLP_RESERVED_HEADERS = new Set(['host', 'content-type', 'content-length', 'connection', 'transfer-encoding']);
+const MAX_OTLP_HEADERS = 16;
+/** A decimal from 0 to 1 inclusive: `0`, `1`, `0.25`, `1.0`. */
+const SAMPLE_RATIO = /^(?:0(?:\.\d{1,6})?|1(?:\.0{1,6})?)$/;
+const MAX_OTLP_HEADER_BYTES = 8192;
+
+/**
+ * OTLP trace export settings. The endpoint is the OTLP/HTTP base URL (`/v1/traces` is appended, as
+ * the OpenTelemetry exporter specification says); it must use https unless it is loopback and must
+ * not carry credentials, a query or a fragment, which would end up in logs. Headers use the
+ * specification's `key=value,key2=value2` form with percent-encoded values. Errors name the entry
+ * position, never a value.
+ */
+function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefined {
+  const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
+  const rawHeaders = env.OTEL_EXPORTER_OTLP_HEADERS?.trim();
+  const rawRatio = env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO?.trim();
+  if (!endpoint) {
+    if (rawHeaders) throw new Error('OTEL_EXPORTER_OTLP_HEADERS is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
+    if (rawRatio) throw new Error('OTEL_UNAUTHENTICATED_SAMPLE_RATIO is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
+    return undefined;
+  }
+  if (rawRatio && !SAMPLE_RATIO.test(rawRatio)) {
+    throw new Error('OTEL_UNAUTHENTICATED_SAMPLE_RATIO must be a decimal from 0 to 1, for example 0.01');
+  }
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw new Error('OTEL_EXPORTER_OTLP_ENDPOINT must be an absolute URL');
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url.hostname))) {
+    throw new Error('OTEL_EXPORTER_OTLP_ENDPOINT must use https (http only on loopback)');
+  }
+  if (url.search || url.hash || url.username || url.password) {
+    throw new Error(
+      'OTEL_EXPORTER_OTLP_ENDPOINT must not carry credentials, query or fragment; put keys in OTEL_EXPORTER_OTLP_HEADERS',
+    );
+  }
+  const headers: Record<string, string> = {};
+  let bytes = 0;
+  for (const [position, entry] of csv(rawHeaders).entries()) {
+    const label = `OTEL_EXPORTER_OTLP_HEADERS entry ${position + 1}`;
+    const equals = entry.indexOf('=');
+    const name = equals > 0 ? entry.slice(0, equals).trim() : '';
+    let value: string;
+    try {
+      value = decodeURIComponent(entry.slice(equals + 1).trim());
+    } catch {
+      throw new Error(`${label} has an invalid percent-encoded value`);
+    }
+    if (!OTLP_HEADER_NAME.test(name)) throw new Error(`${label} must be name=value with a valid header name`);
+    if (value === '' || !OTLP_HEADER_VALUE.test(value)) throw new Error(`${label} needs a non-empty printable value`);
+    if (OTLP_RESERVED_HEADERS.has(name.toLowerCase())) throw new Error(`${label} sets a header the exporter owns`);
+    if (Object.keys(headers).some((existing) => existing.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`${label} repeats a header`);
+    }
+    headers[name] = value;
+    bytes += name.length + value.length;
+  }
+  if (Object.keys(headers).length > MAX_OTLP_HEADERS || bytes > MAX_OTLP_HEADER_BYTES) {
+    throw new Error(
+      `OTEL_EXPORTER_OTLP_HEADERS allows at most ${MAX_OTLP_HEADERS} headers and ${MAX_OTLP_HEADER_BYTES} bytes`,
+    );
+  }
+  const base = url.href.replace(/\/+$/, '');
+  const otlp = {
+    tracesUrl: `${base}/v1/traces`,
+    unauthenticatedSampleRatio: rawRatio ? Number(rawRatio) : 0,
+  } as OtlpConfig;
+  Object.defineProperty(otlp, 'headers', { value: Object.freeze(headers), enumerable: false });
+  return otlp;
 }
 
 /** A whole number from 1 to {@link MAX_SCHEDULED_REFRESH_LIMIT}; errors never echo the value. */

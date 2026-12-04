@@ -1,11 +1,14 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { Principal } from '../auth/verifier.js';
-import type { GatewayConfig } from '../config.js';
-import type { ModuleState } from '../mcp-server.js';
+import type { Capabilities } from '../capabilities.js';
 import { jsonResult } from './tool-results.js';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25'] as const;
+
+/** Tools every instance registers, whatever its modules and the caller's scopes. */
+export const DIAGNOSTICS_TOOL_NAMES = ['server_info', 'server_health'] as const;
+const [SERVER_INFO, SERVER_HEALTH] = DIAGNOSTICS_TOOL_NAMES;
 
 const ServerInfoOutput = z.object({
   name: z.string(),
@@ -17,6 +20,11 @@ const ServerInfoOutput = z.object({
   authMode: z.enum(['required', 'optional', 'disabled']),
   protocolVersions: z.array(z.string()),
   modules: z.array(z.object({ id: z.string(), enabled: z.boolean(), status: z.string() })),
+  // An open object rather than the full registry schema, which would add about 4 KB to every
+  // tools/list. The document's schema is CapabilitiesDocument in docs/openapi.yaml.
+  capabilities: z
+    .looseObject({})
+    .describe('The capability registry: the GET /api/v1/capabilities document (CapabilitiesDocument)'),
   principal: z
     .object({ subject: z.string(), clientId: z.string(), scopes: z.array(z.string()) })
     .nullable()
@@ -27,34 +35,31 @@ const HealthOutput = z.object({ status: z.enum(['ok', 'degraded']), checkedAt: z
 
 export function registerDiagnosticsTools(
   server: McpServer,
-  deps: { config: GatewayConfig; principal: Principal | undefined; modules: readonly ModuleState[] },
+  deps: { capabilities: Capabilities; principal: Principal | undefined },
 ) {
-  const { config, principal, modules } = deps;
+  const { capabilities, principal } = deps;
   server.registerTool(
-    'server_info',
+    SERVER_INFO,
     {
       title: 'Server info',
       description:
         'Describe this gateway: version, environment, supported protocol versions, enabled modules, ' +
-        'the OAuth authorization server, and the scopes granted to the current caller. Call this first.',
+        'the OAuth authorization server, its full capability registry, and the scopes granted to the ' +
+        'current caller. Call this first.',
       inputSchema: z.object({}).strict(),
       outputSchema: ServerInfoOutput,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
     async () =>
       jsonResult({
-        name: 'agentkit-mcp',
-        version: config.version,
-        ...(config.commit ? { commit: config.commit } : {}),
-        environment: config.environment,
-        resource: config.resourceUrl,
-        authorizationServer: config.issuer,
-        authMode: config.authMode,
-        protocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
-        modules: [
-          { id: 'skills', enabled: true, status: 'native Skills over MCP plus compatibility tools' },
-          ...modules.map((state) => ({ id: state.module.id, enabled: state.enabled, status: state.status })),
-        ],
+        // The summary fields predate the registry and are read from it, so both always agree.
+        ...capabilities.server,
+        resource: capabilities.auth.resource,
+        authorizationServer: capabilities.auth.authorizationServers[0] ?? '',
+        authMode: capabilities.auth.mode,
+        protocolVersions: capabilities.protocol.versions,
+        modules: capabilities.modules,
+        capabilities,
         principal: principal
           ? { subject: principal.subject, clientId: principal.clientId, scopes: principal.scopes }
           : null,
@@ -62,7 +67,7 @@ export function registerDiagnosticsTools(
   );
 
   server.registerTool(
-    'server_health',
+    SERVER_HEALTH,
     {
       title: 'Server health',
       description: 'Report whether the gateway is serving requests. Never calls upstream tools.',
