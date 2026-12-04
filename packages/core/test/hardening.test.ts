@@ -49,6 +49,24 @@ describe('Origin validation and CORS on the MCP endpoint', () => {
     expect(challenged.headers.get('access-control-expose-headers')).toMatch(/WWW-Authenticate/);
   });
 
+  it('offers browsers only the methods the stateless transport serves', async () => {
+    const { fetchApp } = await createTestApp({ AUTH_MODE: 'optional', ALLOWED_ORIGINS: 'https://app.example' });
+    const preflight = await fetchApp(RESOURCE, {
+      method: 'OPTIONS',
+      headers: { host: 'gw.test', origin: 'https://app.example', 'access-control-request-method': 'DELETE' },
+    });
+    expect(preflight.headers.get('access-control-allow-methods')).toBe('POST, OPTIONS');
+    for (const method of ['GET', 'DELETE']) {
+      const res = await fetchApp(RESOURCE, {
+        method,
+        headers: { host: 'gw.test', origin: 'https://app.example', accept: 'application/json, text/event-stream' },
+      });
+      expect(res.status, method).toBe(405);
+      expect(res.headers.get('allow'), method).toBe('POST');
+      expect(res.headers.get('access-control-allow-methods'), method).toBe('POST, OPTIONS');
+    }
+  });
+
   it('matches scheme and port, so another localhost port is a foreign origin', async () => {
     const { fetchApp } = await createTestApp({ MCP_RESOURCE_URL: 'http://127.0.0.1:8787/mcp', AUTH_MODE: 'disabled' });
     const call = (origin: string) =>

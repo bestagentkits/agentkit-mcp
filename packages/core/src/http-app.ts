@@ -102,7 +102,9 @@ function advertisedScopesOf(modules: readonly ModuleState[]): string[] {
 }
 
 const MCP_CORS_HEADERS = {
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  // Serving is stateless: the transport answers GET (no standalone SSE stream) and DELETE (no
+  // session to end) with 405, so browsers are offered only what it serves.
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers':
     'Authorization, Content-Type, Accept, Last-Event-ID, Mcp-Session-Id, Mcp-Protocol-Version, Mcp-Method, Mcp-Name',
   'Access-Control-Expose-Headers': 'Mcp-Session-Id, Mcp-Protocol-Version, WWW-Authenticate',

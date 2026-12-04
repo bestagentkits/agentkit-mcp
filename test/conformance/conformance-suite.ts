@@ -412,6 +412,7 @@ export function defineConformanceSuite(adapterName: string, startAdapter: Adapte
             const res = await fetchApp(RESOURCE, request({ origin: ALLOWED_ORIGIN }));
             expect(res.status).toBe(200);
             expect(res.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+            expect(res.headers.get('access-control-allow-methods')).toBe('POST, OPTIONS');
             expect(res.headers.get('vary')).toContain('Origin');
             expect(res.headers.get('access-control-expose-headers')).toContain('WWW-Authenticate');
             await res.body?.cancel();
@@ -440,6 +441,8 @@ export function defineConformanceSuite(adapterName: string, startAdapter: Adapte
           expect(allowed.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
           expect(allowed.headers.get('access-control-allow-headers')).toContain('Mcp-Protocol-Version');
           expect(allowed.headers.get('access-control-allow-headers')).toContain('Authorization');
+          // Only what the stateless transport serves: GET and DELETE answer 405 (see below).
+          expect(allowed.headers.get('access-control-allow-methods')).toBe('POST, OPTIONS');
           const foreign = await preflight('https://evil.example');
           expect(foreign.status).toBe(403);
           expect(foreign.headers.get('access-control-allow-origin')).toBeNull();
