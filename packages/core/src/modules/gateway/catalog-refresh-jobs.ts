@@ -120,6 +120,28 @@ function boundedDeferral(connection: UpstreamConnection, failure: OpFailure): bo
   return failure.code === 'auth_required' && connection.authType === 'oauth';
 }
 
+/** How long after a successful refresh an agent's refresh of the same connection answers without one. */
+export const REFRESH_COOLDOWN_MS = 30_000;
+
+/**
+ * The answer for a refresh asked within {@link REFRESH_COOLDOWN_MS} of the connection's last
+ * successful one: the catalog is current, so the upstream is not contacted again. Undefined outside
+ * the cooldown. Bounds what one agent's refreshes can send to a single upstream.
+ */
+function refreshedJustNow(connection: UpstreamConnection, now: number): CallToolResult | undefined {
+  const at = connection.lastRefreshedAt;
+  if (at === null || now - at >= REFRESH_COOLDOWN_MS || now < at) return undefined;
+  const retryAfter = Math.max(1, Math.ceil((at + REFRESH_COOLDOWN_MS - now) / 1000));
+  return jsonResult({
+    server: connection.name,
+    connection: connectionView(connection),
+    catalog: null,
+    refreshedRecently: true,
+    retryAfter,
+    message: `The catalog was refreshed ${Math.floor((now - at) / 1000)} s ago and is current; refresh again in ${retryAfter} s to re-read the upstream.`,
+  });
+}
+
 /**
  * One catalog refresh of the owner's connection, as `mcp_refresh_catalog` answers it: the refreshed
  * connection and catalog summary, or a tool error. The connection is looked up again on every call,
@@ -131,7 +153,7 @@ async function refreshCatalog(
   connectionId: string,
   principal: Principal,
   signal?: AbortSignal,
-  bounded = false,
+  { bounded = false, cooldown = false }: { bounded?: boolean; cooldown?: boolean } = {},
 ): Promise<CallToolResult> {
   const connection = await gateway.connections.get(owner, connectionId);
   if (!connection?.enabled) {
@@ -140,6 +162,10 @@ async function refreshCatalog(
       'The server no longer exists or is disabled',
       'List servers with mcp_list_servers.',
     );
+  }
+  if (cooldown) {
+    const recent = refreshedJustNow(connection, gateway.now());
+    if (recent) return recent;
   }
   const options = { timeoutMs: REFRESH_UPSTREAM_TIMEOUT_MS, ...(signal ? { signal } : {}) };
   // A bounded attempt (a scheduled run's recovery) refreshes once within the scheduled refresh's
@@ -194,10 +220,13 @@ function catalogRefreshKind(gateway: GatewayContext): JobKind {
     },
     async run(job, signal, { bounded }) {
       if (job.target === null) return toolError('server_not_found', 'The task names no server');
-      return refreshCatalog(gateway, job.owner, job.target, auditPrincipal(job), signal, bounded) as unknown as Record<
-        string,
-        unknown
-      >;
+      // An agent's task answers from the cooldown on its first attempt, as its synchronous refresh
+      // would; a resumed attempt refreshes for real.
+      const cooldown = !bounded && job.origin === 'mcp' && job.attempts === 1;
+      return refreshCatalog(gateway, job.owner, job.target, auditPrincipal(job), signal, {
+        bounded,
+        cooldown,
+      }) as unknown as Record<string, unknown>;
     },
   };
 }
@@ -219,7 +248,7 @@ export function createRefreshJob(
   gateway: GatewayContext,
   principal: Principal,
   connection: UpstreamConnection,
-  options: { origin: JobOrigin; requiredScope: Scope; idempotencyKey?: string | undefined },
+  options: { origin: JobOrigin; requiredScope: Scope; idempotencyKey?: string | undefined; reuseActive?: boolean },
 ): Promise<CreateJobResult> {
   return createJob(
     gateway.db,
@@ -235,6 +264,7 @@ export function createRefreshJob(
       pollIntervalMs: REFRESH_POLL_INTERVAL_MS,
       statusMessage: `Refreshing the catalog of ${connection.name}`,
       maxActivePerOwner: MAX_ACTIVE_JOBS_PER_OWNER,
+      ...(options.reuseActive ? { reuseActive: true } : {}),
     },
     gateway.now(),
   );
@@ -359,12 +389,15 @@ export function registerRefreshTask(
         }
         const connection = await enabledServer(gateway, owner, name);
         if (isToolResult(connection)) return connection;
-        if (!clientDeclaresTasks(ctx))
-          return refreshCatalog(gateway, owner, connection.id, principal, ctx.mcpReq.signal);
+        if (!clientDeclaresTasks(ctx)) {
+          return refreshCatalog(gateway, owner, connection.id, principal, ctx.mcpReq.signal, { cooldown: true });
+        }
         const created = await createRefreshJob(gateway, principal, connection, {
           origin: 'mcp',
           requiredScope: SCOPES.mcpDiscover,
           idempotencyKey,
+          // A refresh of this connection already pending or running answers for this one too.
+          reuseActive: true,
         });
         if (!created.ok) return jobRefusal(created.reason);
         startJob(gatewayJobRunner(gateway), created.job, runInBackground, ctx.http?.authInfo);

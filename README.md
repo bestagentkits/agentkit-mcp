@@ -367,7 +367,9 @@ only what the code in this repository does today.
     holders. A client that declares the extension on the request gets a task at once
     (`resultType: "task"`) and polls `tasks/get` for the result; any other client, including every
     2025-era client, gets the refresh synchronously. `tasks/*` from a client that did not declare
-    the extension answer `-32021`.
+    the extension answer `-32021`. A refresh of a connection whose task is still pending returns
+    that task, and within 30 s of its last successful refresh the tool answers
+    `refreshedRecently: true` without contacting the upstream.
   - `POST /api/v1/jobs` starts the same job from the management API (`202`, or `200` for a
     replayed `idempotencyKey`), `GET /api/v1/jobs/{id}` polls it and `POST /api/v1/jobs/{id}/cancel`
     cancels it.

@@ -171,6 +171,12 @@ export interface NewJob {
   statusMessage?: string;
   /** Most unexpired `working` or `input_required` jobs the owner may hold; creation past it is refused. */
   maxActivePerOwner: number;
+  /**
+   * Return the principal's active job for the same request (same kind, target, parameters and
+   * scope) instead of creating another (`created: false`). Only for kinds whose repeat adds nothing
+   * while one is pending or running.
+   */
+  reuseActive?: boolean;
 }
 
 export type CreateJobResult =
@@ -207,6 +213,16 @@ export async function createJob(db: SqlDatabase, input: NewJob, now: number): Pr
   };
   const found = await existing();
   if (found) return found;
+  if (input.reuseActive) {
+    const active = await db
+      .prepare(
+        `SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND grant_id IS ? AND request_digest = ?
+           AND status IN ${ACTIVE} AND expires_at > ? ORDER BY created_at DESC LIMIT 1`,
+      )
+      .bind(principal.owner, principal.clientId, principal.grantId, digest, now)
+      .first<JobRow>();
+    if (active) return { ok: true, job: toJob(active), created: false };
+  }
   const id = newJobId();
   const values: SqlValue[] = [
     id,

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
-import { JOB_MAINTENANCE_COST } from '../../src/modules/gateway/catalog-refresh-jobs.js';
+import { JOB_MAINTENANCE_COST, REFRESH_COOLDOWN_MS } from '../../src/modules/gateway/catalog-refresh-jobs.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { UNBOUNDED_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import {
@@ -100,6 +100,8 @@ async function setup(env: Record<string, string> = {}, moduleOptions: GatewayMod
   const added = await h.addConnection(manager);
   expect(added.status).toBe(201);
   const connectionId: string = added.json.connection.id;
+  // Adding the connection refreshed it; start past the refresh cooldown.
+  clock.now += REFRESH_COOLDOWN_MS;
   const agent = await h.token(DISCOVER, 'user-1', 'client-1', { grant_id: 'grant-1' });
   const call = (token: string, args: Record<string, unknown>, capabilities?: Record<string, unknown>) =>
     modern(h.fetchApp, token, 'tools/call', { name: TOOL, arguments: args }, capabilities);
@@ -118,14 +120,14 @@ async function setup(env: Record<string, string> = {}, moduleOptions: GatewayMod
     return last.result;
   }
   /** A job stored for the agent principal without starting it (a runtime that stopped at once). */
-  async function storedJob(at = clock.now): Promise<Job> {
+  async function storedJob(at = clock.now, target = connectionId): Promise<Job> {
     const created = await createJob(
       h.db,
       {
         principal: { owner: 'user-1', clientId: 'client-1', grantId: 'grant-1' },
         requiredScope: DISCOVER,
         kind: 'catalog_refresh',
-        target: connectionId,
+        target,
         params: {},
         origin: 'mcp',
         ttlMs: 60 * 60_000,
@@ -269,9 +271,57 @@ describe('MCP Tasks: catalog refresh as a task', () => {
     expect(disabled.json.connection.enabled).toBe(false);
   });
 
+  it('returns the pending refresh task of the same connection instead of starting another', async () => {
+    const h = await setup();
+    const started = new Promise<void>((resolve) => {
+      h.hold.started = resolve;
+    });
+    h.hold.held = true;
+    const first = (await h.call(h.agent, { server: 'upstream' })).body.result;
+    await started;
+    const reads = h.upstream.requests.length;
+    const again = (await h.call(h.agent, { server: 'upstream' })).body.result;
+    expect(again).toMatchObject({ resultType: 'task', taskId: first.taskId, status: 'working' });
+    expect((await h.db.prepare('SELECT COUNT(*) AS n FROM jobs').first<{ n: number }>())?.n).toBe(1);
+    expect(h.upstream.requests.length).toBe(reads);
+    // Another connection is a different request and gets its own task.
+    h.hold.held = false;
+    await h.addConnection(h.manager, 'second', 'https://second.test/mcp');
+    h.clock.now += REFRESH_COOLDOWN_MS;
+    const other = (await h.call(h.agent, { server: 'second' })).body.result;
+    expect(other.taskId).not.toBe(first.taskId);
+    await h.cancel(h.agent, first.taskId);
+  });
+
+  it('answers a refresh within the cooldown from the last one, in both modes, without the upstream', async () => {
+    const h = await setup();
+    const sync = await h.call(h.agent, { server: 'upstream' }, {});
+    expect(sync.body.result.structuredContent).toMatchObject({ server: 'upstream', catalog: { total: 3 } });
+    const reads = h.upstream.requests.length;
+
+    h.clock.now += REFRESH_COOLDOWN_MS - 10_000;
+    const recent = (await h.call(h.agent, { server: 'upstream' }, {})).body.result;
+    expect(recent.isError).toBeFalsy();
+    expect(recent.structuredContent).toMatchObject({ server: 'upstream', catalog: null, refreshedRecently: true });
+    expect(recent.structuredContent.retryAfter).toBe(10);
+    // A task asked now completes with the same answer.
+    const task = (await h.call(h.agent, { server: 'upstream' })).body.result;
+    const done = await h.settled(h.agent, task.taskId);
+    expect(done.status).toBe('completed');
+    expect(done.result.structuredContent).toMatchObject({ refreshedRecently: true });
+    expect(h.upstream.requests.length).toBe(reads);
+
+    // Past the cooldown it re-reads the upstream.
+    h.clock.now += 10_000;
+    const fresh = (await h.call(h.agent, { server: 'upstream' }, {})).body.result;
+    expect(fresh.structuredContent).toMatchObject({ catalog: { total: 3 } });
+    expect(fresh.structuredContent.refreshedRecently).toBeUndefined();
+    expect(h.upstream.requests.length).toBeGreaterThan(reads);
+  });
+
   it('refuses a creation past the per-owner quota of running tasks', async () => {
     const h = await setup();
-    for (let i = 0; i < 5; i++) await h.storedJob();
+    for (let i = 0; i < 5; i++) await h.storedJob(h.clock.now, `other-${i}`);
     const refused = await h.call(h.agent, { server: 'upstream' });
     expect(refused.body.result.isError).toBe(true);
     expect(JSON.stringify(refused.body.result)).toContain('limit_reached');

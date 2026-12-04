@@ -69,6 +69,20 @@ describe('job store: creation', () => {
     });
   });
 
+  it('returns the active job for the same request when asked to reuse it, but never a settled one', async () => {
+    const db = await store();
+    const first = await created(db, job({ reuseActive: true }));
+    const again = await created(db, job({ reuseActive: true }), T0 + 10);
+    expect(again).toMatchObject({ created: false, job: { id: first.job.id } });
+    // Another target or scope is another request.
+    expect((await created(db, job({ reuseActive: true, target: 'conn-2' }), T0 + 20)).created).toBe(true);
+    expect((await created(db, job({ reuseActive: true, requiredScope: 'mcp:manage' }), T0 + 30)).created).toBe(true);
+    await requestCancel(db, first.job.id, T0 + 40);
+    const after = await created(db, job({ reuseActive: true }), T0 + 50);
+    expect(after.created).toBe(true);
+    expect(after.job.id).not.toBe(first.job.id);
+  });
+
   it('refuses a repeated idempotency key for the same request bound to another scope', async () => {
     const db = await store();
     const first = await created(db, job({ idempotencyKey: 'k1' }));
