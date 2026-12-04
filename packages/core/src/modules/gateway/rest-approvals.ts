@@ -5,9 +5,9 @@ import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
 import { approvalView } from './views.js';
 
-const STATUSES: readonly ApprovalStatus[] = ['pending', 'approved', 'denied', 'consumed', 'expired'];
-const DecisionBody = z.object({ decision: z.enum(['approved', 'denied']) }).strict();
-const PolicyBody = z
+export const APPROVAL_STATUSES: readonly ApprovalStatus[] = ['pending', 'approved', 'denied', 'consumed', 'expired'];
+export const DecisionBody = z.object({ decision: z.enum(['approved', 'denied']) }).strict();
+export const PolicyBody = z
   .object({
     level: z.enum(['user', 'connection', 'tool']).default('user'),
     target: z.string().min(1).max(200).default('*'),
@@ -16,7 +16,7 @@ const PolicyBody = z
   })
   .strict();
 
-const DECISION_FAILURES = {
+export const DECISION_FAILURES = {
   not_found: [404, 'No such approval'],
   self_approval: [403, 'The client that requested a call cannot approve it; decide from a different client'],
   not_pending: [409, 'The approval was already decided'],
@@ -49,8 +49,8 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     const page = pageParams(c);
     if (page instanceof Response) return page;
     const status = c.req.query('status');
-    if (status !== undefined && !STATUSES.includes(status as ApprovalStatus)) {
-      return apiError(c, 400, 'invalid_request', `status must be one of ${STATUSES.join(', ')}`);
+    if (status !== undefined && !APPROVAL_STATUSES.includes(status as ApprovalStatus)) {
+      return apiError(c, 400, 'invalid_request', `status must be one of ${APPROVAL_STATUSES.join(', ')}`);
     }
     const result = await c.var.gateway.approvals.listApprovals(
       c.var.principal.subject,

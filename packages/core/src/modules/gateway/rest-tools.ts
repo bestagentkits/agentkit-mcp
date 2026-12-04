@@ -4,7 +4,7 @@ import { notFound, ownedConnection } from './rest-connections.js';
 import { type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
 import { toolDetail } from './views.js';
 
-const ToolPatch = z
+export const ToolPatch = z
   .object({
     enabled: z.boolean().optional(),
     approve: z.literal(true).optional(),
@@ -14,7 +14,7 @@ const ToolPatch = z
   .strict()
   .refine((body) => body.enabled !== undefined || body.approve !== undefined, 'nothing to update');
 
-const UPDATE_FAILURES = {
+export const UPDATE_FAILURES = {
   not_found: [404, 'No such tool on this connection'],
   fingerprint_required: [400, 'Send the fingerprint you reviewed with approve'],
   fingerprint_mismatch: [409, 'The tool changed since you reviewed it; review the current definition'],

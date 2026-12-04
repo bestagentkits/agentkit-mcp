@@ -236,7 +236,10 @@ only what the code in this repository does today.
   tool level allow, deny or approval rules) and `profiles` (exposure profiles: list with the
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which
-  reaches every connection, so removing a restrictive default widens what agents can reach).
+  reaches every connection, so removing a restrictive default widens what agents can reach). The
+  OpenAPI 3.1 contract is [`docs/openapi.yaml`](docs/openapi.yaml), generated from the route
+  validators with `pnpm openapi` (a test fails when it is stale); it declares each operation's scope,
+  error codes and rate limit buckets for API clients such as the `ak` CLI.
   - Approving a tool requires the `fingerprint` you reviewed (`400 fingerprint_required` without it,
     `409 fingerprint_mismatch` if the tool changed since).
   - Separation of duties: a token that also holds `mcp:invoke` can read but not change anything
@@ -406,6 +409,7 @@ Requires Node 22.13+ (the first 22.x release that loads `node:sqlite` without a 
 pnpm install
 pnpm typecheck && pnpm test     # full suite
 pnpm test:changed               # only packages touched since origin/dev, plus dependents
+pnpm openapi                    # regenerate docs/openapi.yaml after changing the management API
 pnpm --filter @agentkit-mcp/worker dev   # local Worker on http://127.0.0.1:8787/mcp (auth disabled on loopback)
 ```
 

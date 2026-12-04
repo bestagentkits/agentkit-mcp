@@ -37,7 +37,7 @@ import { connectionView } from './views.js';
  * owner sent the authorization URL to someone else, that person would also have to hand back the
  * confirmation code, which the page tells them never to do.
  */
-const StartBody = z
+export const StartBody = z
   .object({
     scope: z.string().max(OAUTH_LIMITS.maxScopeLength).optional(),
     client: z
@@ -50,9 +50,9 @@ const StartBody = z
   })
   .strict();
 
-const CompleteBody = z.object({ code: z.string().max(64) }).strict();
+export const CompleteBody = z.object({ code: z.string().max(64) }).strict();
 
-const FLOW_STATUS: Record<OAuthFlowErrorCode, ContentfulStatusCode> = {
+export const FLOW_STATUS: Record<OAuthFlowErrorCode, ContentfulStatusCode> = {
   blocked_destination: 400,
   invalid_state: 400,
   client_required: 409,

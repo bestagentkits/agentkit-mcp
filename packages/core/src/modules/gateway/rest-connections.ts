@@ -24,7 +24,7 @@ import {
 } from './upstream-ops.js';
 import { connectionView } from './views.js';
 
-const NewConnectionBody = z
+export const NewConnectionBody = z
   .object({
     name: z.string().max(32),
     url: z.string().max(2048),
@@ -32,7 +32,7 @@ const NewConnectionBody = z
     credential: z.unknown().default({ type: 'none' }),
   })
   .strict();
-const ConnectionPatch = z
+export const ConnectionPatch = z
   .object({
     enabled: z.boolean().optional(),
     // The owner vouches for the upstream's tool annotations (hybrid auto-fill only).

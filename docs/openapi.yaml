@@ -1,0 +1,2600 @@
+openapi: "3.1.0"
+info:
+  title: "AgentKit MCP management API"
+  version: "1.0.0"
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nEvery operation tagged other than `oauth-public` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: "{gateway}/api/v1"
+    variables:
+      gateway:
+        default: "https://staging.mcp.agentkit.best"
+        description: "Origin of the gateway instance; a self-hosted instance uses its own"
+tags:
+  - name: connections
+    description: "Upstream MCP server connections"
+  - name: import
+    description: "Import connections from an MCP client config"
+  - name: oauth
+    description: "Authorize a connection at its upstream authorization server"
+  - name: tools
+    description: "A connection's tool catalog"
+  - name: approvals
+    description: "Human approval of single tool calls"
+  - name: policies
+    description: "The owner's allow, deny and approve rules"
+  - name: oauth-public
+    description: "Unauthenticated OAuth routes for browsers and authorization servers"
+paths:
+  /connections:
+    get:
+      operationId: listConnections
+      tags:
+        - connections
+      summary: "List the caller's upstream connections"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createConnection
+      tags:
+        - connections
+      summary: "Add an upstream MCP server, then test it and read its tool catalog"
+      description: "At most 50 connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewConnectionRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionSetupResult"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_credential`, `invalid_name`, `invalid_request`, `invalid_url`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - insecure_scheme
+            - invalid_credential
+            - invalid_name
+            - invalid_request
+            - invalid_url
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}:
+    get:
+      operationId: getConnection
+      tags:
+        - connections
+      summary: "Read one connection"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    patch:
+      operationId: updateConnection
+      tags:
+        - connections
+      summary: "Enable or disable a connection, or replace its credential (which re-tests it)"
+      description: "Without a credential the response is `{connection}`; with one it adds the test and refresh outcome (`catalog` or `error`)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ConnectionPatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionSetupResult"
+        "400":
+          description: "Invalid request: `invalid_credential`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_credential
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteConnection
+      tags:
+        - connections
+      summary: "Delete a connection with its credential, catalog, policies and approvals"
+      description: "An OAuth grant is revoked at its authorization server first, best effort (RFC 7009)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/health:
+    get:
+      operationId: getConnectionHealth
+      tags:
+        - connections
+      summary: "Secret-free health of one connection; never contacts the upstream"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HealthEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /connections/{id}/test:
+    post:
+      operationId: testConnection
+      tags:
+        - connections
+      summary: "Health check: initialize plus one tools/list page; never calls a tool or changes the catalog"
+      description: "An upstream failure answers 200 with `ok: false` and its code in `error`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionTestResult"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/refresh:
+    post:
+      operationId: refreshConnection
+      tags:
+        - connections
+      summary: "Re-read the upstream's tool catalog; changed tools are quarantined"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/RefreshResult"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "502":
+          description: "Upstream or authorization server failure: `auth_required`, `blocked_destination`, `cancelled`, `internal_error`, `protocol_error`, `timeout`, `too_large`, `tool_error`, `transport_error`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - auth_required
+            - blocked_destination
+            - cancelled
+            - internal_error
+            - protocol_error
+            - timeout
+            - too_large
+            - tool_error
+            - transport_error
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `renewal_busy`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - renewal_busy
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/import/preview:
+    post:
+      operationId: previewImport
+      tags:
+        - import
+      summary: "Plan an import of an MCP client config without changing anything"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ImportRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ImportPreview"
+        "400":
+          description: "Invalid request: `invalid_config`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_config
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/import/apply:
+    post:
+      operationId: applyImport
+      tags:
+        - import
+      summary: "Re-plan the import on the server and create the planned connections"
+      description: "A failed write answers 503 with the `ImportFailed` body, whose items say which connections exist."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ImportRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ImportApplyResult"
+        "400":
+          description: "Invalid request: `invalid_config`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_config
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `import_failed`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+                  - "$ref": "#/components/schemas/ImportFailed"
+          x-error-codes:
+            - gateway_unavailable
+            - import_failed
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/oauth/start:
+    post:
+      operationId: startConnectionOAuth
+      tags:
+        - oauth
+      summary: "Discover the upstream's authorization server and return the URL to open in a browser"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OAuthStartRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OAuthStartResult"
+        "400":
+          description: "Invalid request: `blocked_destination`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `client_required`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - client_required
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "422":
+          description: "Unprocessable: `unsupported_server`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - unsupported_server
+        "429":
+          description: "Too many requests: `rate_limited`, `too_many_pending`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - rate_limited
+            - too_many_pending
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "502":
+          description: "Upstream or authorization server failure: `client_registration_failed`, `discovery_failed`, `invalid_client`, `issuer_mismatch`, `unauthorized_client`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - client_registration_failed
+            - discovery_failed
+            - invalid_client
+            - issuer_mismatch
+            - unauthorized_client
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+        - oauth_start
+  /connections/{id}/oauth/complete:
+    post:
+      operationId: completeConnectionOAuth
+      tags:
+        - oauth
+      summary: "Redeem the confirmation code from the callback page, store the grant and test the connection"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OAuthCompleteRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OAuthCompleteResult"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_state`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_state
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "502":
+          description: "Upstream or authorization server failure: `authorization_denied`, `invalid_client`, `invalid_grant`, `issuer_mismatch`, `token_request_failed`, `unauthorized_client`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - authorization_denied
+            - invalid_client
+            - invalid_grant
+            - issuer_mismatch
+            - token_request_failed
+            - unauthorized_client
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/tools:
+    get:
+      operationId: listConnectionTools
+      tags:
+        - tools
+      summary: "List a connection's catalogued tools"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ToolList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /connections/{id}/tools/{name}:
+    patch:
+      operationId: updateConnectionTool
+      tags:
+        - tools
+      summary: "Enable or disable a tool, or approve the fingerprint you reviewed"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ToolPatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ToolEnvelope"
+        "400":
+          description: "Invalid request: `fingerprint_required`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - fingerprint_required
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `fingerprint_mismatch`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - fingerprint_mismatch
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /approvals:
+    get:
+      operationId: listApprovals
+      tags:
+        - approvals
+      summary: "List the caller's approval requests"
+      description: "At most 100 approvals wait for a decision per owner."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - pending
+              - approved
+              - denied
+              - consumed
+              - expired
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApprovalList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /approvals/{id}/decision:
+    post:
+      operationId: decideApproval
+      tags:
+        - approvals
+      summary: "Approve or deny one exact tool call, from a client other than the one that asked"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ApprovalDecisionRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApprovalEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `self_approval`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - self_approval
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `expired`, `mismatch`, `not_approved`, `not_pending`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - expired
+            - mismatch
+            - not_approved
+            - not_pending
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /policies:
+    get:
+      operationId: listPolicies
+      tags:
+        - policies
+      summary: "List the caller's policy rules"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PolicyList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createPolicy
+      tags:
+        - policies
+      summary: "Add a user, connection or tool level allow, deny or approve rule"
+      description: "At most 200 policies per owner."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/PolicyRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PolicyEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_target`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_target
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /policies/{id}:
+    delete:
+      operationId: deletePolicy
+      tags:
+        - policies
+      summary: "Delete a policy rule"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /oauth/client-metadata.json:
+    get:
+      operationId: getOAuthClientMetadata
+      tags:
+        - oauth-public
+      summary: "The gateway's OAuth client ID metadata document"
+      description: "Served only on a public HTTPS origin; otherwise 404."
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ClientMetadataDocument"
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+  /oauth/callback:
+    get:
+      operationId: oauthCallback
+      tags:
+        - oauth-public
+      summary: "Authorization server redirect target (browser only): parks the code and renders a confirmation page"
+      description: "Authorized by the single-use state alone; never stores tokens. Answers HTML pages: 400 for an unknown, expired or used state, 429 past the per-network limit."
+      security: []
+      responses:
+        "200":
+          description: "HTML page (status 200, 400, 429 or 503 with Retry-After)"
+          content:
+            text/html:
+              schema:
+                type: string
+    post:
+      operationId: oauthConfirm
+      tags:
+        - oauth-public
+      summary: "Confirmation form of the callback page (browser only): renders the one-time confirmation code"
+      security: []
+      responses:
+        "200":
+          description: "HTML page (status 200, 400, 429 or 503 with Retry-After)"
+          content:
+            text/html:
+              schema:
+                type: string
+  /oauth/callback/{issuerKey}:
+    get:
+      operationId: oauthCallbackForIssuer
+      tags:
+        - oauth-public
+      summary: "Authorization server redirect target (browser only): parks the code and renders a confirmation page"
+      description: "Authorized by the single-use state alone; never stores tokens. Answers HTML pages: 400 for an unknown, expired or used state, 429 past the per-network limit."
+      security: []
+      parameters:
+        - name: issuerKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: "HTML page (status 200, 400, 429 or 503 with Retry-After)"
+          content:
+            text/html:
+              schema:
+                type: string
+    post:
+      operationId: oauthConfirmForIssuer
+      tags:
+        - oauth-public
+      summary: "Confirmation form of the callback page (browser only): renders the one-time confirmation code"
+      security: []
+      parameters:
+        - name: issuerKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: "HTML page (status 200, 400, 429 or 503 with Retry-After)"
+          content:
+            text/html:
+              schema:
+                type: string
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "RFC 9068 access token from the AgentKit authorization server (`OAUTH_ISSUER`), audience exactly this gateway resource. The protected resource metadata names the issuer and the supported scopes."
+  responses:
+    Unauthorized:
+      description: "Missing or invalid access token: `invalid_token`"
+      headers:
+        WWW-Authenticate:
+          description: "Bearer challenge naming the protected resource metadata or the missing scope"
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - "$ref": "#/components/schemas/ErrorEnvelope"
+              - "$ref": "#/components/schemas/OAuthErrorBody"
+      x-error-codes:
+        - invalid_token
+    PayloadTooLarge:
+      description: "Request body too large: `payload_too_large`"
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorEnvelope"
+      x-error-codes:
+        - payload_too_large
+    RateLimited:
+      description: "Too many requests: `rate_limited`"
+      headers:
+        Retry-After:
+          description: "Seconds to wait before retrying"
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorEnvelope"
+      x-error-codes:
+        - rate_limited
+    InternalError:
+      description: "Internal error: `internal_error`"
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorEnvelope"
+      x-error-codes:
+        - internal_error
+    Unavailable:
+      description: "Temporarily unavailable: `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+      headers:
+        Retry-After:
+          description: "Seconds to wait before retrying"
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - "$ref": "#/components/schemas/ErrorEnvelope"
+              - "$ref": "#/components/schemas/OAuthErrorBody"
+              - "$ref": "#/components/schemas/GatewayErrorBody"
+      x-error-codes:
+        - gateway_unavailable
+        - storage_unavailable
+        - temporarily_unavailable
+  schemas:
+    ErrorCode:
+      type: string
+      enum:
+        - auth_required
+        - authorization_denied
+        - blocked_destination
+        - cancelled
+        - client_registration_failed
+        - client_required
+        - discovery_failed
+        - dns_failed
+        - expired
+        - fingerprint_mismatch
+        - fingerprint_required
+        - forbidden_host
+        - forbidden_origin
+        - gateway_unavailable
+        - import_failed
+        - insecure_scheme
+        - insufficient_scope
+        - internal_error
+        - invalid_client
+        - invalid_config
+        - invalid_credential
+        - invalid_grant
+        - invalid_name
+        - invalid_request
+        - invalid_state
+        - invalid_target
+        - invalid_token
+        - invalid_update
+        - invalid_url
+        - issuer_mismatch
+        - limit_reached
+        - mismatch
+        - name_taken
+        - not_approved
+        - not_found
+        - not_pending
+        - payload_too_large
+        - protocol_error
+        - rate_limited
+        - renewal_busy
+        - self_approval
+        - separation_of_duties
+        - storage_unavailable
+        - temporarily_unavailable
+        - timeout
+        - token_request_failed
+        - too_large
+        - too_many_pending
+        - tool_error
+        - transport_error
+        - unauthorized_client
+        - unavailable
+        - unsupported_server
+      description: "Machine-readable error code; the operation lists the codes it can answer with in x-error-codes"
+    ErrorEnvelope:
+      type: object
+      properties:
+        error:
+          "$ref": "#/components/schemas/ErrorCode"
+        message:
+          type: string
+          description: "Gateway-written explanation and next step; never carries a credential"
+        retryAfter:
+          description: "Seconds to wait before retrying (with `rate_limited`, next to the Retry-After header)"
+          type: integer
+      required:
+        - error
+        - message
+      additionalProperties: false
+      description: "Management API error envelope"
+    OAuthErrorBody:
+      type: object
+      properties:
+        error:
+          type: string
+        error_description:
+          type: string
+      required:
+        - error
+      additionalProperties: false
+      description: "RFC 6750 error from the bearer-token gate: `invalid_token` (401) or `temporarily_unavailable` (503, issuer keys unreachable)"
+    GatewayErrorBody:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              "$ref": "#/components/schemas/ErrorCode"
+            message:
+              type: string
+          required:
+            - code
+          additionalProperties: false
+      required:
+        - error
+      additionalProperties: false
+      description: "Error from the shared HTTP gate, outside the management API envelope: `forbidden_host`, `forbidden_origin`, `storage_unavailable`, `unavailable`"
+    RefreshSummary:
+      type: object
+      properties:
+        total:
+          type: integer
+        added:
+          type: integer
+        changed:
+          type: integer
+          description: "Tools whose fingerprint changed"
+        quarantined:
+          type: integer
+          description: "Tools quarantined after this refresh"
+        removed:
+          type: integer
+          description: "Tools no longer listed upstream, now stale"
+        skipped:
+          type: integer
+          description: "Definitions skipped for an invalid or duplicate name"
+      required:
+        - total
+        - added
+        - changed
+        - quarantined
+        - removed
+        - skipped
+      additionalProperties: false
+    OperationFailure:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+      required:
+        - code
+        - message
+      additionalProperties: false
+    ConnectionView:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        url:
+          type: string
+          description: "Stored URL, with credential-like query values redacted"
+        authType:
+          type: string
+          enum:
+            - none
+            - api_key
+            - headers
+            - oauth
+        status:
+          type: string
+          enum:
+            - pending
+            - connected
+            - auth_required
+            - error
+        enabled:
+          type: boolean
+        negotiatedVersion:
+          type:
+            - string
+            - "null"
+        serverInfo:
+          anyOf:
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            - type: "null"
+        lastError:
+          type:
+            - string
+            - "null"
+        lastRefreshedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - name
+        - url
+        - authType
+        - status
+        - enabled
+        - negotiatedVersion
+        - serverInfo
+        - lastError
+        - lastRefreshedAt
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    OAuthGrantSummary:
+      type: object
+      properties:
+        issuer:
+          type: string
+        resource:
+          type: string
+        scope:
+          type:
+            - string
+            - "null"
+        expiresAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        refreshable:
+          type: boolean
+        registration:
+          type: string
+          enum:
+            - preregistered
+            - metadata_document
+            - dynamic
+        obtainedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - issuer
+        - resource
+        - scope
+        - expiresAt
+        - refreshable
+        - registration
+        - obtainedAt
+      additionalProperties: false
+    ConnectionHealth:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - pending
+            - connected
+            - auth_required
+            - error
+        enabled:
+          type: boolean
+        lastSuccessAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        lastErrorAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        lastErrorCode:
+          type:
+            - string
+            - "null"
+        lastError:
+          type:
+            - string
+            - "null"
+        lastRefreshedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        negotiatedVersion:
+          type:
+            - string
+            - "null"
+        auth:
+          type: object
+          properties:
+            type:
+              type: string
+              enum:
+                - none
+                - api_key
+                - headers
+                - oauth
+            oauth:
+              "$ref": "#/components/schemas/OAuthGrantSummary"
+          required:
+            - type
+          additionalProperties: false
+        hint:
+          description: "Next step, naming the exact route when one applies"
+          type:
+            - string
+            - "null"
+      required:
+        - status
+        - enabled
+        - lastSuccessAt
+        - lastErrorAt
+        - lastErrorCode
+        - lastError
+        - lastRefreshedAt
+        - negotiatedVersion
+        - auth
+        - hint
+      additionalProperties: false
+    ToolDetail:
+      type: object
+      properties:
+        connectionId:
+          type: string
+        name:
+          type: string
+        title:
+          type:
+            - string
+            - "null"
+        description:
+          type:
+            - string
+            - "null"
+        inputSchema:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        outputSchema:
+          anyOf:
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            - type: "null"
+        annotations:
+          anyOf:
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            - type: "null"
+        fingerprint:
+          type: string
+        approvedFingerprint:
+          type:
+            - string
+            - "null"
+        revision:
+          type: integer
+        risk:
+          type: string
+        state:
+          type: string
+        enabled:
+          type: boolean
+        discoveredAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - connectionId
+        - name
+        - title
+        - description
+        - inputSchema
+        - outputSchema
+        - annotations
+        - fingerprint
+        - approvedFingerprint
+        - revision
+        - risk
+        - state
+        - enabled
+        - discoveredAt
+      additionalProperties: false
+    ApprovalView:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - denied
+            - consumed
+            - expired
+        connectionId:
+          type: string
+        toolName:
+          type: string
+        fingerprint:
+          type: string
+        argsDigest:
+          type: string
+        requesterClientId:
+          type: string
+        decidedByClientId:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        expiresAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        decidedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        consumedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+      required:
+        - id
+        - status
+        - connectionId
+        - toolName
+        - fingerprint
+        - argsDigest
+        - requesterClientId
+        - decidedByClientId
+        - createdAt
+        - expiresAt
+        - decidedAt
+        - consumedAt
+      additionalProperties: false
+    PolicyView:
+      type: object
+      properties:
+        id:
+          type: string
+        level:
+          type: string
+          enum:
+            - user
+            - connection
+            - tool
+        target:
+          type: string
+        action:
+          type: string
+          enum:
+            - discover
+            - invoke
+        effect:
+          type: string
+          enum:
+            - allow
+            - deny
+            - approve
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - level
+        - target
+        - action
+        - effect
+        - createdAt
+      additionalProperties: false
+    ConnectionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ConnectionView"
+        total:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - total
+        - nextOffset
+      additionalProperties: false
+    ConnectionEnvelope:
+      type: object
+      properties:
+        connection:
+          "$ref": "#/components/schemas/ConnectionView"
+      required:
+        - connection
+      additionalProperties: false
+    HealthEnvelope:
+      type: object
+      properties:
+        health:
+          "$ref": "#/components/schemas/ConnectionHealth"
+      required:
+        - health
+      additionalProperties: false
+    ConnectionSetupResult:
+      type: object
+      properties:
+        connection:
+          "$ref": "#/components/schemas/ConnectionView"
+        catalog:
+          description: "Present when the test and the catalog refresh succeeded"
+          "$ref": "#/components/schemas/RefreshSummary"
+        error:
+          description: "Present when the test or the refresh failed"
+          "$ref": "#/components/schemas/OperationFailure"
+      required:
+        - connection
+      additionalProperties: false
+      description: "A stored connection with the outcome of its test and catalog refresh"
+    ConnectionTestResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        connection:
+          "$ref": "#/components/schemas/ConnectionView"
+        health:
+          "$ref": "#/components/schemas/ConnectionHealth"
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - ok
+        - connection
+        - health
+      additionalProperties: false
+    RefreshResult:
+      type: object
+      properties:
+        connection:
+          "$ref": "#/components/schemas/ConnectionView"
+        catalog:
+          "$ref": "#/components/schemas/RefreshSummary"
+      required:
+        - connection
+        - catalog
+      additionalProperties: false
+    ImportItem:
+      type: object
+      properties:
+        source:
+          type: string
+          description: "The entry's key in the submitted config"
+        name:
+          type:
+            - string
+            - "null"
+        action:
+          type: string
+          enum:
+            - create
+            - skip
+            - refuse
+        reason:
+          type: string
+        message:
+          type: string
+        url:
+          type: string
+        credential:
+          type: object
+          properties:
+            type:
+              type: string
+              enum:
+                - none
+                - api_key
+                - headers
+                - oauth
+            headerNames:
+              type: array
+              items:
+                type: string
+          required:
+            - type
+            - headerNames
+          additionalProperties: false
+        warnings:
+          type: array
+          items:
+            type: string
+        id:
+          description: "Set by apply for a created connection"
+          type: string
+      required:
+        - source
+        - name
+        - action
+        - warnings
+      additionalProperties: false
+    ImportSummary:
+      type: object
+      properties:
+        create:
+          type: integer
+        skip:
+          type: integer
+        refuse:
+          type: integer
+      required:
+        - create
+        - skip
+        - refuse
+      additionalProperties: false
+    ImportPreview:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ImportItem"
+        summary:
+          "$ref": "#/components/schemas/ImportSummary"
+      required:
+        - items
+        - summary
+      additionalProperties: false
+    ImportApplyResult:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ImportItem"
+        summary:
+          "$ref": "#/components/schemas/ImportSummary"
+        next:
+          type: string
+      required:
+        - items
+        - summary
+        - next
+      additionalProperties: false
+    ImportFailed:
+      type: object
+      properties:
+        error:
+          type: string
+          const: import_failed
+        message:
+          type: string
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ImportItem"
+        summary:
+          "$ref": "#/components/schemas/ImportSummary"
+      required:
+        - error
+        - message
+        - items
+        - summary
+      additionalProperties: false
+    OAuthStartResult:
+      type: object
+      properties:
+        authorizationUrl:
+          type: string
+        expiresAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        issuer:
+          type: string
+        resource:
+          type: string
+        scope:
+          type:
+            - string
+            - "null"
+        registration:
+          type: string
+          enum:
+            - preregistered
+            - metadata_document
+            - dynamic
+        redirectUri:
+          type: string
+        next:
+          type: string
+      required:
+        - authorizationUrl
+        - expiresAt
+        - issuer
+        - resource
+        - scope
+        - registration
+        - redirectUri
+        - next
+      additionalProperties: false
+    OAuthCompleteResult:
+      type: object
+      properties:
+        connection:
+          "$ref": "#/components/schemas/ConnectionView"
+        catalog:
+          "$ref": "#/components/schemas/RefreshSummary"
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - connection
+      additionalProperties: false
+    ToolList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ToolDetail"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    ToolEnvelope:
+      type: object
+      properties:
+        tool:
+          "$ref": "#/components/schemas/ToolDetail"
+      required:
+        - tool
+      additionalProperties: false
+    ApprovalList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ApprovalView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    ApprovalEnvelope:
+      type: object
+      properties:
+        approval:
+          "$ref": "#/components/schemas/ApprovalView"
+      required:
+        - approval
+      additionalProperties: false
+    PolicyList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/PolicyView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    PolicyEnvelope:
+      type: object
+      properties:
+        policy:
+          "$ref": "#/components/schemas/PolicyView"
+      required:
+        - policy
+      additionalProperties: false
+    ClientMetadataDocument:
+      type: object
+      propertyNames:
+        type: string
+      additionalProperties: {}
+      description: "OAuth client ID metadata document of this gateway (its client_id is this URL)"
+    CredentialInput:
+      oneOf:
+        - type: object
+          properties:
+            type:
+              type: string
+              const: none
+          required:
+            - type
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              type: string
+              const: api_key
+            headers:
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 64
+              additionalProperties:
+                type: string
+                maxLength: 4096
+              description: "Exactly one header, for example {\"Authorization\": \"Bearer ...\"}"
+          required:
+            - type
+            - headers
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              type: string
+              const: headers
+            headers:
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 64
+              additionalProperties:
+                type: string
+                maxLength: 4096
+              description: "1 to 16 headers, 8 KiB in total"
+          required:
+            - type
+            - headers
+          additionalProperties: false
+      description: "Upstream credential, sealed at rest and never returned. `oauth` credentials are created only by the OAuth flow"
+    NewConnectionRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 32
+        url:
+          type: string
+          maxLength: 2048
+        credential:
+          "$ref": "#/components/schemas/CredentialInput"
+      required:
+        - name
+        - url
+      additionalProperties: false
+    ConnectionPatchRequest:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        credential:
+          "$ref": "#/components/schemas/CredentialInput"
+      additionalProperties: false
+    ImportRequest:
+      type: object
+      properties:
+        config:
+          anyOf:
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            - type: string
+          description: "MCP client config: {\"mcpServers\": {...}} or VS Code {\"servers\": {...}}, as an object or JSON text"
+        only:
+          maxItems: 20
+          type: array
+          items:
+            type: string
+            maxLength: 256
+      required:
+        - config
+      additionalProperties: false
+    OAuthStartRequest:
+      type: object
+      properties:
+        scope:
+          type: string
+          maxLength: 2048
+        client:
+          type: object
+          properties:
+            id:
+              type: string
+              maxLength: 2048
+            secret:
+              type: string
+              maxLength: 1024
+          required:
+            - id
+          additionalProperties: false
+      additionalProperties: false
+    OAuthCompleteRequest:
+      type: object
+      properties:
+        code:
+          type: string
+          maxLength: 64
+      required:
+        - code
+      additionalProperties: false
+    ToolPatchRequest:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        approve:
+          type: boolean
+          const: true
+        fingerprint:
+          type: string
+          maxLength: 80
+      additionalProperties: false
+    ApprovalDecisionRequest:
+      type: object
+      properties:
+        decision:
+          type: string
+          enum:
+            - approved
+            - denied
+      required:
+        - decision
+      additionalProperties: false
+    PolicyRequest:
+      type: object
+      properties:
+        level:
+          default: user
+          type: string
+          enum:
+            - user
+            - connection
+            - tool
+        target:
+          default: "*"
+          type: string
+          minLength: 1
+          maxLength: 200
+        action:
+          type: string
+          enum:
+            - discover
+            - invoke
+        effect:
+          type: string
+          enum:
+            - allow
+            - deny
+            - approve
+      required:
+        - action
+        - effect
+      additionalProperties: false
