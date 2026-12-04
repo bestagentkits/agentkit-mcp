@@ -364,7 +364,126 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE catalog_refresh_state.owner = excluded.owner`,
     ],
   },
+  {
+    // Per-owner change counters for `subscriptions/listen`: triggers bump `tools`, `prompts` or
+    // `resources` whenever a write can change what that owner's lists return, so a listen stream
+    // learns of a change with one indexed read instead of re-listing. The counters carry no data;
+    // they only say that a list may differ. Every statement is idempotent.
+    id: '0010_catalog_revisions',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS catalog_revisions (
+        owner TEXT PRIMARY KEY,
+        tools INTEGER NOT NULL DEFAULT 0,
+        prompts INTEGER NOT NULL DEFAULT 0,
+        resources INTEGER NOT NULL DEFAULT 0
+      )`,
+      ...revisionTriggers(),
+    ],
+  },
 ];
+
+/** The statements of a trigger body that bump `columns` of the owner's revision row. */
+function bump(owner: string, columns: readonly string[]): string {
+  const set = columns.map((column) => `${column} = ${column} + 1`).join(', ');
+  // Not `INSERT OR IGNORE`: inside a trigger the outer statement's conflict policy overrides the
+  // trigger's own, so an outer upsert would turn an ignored duplicate into a constraint failure.
+  return `INSERT INTO catalog_revisions (owner)
+          SELECT ${owner} WHERE NOT EXISTS (SELECT 1 FROM catalog_revisions WHERE owner = ${owner});
+        UPDATE catalog_revisions SET ${set} WHERE owner = ${owner};`;
+}
+
+/** `OLD.c IS NOT NEW.c OR ...` for the columns whose change can change a list. */
+function changed(columns: readonly string[]): string {
+  return columns.map((column) => `OLD.${column} IS NOT NEW.${column}`).join(' OR ');
+}
+
+/**
+ * Triggers behind `catalog_revisions`. A tool row changes `tools/list` (direct and hybrid exposure)
+ * when it appears, disappears or changes a listed or gating column; `use_count` matters only when it
+ * first becomes positive (a hybrid profile fills with used tools; re-ranking by later use is not
+ * signalled). Content rows bump `prompts` or `resources` by kind. Policies, exposure profiles and a
+ * connection's name, enablement or approval settings can change every list, so they bump all three.
+ */
+function revisionTriggers(): string[] {
+  const all = ['tools', 'prompts', 'resources'];
+  const toolColumns = [
+    'state',
+    'enabled',
+    'pinned',
+    'fingerprint',
+    'approved_fingerprint',
+    'risk',
+    'title',
+    'description',
+    'input_schema',
+    'output_schema',
+    'annotations',
+    'name_hash',
+  ];
+  const itemColumns = ['definition', 'fingerprint', 'approved_fingerprint', 'state', 'name_hash'];
+  const connectionColumns = ['name', 'enabled', 'trust_annotations', 'auto_approve_content'];
+  const itemKind = (row: 'NEW' | 'OLD') => [
+    { suffix: 'prompt', when: `${row}.kind = 'prompt'`, columns: ['prompts'] },
+    { suffix: 'resource', when: `${row}.kind <> 'prompt'`, columns: ['resources'] },
+  ];
+  const trigger = (name: string, event: string, table: string, when: string | undefined, body: string) =>
+    `CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${event} ON ${table}${when ? ` WHEN ${when}` : ''}
+      BEGIN
+        ${body}
+      END`;
+  return [
+    trigger('catalog_tools_revision_insert', 'INSERT', 'catalog_tools', undefined, bump('NEW.owner', ['tools'])),
+    trigger('catalog_tools_revision_delete', 'DELETE', 'catalog_tools', undefined, bump('OLD.owner', ['tools'])),
+    trigger(
+      'catalog_tools_revision_update',
+      'UPDATE',
+      'catalog_tools',
+      `${changed(toolColumns)} OR (OLD.use_count = 0 AND NEW.use_count > 0)`,
+      bump('NEW.owner', ['tools']),
+    ),
+    ...itemKind('NEW').map(({ suffix, when, columns }) =>
+      trigger(`catalog_items_${suffix}_revision_insert`, 'INSERT', 'catalog_items', when, bump('NEW.owner', columns)),
+    ),
+    ...itemKind('OLD').map(({ suffix, when, columns }) =>
+      trigger(`catalog_items_${suffix}_revision_delete`, 'DELETE', 'catalog_items', when, bump('OLD.owner', columns)),
+    ),
+    ...itemKind('NEW').map(({ suffix, when, columns }) =>
+      trigger(
+        `catalog_items_${suffix}_revision_update`,
+        'UPDATE',
+        'catalog_items',
+        `${when} AND (${changed(itemColumns)})`,
+        bump('NEW.owner', columns),
+      ),
+    ),
+    ...(['policies', 'exposure_profiles'] as const).flatMap((table) => [
+      trigger(`${table}_revision_insert`, 'INSERT', table, undefined, bump('NEW.owner', all)),
+      trigger(`${table}_revision_update`, 'UPDATE', table, undefined, bump('NEW.owner', all)),
+      trigger(`${table}_revision_delete`, 'DELETE', table, undefined, bump('OLD.owner', all)),
+    ]),
+    trigger(
+      'upstream_connections_revision_insert',
+      'INSERT',
+      'upstream_connections',
+      undefined,
+      bump('NEW.owner', all),
+    ),
+    trigger(
+      'upstream_connections_revision_delete',
+      'DELETE',
+      'upstream_connections',
+      undefined,
+      bump('OLD.owner', all),
+    ),
+    trigger(
+      'upstream_connections_revision_update',
+      'UPDATE',
+      'upstream_connections',
+      changed(connectionColumns),
+      bump('NEW.owner', all),
+    ),
+  ];
+}
 
 const applied = new WeakMap<SqlDatabase, Promise<void>>();
 

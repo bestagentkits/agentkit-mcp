@@ -110,6 +110,8 @@ export {
   toolAlias,
 } from './modules/gateway/index.js';
 export {
+  type CatalogRevision,
+  type ChangeFeed,
   type DynamicToolSource,
   type GatewayModule,
   MODULE_ROUTE_PREFIX,

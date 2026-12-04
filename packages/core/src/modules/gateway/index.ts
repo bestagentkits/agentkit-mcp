@@ -2,6 +2,7 @@ import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import { gatewayChangeFeed } from './change-feed.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
 import { contextLoader, type GatewayModuleOptions } from './context.js';
 import { directToolSource } from './direct-tools.js';
@@ -195,6 +196,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       // Returned for every caller so every caller sees the same capabilities; the source answers
       // anonymous and under-scoped callers with empty lists, not-found or insufficient_scope.
       return gatewayContentSource(principal, () => load(services));
+    },
+    changeFeed(services, principal) {
+      return gatewayChangeFeed(services.db, principal);
     },
     scopeChallenge: gatewayScopeChallenge,
     registerRoutes(app, services) {

@@ -386,7 +386,10 @@ export function defineConformanceSuite(adapterName: string, startAdapter: Adapte
 
         it('refuses a 2026-era request whose Mcp-Name is missing or disagrees with the body', async () => {
           const params = { name: 'server_info', arguments: {} };
-          for (const headers of [{}, { 'mcp-name': 'skills_read' }, { 'mcp-name': '=?base64?not base64?=' }]) {
+          for (const headers of [{}, { 'mcp-name': 'skills_read' }, { 'mcp-name': '=?base64?not base64?=' }] as Record<
+            string,
+            string
+          >[]) {
             const res = await fetchApp(RESOURCE, modernInit('tools/call', params, headers));
             expect(res.status, JSON.stringify(headers)).toBe(400);
             expect((await errorOf(res)).error.code).toBe(HEADER_MISMATCH);
@@ -671,6 +674,50 @@ export function defineConformanceSuite(adapterName: string, startAdapter: Adapte
         const servers = await client.callTool({ name: 'mcp_list_servers', arguments: {} });
         expect(servers.isError).toBeFalsy();
         await client.close();
+      });
+
+      it('opens a 2026-era listen stream for a caller whose lists can change, and no other', async () => {
+        const notifications = { toolsListChanged: true, promptsListChanged: true, resourcesListChanged: true };
+        const discover = await readMessage(
+          await fetchApp(
+            RESOURCE,
+            modernInit('server/discover', {}, { authorization: `Bearer ${await token('mcp:discover')}` }),
+          ),
+        );
+        expect(discover.result?.capabilities).toMatchObject({ tools: { listChanged: true } });
+
+        const res = await fetchApp(
+          RESOURCE,
+          modernInit(
+            'subscriptions/listen',
+            { notifications },
+            { authorization: `Bearer ${await token('mcp:discover')}` },
+          ),
+        );
+        expect(res.headers.get('content-type')).toContain('text/event-stream');
+        const reader = res.body?.getReader();
+        if (!reader) throw new Error('no listen stream');
+        let text = '';
+        while (!text.includes('\n\n')) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          text += new TextDecoder().decode(chunk.value);
+        }
+        const ack = JSON.parse(
+          text
+            .split('\n')
+            .find((line) => line.startsWith('data: '))
+            ?.slice(6) ?? '{}',
+        );
+        expect(ack).toMatchObject({ method: 'notifications/subscriptions/acknowledged', params: { notifications } });
+        await reader.cancel();
+
+        // An anonymous caller is acknowledged with nothing honored, and the stream completes at once.
+        const anonymous = await (
+          await fetchApp(RESOURCE, modernInit('subscriptions/listen', { notifications }))
+        ).text();
+        expect(anonymous).toContain('"notifications":{}');
+        expect(anonymous).toContain('"resultType":"complete"');
       });
     });
   });

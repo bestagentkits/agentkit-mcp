@@ -4,6 +4,7 @@ import { SCOPES } from './auth/scopes.js';
 import type { Principal } from './auth/verifier.js';
 import { MAX_CATALOG_ITEMS_PER_LIST } from './catalog/catalog-items.js';
 import type { GatewayConfig } from './config.js';
+import { LISTEN_MAX_POLLS, LISTEN_POLL_INTERVAL_MS, MAX_LISTEN_STREAMS_PER_OWNER } from './listen.js';
 import type { ModuleState } from './mcp-server.js';
 import {
   CONTENT_PAGE_SIZE,
@@ -135,6 +136,22 @@ export const CapabilitiesDocument = z
       })
       .nullable()
       .describe('Upstream gateway features, or null when the gateway module is not running'),
+    subscriptions: z
+      .object({
+        listChanged: z
+          .boolean()
+          .describe(
+            'subscriptions/listen (2026 era only) delivers tools, prompts and resources list_changed to a caller with a change feed',
+          ),
+        resourceSubscriptions: z.literal(false).describe('Per-resource updates (resources.subscribe) are not served'),
+        pollIntervalMs: z.number().int().describe('How often an open listen stream checks for changes'),
+        maxStreamMs: z
+          .number()
+          .int()
+          .describe('A listen stream completes after about this long; the client re-listens'),
+        maxStreamsPerOwner: z.number().int(),
+      })
+      .describe('Change notifications; the 2025 era has no stream to carry them and never advertises listChanged'),
     telemetry: z.object({
       traces: z.boolean().describe('Whether this instance exports OpenTelemetry traces'),
       protocol: z.literal('otlp/http-json').nullable(),
@@ -358,6 +375,13 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
           },
         }
       : null,
+    subscriptions: {
+      listChanged: running.some((state) => state.module.changeFeed !== undefined),
+      resourceSubscriptions: false,
+      pollIntervalMs: LISTEN_POLL_INTERVAL_MS,
+      maxStreamMs: LISTEN_POLL_INTERVAL_MS * LISTEN_MAX_POLLS,
+      maxStreamsPerOwner: MAX_LISTEN_STREAMS_PER_OWNER,
+    },
     telemetry: config.otlp ? { traces: true, protocol: 'otlp/http-json' } : { traces: false, protocol: null },
   };
 }

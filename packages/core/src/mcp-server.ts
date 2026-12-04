@@ -8,10 +8,16 @@ import type {
   ServerContext,
 } from '@modelcontextprotocol/server';
 import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
-import { principalOf } from './auth/verifier.js';
+import { type Principal, principalOf } from './auth/verifier.js';
 import type { Capabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
-import type { DynamicContentSource, DynamicToolSource, GatewayModule, ModuleServices } from './modules/module.js';
+import type {
+  ChangeFeed,
+  DynamicContentSource,
+  DynamicToolSource,
+  GatewayModule,
+  ModuleServices,
+} from './modules/module.js';
 import {
   createSkillsExtension,
   requireSkillsRead,
@@ -59,24 +65,53 @@ export interface ResolvedRuntime {
 /** Context the HTTP handler passes to the per-request factory. */
 export interface FactoryContext {
   authInfo?: AuthInfo | undefined;
+  /** The protocol era the SDK builds this instance for; `subscriptions/listen` exists only on `modern`. */
+  era?: 'legacy' | 'modern' | undefined;
+}
+
+/**
+ * The change feed for `subscriptions/listen`: every enabled module's feed for this principal,
+ * summed counter by counter, or undefined when no module offers one.
+ */
+export function changeFeedFor(runtime: ResolvedRuntime, principal: Principal | undefined): ChangeFeed | undefined {
+  const feeds = runtime.modules
+    .filter((state) => state.enabled)
+    .flatMap((state) => state.module.changeFeed?.(runtime.services, principal) ?? []);
+  if (feeds.length === 0) return undefined;
+  if (feeds.length === 1) return feeds[0];
+  return {
+    async revision() {
+      const all = await Promise.all(feeds.map((feed) => feed.revision()));
+      return all.reduce(
+        (sum, r) => ({
+          tools: sum.tools + r.tools,
+          prompts: sum.prompts + r.prompts,
+          resources: sum.resources + r.resources,
+        }),
+        { tools: 0, prompts: 0, resources: 0 },
+      );
+    },
+  };
 }
 
 const principalFromContext = (ctx: unknown) => principalOf((ctx as ServerContext | undefined)?.http?.authInfo);
 
 /** Build one MCP server instance. Called once per HTTP request (stateless). */
 export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: FactoryContext = {}): McpServer {
+  const principal = principalOf(ctx.authInfo);
+  // Serving is stateless. On the 2026 era a `subscriptions/listen` stream carries
+  // `notifications/*/list_changed` to a caller whose lists a module can change (see the HTTP app);
+  // the 2025 era has no stream to push them on (no session, GET answers 405), so it never claims them.
+  const listChanged = ctx.era === 'modern' && changeFeedFor(runtime, principal) !== undefined;
   const server = new McpServer(
     { name: SERVER_NAME, title: 'AgentKit MCP', version: deps.config.version },
-    // Serving is stateless: no session outlives its request, so there is never a stream to push
-    // `notifications/*/list_changed` on. Hosts see a changed set on their next list request.
     {
       instructions: SERVER_INSTRUCTIONS,
-      capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+      capabilities: { tools: { listChanged }, resources: { listChanged } },
     },
   );
   const staticTools = recordToolNames(server);
   if (deps.trackWork) trackToolCalls(server, deps.trackWork);
-  const principal = principalOf(ctx.authInfo);
   // Every skills path below reads through this one scope-checking provider.
   const skills = requireSkillsRead(deps.skills);
   createSkillsExtension(skills, principalFromContext).attach(server);
@@ -108,7 +143,7 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     if (contentSource) content.push(contentSource);
   }
   if (dynamic.length > 0) serveDynamicTools(server, staticTools, dynamic, deps.trackWork);
-  if (content.length > 0) serveDynamicContent(server, content, deps.trackWork);
+  if (content.length > 0) serveDynamicContent(server, content, deps.trackWork, listChanged);
   return server;
 }
 
@@ -217,12 +252,13 @@ async function chainedPage<T>(
  * own handlers are taken through `_getRequestHandler` and wrapped, a source answers first only for
  * an item it recognizes, and everything else reaches the SDK handler. Lists put the static entries
  * (unpaged) first, then each source's pages. Advertises `prompts` and `completions` (resources are
- * always advertised, for the skills), all with `listChanged: false` since serving is stateless.
+ * always advertised, for the skills), with `listChanged` as {@link buildMcpServer} decided.
  */
 function serveDynamicContent(
   server: McpServer,
   sources: readonly DynamicContentSource[],
   track: ((work: Promise<unknown>) => void) | undefined,
+  listChanged: boolean,
 ): void {
   // Justified cast: the accessor is `protected` on the SDK's Protocol class and has no public twin.
   const protocol = server.server as unknown as { _getRequestHandler(method: string): Handler | undefined };
@@ -235,7 +271,7 @@ function serveDynamicContent(
   const promptsStatic = sdk('prompts/list');
   const getStatic = sdk('prompts/get');
   const completeStatic = sdk('completion/complete');
-  server.server.registerCapabilities({ prompts: { listChanged: false }, completions: {} });
+  server.server.registerCapabilities({ prompts: { listChanged }, completions: {} });
   const tracked = <T>(work: Promise<T>): Promise<T> => {
     track?.(work.catch(() => undefined));
     return work;

@@ -71,6 +71,21 @@ export interface DynamicContentSource {
   complete(params: CompleteRequest['params'], request: ServerContext): Promise<CompleteResult | undefined>;
 }
 
+/** Per-owner change counters; a counter that moves means that list may have changed. */
+export interface CatalogRevision {
+  tools: number;
+  prompts: number;
+  resources: number;
+}
+
+/**
+ * Where a `subscriptions/listen` stream learns that a principal's lists may have changed. Each
+ * `revision()` call is one storage read; the caller compares successive values.
+ */
+export interface ChangeFeed {
+  revision(): Promise<CatalogRevision>;
+}
+
 /** What a scope challenge resolver sees of one request. */
 export interface ScopeChallengeContext {
   request: { method: string; params?: Record<string, unknown> | undefined };
@@ -110,6 +125,12 @@ export interface GatewayModule {
    * scope rules itself. Must not do I/O itself.
    */
   dynamicContent?(services: ModuleServices, principal: Principal | undefined): DynamicContentSource | undefined;
+  /**
+   * The change feed behind `subscriptions/listen` for this principal, or undefined when the module
+   * serves the principal nothing that changes while the instance runs. Its presence is what makes
+   * the server advertise `listChanged` on the 2026 era. Must not do I/O itself.
+   */
+  changeFeed?(services: ModuleServices, principal: Principal | undefined): ChangeFeed | undefined;
   /**
    * The HTTP scope challenge for a request this module serves and the caller's token lacks a scope
    * for, answered before dispatch so a host can ask the user to approve it. Undefined otherwise,

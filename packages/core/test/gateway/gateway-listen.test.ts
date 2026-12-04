@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest';
+import { readCatalogRevision } from '../../src/modules/gateway/change-feed.js';
+import { rpc } from '../helpers.js';
+import { createGatewayHarness } from './gateway-harness.js';
+
+const MANAGE = 'mcp:manage';
+const AGENT = 'mcp:discover mcp:invoke';
+const MODERN = '2026-07-28';
+const ALL_LISTS = { toolsListChanged: true, promptsListChanged: true, resourcesListChanged: true };
+
+type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
+type Message = { id?: unknown; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown> };
+
+function modernRequest(token: string, method: string, params: Record<string, unknown> = {}, id = 1) {
+  const request = rpc(
+    method,
+    {
+      ...params,
+      _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN, 'io.modelcontextprotocol/clientCapabilities': {} },
+    },
+    id,
+  );
+  return {
+    ...request,
+    headers: {
+      ...request.headers,
+      authorization: `Bearer ${token}`,
+      'mcp-protocol-version': MODERN,
+      'mcp-method': method,
+    },
+  };
+}
+
+/** Reads SSE messages off a listen stream one at a time. */
+function sseReader(response: Response) {
+  const body = response.body;
+  if (!body) throw new Error('no body');
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  return {
+    async next(): Promise<Message | undefined> {
+      for (;;) {
+        const end = buffer.indexOf('\n\n');
+        if (end >= 0) {
+          const frame = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const data = frame
+            .split('\n')
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trim())
+            .join('');
+          if (data) return JSON.parse(data) as Message;
+          continue;
+        }
+        const chunk = await reader.read();
+        if (chunk.done) return undefined;
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+    },
+    cancel: () => reader.cancel(),
+  };
+}
+
+async function setup(listen: { intervalMs?: number; maxPolls?: number } = { intervalMs: 10 }) {
+  const h = await createGatewayHarness({}, {}, { listen });
+  const manager = await h.token(MANAGE);
+  const added = await h.addConnection(manager);
+  expect(added.status).toBe(201);
+  return { h, manager, connectionId: added.json.connection.id as string, agent: await h.token(AGENT) };
+}
+
+async function listen(h: Harness, token: string, notifications: Record<string, unknown> = ALL_LISTS, id = 9) {
+  const response = await h.fetchApp(
+    'https://gw.test/mcp',
+    modernRequest(token, 'subscriptions/listen', { notifications }, id),
+  );
+  let reader: ReturnType<typeof sseReader> | undefined;
+  const opened = () => {
+    reader ??= sseReader(response);
+    return reader;
+  };
+  return { response, stream: { next: () => opened().next(), cancel: () => opened().cancel() } };
+}
+
+describe('catalog change counters', () => {
+  it('move on connection, policy and profile writes, per owner only', async () => {
+    const { h, manager, connectionId: id } = await setup();
+    const before = await readCatalogRevision(h.db, 'user-1');
+    expect(before.tools).toBeGreaterThan(0);
+    expect(await readCatalogRevision(h.db, 'user-2')).toEqual({ tools: 0, prompts: 0, resources: 0 });
+    await h.api('POST', '/policies', manager, { level: 'connection', target: id, action: 'invoke', effect: 'deny' });
+    const afterPolicy = await readCatalogRevision(h.db, 'user-1');
+    expect(afterPolicy.tools).toBe(before.tools + 1);
+    expect(afterPolicy.prompts).toBe(before.prompts + 1);
+    expect(afterPolicy.resources).toBe(before.resources + 1);
+    expect((await h.api('POST', '/profiles', manager, { name: 'p', isDefault: true, mode: 'direct' })).status).toBe(
+      201,
+    );
+    expect((await readCatalogRevision(h.db, 'user-1')).tools).toBe(afterPolicy.tools + 1);
+  });
+
+  it('ignore writes that cannot change a list (a later use, a status refresh)', async () => {
+    const { h } = await setup();
+    await h.db.prepare("UPDATE catalog_tools SET use_count = 1 WHERE owner = 'user-1'").run();
+    const used = await readCatalogRevision(h.db, 'user-1');
+    await h.db.prepare("UPDATE catalog_tools SET use_count = 5, last_used_at = 1 WHERE owner = 'user-1'").run();
+    await h.db.prepare("UPDATE upstream_connections SET status = 'ok', updated_at = 2 WHERE owner = 'user-1'").run();
+    expect(await readCatalogRevision(h.db, 'user-1')).toEqual(used);
+  });
+});
+
+describe('subscriptions/listen', () => {
+  it('advertises listChanged only on the 2026 era, and only to a caller whose lists can change', async () => {
+    const { h, agent } = await setup();
+    const discover = async (token: string) => {
+      const response = await h.fetchApp('https://gw.test/mcp', modernRequest(token, 'server/discover'));
+      return ((await response.json()) as { result: { capabilities: Record<string, { listChanged?: boolean }> } }).result
+        .capabilities;
+    };
+    const modern = await discover(agent);
+    expect([modern.tools?.listChanged, modern.prompts?.listChanged, modern.resources?.listChanged]).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    expect((await discover(await h.token('skills:read'))).tools?.listChanged).toBe(false);
+    const legacy = await h.mcp(agent);
+    expect(legacy.getServerCapabilities()?.tools?.listChanged).toBe(false);
+    await legacy.close();
+  });
+
+  it('acknowledges the honored subset, then notifies a change with the subscription id', async () => {
+    const { h, manager, agent, connectionId: id } = await setup();
+    const { response, stream } = await listen(h, agent, { ...ALL_LISTS, resourceSubscriptions: ['skill://x'] });
+    expect(response.headers.get('content-type')).toContain('text/event-stream');
+    const ack = await stream.next();
+    expect(ack?.method).toBe('notifications/subscriptions/acknowledged');
+    // Per-resource subscriptions are not offered, so they are left out of the honored subset.
+    expect(ack?.params?.notifications).toEqual(ALL_LISTS);
+    expect((await h.api('PATCH', `/connections/${id}`, manager, { enabled: false })).status).toBe(200);
+    const seen = new Set<string>();
+    while (seen.size < 3) {
+      const message = await stream.next();
+      expect(message?.params?._meta).toMatchObject({ 'io.modelcontextprotocol/subscriptionId': 9 });
+      if (message?.method) seen.add(message.method);
+    }
+    expect([...seen].sort()).toEqual([
+      'notifications/prompts/list_changed',
+      'notifications/resources/list_changed',
+      'notifications/tools/list_changed',
+    ]);
+    await stream.cancel();
+  });
+
+  it('never tells one owner about another owner’s change', async () => {
+    const { h, agent } = await setup();
+    const other = await h.token(MANAGE, 'user-2');
+    const { stream } = await listen(h, agent);
+    await stream.next();
+    expect((await h.addConnection(other, 'theirs')).status).toBe(201);
+    const next = await Promise.race([
+      stream.next(),
+      new Promise<'quiet'>((resolve) => setTimeout(() => resolve('quiet'), 100)),
+    ]);
+    expect(next).toBe('quiet');
+    await stream.cancel();
+  });
+
+  it('completes gracefully after its last poll, so the client re-listens', async () => {
+    const { h, agent } = await setup({ intervalMs: 5, maxPolls: 2 });
+    const { stream } = await listen(h, agent);
+    expect((await stream.next())?.method).toBe('notifications/subscriptions/acknowledged');
+    const done = await stream.next();
+    expect(done).toMatchObject({ id: 9, result: { resultType: 'complete' } });
+    expect(await stream.next()).toBeUndefined();
+  });
+
+  it('acknowledges an empty subset and completes for a caller without a change feed', async () => {
+    const { h } = await setup();
+    const { stream } = await listen(h, await h.token('skills:read'));
+    const ack = await stream.next();
+    expect(ack?.params?.notifications).toEqual({});
+    expect(await stream.next()).toMatchObject({ result: { resultType: 'complete' } });
+  });
+
+  it('refuses a stream over the per-owner limit and frees the slot when one ends', async () => {
+    const { h, agent } = await setup({ intervalMs: 1_000 });
+    const open = [];
+    for (let i = 0; i < 4; i += 1) {
+      const opened = await listen(h, agent, ALL_LISTS, 10 + i);
+      await opened.stream.next();
+      open.push(opened.stream);
+    }
+    const refused = await listen(h, agent, ALL_LISTS, 20);
+    expect(await refused.response.json()).toMatchObject({ id: 20, error: { code: -32603 } });
+    await open[0]?.cancel();
+    const again = await listen(h, agent, ALL_LISTS, 21);
+    expect((await again.stream.next())?.method).toBe('notifications/subscriptions/acknowledged');
+    for (const stream of [...open.slice(1), again.stream]) await stream.cancel();
+  });
+});

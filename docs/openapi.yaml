@@ -3640,6 +3640,32 @@ components:
               additionalProperties: false
             - type: "null"
           description: "Upstream gateway features, or null when the gateway module is not running"
+        subscriptions:
+          type: object
+          properties:
+            listChanged:
+              type: boolean
+              description: "subscriptions/listen (2026 era only) delivers tools, prompts and resources list_changed to a caller with a change feed"
+            resourceSubscriptions:
+              type: boolean
+              const: false
+              description: "Per-resource updates (resources.subscribe) are not served"
+            pollIntervalMs:
+              type: integer
+              description: "How often an open listen stream checks for changes"
+            maxStreamMs:
+              type: integer
+              description: "A listen stream completes after about this long; the client re-listens"
+            maxStreamsPerOwner:
+              type: integer
+          required:
+            - listChanged
+            - resourceSubscriptions
+            - pollIntervalMs
+            - maxStreamMs
+            - maxStreamsPerOwner
+          additionalProperties: false
+          description: "Change notifications; the 2025 era has no stream to carry them and never advertises listChanged"
         telemetry:
           type: object
           properties:
@@ -3664,6 +3690,7 @@ components:
         - content
         - auth
         - upstream
+        - subscriptions
         - telemetry
       additionalProperties: false
       description: "What this gateway instance serves; public, no secrets"

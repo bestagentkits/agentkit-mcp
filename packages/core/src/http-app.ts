@@ -1,4 +1,4 @@
-import type { AuthInfo } from '@modelcontextprotocol/server';
+import type { AuthInfo, McpRequestContext } from '@modelcontextprotocol/server';
 import {
   createMcpHandler,
   OAuthError,
@@ -18,8 +18,22 @@ import {
 } from './auth/verifier.js';
 import { describeCapabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
-import { inspectMcpRequest, MCP_MAX_REQUEST_BYTES } from './mcp-request.js';
-import { buildMcpServer, type ModuleState, type ResolvedRuntime, type ServerDeps } from './mcp-server.js';
+import {
+  LISTEN_MAX_POLLS,
+  LISTEN_POLL_INTERVAL_MS,
+  ListenStreamLimiter,
+  listenLimitResponse,
+  pollingEventBus,
+  serveListenStream,
+} from './listen.js';
+import { inspectMcpRequest, MCP_MAX_REQUEST_BYTES, type McpRequestFacts } from './mcp-request.js';
+import {
+  buildMcpServer,
+  changeFeedFor,
+  type ModuleState,
+  type ResolvedRuntime,
+  type ServerDeps,
+} from './mcp-server.js';
 import { type GatewayModule, MODULE_ROUTE_PREFIX, type ModuleServices } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
 import { ensureSchema, type SqlDatabase } from './store/sql.js';
@@ -45,6 +59,8 @@ export interface GatewayAppDeps extends ServerDeps {
   modules?: readonly GatewayModule[];
   /** Fetch used to export traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (tests); defaults to the global fetch. */
   otlpFetch?: typeof fetch;
+  /** Listen stream polling (tests); defaults to {@link LISTEN_POLL_INTERVAL_MS} and {@link LISTEN_MAX_POLLS}. */
+  listen?: { intervalMs?: number; maxPolls?: number };
 }
 
 /** Resolve module state once per app. Unknown ids in `MODULES` are a configuration error. */
@@ -239,13 +255,56 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       m.enabled ? { ...m, enabled: false, status: 'unavailable: storage is not ready' } : m,
     ),
   };
+  const factoryFor = (resolved: ResolvedRuntime) => (ctx: McpRequestContext | undefined) =>
+    buildMcpServer(deps, resolved, { authInfo: ctx?.authInfo, era: ctx?.era });
   const handlerFor = (resolved: ResolvedRuntime) =>
-    createMcpHandler((ctx) => buildMcpServer(deps, resolved, { authInfo: ctx?.authInfo }), {
-      legacy: 'stateless',
-      maxRequestBodySize: MCP_MAX_REQUEST_BYTES,
-    });
+    createMcpHandler(factoryFor(resolved), { legacy: 'stateless', maxRequestBodySize: MCP_MAX_REQUEST_BYTES });
   const handler = handlerFor(runtime);
   const degradedHandler = handlerFor(degraded);
+  const listenLimiter = new ListenStreamLimiter();
+
+  /**
+   * Serves a 2026-era `subscriptions/listen` from a caller with a change feed. The shared handler's
+   * bus is process-wide and principal-unaware, so each listen stream gets a handler of its own whose
+   * bus polls only this caller's change counters; closing that handler completes only this stream.
+   * Undefined when the request is not such a listen (the shared handler answers it, and a caller
+   * without a feed is acknowledged with an empty subset because no listChanged is advertised to it).
+   */
+  async function serveListen(
+    request: Request,
+    authInfo: AuthInfo | undefined,
+    facts: McpRequestFacts,
+  ): Promise<Response | undefined> {
+    if (facts.route !== 'modern' || facts.method !== 'subscriptions/listen') return undefined;
+    const principal = principalOf(authInfo);
+    const feed = principal ? changeFeedFor(runtime, principal) : undefined;
+    if (!principal || !feed) return undefined;
+    const release = listenLimiter.acquire(principal.subject);
+    const { parsedBody } = facts;
+    const id = typeof parsedBody === 'object' && parsedBody !== null ? Reflect.get(parsedBody, 'id') : undefined;
+    if (!release) return listenLimitResponse(id);
+    let close: () => Promise<void> = async () => undefined;
+    const options = {
+      feed,
+      expiresAtMs: principal.expiresAt * 1000,
+      intervalMs: deps.listen?.intervalMs ?? LISTEN_POLL_INTERVAL_MS,
+      maxPolls: deps.listen?.maxPolls ?? LISTEN_MAX_POLLS,
+    };
+    const bus = pollingEventBus(options, () => {
+      close().catch(() => undefined);
+    });
+    const listen = createMcpHandler(factoryFor(runtime), {
+      legacy: 'reject',
+      maxRequestBodySize: MCP_MAX_REQUEST_BYTES,
+      bus,
+      maxSubscriptions: 1,
+    });
+    close = () => listen.close();
+    return serveListenStream(
+      () => listen.fetch(request, { authInfo, ...(parsedBody !== undefined ? { parsedBody } : {}) }),
+      release,
+    );
+  }
 
   const tracer = createGatewayTracer(config, deps.otlpFetch);
   /** Where a trace export runs past the response: Workers `waitUntil`, else the adapter's tracker. */
@@ -328,10 +387,12 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         if (trace) labelMcpRequest(trace, inspected.facts);
         const ready = await schemaReady();
         const { parsedBody } = inspected.facts;
-        response = await (ready ? handler : degradedHandler).fetch(request, {
-          ...(authInfo ? { authInfo } : {}),
-          ...(parsedBody !== undefined ? { parsedBody } : {}),
-        });
+        response =
+          (ready ? await serveListen(request, authInfo, inspected.facts) : undefined) ??
+          (await (ready ? handler : degradedHandler).fetch(request, {
+            ...(authInfo ? { authInfo } : {}),
+            ...(parsedBody !== undefined ? { parsedBody } : {}),
+          }));
       }
     }
     if (!origin) return response;
