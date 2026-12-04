@@ -217,7 +217,7 @@ export async function createJob(db: SqlDatabase, input: NewJob, now: number): Pr
     const active = await db
       .prepare(
         `SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND grant_id IS ? AND request_digest = ?
-           AND status IN ${ACTIVE} AND expires_at > ? ORDER BY created_at DESC LIMIT 1`,
+           AND status IN ${ACTIVE} AND cancel_requested_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1`,
       )
       .bind(principal.owner, principal.clientId, principal.grantId, digest, now)
       .first<JobRow>();

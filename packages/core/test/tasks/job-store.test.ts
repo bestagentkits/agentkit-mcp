@@ -83,6 +83,16 @@ describe('job store: creation', () => {
     expect(after.job.id).not.toBe(first.job.id);
   });
 
+  it('never reuses a held job whose cancellation is pending', async () => {
+    const db = await store();
+    const held = (await created(db, job({ reuseActive: true }))).job;
+    await claimJob(db, held.id, { id: 'l', until: T0 + 5_000 }, T0);
+    expect(await requestCancel(db, held.id, T0 + 1)).toMatchObject({ status: 'working', cancelRequestedAt: T0 + 1 });
+    const next = await created(db, job({ reuseActive: true }), T0 + 2);
+    expect(next.created).toBe(true);
+    expect(next.job.id).not.toBe(held.id);
+  });
+
   it('refuses a repeated idempotency key for the same request bound to another scope', async () => {
     const db = await store();
     const first = await created(db, job({ idempotencyKey: 'k1' }));

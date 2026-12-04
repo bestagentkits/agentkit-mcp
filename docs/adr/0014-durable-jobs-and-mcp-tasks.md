@@ -105,13 +105,15 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
 10. **One upstream is not refreshed in a loop.** The rate limit alone would let an agent spend
     all 10 refreshes a minute on one connection, about 70 upstream requests a minute to the same
     server. So in task mode a call for a connection whose refresh task (same caller, same scope) is
-    still pending or running returns that task instead of creating another; the kind is idempotent,
-    so the running refresh answers both. And within 30 seconds (`REFRESH_COOLDOWN_MS`) of the
+    still pending or running, and not being cancelled, returns that task instead of creating
+    another; the kind is idempotent, so the running refresh answers both. And within 30 seconds (`REFRESH_COOLDOWN_MS`) of the
     connection's last successful refresh, a synchronous call, or the first attempt of a new task,
     answers `refreshedRecently: true` with the current connection, `catalog: null` and a
     `retryAfter`, without contacting the upstream; the catalog is current. A resumed attempt, the
     scheduled refresh and the management API's refresh and jobs (operator actions, bounded by
-    `api_mutation`) are not held by the cooldown.
+    `api_mutation`) are not held by the cooldown. Nor is a connection that changed after its last
+    refresh (a new credential, a recorded failure, any status other than `connected`): its catalog
+    may no longer be current, so the refresh reads the upstream.
 
 ## Not supported
 

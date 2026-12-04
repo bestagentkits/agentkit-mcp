@@ -319,6 +319,22 @@ describe('MCP Tasks: catalog refresh as a task', () => {
     expect(h.upstream.requests.length).toBeGreaterThan(reads);
   });
 
+  it('re-reads the upstream within the cooldown once the connection changed after the last refresh', async () => {
+    const h = await setup();
+    await h.call(h.agent, { server: 'upstream' }, {});
+    const reads = h.upstream.requests.length;
+    h.clock.now += 5_000;
+    // A change recorded after the refresh, such as a new credential, moves updated_at past it.
+    await h.db
+      .prepare("UPDATE upstream_connections SET updated_at = ? WHERE name = 'upstream'")
+      .bind(h.clock.now)
+      .run();
+    const again = (await h.call(h.agent, { server: 'upstream' }, {})).body.result;
+    expect(again.structuredContent).toMatchObject({ catalog: { total: 3 } });
+    expect(again.structuredContent.refreshedRecently).toBeUndefined();
+    expect(h.upstream.requests.length).toBeGreaterThan(reads);
+  });
+
   it('refuses a creation past the per-owner quota of running tasks', async () => {
     const h = await setup();
     for (let i = 0; i < 5; i++) await h.storedJob(h.clock.now, `other-${i}`);

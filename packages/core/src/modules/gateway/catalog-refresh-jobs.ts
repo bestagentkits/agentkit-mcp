@@ -124,13 +124,22 @@ function boundedDeferral(connection: UpstreamConnection, failure: OpFailure): bo
 export const REFRESH_COOLDOWN_MS = 30_000;
 
 /**
+ * How much later than `lastRefreshedAt` the store may stamp `updatedAt` for the refresh's own write.
+ * A later `updatedAt` means the connection changed after its catalog was read (a new credential, a
+ * recorded failure, a status change), so the cooldown no longer applies.
+ */
+const REFRESH_WRITE_SLACK_MS = 1_000;
+
+/**
  * The answer for a refresh asked within {@link REFRESH_COOLDOWN_MS} of the connection's last
- * successful one: the catalog is current, so the upstream is not contacted again. Undefined outside
- * the cooldown. Bounds what one agent's refreshes can send to a single upstream.
+ * successful one, while nothing about the connection has changed since: the catalog is current, so
+ * the upstream is not contacted again. Undefined outside the cooldown. Bounds what one agent's
+ * refreshes can send to a single upstream.
  */
 function refreshedJustNow(connection: UpstreamConnection, now: number): CallToolResult | undefined {
   const at = connection.lastRefreshedAt;
   if (at === null || now - at >= REFRESH_COOLDOWN_MS || now < at) return undefined;
+  if (connection.status !== 'connected' || connection.updatedAt > at + REFRESH_WRITE_SLACK_MS) return undefined;
   const retryAfter = Math.max(1, Math.ceil((at + REFRESH_COOLDOWN_MS - now) / 1000));
   return jsonResult({
     server: connection.name,
