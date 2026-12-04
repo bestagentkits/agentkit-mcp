@@ -81,6 +81,20 @@ export interface GatewayConfig {
    * the audience the authorization server issues delegated tokens for.
    */
   buildWithAkAudience?: string;
+  /** `ACCOUNT_API_URL`: base URL of the Account API. Defaults to `<issuer>/api/v1/account`. */
+  accountApiUrl: string;
+  /**
+   * `ACCOUNT_API_AUDIENCE`: the `resource` (audience) requested at token exchange for the Account
+   * API. No default: the `account` module stays unavailable until the operator names it.
+   */
+  accountApiAudience?: string;
+  /** `CONTRIBUTOR_API_URL`: base URL of the Contributor API. Defaults to `<issuer>/api/v1/contributor`. */
+  contributorApiUrl: string;
+  /**
+   * `CONTRIBUTOR_API_AUDIENCE`: the `resource` (audience) requested at token exchange for the
+   * Contributor API. No default: the `contributor` module stays unavailable until the operator names it.
+   */
+  contributorApiAudience?: string;
   /**
    * `GATEWAY_OWNER_SUBJECT`: pins a self-hosted instance to one owner. When set, the token verifier
    * refuses every token whose owner (its `sub`; a client credentials token naming only its client has
@@ -162,11 +176,19 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
       MAX_UPSTREAM_MAX_RESULT_BYTES,
     ),
     buildWithAkApiUrl: '',
+    accountApiUrl: '',
+    contributorApiUrl: '',
   };
   config.buildWithAkApiUrl = env.BUILD_WITH_AK_API_URL
     ? requireUrl(env, 'BUILD_WITH_AK_API_URL')
     : `${config.issuer}/api/build-with-ak`;
   if (env.BUILD_WITH_AK_AUDIENCE) config.buildWithAkAudience = requireUrl(env, 'BUILD_WITH_AK_AUDIENCE');
+  config.accountApiUrl = env.ACCOUNT_API_URL ? requireUrl(env, 'ACCOUNT_API_URL') : `${config.issuer}/api/v1/account`;
+  if (env.ACCOUNT_API_AUDIENCE) config.accountApiAudience = requireUrl(env, 'ACCOUNT_API_AUDIENCE');
+  config.contributorApiUrl = env.CONTRIBUTOR_API_URL
+    ? requireUrl(env, 'CONTRIBUTOR_API_URL')
+    : `${config.issuer}/api/v1/contributor`;
+  if (env.CONTRIBUTOR_API_AUDIENCE) config.contributorApiAudience = requireUrl(env, 'CONTRIBUTOR_API_AUDIENCE');
   const ownerSubject = parseOwnerSubject(env.GATEWAY_OWNER_SUBJECT);
   if (ownerSubject !== undefined) config.ownerSubject = ownerSubject;
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {

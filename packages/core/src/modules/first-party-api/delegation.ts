@@ -1,0 +1,188 @@
+import type { ServerContext } from '@modelcontextprotocol/server';
+import type { AuditSink } from '../../audit/audit.js';
+import type { Scope } from '../../auth/scopes.js';
+import { createTokenExchanger, TokenExchangeError, type TokenExchanger } from '../../auth/token-exchange.js';
+import type { Principal } from '../../auth/verifier.js';
+import type { GatewayConfig } from '../../config.js';
+import type { ModuleServices } from '../module.js';
+import {
+  type ApiRequest,
+  type ApiResponse,
+  createApiClient,
+  type FirstPartyApiClient,
+  FirstPartyApiError,
+} from './api-client.js';
+
+/** Options for the account and contributor modules. Production uses the defaults. */
+export interface FirstPartyApiModuleOptions {
+  /** Underlying fetch for the authorization server and the API (tests). */
+  fetch?: typeof fetch;
+  /** Clock in Unix milliseconds. */
+  now?: () => number;
+}
+
+/** Which first-party API a module calls and where its configuration lives. */
+export interface FirstPartyApiTarget {
+  /** Module id, also the audit action prefix (`<id>.tool.call`). */
+  moduleId: string;
+  /** Human name used in messages, e.g. `Account API`. */
+  label: string;
+  /** Environment variable naming the audience, for messages. */
+  audienceVariable: string;
+  baseUrl(config: GatewayConfig): string;
+  audience(config: GatewayConfig): string | undefined;
+}
+
+/** What every call of one module shares on one runtime: built once, so delegated tokens stay cached. */
+export interface FirstPartyApiContext {
+  target: FirstPartyApiTarget;
+  config: GatewayConfig;
+  audit: AuditSink;
+  exchanger: TokenExchanger;
+  api: FirstPartyApiClient;
+  now: () => number;
+}
+
+export function contextLoader(
+  target: FirstPartyApiTarget,
+  options: FirstPartyApiModuleOptions,
+): (services: ModuleServices) => FirstPartyApiContext {
+  const cache = new WeakMap<ModuleServices, FirstPartyApiContext>();
+  return (services) => {
+    let context = cache.get(services);
+    if (!context) {
+      const { config } = services;
+      const fetchOption = options.fetch ? { fetch: options.fetch } : {};
+      const now = options.now ?? Date.now;
+      context = {
+        target,
+        config,
+        audit: services.audit,
+        exchanger: createTokenExchanger(config, { ...fetchOption, now }),
+        api: createApiClient({ label: target.label, baseUrl: target.baseUrl(config), ...fetchOption }),
+        now,
+      };
+      cache.set(services, context);
+    }
+    return context;
+  };
+}
+
+/** One delegated call's access to the API. */
+export interface DelegatedSession {
+  call(request: ApiRequest): Promise<ApiResponse>;
+}
+
+/** A failure of a delegated operation, as every caller reports it. */
+export interface DelegationFailure {
+  code: string;
+  message: string;
+  remediation: string;
+  extra: Record<string, unknown>;
+}
+
+/** The typed failure for an error thrown by a delegated operation. Unknown errors are logged by name only. */
+export function describeDelegationFailure(error: unknown, label: string): DelegationFailure {
+  if (error instanceof TokenExchangeError) {
+    return {
+      code: error.code,
+      message: error.message,
+      remediation: error.remediation,
+      extra: error.retryable ? { retryable: true } : {},
+    };
+  }
+  if (error instanceof FirstPartyApiError) {
+    return { code: error.code, message: error.message, remediation: error.remediation, extra: { ...error.extra } };
+  }
+  console.error(`${label} call failed`, error instanceof Error ? error.name : 'unknown');
+  return {
+    code: 'internal_error',
+    message: `The gateway could not complete this ${label} call`,
+    remediation: 'Retry later; if it persists, report it.',
+    extra: {},
+  };
+}
+
+/** The caller's verified bearer token for this request, which the exchange trades. */
+function subjectToken(request: ServerContext): string | undefined {
+  const token = request.http?.authInfo?.token;
+  return typeof token === 'string' && token.length > 0 ? token : undefined;
+}
+
+/** Non-sensitive facts one tool call adds to its audit event. */
+export type AuditDetail = Record<string, string | number | boolean | null>;
+
+/**
+ * Run `operation` with a session holding a delegated API token for exactly `scopes`: the caller's
+ * token is exchanged (or a cached exchange reused) for the module's audience, then every API call
+ * carries that token. One audit event records the outcome, the scopes, the number of API requests
+ * and the API status or error code, plus `detail`; never arguments, results, idempotency keys,
+ * confirmation tokens or access tokens. Throws {@link TokenExchangeError} or
+ * {@link FirstPartyApiError} for the caller to report.
+ */
+export async function withDelegation<T>(
+  ctx: FirstPartyApiContext,
+  principal: Principal,
+  request: ServerContext,
+  audit: { target: string; detail?: AuditDetail },
+  scopes: readonly Scope[],
+  operation: (session: DelegatedSession) => Promise<T>,
+): Promise<T> {
+  const { target } = ctx;
+  const startedAt = ctx.now();
+  let apiRequests = 0;
+  const record = (outcome: 'success' | 'error', detail: AuditDetail = {}) =>
+    ctx.audit
+      .record(principal, {
+        action: `${target.moduleId}.tool.call`,
+        outcome,
+        target: audit.target,
+        detail: {
+          scope: scopes.join(' '),
+          apiRequests,
+          durationMs: ctx.now() - startedAt,
+          ...audit.detail,
+          ...detail,
+        },
+      })
+      .catch((error: unknown) => {
+        console.error(`${target.moduleId} audit failed`, error instanceof Error ? error.name : 'unknown');
+      });
+  try {
+    const subject = subjectToken(request);
+    if (!subject) {
+      throw new TokenExchangeError(
+        'auth_required',
+        'This operation needs a signed-in AgentKit MCP session',
+        'Sign in to AgentKit MCP and repeat the call.',
+      );
+    }
+    const audience = target.audience(ctx.config);
+    if (!audience) {
+      // Unreachable while the module is available; refuse rather than guess an audience.
+      throw new TokenExchangeError(
+        'exchange_not_configured',
+        `The ${target.label} audience is not configured on this gateway`,
+        `The operator must set ${target.audienceVariable} to the audience the authorization server issues for.`,
+      );
+    }
+    const delegated = await ctx.exchanger.exchange({ subjectToken: subject, principal, audience, scopes });
+    const secrets = [delegated.accessToken, subject];
+    const signal = request.mcpReq.signal;
+    const session: DelegatedSession = {
+      call(apiRequest) {
+        apiRequests += 1;
+        return ctx.api.call(apiRequest, { token: delegated.accessToken, secrets, signal });
+      },
+    };
+    const result = await operation(session);
+    await record('success');
+    return result;
+  } catch (error) {
+    const failure = describeDelegationFailure(error, target.label);
+    const status = typeof failure.extra.status === 'number' ? failure.extra.status : null;
+    const apiCode = typeof failure.extra.apiCode === 'string' ? failure.extra.apiCode : null;
+    await record('error', { code: failure.code, status, apiCode });
+    throw error;
+  }
+}
