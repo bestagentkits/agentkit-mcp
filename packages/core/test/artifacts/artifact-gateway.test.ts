@@ -11,6 +11,7 @@ import {
   scheduledPurgeCost,
 } from '../../src/modules/gateway/index.js';
 import { type RunCost, UNBOUNDED_RUN_BUDGET, WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
+import { createDohResolver, type Resolver } from '../../src/net/dns.js';
 import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
 import { auditRows, createGatewayHarness, KEYRING, type Payload, stubResolver } from '../gateway/gateway-harness.js';
 import { STORAGE_FIXTURES, type StorageFixture } from './artifact-fixtures.js';
@@ -59,7 +60,12 @@ afterEach(() => {
 describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFixture) => {
   async function setup(
     env: Record<string, string> = {},
-    extra: { wrapDb?: (db: SqlDatabase) => SqlDatabase; transferLimit?: number } = {},
+    extra: {
+      wrapDb?: (db: SqlDatabase) => SqlDatabase;
+      transferLimit?: number;
+      resolver?: Resolver;
+      fetch?: typeof fetch;
+    } = {},
   ) {
     const { wrapDb, transferLimit } = extra;
     const fixture = await makeFixture();
@@ -70,8 +76,8 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
       { ARTIFACTS_ENABLED: 'true', ARTIFACTS_TRANSFER_HOSTS: 'files.example.com,rebind.test', ...env },
       {
         now: () => clock.now,
-        fetch: transferFetch(contacted),
-        resolver: stubResolver,
+        fetch: extra.fetch ?? transferFetch(contacted),
+        resolver: extra.resolver ?? stubResolver,
         rateLimits: {
           api_mutation: [],
           ...(transferLimit === undefined ? {} : { artifact_transfer: [{ windowMs: 60_000, limit: transferLimit }] }),
@@ -398,6 +404,51 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
       expect(t.contacted).not.toContain('rebind.test');
       expect(await t.fixture.count()).toBe(0);
     });
+  });
+
+  it('keeps pulls public-only on a fetch without pinned egress, whatever UPSTREAM_ALLOW_PRIVATE_NETWORKS says', async () => {
+    // A loopback instance with private upstreams allowed, resolving through DNS-over-HTTPS and
+    // connecting through a plain fetch, as on Workers: the DoH answer is the only address check.
+    const resource = 'http://127.0.0.1:8787/mcp';
+    const addresses: Record<string, string> = { 'files.example.com': '93.184.216.34', 'nas.example.com': '10.0.0.7' };
+    const doh = async (input: string | URL | Request): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const address = addresses[url.searchParams.get('name') ?? ''];
+      if (url.searchParams.get('type') !== 'A' || !address) return Response.json({ Status: 0, Answer: [] });
+      return Response.json({ Status: 0, Answer: [{ type: 1, data: address }] });
+    };
+    const contacted: string[] = [];
+    const t = await setup(
+      {
+        MCP_RESOURCE_URL: resource,
+        UPSTREAM_ALLOW_PRIVATE_NETWORKS: 'true',
+        ARTIFACTS_TRANSFER_HOSTS: 'files.example.com,nas.example.com',
+      },
+      {
+        resolver: createDohResolver({ fetch: doh as typeof fetch }),
+        // Serves every host, so only the destination guard can refuse the private one.
+        fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+          contacted.push(new URL(new Request(input, init).url).host);
+          return new Response(TEXT, { headers: { 'content-type': 'text/plain' } });
+        }) as typeof fetch,
+      },
+    );
+    const bearer = await t.h.token(MANAGE, 'user-1', 'client-1', { aud: resource });
+    const pull = async (url: string) => {
+      const res = await t.h.fetchApp('http://127.0.0.1:8787/api/v1/artifacts/pull', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      return { status: res.status, json: (await res.json()) as Payload };
+    };
+
+    expect((await pull('https://files.example.com/notes.txt')).status).toBe(201);
+    const refused = await pull('https://nas.example.com/notes.txt');
+    expect(refused.status).toBe(502);
+    expect(refused.json.error).toBe('transfer_failed');
+    expect(contacted).toEqual(['files.example.com']);
+    expect(await t.fixture.count()).toBe(1);
   });
 
   describe('finalize', () => {
