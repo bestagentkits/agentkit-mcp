@@ -1,4 +1,4 @@
-import { MAX_BODY_BYTES } from '@agentkit-mcp/core';
+import { MAX_BODY_BYTES, nativeExtensionIds } from '@agentkit-mcp/core';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startTestIssuer, type TestIssuer } from './test-issuer.js';
@@ -185,6 +185,26 @@ export function defineConformanceSuite(adapterName: string, startAdapter: Adapte
           serverInfo: { name: 'agentkit-mcp' },
           capabilities: { extensions: { 'io.modelcontextprotocol/skills': {} } },
         });
+      });
+
+      it('advertises exactly the registry native extensions on both eras, whatever the client declares', async () => {
+        const declared = { extensions: { 'io.modelcontextprotocol/tasks': {}, 'io.modelcontextprotocol/ui': {} } };
+        const legacy = await readMessage(
+          await fetchApp(
+            RESOURCE,
+            rpcInit('initialize', {
+              protocolVersion: '2025-11-25',
+              capabilities: declared,
+              clientInfo: { name: 'legacy', version: '1' },
+            }),
+          ),
+        );
+        const discovered = await readMessage(await fetchApp(RESOURCE, modernInit('server/discover')));
+        const extensionsOf = (message: { result?: Record<string, unknown> }) =>
+          Object.keys((message.result?.capabilities as { extensions?: object } | undefined)?.extensions ?? {});
+        expect(extensionsOf(legacy)).toEqual([...nativeExtensionIds('legacy')]);
+        expect(extensionsOf(discovered)).toEqual([...nativeExtensionIds('modern')]);
+        expect(legacy.result?.capabilities).not.toHaveProperty('tasks');
       });
 
       it('lists the public tools and no gateway tools', async () => {

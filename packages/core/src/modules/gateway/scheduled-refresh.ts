@@ -37,7 +37,9 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * future change-signal handler) and the manual `POST /api/v1/connections/:id/refresh`.
  *
  * Budget: each connection may make at most `maxRequests` upstream HTTP requests (default 4:
- * initialize, initialized, the SDK's standalone stream GET and one `tools/list` page), may receive
+ * initialize, initialized, the SDK's standalone stream GET and one `tools/list` page; a stored era
+ * that no longer answers costs one refused request instead of the GET, which a session opened after
+ * an era fallback does not send), may receive
  * at most {@link SCHEDULED_MAX_RESPONSE_BYTES} across them, redirects are refused and an old-key
  * credential is not re-sealed. The allowance grows by one request for each optional list the
  * upstream advertises in its capabilities (`prompts/list`, `resources/list` and

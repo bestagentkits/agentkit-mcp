@@ -25,8 +25,12 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 
 1. **Do not advertise the native extension.** The capability registry, `server/discover` and
    `initialize` stay unchanged until the extension has a released SDK API and a conformance suite
-   the gateway passes. Native support is recorded as not claimed in the
-   [support matrix](../support-matrix.md).
+   the gateway passes. The extension registry
+   ([ADR 0016](0016-extension-registry-and-protocol-era-bridge.md),
+   [`extensions.ts`](../../packages/core/src/protocol/extensions.ts)) declares it not served in
+   either era and not forwarded upstream, so the capability document lists it with
+   `enabled: false` and the registry's overclaim check refuses any server that would advertise it.
+   Native support is recorded as not claimed in the [support matrix](../support-matrix.md).
 2. **A gateway-owned webhook, wire-compatible with the SEP-3415 webhook mode.** Subscriptions are
    managed over the REST management API, not over MCP, so a person (not an agent) chooses where
    events go. Each delivery is a Standard Webhooks message: `webhook-id` (the delivery id, stable

@@ -16,6 +16,7 @@ import {
 } from '../src/modules/contributor/index.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
 import type { GatewayModule } from '../src/modules/module.js';
+import { EXTENSION_REGISTRY } from '../src/protocol/extensions.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '../src/tools/diagnostics-tools.js';
 import { KEYRING } from './gateway/gateway-harness.js';
@@ -60,12 +61,22 @@ describe('capability registry', () => {
       endpoint: RESOURCE,
       sessions: 'stateless',
     });
-    expect(parsed.extensions).toEqual([
-      {
-        id: SKILLS_EXTENSION_ID,
-        enabled: true,
-        compatibilityTools: ['skills_search', 'skills_list_available', 'skills_read'],
-      },
+    // Every registry entry is listed; only Skills over MCP is advertised in capabilities, and the
+    // client credentials extension is accepted at the authorization layer.
+    expect(parsed.extensions.map((entry) => entry.id)).toEqual(EXTENSION_REGISTRY.map((entry) => entry.id));
+    expect(parsed.extensions[0]).toEqual({
+      id: SKILLS_EXTENSION_ID,
+      enabled: true,
+      compatibilityTools: ['skills_search', 'skills_list_available', 'skills_read'],
+      stage: 'beta',
+      negotiation: 'capabilities',
+      protocolVersions: ['2026-07-28', '2025-11-25'],
+      degradesTo: 'Hosts without native skills search and read the same skills with the compatibility tools',
+      upstream: 'not-forwarded',
+    });
+    expect(parsed.extensions.filter((entry) => entry.enabled).map((entry) => [entry.id, entry.negotiation])).toEqual([
+      [SKILLS_EXTENSION_ID, 'capabilities'],
+      ['io.modelcontextprotocol/oauth-client-credentials', 'authorization'],
     ]);
   });
 
@@ -182,6 +193,7 @@ describe('capability registry', () => {
     expect(parsed.upstream).toEqual({
       oauth: true,
       toolApprovalRequired: true,
+      protocolVersions: ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05', '2024-10-07', '2026-07-28'],
       maxResultBytes: built.config.upstreamMaxResultBytes,
       exposure: {
         modes: ['on_demand', 'direct', 'hybrid'],

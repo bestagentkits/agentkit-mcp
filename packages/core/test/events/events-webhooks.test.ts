@@ -199,9 +199,13 @@ describe('MCP Events: feature flag', () => {
     for (const env of [{}, ENV]) {
       const s = await setup(env);
       const registry = (await (await s.fetchApp('https://gw.test/api/v1/capabilities')).json()) as {
-        extensions: { id: string }[];
+        extensions: { id: string; enabled: boolean; protocolVersions: string[] }[];
       };
-      expect(registry.extensions.map((extension) => extension.id)).not.toContain(native);
+      // Listed as known and not served, so no host is told otherwise.
+      expect(registry.extensions.find((extension) => extension.id === native)).toMatchObject({
+        enabled: false,
+        protocolVersions: [],
+      });
       const client = await s.mcp(s.manager);
       expect(client.getServerCapabilities()?.extensions ?? {}).not.toHaveProperty([native]);
       // The webhook routes follow the flag alone.

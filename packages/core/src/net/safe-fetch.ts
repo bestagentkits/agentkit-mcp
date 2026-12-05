@@ -121,7 +121,8 @@ function limitBody(
  * A `fetch` that refuses SSRF destinations. Every hop is checked with `assertPublicDestination`,
  * redirects are followed manually (at most `maxRedirects`, never cross-origin while the request
  * carries credentials), the whole exchange shares one timeout composed with the caller's signal, and
- * the body is capped by `Content-Length` and by a streaming byte counter. Usable as the `fetch`
+ * the body is capped by `Content-Length` and by a streaming byte counter. The answer's `redirected`
+ * says whether a redirect led to it. Usable as the `fetch`
  * option of the MCP SDK's `StreamableHTTPClientTransport`; SSE bodies keep streaming.
  *
  * A request body is buffered once so that 307/308 redirects can resend it.
@@ -154,7 +155,7 @@ export function createSafeFetch(policy: SafeFetchPolicy = {}): typeof fetch {
         signal.throwIfAborted();
         const res = await fetchImpl(url.href, { method, headers, body, signal, redirect: 'manual' });
         const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get('location') : null;
-        if (location === null) return capResponse(res, url, signal, stopTimer);
+        if (location === null) return markRedirected(capResponse(res, url, signal, stopTimer), hops > 0);
         discard(res);
         if (hops >= maxRedirects) {
           throw new SafeFetchError(
@@ -182,6 +183,12 @@ export function createSafeFetch(policy: SafeFetchPolicy = {}): typeof fetch {
       throw error;
     }
   };
+
+  /** Report on the answer whether a redirect led to it, as `fetch` itself does. */
+  function markRedirected(res: Response, redirected: boolean): Response {
+    if (res.redirected !== redirected) Object.defineProperty(res, 'redirected', { value: redirected });
+    return res;
+  }
 
   async function nextHop(location: string, base: URL): Promise<URL> {
     let next: URL;

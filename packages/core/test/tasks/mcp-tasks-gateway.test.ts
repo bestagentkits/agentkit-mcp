@@ -4,6 +4,8 @@ import { parseConfig } from '../../src/config.js';
 import { JOB_MAINTENANCE_COST, REFRESH_COOLDOWN_MS } from '../../src/modules/gateway/catalog-refresh-jobs.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { UNBOUNDED_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
+import { SCHEDULED_REFRESH_DEFAULTS } from '../../src/modules/gateway/scheduled-refresh.js';
+import { BUDGET_EXCEEDED } from '../../src/modules/gateway/upstream-ops.js';
 import {
   JOB_LEASE_MS,
   JOB_MAINTENANCE_LIMIT,
@@ -150,7 +152,18 @@ describe('MCP Tasks: catalog refresh as a task', () => {
     const discover = await modern(h.fetchApp, h.agent, 'server/discover', {});
     expect(discover.body.result.capabilities.extensions).toHaveProperty([TASKS_ID]);
     const registry = await (await h.fetchApp('https://gw.test/api/v1/capabilities')).json();
-    expect(registry.extensions).toContainEqual({ id: TASKS_ID, enabled: true, compatibilityTools: [] });
+    expect(registry.extensions).toContainEqual(
+      expect.objectContaining({
+        id: TASKS_ID,
+        enabled: true,
+        compatibilityTools: [],
+        protocolVersions: ['2026-07-28'],
+      }),
+    );
+    // The extension is not defined on the 2025 era, so a legacy client is never told of it.
+    const legacy = await h.mcp(h.agent);
+    expect(legacy.getServerCapabilities()?.extensions ?? {}).not.toHaveProperty([TASKS_ID]);
+    await legacy.close();
 
     const created = await h.call(h.agent, { server: 'upstream' });
     expect(created.status).toBe(200);
@@ -201,7 +214,10 @@ describe('MCP Tasks: catalog refresh as a task', () => {
     const discover = await modern(h.fetchApp, h.agent, 'server/discover', {});
     expect(discover.body.result.capabilities.extensions ?? {}).not.toHaveProperty([TASKS_ID]);
     const registry = await (await h.fetchApp('https://gw.test/api/v1/capabilities')).json();
-    expect(registry.extensions.map((extension: Json) => extension.id)).not.toContain(TASKS_ID);
+    // The registry still lists it, as known and not served on this instance.
+    expect(registry.extensions).toContainEqual(
+      expect.objectContaining({ id: TASKS_ID, enabled: false, protocolVersions: [] }),
+    );
     const listed = await modern(h.fetchApp, h.agent, 'tools/list', {});
     expect(listed.body.result.tools.map((tool: Json) => tool.name)).not.toContain(TOOL);
     expect((await h.get(h.agent, 'anything')).body.error.code).toBe(-32601);
@@ -511,6 +527,54 @@ describe('MCP Tasks: crash recovery', () => {
     expect(counted.counter.calls).toBeLessThanOrEqual(12 + 17);
     expect(12 + 17).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
   });
+
+  it('pauses a bounded attempt at once when the budget refuses the resume of its own list stream', async () => {
+    const h = await setup();
+    const job = await h.storedJob(h.clock.now - JOB_START_GRACE_MS);
+    const stream = { headers: { 'content-type': 'text/event-stream' } };
+    let resumes = 0;
+    // tools/list is answered with an event stream that breaks before the result, so the SDK
+    // resumes it with a GET carrying the stream's last event id: one request past the budget.
+    const broken = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const request = new Request(input, init);
+      if (request.method === 'GET' && request.headers.get('last-event-id') === 'list-1') {
+        resumes += 1;
+        return new Response('id: list-2\nretry: 10\ndata: \n\n', stream);
+      }
+      if (request.method === 'POST' && (await request.clone().text()).includes('"tools/list"')) {
+        return new Response('id: list-1\nretry: 10\ndata: \n\n', stream);
+      }
+      return h.upstream.fetch(request);
+    };
+    const module = createGatewayModule({ fetch: broken, resolver: stubResolver, now: () => h.clock.now });
+    const services = {
+      config: parseConfig(
+        {
+          MCP_RESOURCE_URL: RESOURCE,
+          OAUTH_ISSUER: 'https://as.test',
+          MODULES: 'gateway',
+          DATA_ENCRYPTION_KEYS: KEYRING,
+          SCHEDULED_REFRESH_LIMIT: '1',
+        },
+        { version: '0.0.0-test' },
+      ),
+      db: h.db,
+      audit: sqlAuditSink(h.db),
+      authenticate: async () => new Response(null, { status: 401 }),
+    };
+
+    const startedAt = Date.now();
+    const result = await module.runScheduled(services, { now: h.clock.now });
+    // Paused after the SDK's reconnect delay, not after the attempt's 30 s upstream deadline.
+    expect(Date.now() - startedAt).toBeLessThan(SCHEDULED_REFRESH_DEFAULTS.timeoutMs / 4);
+    // The resume was refused before it was sent.
+    expect(resumes).toBe(0);
+    expect(result.jobs).toMatchObject({ recovered: 0, deferred: 1 });
+    // Given back for the next status poll, which resumes it without the scheduled limits.
+    expect(await h.status(job.id)).toBe('working');
+    const connection = (await h.api('GET', `/connections/${h.connectionId}`, h.manager)).json.connection;
+    expect(connection).toMatchObject({ status: 'connected', lastError: BUDGET_EXCEEDED.message });
+  }, 15_000);
 
   it.each([
     ['free', JOB_MAINTENANCE_LIMIT],
