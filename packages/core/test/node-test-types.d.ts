@@ -16,7 +16,7 @@ declare module 'node:url' {
   export function fileURLToPath(url: URL | string): string;
 }
 
-declare const process: { env: Record<string, string | undefined> };
+declare const process: { env: Record<string, string | undefined>; memoryUsage(): { heapUsed: number } };
 
 declare module 'node:os' {
   export function tmpdir(): string;
@@ -24,6 +24,14 @@ declare module 'node:os' {
 
 declare module 'node:path' {
   export function join(...segments: string[]): string;
+}
+
+declare module 'node:v8' {
+  export function setFlagsFromString(flags: string): void;
+}
+
+declare module 'node:vm' {
+  export function runInNewContext(code: string): unknown;
 }
 
 declare module 'node:worker_threads' {

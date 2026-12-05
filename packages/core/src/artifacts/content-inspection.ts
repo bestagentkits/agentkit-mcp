@@ -1,3 +1,5 @@
+import { isJsonSyntax } from './json-syntax.js';
+
 /**
  * Content inspection of artifact bytes against their declared type. The gateway never trusts a
  * declared MIME type or filename: it reads the leading bytes (magic numbers) and decides.
@@ -9,6 +11,10 @@
  *   served. Archives are never opened or decompressed, so an archive bomb is never expanded.
  * - Active markup (HTML, SVG, XML, scripts) is quarantined whatever the declared type.
  * - Otherwise the bytes must match the declared type, or the artifact is quarantined as a mismatch.
+ *
+ * Inspection is bounded in memory whatever the artifact size: text is decoded and checked one chunk
+ * at a time, and JSON is checked by a streaming syntax validator, so no whole-file string or parsed
+ * value is ever built beside the bytes themselves.
  */
 
 /** MIME types an artifact may declare. Active types (HTML, SVG, JavaScript) are not among them. */
@@ -87,22 +93,38 @@ const ARCHIVE_SIGNATURES: readonly (readonly number[])[] = [
 /** Markup a browser or viewer could run, recognized by its opening. */
 const MARKUP_OPENINGS = ['<!doctype', '<html', '<head', '<body', '<script', '<svg', '<?xml', '<iframe', '<object'];
 
+/** Bytes decoded per step: inspection never holds more of an artifact as text than this. */
+export const INSPECTION_CHUNK_BYTES = 64 * 1024;
+/** Characters of leading text searched for markup. */
+const MARKUP_HEAD_CHARS = 4096;
+
+/**
+ * Valid UTF-8 without binary control characters is text. Decoded one chunk at a time with a
+ * streaming decoder, so a large artifact never becomes one string; only the first
+ * {@link MARKUP_HEAD_CHARS} characters are kept, to look for markup.
+ */
 function sniffText(bytes: Uint8Array): Sniffed {
-  let text: string;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let head = '';
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    for (let offset = 0; offset < bytes.length; offset += INSPECTION_CHUNK_BYTES) {
+      const end = Math.min(offset + INSPECTION_CHUNK_BYTES, bytes.length);
+      const text = decoder.decode(bytes.subarray(offset, end), { stream: end < bytes.length });
+      // NUL or other C0 controls besides tab, newline, form feed and carriage return mean binary data.
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: detecting control characters is the point.
+      if (/[\u0000-\u0008\u000b\u000e-\u001f]/.test(text)) return { kind: 'unknown' };
+      // One character beyond the head, for a byte order mark the slice below drops.
+      if (head.length <= MARKUP_HEAD_CHARS) head += text.slice(0, MARKUP_HEAD_CHARS + 1 - head.length);
+    }
   } catch {
     return { kind: 'unknown' };
   }
-  // NUL or other C0 controls besides tab, newline, form feed and carriage return mean binary data.
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: detecting control characters is the point.
-  if (/[\u0000-\u0008\u000b\u000e-\u001f]/.test(text)) return { kind: 'unknown' };
-  const head = text
+  const opening = head
     .replace(/^\uFEFF/, '')
-    .slice(0, 4096)
+    .slice(0, MARKUP_HEAD_CHARS)
     .trimStart()
     .toLowerCase();
-  const markup = MARKUP_OPENINGS.some((opening) => head.startsWith(opening)) || head.includes('<script');
+  const markup = MARKUP_OPENINGS.some((tag) => opening.startsWith(tag)) || opening.includes('<script');
   return { kind: 'text', markup };
 }
 
@@ -140,13 +162,8 @@ export function inspectContent(bytes: Uint8Array, declared: ArtifactMimeType): I
   if (ARCHIVE_TYPES.has(declared)) return mismatch;
   if (TEXT_TYPES.has(declared)) return sniffed.kind === 'text' ? { verdict: 'accept' } : mismatch;
   if (declared === 'application/json') {
-    if (sniffed.kind !== 'text') return mismatch;
-    try {
-      JSON.parse(new TextDecoder().decode(bytes));
-      return { verdict: 'accept' };
-    } catch {
-      return mismatch;
-    }
+    // Checked as a stream of chunks in constant memory, never parsed into a value.
+    return sniffed.kind === 'text' && isJsonSyntax(bytes, INSPECTION_CHUNK_BYTES) ? { verdict: 'accept' } : mismatch;
   }
   return sniffed.kind === 'binary' && sniffed.type === declared ? { verdict: 'accept' } : mismatch;
 }

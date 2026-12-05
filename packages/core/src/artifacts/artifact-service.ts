@@ -224,7 +224,9 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
 
 /**
  * The request body, or null once it passes `limit` bytes: refused from a larger `Content-Length`
- * before reading, else as soon as the streamed bytes pass it.
+ * before reading, else as soon as the streamed bytes pass it. Chunks are copied into one buffer of
+ * `limit` bytes as they arrive (the caller passes the declared size), so the body is held once,
+ * never as a list of chunks plus their concatenation.
  */
 export async function readCappedBytes(request: Request, limit: number): Promise<Uint8Array | null> {
   const declared = request.headers.get('content-length');
@@ -234,25 +236,19 @@ export async function readCappedBytes(request: Request, limit: number): Promise<
   }
   const reader = request.body?.getReader();
   if (!reader) return new Uint8Array(0);
-  const chunks: Uint8Array[] = [];
+  const bytes = new Uint8Array(limit);
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    total += value.byteLength;
-    if (total > limit) {
+    if (total + value.byteLength > limit) {
       await reader.cancel().catch(() => undefined);
       return null;
     }
-    chunks.push(value);
+    bytes.set(value, total);
+    total += value.byteLength;
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
+  return total === limit ? bytes : bytes.subarray(0, total);
 }
 
 /** The Content-Disposition of a download: always an attachment, the name sanitized and RFC 5987 encoded. */

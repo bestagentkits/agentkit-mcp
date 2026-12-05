@@ -193,8 +193,11 @@ export const MAX_UPSTREAM_MAX_RESULT_BYTES = 32 * 1024 * 1024;
 /** Default `ARTIFACTS_MAX_BYTES`: 10 MiB. */
 export const DEFAULT_ARTIFACTS_MAX_BYTES = 10 * 1024 * 1024;
 /**
- * Largest accepted `ARTIFACTS_MAX_BYTES`: 32 MiB. An artifact is held in memory once while its digest
- * is computed, which a 128 MB Worker isolate must survive alongside its other work.
+ * Largest accepted `ARTIFACTS_MAX_BYTES`: 32 MiB. An upload or finalize holds the artifact's bytes once
+ * (a pull up to twice while its body is assembled); digesting and content inspection add under 1 MiB
+ * of heap at any size, because text is decoded in 64 KiB chunks and JSON is checked by a streaming
+ * validator (see ADR 0017, Limits). Concurrent transfers in one 128 MB Worker isolate add up, which
+ * is why the ceiling stays well below it.
  */
 export const MAX_ARTIFACTS_MAX_BYTES = 32 * 1024 * 1024;
 /** Most entries in `ARTIFACTS_TRANSFER_HOSTS`. */
