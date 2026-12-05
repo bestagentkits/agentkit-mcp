@@ -35,6 +35,8 @@ tags:
     description: "Exposure profiles: which upstream tools MCP clients see, and how"
   - name: jobs
     description: "Durable background jobs (also served as MCP tasks)"
+  - name: events
+    description: "MCP Events webhook subscriptions and delivery diagnostics (only with MCP_EVENTS_ENABLED)"
   - name: artifacts
     description: "Files uploaded or pulled into short-lived artifact storage"
   - name: artifact-transfers
@@ -3165,6 +3167,467 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /events/types:
+    get:
+      operationId: listEventTypes
+      tags:
+        - events
+      summary: "The MCP Events catalog: each event type, its version and payload fields"
+      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EventTypeList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /events/subscriptions:
+    get:
+      operationId: listEventSubscriptions
+      tags:
+        - events
+      summary: "List the caller's webhook subscriptions, URLs redacted to scheme, host and port (never their secrets)"
+      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EventSubscriptionList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createEventSubscription
+      tags:
+        - events
+      summary: "Register a webhook; answers its signing secret and full URL once. It delivers nothing until verified"
+      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404. Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed. The URL must be https, carry no credentials or fragment, and resolve only to public addresses that are not this gateway. At most 10 subscriptions per owner."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewEventSubscriptionRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EventSubscriptionCreated"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_request`, `invalid_url`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - insecure_scheme
+            - invalid_request
+            - invalid_url
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /events/subscriptions/{id}:
+    get:
+      operationId: getEventSubscription
+      tags:
+        - events
+      summary: "One webhook subscription, its URL redacted to scheme, host and port"
+      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EventSubscriptionEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    delete:
+      operationId: deleteEventSubscription
+      tags:
+        - events
+      summary: "Delete a webhook subscription; its waiting deliveries are cancelled"
+      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404. Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /events/subscriptions/{id}/verify:
+    post:
+      operationId: verifyEventSubscription
+      tags:
+        - events
+      summary: "Send the signed verification challenge; the endpoint must echo it to activate the subscription"
+      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404. Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed. POSTs `{\"type\":\"verification\",\"challenge\":\"<nonce>\"}` signed like a delivery, without following redirects, and expects a 2xx JSON answer `{\"challenge\":\"<nonce>\"}`. An active subscription is answered as it is."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EventSubscriptionEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "422":
+          description: "Unprocessable: `challenge_failed`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - challenge_failed
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /events/subscriptions/{id}/deliveries:
+    get:
+      operationId: listEventDeliveries
+      tags:
+        - events
+      summary: "Redacted delivery diagnostics: states, attempts, HTTP statuses and error codes, never payloads"
+      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404. Deliveries run from the scheduled job (5 per run by default), at most 5 attempts each with exponential backoff, and are kept 7 days after they finish."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - pending
+              - delivered
+              - dead
+              - cancelled
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EventDeliveryList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
   /oauth/client-metadata.json:
     get:
       operationId: getOAuthClientMetadata
@@ -3345,6 +3808,7 @@ components:
         - authorization_denied
         - blocked_destination
         - cancelled
+        - challenge_failed
         - client_registration_failed
         - client_required
         - connection_disabled
@@ -4288,6 +4752,236 @@ components:
           "$ref": "#/components/schemas/ApprovalView"
       required:
         - approval
+      additionalProperties: false
+    EventTypeView:
+      type: object
+      properties:
+        type:
+          type: string
+        version:
+          type: integer
+        description:
+          type: string
+        dataFields:
+          type: array
+          items:
+            type: string
+      required:
+        - type
+        - version
+        - description
+        - dataFields
+      additionalProperties: false
+    EventTypeList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EventTypeView"
+      required:
+        - items
+      additionalProperties: false
+    EventSubscriptionView:
+      type: object
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+          description: "The https endpoint with its path and query redacted: scheme, host and port, then `/REDACTED` when a path or query was left out (either may carry the receiver's token). Only the creation response shows the full URL"
+        types:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum:
+            - pending_verification
+            - active
+          description: "Nothing is delivered until the endpoint passes the verification challenge"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        verifiedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        lastDeliveryAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        lastErrorCode:
+          description: "Code of the last failed verification or delivery attempt"
+          type:
+            - string
+            - "null"
+      required:
+        - id
+        - url
+        - types
+        - status
+        - createdAt
+        - verifiedAt
+        - lastDeliveryAt
+        - lastErrorCode
+      additionalProperties: false
+    EventSubscriptionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EventSubscriptionView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    EventSubscriptionEnvelope:
+      type: object
+      properties:
+        subscription:
+          "$ref": "#/components/schemas/EventSubscriptionView"
+      required:
+        - subscription
+      additionalProperties: false
+    EventSubscriptionCreated:
+      type: object
+      properties:
+        subscription:
+          type: object
+          properties:
+            id:
+              type: string
+            url:
+              type: string
+              description: "The https endpoint as registered, in full; shown only in this response"
+            types:
+              type: array
+              items:
+                type: string
+            status:
+              type: string
+              enum:
+                - pending_verification
+                - active
+              description: "Nothing is delivered until the endpoint passes the verification challenge"
+            createdAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            verifiedAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            lastDeliveryAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            lastErrorCode:
+              description: "Code of the last failed verification or delivery attempt"
+              type:
+                - string
+                - "null"
+          required:
+            - id
+            - url
+            - types
+            - status
+            - createdAt
+            - verifiedAt
+            - lastDeliveryAt
+            - lastErrorCode
+          additionalProperties: false
+        secret:
+          type: string
+          description: "The `whsec_` signing secret, shown only in this response; it is never readable again or logged"
+        next:
+          type: string
+          description: "What to do next: store the secret, then verify the endpoint"
+      required:
+        - subscription
+        - secret
+        - next
+      additionalProperties: false
+    EventDeliveryView:
+      type: object
+      properties:
+        id:
+          type: string
+          description: "The Standard Webhooks `webhook-id`, the same on every retry"
+        eventId:
+          type: string
+        type:
+          type: string
+        status:
+          type: string
+          enum:
+            - pending
+            - delivered
+            - dead
+            - cancelled
+        attempts:
+          type: integer
+        nextAttemptAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        lastStatus:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "HTTP status of the last attempt, when one was answered"
+        lastErrorCode:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        deliveredAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        expiresAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - eventId
+        - type
+        - status
+        - attempts
+        - nextAttemptAt
+        - lastStatus
+        - lastErrorCode
+        - createdAt
+        - deliveredAt
+        - expiresAt
+      additionalProperties: false
+    EventDeliveryList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EventDeliveryView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
       additionalProperties: false
     PolicyList:
       type: object
@@ -5366,6 +6060,29 @@ components:
       required:
         - action
         - effect
+      additionalProperties: false
+    NewEventSubscriptionRequest:
+      type: object
+      properties:
+        url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: "https endpoint that receives signed deliveries"
+        types:
+          minItems: 1
+          maxItems: 3
+          type: array
+          items:
+            type: string
+            enum:
+              - approval.required
+              - mcp.tool.schema_changed
+              - mcp.server.disconnected
+          description: "Event types to deliver; see GET /events/types"
+      required:
+        - url
+        - types
       additionalProperties: false
     NewProfileRequest:
       type: object

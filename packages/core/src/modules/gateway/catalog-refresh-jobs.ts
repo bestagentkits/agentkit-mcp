@@ -22,6 +22,7 @@ import { connectionWarnings, withRenewal } from './rest-connections.js';
 import type { RunCost } from './run-budget.js';
 import {
   SCHEDULED_CONNECTION_QUERIES,
+  SCHEDULED_EVENT_QUERIES,
   SCHEDULED_MAX_RESPONSE_BYTES,
   SCHEDULED_REFRESH_DEFAULTS,
   scheduledConnectionCost,
@@ -74,6 +75,16 @@ export const JOB_RECOVERY_COST: RunCost = {
   queries: 1 + 1 + 1 + 1 + SCHEDULED_CONNECTION_QUERIES,
   fetches: scheduledConnectionCost().fetches,
 };
+
+/**
+ * {@link JOB_RECOVERY_COST}, plus the statements of the event a resumed refresh may commit when
+ * `events` are on ({@link SCHEDULED_EVENT_QUERIES}).
+ */
+export function jobRecoveryCost(events: boolean): RunCost {
+  return events
+    ? { queries: JOB_RECOVERY_COST.queries + SCHEDULED_EVENT_QUERIES, fetches: JOB_RECOVERY_COST.fetches }
+    : JOB_RECOVERY_COST;
+}
 
 /** Idempotency keys: 1 to 128 visible ASCII characters. */
 export const IdempotencyKey = z

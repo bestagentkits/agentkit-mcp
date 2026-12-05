@@ -260,13 +260,16 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     revision: null,
     spec: 'https://modelcontextprotocol.io/extensions/events/overview',
     negotiation: 'capabilities',
-    downstream: both({ mode: 'unsupported', note: 'Not advertised; events/* methods are unknown' }),
+    downstream: both({
+      mode: 'unsupported',
+      note: 'Not advertised, whatever MCP_EVENTS_ENABLED says; events/* methods are unknown (ADR 0015)',
+    }),
     upstream: NOT_FORWARDED_UPSTREAM,
     fallback: {
       kind: 'core',
       tools: [],
       description:
-        'On the 2026 era, subscriptions/listen delivers tools, prompts and resources list_changed; there is no event payload',
+        'With MCP_EVENTS_ENABLED, a person subscribes an https endpoint under /api/v1/events and receives signed webhooks in the extension webhook wire format (ADR 0015); on the 2026 era, subscriptions/listen delivers tools, prompts and resources list_changed',
     },
   },
   {

@@ -1,6 +1,14 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
+import {
+  DEFAULT_DELIVERIES_PER_RUN,
+  EVENT_DELIVERY_COST,
+  EVENT_DELIVERY_STEP_COST,
+  type EventDeliveryResult,
+  type EventPurgeMode,
+  eventRetentionCost,
+} from '../../events/index.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
@@ -11,7 +19,7 @@ import {
   gatewayJobRunner,
   gatewayTaskAccess,
   JOB_MAINTENANCE_COST,
-  JOB_RECOVERY_COST,
+  jobRecoveryCost,
   registerRefreshTask,
 } from './catalog-refresh-jobs.js';
 import { gatewayChangeFeed } from './change-feed.js';
@@ -169,10 +177,27 @@ export interface GatewayMaintenanceOptions extends ScheduledRefreshOptions {
    * `UNBOUNDED_RUN_BUDGET`.
    */
   runBudget?: RunCost;
+  /**
+   * Most MCP Events webhook deliveries one run attempts (with `MCP_EVENTS_ENABLED`); defaults to
+   * `DEFAULT_DELIVERIES_PER_RUN`. The run budget may allow fewer.
+   */
+  eventDeliveryLimit?: number;
+  /**
+   * Events tables the run purges: `rotate` cleans one table per run, sized for Workers Free; `all`
+   * cleans all three. Defaults to `all` with a Workers Paid (or unbounded) budget, else `rotate`.
+   */
+  eventPurge?: EventPurgeMode;
 }
 
 /** Steps a run left for the next one because their worst case no longer fitted its budget. */
-export type DeferredStep = 'service_tenants' | 'refresh' | 'job_maintenance' | 'job_recovery' | 'artifact_gc';
+export type DeferredStep =
+  | 'service_tenants'
+  | 'refresh'
+  | 'job_maintenance'
+  | 'job_recovery'
+  | 'event_retention'
+  | 'event_delivery'
+  | 'artifact_gc';
 
 /**
  * What the purge costs at most: the 2 schema checks of a run, then 2 statements per audit round and
@@ -201,10 +226,15 @@ export interface GatewayMaintenanceResult {
   serviceTenantsPurged: number | null;
   /** Durable job upkeep: expired, settled and purged rows, plus abandoned jobs resumed. */
   jobs: GatewayJobsResult | null;
+  /**
+   * MCP Events retention and delivery; null when events are off, both were deferred or the step
+   * failed. A deferred half reports zero counts.
+   */
+  events: EventDeliveryResult | null;
   /** Expired and deleted artifacts whose bytes and rows were removed; null when no storage is bound. */
   artifactsCollected: number | null;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('refresh' | 'purge' | 'service_tenants' | 'jobs' | 'artifacts')[];
+  failed: ('refresh' | 'purge' | 'service_tenants' | 'jobs' | 'events' | 'artifacts')[];
   /** Steps left whole for the next run because the run budget could not afford them. */
   deferred: DeferredStep[];
   /** The run budget left after the run, worst cases charged; infinite when unbounded. */
@@ -241,26 +271,24 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * then, when the module is enabled and available on this instance, delete idle service principal
    * tenants and refresh due catalogs, up to the
    * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it, then expire, settle
-   * and purge durable jobs and resume at most one abandoned job, whatever that limit. One run budget
-   * (`options.runBudget`, else the configured `SCHEDULED_RUN_BUDGET` plan) is spent across the steps in that order: each
-   * unit of work starts only when its worst case still fits, at least one connection is refreshed
-   * when one fits, and work that does not fit stays pending for the next run (`deferred`). The purge
-   * is bounded to the Workers Free rounds unless `options` sets more, and always runs. A failing step never skips the other;
+   * and purge durable jobs and resume at most one abandoned job, whatever that limit, then, with
+   * `MCP_EVENTS_ENABLED`, purge expired events data and deliver due webhooks, then, when artifact
+   * storage is bound, remove a bounded batch of expired artifacts (first instead of last in the
+   * first 15 minutes of each UTC hour). One run budget
+   * (`options.runBudget`, else the configured `SCHEDULED_RUN_BUDGET` plan) is spent across the steps
+   * in that order: each unit of work starts only when its worst case still fits, at least one
+   * connection is refreshed when one fits, and work that does not fit stays pending for the next run
+   * (`deferred`). The purge is bounded to the Workers Free rounds unless `options` sets more, and
+   * always runs. A failing step never skips the others;
    * out-of-range purge-round options throw before either runs, while an out-of-range refresh option
    * fails only the refresh step.
    */
   runScheduled(services: ModuleServices, options?: GatewayMaintenanceOptions): Promise<GatewayMaintenanceResult>;
 }
 
-/**
- * The gateway's budgeted steps of one scheduled run, in order: idle service tenants (before the
- * refresh, so a deleted tenant's connections are never refreshed in the same run), the catalog
- * refresh, then job upkeep and recovery. A step whose worst case no longer fits is skipped whole
- * and listed in `result.deferred`; a failing step never skips the others.
- */
-/** `units` connections at `cost` each. */
-function connections(cost: RunCost, units: number): RunCost {
-  return { queries: cost.queries * units, fetches: cost.fetches * units };
+/** `count` units of work at `cost` each. */
+function units(cost: RunCost, count: number): RunCost {
+  return { queries: cost.queries * count, fetches: cost.fetches * count };
 }
 
 /**
@@ -272,7 +300,7 @@ async function collectArtifacts(
   load: (services: ModuleServices) => Promise<GatewayContext>,
   services: ModuleServices,
   budget: RunBudget,
-  limits: RunCost,
+  paid: boolean,
   result: GatewayMaintenanceResult,
 ): Promise<void> {
   if (!services.artifactStorage) return;
@@ -284,7 +312,6 @@ async function collectArtifacts(
   try {
     const artifacts = (await load(services)).artifacts;
     if (!artifacts) return;
-    const paid = limits.queries >= WORKERS_PAID_RUN_BUDGET.queries;
     result.artifactsCollected = (await artifacts.collect(paid ? ARTIFACT_GC_PAID_LIMIT : ARTIFACT_GC_LIMIT)).collected;
   } catch (error) {
     console.error('scheduled artifact GC failed', error instanceof Error ? error.name : 'unknown');
@@ -292,6 +319,14 @@ async function collectArtifacts(
   }
 }
 
+/**
+ * The gateway's budgeted steps of one scheduled run, in order: idle service tenants (before the
+ * refresh, so a deleted tenant's connections are never refreshed in the same run), the catalog
+ * refresh, job upkeep and recovery, MCP Events retention and delivery (after the refresh and job
+ * upkeep, so events they committed go out in the same run), then the artifact GC (last, except in
+ * the first 15 minutes of each UTC hour, when it runs first). A step whose worst case no longer
+ * fits is skipped whole and listed in `result.deferred`; a failing step never skips the others.
+ */
 async function runGatewaySteps(
   load: (services: ModuleServices) => Promise<GatewayContext>,
   services: ModuleServices,
@@ -300,15 +335,19 @@ async function runGatewaySteps(
   limits: RunCost,
   result: GatewayMaintenanceResult,
   runOptions: ScheduledRefreshOptions & { now: number },
+  eventOptions: EventStepOptions,
 ): Promise<void> {
   const { db } = services;
   if (!db) return;
   const { now } = runOptions;
+  const events = services.config.mcpEventsEnabled;
+  // A paid (or unbounded) budget deletes more expired rows per run.
+  const paid = limits.queries >= WORKERS_PAID_RUN_BUDGET.queries;
   // The artifact GC runs last, so it never displaces an earlier step, except in the run of each UTC
   // hour's first quarter, where it runs first: a Workers Free run that refreshes two catalogs has no
   // room left for it, and an instance with catalogs due every run would otherwise never collect.
   const gcFirst = new Date(now).getUTCMinutes() < 15;
-  if (gcFirst) await collectArtifacts(load, services, budget, limits, result);
+  if (gcFirst) await collectArtifacts(load, services, budget, paid, result);
   if (
     budget.canAfford({
       queries: SERVICE_TENANT_STEP_COST.queries + SERVICE_TENANT_WORK_COST.queries,
@@ -331,7 +370,7 @@ async function runGatewaySteps(
     result.deferred.push('service_tenants');
   }
 
-  const connection = scheduledConnectionCost(runOptions.maxRequests);
+  const connection = scheduledConnectionCost(runOptions.maxRequests, events);
   const limit = runOptions.limit ?? services.config.scheduledRefreshLimit;
   // An out-of-range limit still runs the step once, for its option check to fail it.
   const affordable = affordableUnits(budget, SCHEDULED_REFRESH_STEP_COST, connection, validRefreshLimit(limit) ?? 1);
@@ -341,12 +380,12 @@ async function runGatewaySteps(
     try {
       await ensureSchema(db);
       result.refresh = await refreshStaleCatalogs(await load(services), { ...runOptions, limit: capped });
-      budget.charge(connections(connection, result.refresh.selected));
+      budget.charge(units(connection, result.refresh.selected));
     } catch (error) {
       console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
       result.failed.push('refresh');
       // It may have refreshed any of the connections it was allowed.
-      budget.charge(connections(connection, affordable));
+      budget.charge(units(connection, affordable));
     }
   } else {
     result.deferred.push('refresh');
@@ -361,14 +400,14 @@ async function runGatewaySteps(
     if (budget.canAfford(JOB_MAINTENANCE_COST)) {
       budget.charge(JOB_MAINTENANCE_COST);
       ran = true;
-      // A paid (or unbounded) budget deletes more expired rows in the same one statement.
-      const paid = limits.queries >= WORKERS_PAID_RUN_BUDGET.queries;
+      // A paid budget deletes more expired rows in the same one statement.
       Object.assign(jobs, await runner.maintain(paid ? { purgeLimit: JOB_PAID_PURGE_LIMIT } : {}));
     } else {
       result.deferred.push('job_maintenance');
     }
-    if (budget.canAfford(JOB_RECOVERY_COST)) {
-      budget.charge(JOB_RECOVERY_COST);
+    const recovery = jobRecoveryCost(events);
+    if (budget.canAfford(recovery)) {
+      budget.charge(recovery);
       ran = true;
       Object.assign(jobs, await runner.recover(SCHEDULED_JOB_RECOVERY_LIMIT, { bounded: true }));
     } else {
@@ -380,12 +419,58 @@ async function runGatewaySteps(
     result.failed.push('jobs');
   }
 
-  if (!gcFirst) await collectArtifacts(load, services, budget, limits, result);
+  if (events) await runEventSteps(load, services, budget, result, { ...eventOptions, now, paid });
+
+  if (!gcFirst) await collectArtifacts(load, services, budget, paid, result);
 }
 
 /** Whether this instance serves artifacts: the flag is on and an object store is bound. */
 function artifactsServed(services: ModuleServices): boolean {
   return services.config.artifactsEnabled && services.artifactStorage !== undefined;
+}
+
+/** The MCP Events options of one scheduled run. */
+interface EventStepOptions {
+  deliveryLimit: number | undefined;
+  purge: EventPurgeMode | undefined;
+}
+
+/**
+ * MCP Events retention, then delivery, each only when its worst case still fits: the retention's
+ * one delete per table it cleans (`all` with a paid budget, else the table whose turn it is), then
+ * the delivery step's claim, load and subscription update plus one statement and three fetches per
+ * delivery, as many deliveries as the budget affords up to the limit. Both run in one call; a half
+ * that does not fit is skipped and listed in `result.deferred`.
+ */
+async function runEventSteps(
+  load: (services: ModuleServices) => Promise<GatewayContext>,
+  services: ModuleServices,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  run: EventStepOptions & { now: number; paid: boolean },
+): Promise<void> {
+  let allowed = 0;
+  try {
+    const service = (await load(services)).events;
+    if (!service) return;
+    const purge = run.purge ?? (run.paid ? 'all' : 'rotate');
+    const retention = eventRetentionCost(purge);
+    const retain = budget.canAfford(retention);
+    if (retain) budget.charge(retention);
+    else result.deferred.push('event_retention');
+    const wanted = run.deliveryLimit ?? DEFAULT_DELIVERIES_PER_RUN;
+    allowed = affordableUnits(budget, EVENT_DELIVERY_STEP_COST, EVENT_DELIVERY_COST, wanted);
+    if (allowed > 0) budget.charge(EVENT_DELIVERY_STEP_COST);
+    else if (wanted > 0) result.deferred.push('event_delivery');
+    if (!retain && allowed === 0) return;
+    result.events = await service.deliverDue({ now: run.now, limit: allowed, purge: retain ? purge : 'none' });
+    budget.charge(units(EVENT_DELIVERY_COST, result.events.claimed));
+  } catch (error) {
+    console.error('scheduled event delivery failed', error instanceof Error ? error.name : 'unknown');
+    result.failed.push('events');
+    // It may have attempted any of the deliveries it was allowed.
+    budget.charge(units(EVENT_DELIVERY_COST, allowed));
+  }
 }
 
 /**
@@ -475,7 +560,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), auditRetentionDays });
     },
     async runScheduled(services, maintenance = {}) {
-      const { purgeAuditRounds, purgeCounterRounds, runBudget, ...runOptions } = maintenance;
+      const { purgeAuditRounds, purgeCounterRounds, runBudget, eventDeliveryLimit, eventPurge, ...runOptions } =
+        maintenance;
       const auditRounds = purgeRounds('purgeAuditRounds', purgeAuditRounds, SCHEDULED_PURGE_AUDIT_ROUNDS);
       const counterRounds = purgeRounds('purgeCounterRounds', purgeCounterRounds, SCHEDULED_PURGE_COUNTER_ROUNDS);
       const limits = runBudget ?? runBudgetFor(services.config.scheduledRunBudget);
@@ -485,6 +571,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         purge: null,
         serviceTenantsPurged: null,
         jobs: null,
+        events: null,
         artifactsCollected: null,
         failed: [],
         deferred: [],
@@ -508,7 +595,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.failed.push('purge');
       }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
-        await runGatewaySteps(load, services, budget, limits, result, { ...runOptions, now });
+        await runGatewaySteps(
+          load,
+          services,
+          budget,
+          limits,
+          result,
+          { ...runOptions, now },
+          { deliveryLimit: eventDeliveryLimit, purge: eventPurge },
+        );
       }
       result.budgetRemaining = budget.remaining();
       return result;

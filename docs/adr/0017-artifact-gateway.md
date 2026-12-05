@@ -96,13 +96,22 @@ targets and a `requestState`), and how a result offers download targets
 10. **Retention and GC.** Retention after finalize defaults to 24 hours (5 minutes to 7 days). A
     delete marks the row deleted and expired and removes the bytes best effort; the scheduled run
     then removes the bytes and rows of expired and deleted artifacts, 50 per Free run and 500 per
-    paid run, charged at its worst case (2 D1 queries and one storage call, counted as a fetch).
-    The GC runs last, so it never displaces an existing step, except in the run of each UTC hour's
-    first quarter, where it runs first: a Free run that refreshes two catalogs has no room left for
-    it, and an instance with catalogs due on every run would otherwise never collect. That hourly
-    run may refresh one catalog fewer. The Free arithmetic still holds: no step starts unless its
-    worst case fits 45 queries and 50 fetches. Reads already ignore expired rows, so a deferred GC
-    only delays freeing storage.
+    paid run. The GC is a step of the scheduled run's one per-invocation budget
+    (`SCHEDULED_RUN_BUDGET`, shared with tenant cleanup, the catalog refresh, job upkeep and MCP
+    Events retention and delivery): it starts only while its worst case still fits, else it is
+    listed as `artifact_gc` under `deferred` and waits for the next run. Its worst case is 2 D1
+    queries (the selection and one row delete) and one storage call, an R2 delete of up to 1,000
+    keys charged as a fetch because binding calls count toward the Workers subrequest limits. The
+    budget tests check that a run with the GC spends exactly that much more than the same run
+    without it, on the free and the paid budget. The GC runs last, after MCP Events delivery, so it
+    never displaces an existing step, except in the run of each UTC hour's first quarter, where it
+    runs first: a Free run that refreshes two catalogs has no room left for it, and an instance with
+    catalogs due on every run would otherwise never collect. That hourly run may refresh one catalog
+    fewer. On Free, last after the default refresh and job upkeep it fits (33 queries, 25 fetches;
+    44 and 40 with MCP Events delivering 5 webhooks). On paid, a refresh limit of 35 leaves it room
+    in every run (877 of 900 fetches, 892 with MCP Events); at 36 it waits for the hour's first
+    quarter, where the resumed job waits instead. Reads already ignore expired rows, so a deferred
+    GC only delays freeing storage.
 11. **Purged service tenants.** A trigger on `service_tenants` marks the purged tenant's artifacts
     deleted and expired, so the GC removes their bytes before their rows. The artifact table is not
     added to the purge's per-table row deletes: deleting the rows would orphan the bytes, and one

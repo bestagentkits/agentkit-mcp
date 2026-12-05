@@ -116,6 +116,8 @@ export const API_ERROR_CODES = [
     // Limits.
     'limit_reached',
     'rate_limited',
+    // MCP Events webhooks.
+    'challenge_failed',
     // Exposure profiles.
     'invalid_name',
     ...Object.keys(PROFILE_WRITE_FAILURES),
@@ -320,6 +322,44 @@ export const ApprovalView = z.object({
   consumedAt: timestamp().nullable(),
 });
 
+export const EventSubscriptionView = z.object({
+  id: z.string(),
+  url: z
+    .string()
+    .describe(
+      "The https endpoint with its path and query redacted: scheme, host and port, then `/REDACTED` when a path or query was left out (either may carry the receiver's token). Only the creation response shows the full URL",
+    ),
+  types: z.array(z.string()),
+  status: z
+    .enum(['pending_verification', 'active'])
+    .describe('Nothing is delivered until the endpoint passes the verification challenge'),
+  createdAt: timestamp(),
+  verifiedAt: timestamp().nullable(),
+  lastDeliveryAt: timestamp().nullable(),
+  lastErrorCode: z.string().nullable().describe('Code of the last failed verification or delivery attempt'),
+});
+
+export const EventDeliveryView = z.object({
+  id: z.string().describe('The Standard Webhooks `webhook-id`, the same on every retry'),
+  eventId: z.string(),
+  type: z.string(),
+  status: z.enum(['pending', 'delivered', 'dead', 'cancelled']),
+  attempts: z.number().int(),
+  nextAttemptAt: timestamp(),
+  lastStatus: z.number().int().nullable().describe('HTTP status of the last attempt, when one was answered'),
+  lastErrorCode: z.string().nullable(),
+  createdAt: timestamp(),
+  deliveredAt: timestamp().nullable(),
+  expiresAt: timestamp(),
+});
+
+export const EventTypeView = z.object({
+  type: z.string(),
+  version: z.number().int(),
+  description: z.string(),
+  dataFields: z.array(z.string()),
+});
+
 export const PolicyView = z.object({
   id: z.string(),
   level: z.enum(['user', 'connection', 'tool']),
@@ -454,6 +494,19 @@ export const JobList = z.object({ items: z.array(JobView), nextOffset: nextOffse
 export const JobEnvelope = z.object({ job: JobView });
 export const ApprovalList = z.object({ items: z.array(ApprovalView), nextOffset: nextOffset() });
 export const ApprovalEnvelope = z.object({ approval: ApprovalView });
+export const EventTypeList = z.object({ items: z.array(EventTypeView) });
+export const EventSubscriptionList = z.object({ items: z.array(EventSubscriptionView), nextOffset: nextOffset() });
+export const EventSubscriptionEnvelope = z.object({ subscription: EventSubscriptionView });
+export const EventSubscriptionCreated = z.object({
+  subscription: EventSubscriptionView.extend({
+    url: z.string().describe('The https endpoint as registered, in full; shown only in this response'),
+  }),
+  secret: z
+    .string()
+    .describe('The `whsec_` signing secret, shown only in this response; it is never readable again or logged'),
+  next: z.string().describe('What to do next: store the secret, then verify the endpoint'),
+});
+export const EventDeliveryList = z.object({ items: z.array(EventDeliveryView), nextOffset: nextOffset() });
 export const PolicyList = z.object({ items: z.array(PolicyView), nextOffset: nextOffset() });
 export const PolicyEnvelope = z.object({ policy: PolicyView });
 export const ProfileList = z.object({

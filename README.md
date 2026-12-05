@@ -330,12 +330,21 @@ only what the code in this repository does today.
     OAuth connection costs at most 17 D1 queries and 24 fetches, and at the default limit a run
     makes at most 28 D1 queries and 24 fetches, about half of each Free limit. Each run spends one
     run budget across its steps in order (purge, idle service tenants, catalog refresh, durable
-    jobs, then the artifact GC when artifact storage is bound), counting every statement of a batch as a query: `SCHEDULED_RUN_BUDGET=free` (the
-    default) allows 45 D1 queries and 50 fetches, `paid` 900 of each. A step starts a unit of work
-    (a tenant, a connection, the job upkeep batch, an abandoned job) only while its worst case still
-    fits, refreshes at least one connection when one fits, and leaves the rest pending for the next
-    run (`deferred` in the run's log line); so on `free` a run refreshes at most 2 connections, 1
-    after deleting an idle service tenant (45 queries, 36 fetches). Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
+    jobs, MCP Events retention and delivery, then the artifact GC when artifact storage is bound),
+    counting every statement of a batch as a query: `SCHEDULED_RUN_BUDGET=free` (the default)
+    allows 45 D1 queries and 50 fetches, `paid` 900 of each. A step starts a unit of work (a tenant,
+    a connection, the job upkeep batch, an abandoned job, the events retention delete, a webhook
+    delivery, the artifact GC batch) only while its worst case still fits, refreshes at least one
+    connection when one fits, and leaves the rest pending for the next run (`deferred` in the run's
+    log line); so on `free` a run refreshes at most 2 connections, 1 after deleting an idle service
+    tenant (45 queries, 36 fetches). With MCP Events on, a connection costs 19 queries, so a run
+    refreshes 1 connection and delivers up to 5 webhooks (42 queries, 39 fetches), and after
+    deleting an idle tenant it defers the refresh to the next run and still delivers (37 queries).
+    The artifact GC costs at most 2 queries and 1 fetch (its R2 delete, charged as a fetch): last
+    after the default refresh it fits (33 queries, 25 fetches; 44 and 40 with MCP Events on), after
+    two connections or tenant work it waits, and in the first 15 minutes of each UTC hour it runs
+    first instead, so it collects at least hourly and a limit of 2 then refreshes 1 connection.
+    Workers Free allows 50 external subrequests (the fetches) per invocation, and D1
     queries count separately against D1's own limit of 50 queries per invocation on Free (and the
     1,000 internal-service subrequests), so the default fits both. A renewal the authorization
     server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;
@@ -356,7 +365,12 @@ only what the code in this repository does today.
     `"SCHEDULED_REFRESH_LIMIT": "36"` under the environment's `vars` in `apps/worker/wrangler.jsonc`;
     36 refreshes up to about 144 catalogs an hour when upstreams answer quickly and is the largest
     limit that still leaves the `paid` budget room to resume a job in every run (a larger one
-    refreshes at most 37 connections, the most 900 fetches afford). A run starts no
+    refreshes at most 37 connections, the most 900 fetches afford). With MCP Events on, 35 is the
+    largest that also leaves room for 5 webhook deliveries. With artifact storage bound, 35 also
+    leaves room for the artifact GC in every run (877 of 900 fetches, 892 with MCP Events on); at
+    36 the GC waits for the hour's first quarter, where it runs first and the resumed job waits
+    instead. The paid budget also purges all three events tables in every run instead of one, and
+    collects up to 500 expired artifacts instead of 50. A run starts no
     connection whose 10 s budget (27 s for an OAuth connection, which allows 17 s for the lease waits and the renewal)
     would end past its 5-minute deadline, so slow upstreams (10 s each)
     limit one run to about 30 connections and defer the rest, unclaimed, to the next run.
@@ -415,9 +429,10 @@ only what the code in this repository does today.
     fetch, without redirects, up to `ARTIFACTS_MAX_BYTES`.
   - `MCP_FILE_TRANSFER_ENABLED=true` also serves the draft MCP File Transfer extension
     (`io.modelcontextprotocol/files`) with `artifact_upload`; the draft may change.
-  - The scheduled run removes expired and deleted artifacts, 50 per Free run, charged at its worst
-    case (2 D1 queries and 1 storage call). It runs last, or first in the run of each UTC hour's
-    first quarter so a busy Free instance still collects hourly.
+  - The scheduled run removes expired and deleted artifacts, 50 per Free run and 500 per paid one,
+    as a step of the shared run budget charged at its worst case (2 D1 queries and 1 storage call,
+    counted as a fetch). It runs last, or first in the run of each UTC hour's first quarter so a
+    busy Free instance still collects hourly; when its worst case no longer fits it is deferred.
 - **Management API** under `/api/v1` (Bearer token with `mcp:manage`, owner-scoped):
   `connections` (create, list, read, `PATCH` to enable or disable, to trust the upstream's annotations, to auto-approve its new resources, templates and prompts (`autoApproveContent`) and to replace the credential,
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
@@ -571,6 +586,21 @@ only what the code in this repository does today.
     `503 import_failed` with the items saying which connections exist, and audits the outcome.
 
   New connections start `pending`; check each with `.../test`.
+
+- **MCP Events webhooks** (`MCP_EVENTS_ENABLED=true` with `MODULES=gateway`, off by default): a
+  person with an `mcp:manage` token (a person acting directly, not a service principal or delegated token, and without `mcp:invoke`)
+  subscribes an `https` endpoint to `approval.required`, `mcp.tool.schema_changed` and
+  `mcp.server.disconnected` under `/api/v1/events/subscriptions`. The signing secret and the full
+  URL are answered once, at creation; later reads show the URL as scheme, host and port with
+  `/REDACTED` in place of its path and query, which may carry the receiver's token. The endpoint
+  receives nothing until it echoes a signed verification challenge. Events are
+  written to a durable outbox in the same transaction as the change they describe, delivered right
+  after that commit (once more 3 seconds later if that attempt fails) and retried by the cron, at
+  least once, signed with Standard Webhooks HMAC-SHA256, with backoff, expiry, dead letters and
+  per-owner quotas; access is checked again before every attempt. An `approval.required` notice is
+  best effort: treat `GET /api/v1/approvals` as the source of truth. The wire format follows the SEP-3415 webhook delivery mode,
+  but the native `io.modelcontextprotocol/events` extension is not advertised
+  ([ADR 0015](docs/adr/0015-mcp-events-webhook-gateway.md)).
 
 - **Build with AK** (`MODULES=build_with_ak`, off by default): the tools, prompts and resources of
   the standalone Build with AK MCP, served by the gateway under the same names and input schemas
@@ -732,6 +762,7 @@ Configuration (Worker vars or environment):
 | `SCHEDULED_REFRESH_LIMIT`            | Most upstream catalogs one cron run refreshes, 1 to 100; default 1 uses about half of the Workers Free budget; the run budget may refresh fewer (on `free` at most 2), so on Workers Paid also set `SCHEDULED_RUN_BUDGET` to `paid` (see the run budget above)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `SCHEDULED_RUN_BUDGET`               | Per-invocation budget of one cron run: `free` (default, 45 D1 queries and 50 fetches, Workers Free) or `paid` (900 and 900, Workers Paid); any other value is refused at startup                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `UPSTREAM_MAX_RESULT_BYTES`          | Bytes one `mcp_call_tool` result may use: whole bytes, 1 to 33554432 (32 MiB), default 2097152 (2 MiB)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `MCP_EVENTS_ENABLED`                 | `true` mounts the `/api/v1/events` webhook subscription routes, records events and delivers them right after their commit, with cron retries; needs `gateway` in `MODULES`. Off by default: no routes, no outbox writes ([ADR 0015](docs/adr/0015-mcp-events-webhook-gateway.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `MCP_TASKS_ENABLED`                  | `true` advertises the MCP Tasks extension, serves `tasks/get`, `tasks/update` and `tasks/cancel`, and registers `mcp_refresh_catalog`; needs the gateway module. Default off; staging sets it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `ARTIFACTS_ENABLED`                  | `true` serves the artifact gateway (`/api/v1/artifacts`, the transfer routes, the `artifact_*` tools); needs the gateway module and a storage adapter (the `ARTIFACTS` binding or `ARTIFACTS_DIR`), else it reports as unavailable. Default off                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `ARTIFACTS`                          | Optional R2 bucket binding (Worker) holding artifact bytes; not bound in `wrangler.jsonc`, so staging keeps artifacts off                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -804,7 +835,8 @@ are refused, so the remaining rows can only be removed from the database directl
 With `MODULES=gateway`, upstream requests pass the same SSRF checks as on Workers, and Node also pins
 each connection: a connect-time DNS lookup refuses any address outside that policy, so a hostname
 cannot pass the DNS check with a public address and then connect to a private, link-local or cloud
-metadata one. SkillX registry requests are pinned the same way; the token key-set and DNS-over-HTTPS
+metadata one. SkillX registry requests and MCP Events webhooks are pinned the same way, always
+refusing private addresses even with `UPSTREAM_ALLOW_PRIVATE_NETWORKS=true`; the token key-set and DNS-over-HTTPS
 requests, whose targets the operator sets, are not. Network egress rules that deny RFC 1918,
 link-local and metadata ranges are still good defense in depth for the container. Expired audit events and rate limit counters are purged at
 start and every 15 minutes; a failed run is logged by error name and retried on the next tick.

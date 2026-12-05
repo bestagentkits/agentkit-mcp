@@ -1002,6 +1002,14 @@ describe('gateway module scheduled run', () => {
     await expect(module.runScheduled(s.services, { purgeCounterRounds: 101 })).rejects.toThrow(RangeError);
   });
 
+  it('keeps the free run budget when SCHEDULED_RUN_BUDGET says free', async () => {
+    const s = await setup({ SCHEDULED_REFRESH_LIMIT: '3', SCHEDULED_RUN_BUDGET: 'free' });
+    for (const name of ['a', 'b', 'c', 'd']) await s.addConnection(name, null);
+    const run = await createGatewayModule(s.options).runScheduled(s.services, { now: NOW });
+    expect(run.refresh).toMatchObject({ selected: 2 });
+    expect(run.budgetRemaining).toEqual({ queries: 0, fetches: WORKERS_FREE_RUN_BUDGET.fetches - 2 * 24 });
+  });
+
   it('does nothing without a database', async () => {
     const s = await setup();
     const result = await createGatewayModule(s.options).runScheduled({ ...s.services, db: undefined });
@@ -1010,6 +1018,7 @@ describe('gateway module scheduled run', () => {
       purge: null,
       serviceTenantsPurged: null,
       jobs: null,
+      events: null,
       artifactsCollected: null,
       failed: [],
       deferred: [],

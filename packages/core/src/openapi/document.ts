@@ -10,6 +10,12 @@ import {
 import { SCOPES } from '../auth/scopes.js';
 import { CapabilitiesDocument } from '../capabilities.js';
 import { MAX_CATALOG_ITEMS_PER_LIST } from '../catalog/catalog-items.js';
+import {
+  DEFAULT_DELIVERIES_PER_RUN,
+  DELIVERY_STATUSES,
+  MAX_DELIVERY_ATTEMPTS,
+  MAX_SUBSCRIPTIONS_PER_OWNER,
+} from '../events/index.js';
 import { JOB_TTL_MS, MAX_ACTIVE_JOBS_PER_OWNER } from '../modules/gateway/catalog-refresh-jobs.js';
 import {
   MAX_CONNECTIONS_PER_OWNER,
@@ -25,6 +31,7 @@ import {
   ResourceApprovalBody,
 } from '../modules/gateway/rest-catalog-items.js';
 import { ConnectionPatch, NewConnectionBody } from '../modules/gateway/rest-connections.js';
+import { EVENT_ROUTE_FAILURES, NewSubscriptionBody } from '../modules/gateway/rest-events.js';
 import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
 import { NewJobBody } from '../modules/gateway/rest-jobs.js';
@@ -82,6 +89,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   PromptApprovalRequest: PromptApprovalBody,
   ApprovalDecisionRequest: DecisionBody,
   PolicyRequest: PolicyBody,
+  NewEventSubscriptionRequest: NewSubscriptionBody,
   NewProfileRequest: NewProfileBody,
   ProfilePatchRequest: ProfilePatch,
   NewJobRequest: NewJobBody,
@@ -126,6 +134,14 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   CatalogItemEnvelope: S.CatalogItemEnvelope,
   ApprovalList: S.ApprovalList,
   ApprovalEnvelope: S.ApprovalEnvelope,
+  EventTypeView: S.EventTypeView,
+  EventTypeList: S.EventTypeList,
+  EventSubscriptionView: S.EventSubscriptionView,
+  EventSubscriptionList: S.EventSubscriptionList,
+  EventSubscriptionEnvelope: S.EventSubscriptionEnvelope,
+  EventSubscriptionCreated: S.EventSubscriptionCreated,
+  EventDeliveryView: S.EventDeliveryView,
+  EventDeliveryList: S.EventDeliveryList,
   PolicyList: S.PolicyList,
   PolicyEnvelope: S.PolicyEnvelope,
   ProfileView: S.ProfileView,
@@ -176,6 +192,8 @@ const profileFailures = (only: readonly (keyof typeof PROFILE_WRITE_FAILURES)[])
   byStatus(Object.fromEntries(Object.entries(PROFILE_WRITE_FAILURES).map(([code, [status]]) => [code, status])), only);
 
 const UPSTREAM_502 = S.UPSTREAM_CODES.filter((code) => code !== 'renewal_busy');
+
+const EVENTS_ONLY = 'Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404.';
 
 const OPERATIONS: readonly Operation[] = [
   {
@@ -705,6 +723,90 @@ const OPERATIONS: readonly Operation[] = [
   },
   {
     method: 'get',
+    path: '/events/types',
+    operationId: 'listEventTypes',
+    tag: 'events',
+    summary: 'The MCP Events catalog: each event type, its version and payload fields',
+    description: EVENTS_ONLY,
+    access: 'manage',
+    ok: { 200: 'EventTypeList' },
+  },
+  {
+    method: 'get',
+    path: '/events/subscriptions',
+    operationId: 'listEventSubscriptions',
+    tag: 'events',
+    summary: "List the caller's webhook subscriptions, URLs redacted to scheme, host and port (never their secrets)",
+    description: EVENTS_ONLY,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'EventSubscriptionList' },
+  },
+  {
+    method: 'post',
+    path: '/events/subscriptions',
+    operationId: 'createEventSubscription',
+    tag: 'events',
+    summary: 'Register a webhook; answers its signing secret and full URL once. It delivers nothing until verified',
+    description: `${EVENTS_ONLY} Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed. The URL must be https, carry no credentials or fragment, and resolve only to public addresses that are not this gateway. At most ${MAX_SUBSCRIPTIONS_PER_OWNER} subscriptions per owner.`,
+    access: 'manage',
+    body: 'NewEventSubscriptionRequest',
+    ok: { 201: 'EventSubscriptionCreated' },
+    errors: merge(
+      { 400: ['invalid_url', ...S.DESTINATION_CODES] },
+      byStatus(EVENT_ROUTE_FAILURES, ['principal_not_allowed', 'limit_reached']),
+    ),
+  },
+  {
+    method: 'get',
+    path: '/events/subscriptions/{id}',
+    operationId: 'getEventSubscription',
+    tag: 'events',
+    summary: 'One webhook subscription, its URL redacted to scheme, host and port',
+    description: EVENTS_ONLY,
+    access: 'manage',
+    ok: { 200: 'EventSubscriptionEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/events/subscriptions/{id}/verify',
+    operationId: 'verifyEventSubscription',
+    tag: 'events',
+    summary: 'Send the signed verification challenge; the endpoint must echo it to activate the subscription',
+    description: `${EVENTS_ONLY} Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed. POSTs \`{"type":"verification","challenge":"<nonce>"}\` signed like a delivery, without following redirects, and expects a 2xx JSON answer \`{"challenge":"<nonce>"}\`. An active subscription is answered as it is.`,
+    access: 'manage',
+    ok: { 200: 'EventSubscriptionEnvelope' },
+    errors: merge(
+      { 404: ['not_found'] },
+      byStatus(EVENT_ROUTE_FAILURES, ['principal_not_allowed', 'challenge_failed']),
+    ),
+  },
+  {
+    method: 'delete',
+    path: '/events/subscriptions/{id}',
+    operationId: 'deleteEventSubscription',
+    tag: 'events',
+    summary: 'Delete a webhook subscription; its waiting deliveries are cancelled',
+    description: `${EVENTS_ONLY} Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed.`,
+    access: 'manage',
+    ok: { 204: null },
+    errors: merge({ 404: ['not_found'] }, byStatus(EVENT_ROUTE_FAILURES, ['principal_not_allowed'])),
+  },
+  {
+    method: 'get',
+    path: '/events/subscriptions/{id}/deliveries',
+    operationId: 'listEventDeliveries',
+    tag: 'events',
+    summary: 'Redacted delivery diagnostics: states, attempts, HTTP statuses and error codes, never payloads',
+    description: `${EVENTS_ONLY} Deliveries run from the scheduled job (${DEFAULT_DELIVERIES_PER_RUN} per run by default), at most ${MAX_DELIVERY_ATTEMPTS} attempts each with exponential backoff, and are kept 7 days after they finish.`,
+    access: 'manage',
+    query: ['deliveryStatus', 'limit', 'offset'],
+    ok: { 200: 'EventDeliveryList' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
     path: '/oauth/client-metadata.json',
     operationId: 'getOAuthClientMetadata',
     tag: 'oauth-public',
@@ -762,6 +864,12 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     schema: { type: 'string', enum: [...APPROVAL_STATUSES] },
+  },
+  deliveryStatus: {
+    name: 'status',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: [...DELIVERY_STATUSES] },
   },
 };
 
@@ -995,6 +1103,10 @@ export function buildOpenApiDocument() {
       { name: 'policies', description: "The owner's allow, deny and approve rules" },
       { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },
       { name: 'jobs', description: 'Durable background jobs (also served as MCP tasks)' },
+      {
+        name: 'events',
+        description: 'MCP Events webhook subscriptions and delivery diagnostics (only with MCP_EVENTS_ENABLED)',
+      },
       { name: 'artifacts', description: 'Files uploaded or pulled into short-lived artifact storage' },
       {
         name: 'artifact-transfers',

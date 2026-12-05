@@ -52,15 +52,15 @@ natively in an era lands in that era's `capabilities.extensions` (the `initializ
 2025-11-25, `server/discover` on 2026-07-28), and server construction fails if anything else would.
 No extension is forwarded from or declared to an upstream.
 
-| Extension                                                  | 2026-07-28 | 2025-11-25 | A host without it, or every host when not served                              | Upstream      |
-| ---------------------------------------------------------- | ---------- | ---------- | ----------------------------------------------------------------------------- | ------------- |
-| `io.modelcontextprotocol/skills`                           | Native     | Native     | `skills_search`, `skills_list_available`, `skills_read`                       | Not forwarded |
-| `io.modelcontextprotocol/tasks`                            | Optional   | Not served | Synchronous `tools/call`; `mcp_refresh_catalog` answers with the result       | Not forwarded |
-| `io.modelcontextprotocol/files` (draft)                    | Optional   | Not served | `artifact_create_upload`, then a `PUT` of the bytes, then `artifact_finalize` | Not forwarded |
-| `io.modelcontextprotocol/ui`                               | Not served | Not served | Text and structured tool results; no `ui://` reference is relayed             | Not forwarded |
-| `io.modelcontextprotocol/events`                           | Not served | Not served | `list_changed` over `subscriptions/listen` (2026 era), with no payload        | Not forwarded |
-| `io.modelcontextprotocol/oauth-client-credentials`         | Accepted   | Accepted   | Interactive OAuth sign-in; negotiated in authorization metadata, not here     | Not forwarded |
-| `io.modelcontextprotocol/enterprise-managed-authorization` | Not served | Not served | Interactive OAuth sign-in or client credentials                               | Not forwarded |
+| Extension                                                  | 2026-07-28 | 2025-11-25 | A host without it, or every host when not served                                                                                                | Upstream      |
+| ---------------------------------------------------------- | ---------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `io.modelcontextprotocol/skills`                           | Native     | Native     | `skills_search`, `skills_list_available`, `skills_read`                                                                                         | Not forwarded |
+| `io.modelcontextprotocol/tasks`                            | Optional   | Not served | Synchronous `tools/call`; `mcp_refresh_catalog` answers with the result                                                                         | Not forwarded |
+| `io.modelcontextprotocol/files` (draft)                    | Optional   | Not served | `artifact_create_upload`, then a `PUT` of the bytes, then `artifact_finalize`                                                                   | Not forwarded |
+| `io.modelcontextprotocol/ui`                               | Not served | Not served | Text and structured tool results; no `ui://` reference is relayed                                                                               | Not forwarded |
+| `io.modelcontextprotocol/events`                           | Not served | Not served | `list_changed` over `subscriptions/listen` (2026 era); with `MCP_EVENTS_ENABLED`, webhooks ([ADR 0015](adr/0015-mcp-events-webhook-gateway.md)) | Not forwarded |
+| `io.modelcontextprotocol/oauth-client-credentials`         | Accepted   | Accepted   | Interactive OAuth sign-in; negotiated in authorization metadata, not here                                                                       | Not forwarded |
+| `io.modelcontextprotocol/enterprise-managed-authorization` | Not served | Not served | Interactive OAuth sign-in or client credentials                                                                                                 | Not forwarded |
 
 Optional means served only when the instance turns the feature on: Tasks while `MCP_TASKS_ENABLED`
 is on and the gateway module runs with its database (the capability document states the condition).
@@ -251,6 +251,21 @@ capabilities the MCP server advertises.
   [`gateway-listen.test.ts`](../packages/core/test/gateway/gateway-listen.test.ts)). No host has
   held a listen stream open against a deployment, and how long Workers keeps one open in production
   is unmeasured.
+- **MCP Events are not native.** The `io.modelcontextprotocol/events` extension (SEP-3415) is not
+  advertised: the extension registry lists it as not served in either era, so the capability
+  document shows it with `enabled: false` and it never appears in `server/discover` or `initialize`,
+  whatever `MCP_EVENTS_ENABLED` says. No host has subscribed to it through the gateway; see the
+  [evidence](phase-0-evidence.md#mcp-events-extension). The gateway's own webhook delivery
+  (`MCP_EVENTS_ENABLED`, off by default) follows the extension's webhook wire format and is verified
+  in-process only (signatures against the Standard Webhooks test vector, verification, SSRF and
+  redirect refusal, immediate delivery after the commit with one retry 3 seconds later and no second send by the
+  cron, retry,
+  dead letters, dedupe, access rechecks, tenant isolation and the `approval.required`,
+  `mcp.tool.schema_changed` and `mcp.server.disconnected` producers in
+  [`events-webhooks.test.ts`](../packages/core/test/events/events-webhooks.test.ts), and the
+  whole scheduled run's Workers Free budget with events on in
+  [`scheduled-refresh-budget.test.ts`](../packages/core/test/gateway/scheduled-refresh-budget.test.ts)). No deployment
+  enables it and no real receiver has been tested ([ADR 0015](adr/0015-mcp-events-webhook-gateway.md)).
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the
   gateway. Delivering a skill file is not proof that the host activates it.
 - **Node adapter without a host result.** The Node adapter (`apps/node`, Docker image) exists and

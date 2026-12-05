@@ -1,5 +1,5 @@
 import { canDecideApprovals, type Principal } from '../auth/principal.js';
-import type { SqlDatabase } from '../store/sql.js';
+import type { BatchExtension, SqlDatabase } from '../store/sql.js';
 import { canonicalJson } from './canonical-json.js';
 
 export const DEFAULT_APPROVAL_TTL_MS = 10 * 60 * 1000;
@@ -58,6 +58,20 @@ export interface ApprovalServiceOptions {
   now?: () => number;
   ttlMs?: number;
   newId?: () => string;
+  /**
+   * Statements committed in the same batch as a newly stored pending approval (the MCP Events
+   * outbox), after its insert. They must take effect only when that row exists, because the insert
+   * is skipped while a live pending approval for the same call already waits. `afterCommit` runs
+   * only when this request stored the approval.
+   */
+  onPending?: (approval: {
+    id: string;
+    owner: string;
+    connectionId: string;
+    toolName: string;
+    createdAt: number;
+    expiresAt: number;
+  }) => Promise<BatchExtension>;
 }
 
 /** `sha256:<hex>` of the canonical JSON (sorted keys, no whitespace) of tool arguments. */
@@ -125,16 +139,31 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       const at = now();
       const key = [request.owner, request.requesterClientId, request.connectionId, request.toolName];
       const tuple = [...key, request.fingerprint, request.argsDigest];
+      const id = newId();
       // One statement, so two concurrent requests for the same tuple cannot both insert.
-      await db
+      const insert = db
         .prepare(
           `INSERT INTO approvals (id, owner, requester_client_id, connection_id, tool_name, fingerprint, args_digest,
              status, created_at, expires_at)
            SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?
            WHERE NOT EXISTS (SELECT 1 FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?)`,
         )
-        .bind(newId(), ...tuple, at, at + ttlMs, ...tuple, at)
-        .run();
+        .bind(id, ...tuple, at, at + ttlMs, ...tuple, at);
+      const also = options.onPending
+        ? await options.onPending({
+            id,
+            owner: request.owner,
+            connectionId: request.connectionId,
+            toolName: request.toolName,
+            createdAt: at,
+            expiresAt: at + ttlMs,
+          })
+        : undefined;
+      let extensionResults: unknown[] = [];
+      // The extension's statements follow the insert in the batch.
+      if (also && also.statements.length > 0)
+        extensionResults = (await db.batch([insert, ...also.statements])).slice(1);
+      else await insert.run();
       const row = await db
         .prepare(
           `SELECT id FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?
@@ -143,6 +172,7 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
         .bind(...tuple, at)
         .first<{ id: string }>();
       if (!row) throw new Error('Approval request was not stored');
+      if (row.id === id) also?.afterCommit?.(extensionResults);
       return row.id;
     },
 
