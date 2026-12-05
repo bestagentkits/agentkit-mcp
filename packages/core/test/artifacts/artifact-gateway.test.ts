@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { FINALIZE_WINDOW_MS, UPLOAD_INTENT_TTL_MS } from '../../src/artifacts/artifact-intents.js';
+import {
+  FINALIZE_WINDOW_MS,
+  intentNonce,
+  principalDigest,
+  sealIntent,
+  UPLOAD_INTENT_TTL_MS,
+} from '../../src/artifacts/artifact-intents.js';
 import { MAX_ARTIFACT_BYTES_PER_OWNER, sha256Hex } from '../../src/artifacts/artifact-service.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
@@ -13,6 +19,7 @@ import {
 import { type RunCost, UNBOUNDED_RUN_BUDGET, WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { createDohResolver, type Resolver } from '../../src/net/dns.js';
 import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
+import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
 import { auditRows, createGatewayHarness, KEYRING, type Payload, stubResolver } from '../gateway/gateway-harness.js';
 import { STORAGE_FIXTURES, type StorageFixture } from './artifact-fixtures.js';
 
@@ -449,6 +456,46 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
     expect(refused.json.error).toBe('transfer_failed');
     expect(contacted).toEqual(['files.example.com']);
     expect(await t.fixture.count()).toBe(1);
+  });
+
+  it('refuses a transfer intent sealed for another principal of the same artifact', async () => {
+    // A keyring generated for this run, so the test can seal intents the instance accepts.
+    const key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+    const keyring = JSON.stringify({ k1: key });
+    const t = await setup({ DATA_ENCRYPTION_KEYS: keyring });
+    const vault = createCredentialVault(await parseKeyring(keyring));
+    const created = await t.create(t.manage, TEXT);
+    const id = created.json.artifact.id as string;
+    const row = await t.h.db
+      .prepare('SELECT owner, client_id, grant_id FROM artifacts WHERE id = ?')
+      .bind(id)
+      .first<{ owner: string; client_id: string; grant_id: string | null }>();
+    if (!row) throw new Error('the pending artifact is missing');
+    const intentFor = async (principal: { owner: string; clientId: string; grantId: string | null }) =>
+      sealIntent(vault, {
+        v: 2,
+        action: 'upload',
+        artifactId: id,
+        principal: await principalDigest(principal),
+        aud: 'https://gw.test',
+        exp: t.clock.now + 60_000,
+        nonce: intentNonce(),
+      });
+    const upload = { url: created.json.upload.url };
+
+    for (const other of [
+      { owner: row.owner, clientId: 'client-2', grantId: row.grant_id },
+      { owner: 'user-2', clientId: row.client_id, grantId: row.grant_id },
+      { owner: row.owner, clientId: row.client_id, grantId: 'another-grant' },
+    ]) {
+      const refused = await t.put(upload, TEXT, { 'Artifact-Intent': await intentFor(other) });
+      expect(refused.status).toBe(401);
+      expect(refused.json?.error).toBe('invalid_intent');
+    }
+    expect(await t.fixture.count()).toBe(0);
+    // The same intent sealed for the artifact's own principal is accepted.
+    const own = { owner: row.owner, clientId: row.client_id, grantId: row.grant_id };
+    expect((await t.put(upload, TEXT, { 'Artifact-Intent': await intentFor(own) })).status).toBe(200);
   });
 
   describe('finalize', () => {
