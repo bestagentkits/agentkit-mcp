@@ -8,7 +8,9 @@ import {
   type ArtifactIntent,
   DOWNLOAD_INTENT_TTL_MS,
   INTENT_HEADER,
+  intentNonce,
   openIntent,
+  principalDigest,
   sealIntent,
   UPLOAD_INTENT_TTL_MS,
 } from './artifact-intents.js';
@@ -20,6 +22,7 @@ import {
   claimUpload,
   collectableArtifacts,
   deleteCollected,
+  findLiveArtifact,
   findOwnedArtifact,
   insertArtifact,
   markDeleted,
@@ -355,14 +358,13 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
   async function target(record: ArtifactRecord, action: 'upload' | 'download', ttlMs: number): Promise<TransferTarget> {
     const exp = Math.min(now() + ttlMs, action === 'upload' ? record.expiresAt : Number.MAX_SAFE_INTEGER);
     const intent: ArtifactIntent = {
-      v: 1,
+      v: 2,
       action,
       artifactId: record.id,
-      owner: record.owner,
-      clientId: record.clientId,
-      grantId: record.grantId,
+      principal: await principalDigest(record),
       aud: deps.origin,
       exp,
+      nonce: intentNonce(),
     };
     return {
       method: action === 'upload' ? 'PUT' : 'GET',
@@ -385,8 +387,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       aud: deps.origin,
       now: at,
     });
-    const record = intent ? await findOwnedArtifact(db, intent.owner, artifactId, at) : null;
-    if (!intent || !record || !sameBinding(record, intent)) {
+    const record = intent ? await findLiveArtifact(db, artifactId, at) : null;
+    if (!intent || !record || (await principalDigest(record)) !== intent.principal) {
       throw new ArtifactError(
         'invalid_intent',
         'The transfer intent is missing, expired or not valid for this artifact',

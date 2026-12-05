@@ -1,12 +1,18 @@
 import type { CredentialVault, EncryptedCredential } from '../upstream/credential-vault.js';
+import type { ArtifactPrincipal } from './artifact-store.js';
 
 /**
  * Transfer intents: short-lived, AEAD-sealed tokens that authorize one upload or download of one
  * artifact. Sealed with the gateway keyring (AES-256-GCM, bound to a fixed context and the
  * `artifact.intent` purpose), so a token cannot be forged, altered, replayed as another sealed value,
  * or opened by a deployment with a different keyring. The payload names the action, the artifact,
- * the principal (owner, client, grant), the audience (this instance's origin) and the expiry; the
- * receiving route re-checks all of them against the stored row on every use.
+ * the principal, the audience (this instance's origin), the expiry and a random nonce; the receiving
+ * route re-checks all of them against the stored row on every use.
+ *
+ * The principal (owner, client, grant) is bound as a SHA-256 digest of the three values rather than
+ * the values themselves: token claims have no length limit, and a digest keeps every intent the same
+ * size, so a long subject never pushes a token past the length checks. The receiving route computes
+ * the digest of the row's principal and requires it to equal the intent's.
  *
  * Tokens travel in the `Artifact-Intent` request header, never in a URL, so request logs and
  * browser history never hold one. Nothing logs or audits a token.
@@ -15,16 +21,37 @@ import type { CredentialVault, EncryptedCredential } from '../upstream/credentia
 export type IntentAction = 'upload' | 'download';
 
 export interface ArtifactIntent {
-  v: 1;
+  v: 2;
   action: IntentAction;
   artifactId: string;
-  owner: string;
-  clientId: string;
-  grantId: string | null;
+  /** {@link principalDigest} of the artifact's owner, client and grant. */
+  principal: string;
   /** The origin of the instance that issued it. */
   aud: string;
   /** Unix milliseconds. */
   exp: number;
+  /** 16 random bytes, base64url: tells two intents for the same artifact apart. */
+  nonce: string;
+}
+
+const toBase64Url = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+
+/**
+ * A fixed-size binding of a principal: base64url SHA-256 of the JSON array `[owner, clientId,
+ * grantId]`. JSON keeps the encoding unambiguous, so two different principals never share an input.
+ */
+export async function principalDigest(principal: ArtifactPrincipal): Promise<string> {
+  const input = new TextEncoder().encode(JSON.stringify([principal.owner, principal.clientId, principal.grantId]));
+  return toBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', input)));
+}
+
+/** A new intent nonce. */
+export function intentNonce(): string {
+  return toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
 }
 
 /** The header that carries an intent. */
@@ -81,14 +108,13 @@ function isIntent(value: unknown): value is ArtifactIntent {
   if (value === null || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
   return (
-    v.v === 1 &&
+    v.v === 2 &&
     (v.action === 'upload' || v.action === 'download') &&
     typeof v.artifactId === 'string' &&
-    typeof v.owner === 'string' &&
-    typeof v.clientId === 'string' &&
-    (v.grantId === null || typeof v.grantId === 'string') &&
+    typeof v.principal === 'string' &&
     typeof v.aud === 'string' &&
     typeof v.exp === 'number' &&
-    Number.isFinite(v.exp)
+    Number.isFinite(v.exp) &&
+    typeof v.nonce === 'string'
   );
 }

@@ -1,6 +1,7 @@
 import type { CallToolResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { principalDigest } from '../../artifacts/artifact-intents.js';
 import { ArtifactError, artifactPrincipal, validFilename } from '../../artifacts/artifact-service.js';
 import { findArtifactForPrincipal } from '../../artifacts/artifact-store.js';
 import { ARTIFACT_MIME_TYPES, type ArtifactMimeType } from '../../artifacts/content-inspection.js';
@@ -89,12 +90,12 @@ function decodeBase64(value: string): Uint8Array | null {
 }
 
 interface UploadState {
-  v: 1;
+  v: 2;
   tool: typeof TOOL;
   argsDigest: string;
   artifactId: string;
-  clientId: string;
-  grantId: string | null;
+  /** Digest of the caller's owner, client and grant: fixed-size, however long the claims are. */
+  principal: string;
   exp: number;
 }
 
@@ -120,7 +121,14 @@ async function openState(gateway: GatewayContext, owner: string, token: string):
       { owner, connectionId: STATE_BINDING },
       STATE_PURPOSE,
     )) as Partial<UploadState> | null;
-    if (opened?.v !== 1 || opened.tool !== TOOL || typeof opened.artifactId !== 'string') return null;
+    if (
+      opened?.v !== 2 ||
+      opened.tool !== TOOL ||
+      typeof opened.artifactId !== 'string' ||
+      typeof opened.principal !== 'string'
+    ) {
+      return null;
+    }
     return opened as UploadState;
   } catch {
     return null;
@@ -214,8 +222,7 @@ function uploadHandler(principal: Principal, load: () => Promise<GatewayContext>
         if (
           !state ||
           state.argsDigest !== digest ||
-          state.clientId !== binding.clientId ||
-          state.grantId !== binding.grantId ||
+          state.principal !== (await principalDigest(binding)) ||
           state.exp <= gateway.now()
         ) {
           throw invalidParams('Invalid or expired requestState');
@@ -281,12 +288,11 @@ function uploadHandler(principal: Principal, load: () => Promise<GatewayContext>
         return artifactResult((await artifacts.finalize(principal, uploaded)).artifact);
       }
       const requestState = await sealState(gateway, principal.subject, {
-        v: 1,
+        v: 2,
         tool: TOOL,
         argsDigest: digest,
         artifactId: created.artifact.id,
-        clientId: binding.clientId,
-        grantId: binding.grantId,
+        principal: await principalDigest(binding),
         exp: Date.parse(created.upload.expiresAt),
       });
       // Justified cast: an `upload_required` result is the extension's, not a `CallToolResult`;

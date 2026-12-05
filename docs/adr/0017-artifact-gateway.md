@@ -60,8 +60,11 @@ targets and a `requestState`), and how a result offers download targets
    `Artifact-Intent` header. A download target is the same URL with `GET`. The intent is an AEAD
    envelope sealed with the keyring
    ([`artifact-intents.ts`](../../packages/core/src/artifacts/artifact-intents.ts)) naming the
-   action, artifact, owner, client, grant, audience (the gateway origin) and expiry (upload 15
-   minutes and never past the reservation, download 5 minutes). It travels in a header, never a URL,
+   action, artifact, principal, audience (the gateway origin), expiry (upload 15 minutes and never
+   past the reservation, download 5 minutes) and a random nonce. The principal is bound as a
+   SHA-256 digest of owner, client and grant, which the route compares with the digest of the row's
+   principal: token claims have no length limit, and the digest keeps every intent (and the
+   extension's `requestState`) the same size however long they are. It travels in a header, never a URL,
    so it does not reach access logs, referrers or browser history; the transfer routes take no
    bearer token, send no cookies, allow any origin (CORS `*`, since only the header authorizes) and
    answer `Cache-Control: private, no-store`. An upload intent is single-use: the upload claims a

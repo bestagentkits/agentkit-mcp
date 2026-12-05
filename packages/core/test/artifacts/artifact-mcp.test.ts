@@ -156,6 +156,54 @@ describe('artifact MCP tools', () => {
     expect(payload(listed)).toMatchObject({ total: 1, nextOffset: null });
   });
 
+  it('transfers for a principal with very long subject, client and grant ids', async () => {
+    const { h } = await setup({ MCP_FILE_TRANSFER_ENABLED: 'true' });
+    // Each claim alone is longer than the longest intent the transfer routes accept.
+    const long = (prefix: string) => `${prefix}-${'x'.repeat(3000)}`;
+    const agent = await h.token(AGENT, long('user'), long('client'), { grant_id: long('grant') });
+    const client = await h.mcp(agent);
+    const created = await client.callTool({
+      name: 'artifact_create_upload',
+      arguments: { filename: 'notes.txt', mimeType: 'text/plain', size: TEXT.byteLength },
+    });
+    const { artifact, upload } = payload(created);
+    expect((upload.headers['Artifact-Intent'] as string).length).toBeLessThan(1024);
+    expect(await putBytes(h, upload, TEXT)).toBe(200);
+    await client.callTool({ name: 'artifact_finalize', arguments: { artifactId: artifact.id } });
+    const got = await client.callTool({
+      name: 'artifact_get',
+      arguments: { artifactId: artifact.id, includeDownload: true },
+    });
+    const { download } = payload(got);
+    const served = await h.fetchApp(download.url, { headers: download.headers });
+    expect(await served.text()).toBe('hello from an agent\n');
+    await client.close();
+
+    // The extension's requestState binds the same principal at a fixed size too.
+    const args = { file: { id: 'f1', name: 'notes.txt', mimeType: 'text/plain', size: TEXT.byteLength } };
+    const first = await modern(h, agent, 'tools/call', { name: 'artifact_upload', arguments: args }, UPLOADS);
+    expect(first.result.resultType).toBe('upload_required');
+    expect(await putBytes(h, first.result.uploads[0], TEXT)).toBe(200);
+    const retry = await modern(
+      h,
+      agent,
+      'tools/call',
+      { name: 'artifact_upload', arguments: args, requestState: first.result.requestState },
+      UPLOADS,
+    );
+    expect(payload(retry.result).artifact).toMatchObject({ status: 'ready' });
+    // A principal differing only in its grant cannot redeem that intent's artifact.
+    const other = await h.token(AGENT, long('user'), long('client'), { grant_id: `${long('grant')}y` });
+    const stolen = await modern(
+      h,
+      other,
+      'tools/call',
+      { name: 'artifact_upload', arguments: args, requestState: first.result.requestState },
+      UPLOADS,
+    );
+    expect(stolen.error.code).toBe(ProtocolErrorCode.InvalidParams);
+  });
+
   it("hides an artifact from another client and grant of the same owner, not from the owner's console", async () => {
     const { h, agent } = await setup();
     const created = payload(

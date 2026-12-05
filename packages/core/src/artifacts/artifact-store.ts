@@ -190,6 +190,16 @@ export async function artifactUsage(
   return { count: row?.count ?? 0, bytes: row?.bytes ?? 0 };
 }
 
+/**
+ * A live artifact by id alone, or null. Only for a caller that checks the row's principal itself:
+ * the transfer routes, whose sealed intent binds the principal by digest.
+ */
+export async function findLiveArtifact(db: SqlDatabase, id: string, now: number): Promise<ArtifactRecord | null> {
+  if (!ARTIFACT_ID.test(id)) return null;
+  const row = await db.prepare(`SELECT * FROM artifacts WHERE id = ? AND ${LIVE}`).bind(id, now).first<ArtifactRow>();
+  return row ? toRecord(row) : null;
+}
+
 /** The owner's live artifact, or null (also for a deleted or expired one). */
 export async function findOwnedArtifact(
   db: SqlDatabase,
