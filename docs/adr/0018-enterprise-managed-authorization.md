@@ -148,7 +148,9 @@ authority.
     `audit_events.enterprise` column; token endpoint refusals for a trusted issuer are audited under
     the organization's admin once per reason and minute, and assertions from untrusted issuers are
     not audited at all, so unauthenticated callers cannot fill the audit table. Grant rows are
-    kept 24 hours past expiry for the admin's grant list.
+    kept 24 hours past expiry for the admin's grant list; up to 50 of an organization's expired
+    rows are purged in the batch that records its next grant, so EMA adds no step to the scheduled
+    run and nothing to its shared per-invocation budget (`SCHEDULED_RUN_BUDGET`).
 12. **The organization registry is the default entitlement.** The token endpoint issues a grant
     only when the entitlement decision answers true. By default, on both adapters and with nothing
     else to configure, that decision is the registry itself
