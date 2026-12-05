@@ -100,7 +100,8 @@ targets and a `requestState`), and how a result offers download targets
     (`SCHEDULED_RUN_BUDGET`, shared with tenant cleanup, the catalog refresh, job upkeep and MCP
     Events retention and delivery): it starts only while its worst case still fits, else it is
     listed as `artifact_gc` under `deferred` and waits for the next run. Its worst case is 2 D1
-    queries (the selection and one row delete) and one storage call, an R2 delete of up to 1,000
+    queries (the selection, and one row delete that passes the ids as one JSON parameter, since D1
+    binds at most 100 parameters per statement) and one storage call, an R2 delete of up to 1,000
     keys charged as a fetch because binding calls count toward the Workers subrequest limits. The
     budget tests check that a run with the GC spends exactly that much more than the same run
     without it, on the free and the paid budget. The GC runs last, after MCP Events delivery, so it

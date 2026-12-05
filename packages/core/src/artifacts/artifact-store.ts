@@ -338,12 +338,16 @@ export async function collectableArtifacts(
   return results.map((row) => ({ id: row.id, storageKey: row.storage_key }));
 }
 
-/** Delete collected rows, each only if it is still expired (an upload never revives one, but check). */
+/**
+ * Delete collected rows, each only if it is still expired (an upload never revives one, but check).
+ * The ids travel as one JSON parameter: D1 binds at most 100 parameters per statement, fewer than a
+ * paid GC batch, and one statement keeps the GC's declared cost whatever the batch size.
+ */
 export async function deleteCollected(db: SqlDatabase, ids: readonly string[], now: number): Promise<number> {
   if (ids.length === 0) return 0;
   const result = await db
-    .prepare(`DELETE FROM artifacts WHERE id IN (${ids.map(() => '?').join(', ')}) AND expires_at <= ?`)
-    .bind(...ids, now)
+    .prepare('DELETE FROM artifacts WHERE id IN (SELECT value FROM json_each(?)) AND expires_at <= ?')
+    .bind(JSON.stringify(ids), now)
     .run();
   return result.meta.changes;
 }
