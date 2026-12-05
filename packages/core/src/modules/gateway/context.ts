@@ -1,3 +1,4 @@
+import { type ArtifactService, createArtifactService } from '../../artifacts/artifact-service.js';
 import { type AuditSink, redactPayload, withoutPayloads } from '../../audit/audit.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { type GatewayConfig, isLoopback } from '../../config.js';
@@ -8,7 +9,7 @@ import { type ApprovalService, createApprovalService } from '../../policy/approv
 import type { SqlDatabase } from '../../store/sql.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
 import { credentialSecrets } from '../../upstream/credential.js';
-import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
+import { type CredentialVault, createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
 import { createOAuthService, type OAuthService } from '../../upstream/oauth-service.js';
 import type { ModuleServices } from '../module.js';
 import { MAX_CONNECTIONS_PER_OWNER } from './limits.js';
@@ -91,12 +92,26 @@ export interface GatewayContext {
   destinationPolicy: DestinationPolicy;
   /**
    * SSRF-safe fetch for one connection; requests carrying `credentialHeaders` never follow
-   * cross-origin redirects. `options.maxRedirects` lowers the redirect allowance (0 refuses all).
+   * cross-origin redirects. `options.maxRedirects` lowers the redirect allowance (0 refuses all);
+   * `maxResponseBytes` and `timeoutMs` replace the guard's body and time bounds.
    */
-  upstreamFetch(credentialHeaders: readonly string[], options?: { maxRedirects?: number }): typeof fetch;
+  upstreamFetch(credentialHeaders: readonly string[], options?: UpstreamFetchOptions): typeof fetch;
+  /** The keyring's sealing operations (credentials, flows, intents, artifact metadata). */
+  vault: CredentialVault;
+  /**
+   * The artifact gateway, present whenever the runtime binds artifact storage, so the scheduled GC
+   * can remove bytes after the feature is turned off. Surfaces also check `config.artifactsEnabled`.
+   */
+  artifacts: ArtifactService | undefined;
   now: () => number;
   /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
   clientAddress(request: Request): string | undefined;
+}
+
+export interface UpstreamFetchOptions {
+  maxRedirects?: number;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
 }
 
 export class GatewayUnavailableError extends Error {
@@ -163,13 +178,38 @@ async function build(
     maxConnections: MAX_CONNECTIONS_PER_OWNER,
     ...(options.sleep ? { sleep: options.sleep } : {}),
   });
+  const audit =
+    options.recordAuditPayloads === true
+      ? stripConnectionSecrets(services.audit, connections)
+      : withoutPayloads(services.audit);
+  const upstreamFetch = (credentialHeaders: readonly string[], fetchOptions: UpstreamFetchOptions = {}) =>
+    createSafeFetch({
+      ...destinationPolicy,
+      credentialHeaders,
+      ...(fetchOptions.maxRedirects !== undefined ? { maxRedirects: fetchOptions.maxRedirects } : {}),
+      ...(fetchOptions.maxResponseBytes !== undefined ? { maxResponseBytes: fetchOptions.maxResponseBytes } : {}),
+      ...(fetchOptions.timeoutMs !== undefined ? { timeoutMs: fetchOptions.timeoutMs } : {}),
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+    });
+  const artifacts = services.artifactStorage
+    ? createArtifactService({
+        db,
+        vault,
+        storage: services.artifactStorage,
+        audit,
+        now,
+        origin: new URL(config.resourceUrl).origin,
+        maxBytes: config.artifactsMaxBytes,
+        transferHosts: config.artifactTransferHosts,
+        // No credential is ever sent, and no redirect is followed: an allowlisted host cannot bounce
+        // the pull to a host that is not on the list.
+        pullFetch: (limits) => upstreamFetch([], { maxRedirects: 0, ...limits }),
+      })
+    : undefined;
   return {
     db,
     config,
-    audit:
-      options.recordAuditPayloads === true
-        ? stripConnectionSecrets(services.audit, connections)
-        : withoutPayloads(services.audit),
+    audit,
     connections,
     oauth,
     catalog: createCatalog(db, now),
@@ -180,13 +220,9 @@ async function build(
     }),
     rateLimiter: createRateLimiter(db, { now, rules }),
     destinationPolicy,
-    upstreamFetch: (credentialHeaders, fetchOptions = {}) =>
-      createSafeFetch({
-        ...destinationPolicy,
-        credentialHeaders,
-        ...(fetchOptions.maxRedirects !== undefined ? { maxRedirects: fetchOptions.maxRedirects } : {}),
-        ...(options.fetch ? { fetch: options.fetch } : {}),
-      }),
+    upstreamFetch,
+    vault,
+    artifacts,
     now,
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
   };

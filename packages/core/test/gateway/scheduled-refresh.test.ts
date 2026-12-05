@@ -864,6 +864,7 @@ describe('gateway module scheduled run', () => {
       purge: null,
       serviceTenantsPurged: null,
       jobs: null,
+      artifactsCollected: null,
       failed: [],
       deferred: [],
       budgetRemaining: WORKERS_FREE_RUN_BUDGET,

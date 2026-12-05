@@ -1,11 +1,18 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import {
+  DEFAULT_ARTIFACT_TTL_S,
+  MAX_ARTIFACT_BYTES_PER_OWNER,
+  MAX_ARTIFACT_TTL_S,
+  MAX_ARTIFACTS_PER_OWNER,
+} from './artifacts/artifact-service.js';
 import { SCOPES } from './auth/scopes.js';
 import type { Principal } from './auth/verifier.js';
 import { MAX_CATALOG_ITEMS_PER_LIST } from './catalog/catalog-items.js';
 import type { GatewayConfig } from './config.js';
 import { LISTEN_MAX_POLLS, LISTEN_POLL_INTERVAL_MS, MAX_LISTEN_STREAMS_PER_OWNER } from './listen.js';
 import type { ModuleState } from './mcp-server.js';
+import { FILES_EXTENSION_ID } from './modules/gateway/artifact-file-meta.js';
 import {
   CONTENT_PAGE_SIZE,
   FEDERATED_CONTENT_SCOPES,
@@ -148,6 +155,22 @@ export const CapabilitiesDocument = z
       })
       .nullable()
       .describe('Upstream gateway features, or null when the gateway module is not running'),
+    artifacts: z
+      .object({
+        enabled: z.boolean().describe('ARTIFACTS_ENABLED is on and a storage adapter is bound'),
+        storage: z.enum(['r2', 'filesystem']).nullable().describe('The bound storage adapter, if any'),
+        maxBytes: z.number().int().describe('Largest artifact accepted (ARTIFACTS_MAX_BYTES)'),
+        maxPerOwner: z.number().int().describe('Live artifacts one owner may hold'),
+        maxBytesPerOwner: z.number().int().describe('Bytes of live artifacts one owner may hold'),
+        defaultTtlSeconds: z.number().int(),
+        maxTtlSeconds: z.number().int(),
+        pull: z.boolean().describe('Artifacts can be pulled from allowlisted transfer hosts'),
+        fileTransferExtension: z
+          .boolean()
+          .describe('The draft MCP File Transfer extension is served (MCP_FILE_TRANSFER_ENABLED)'),
+      })
+      .nullable()
+      .describe('The artifact gateway, or null when the gateway module is not running'),
     subscriptions: z
       .object({
         listChanged: z
@@ -329,6 +352,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
   const contributions = new Map(running.map((state) => [state.module, contributionOf(state.module, services)]));
   const gateway = running.find((state) => state.module.id === GATEWAY_MODULE_ID)?.module;
   const direct = gateway ? contributions.get(gateway)?.direct : null;
+  const artifactsOn = Boolean(gateway && config.artifactsEnabled && services.artifactStorage);
   const contentModules = running.filter((state) => contributions.get(state.module)?.content).map((s) => s.module.id);
   return {
     server: {
@@ -347,6 +371,16 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       { id: SKILLS_EXTENSION_ID, enabled: true, compatibilityTools: [...SKILL_COMPAT_TOOL_NAMES] },
       // Served with the gateway when enabled; a client without it gets the same tools synchronously.
       ...(gateway && config.mcpTasksEnabled ? [{ id: TASKS_EXTENSION_ID, enabled: true, compatibilityTools: [] }] : []),
+      // Draft extension; a client without it uses artifact_create_upload and artifact_finalize.
+      ...(artifactsOn && config.fileTransferEnabled
+        ? [
+            {
+              id: FILES_EXTENSION_ID,
+              enabled: true,
+              compatibilityTools: ['artifact_create_upload', 'artifact_finalize'],
+            },
+          ]
+        : []),
     ],
     modules: [
       {
@@ -404,6 +438,19 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
             maxItemsPerList: MAX_CATALOG_ITEMS_PER_LIST,
             maxCompletionValues: MAX_COMPLETION_VALUES,
           },
+        }
+      : null,
+    artifacts: gateway
+      ? {
+          enabled: artifactsOn,
+          storage: services.artifactStorage?.kind ?? null,
+          maxBytes: config.artifactsMaxBytes,
+          maxPerOwner: MAX_ARTIFACTS_PER_OWNER,
+          maxBytesPerOwner: MAX_ARTIFACT_BYTES_PER_OWNER,
+          defaultTtlSeconds: DEFAULT_ARTIFACT_TTL_S,
+          maxTtlSeconds: MAX_ARTIFACT_TTL_S,
+          pull: artifactsOn && config.artifactTransferHosts.length > 0,
+          fileTransferExtension: artifactsOn && config.fileTransferEnabled,
         }
       : null,
     subscriptions: {

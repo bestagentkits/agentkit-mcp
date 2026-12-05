@@ -5,6 +5,8 @@ import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import { registerFileTransferExtension, registerFileUploadTool } from './artifact-file-transfer.js';
+import { registerArtifactTools } from './artifact-tools.js';
 import {
   gatewayJobRunner,
   JOB_MAINTENANCE_COST,
@@ -169,7 +171,7 @@ export interface GatewayMaintenanceOptions extends ScheduledRefreshOptions {
 }
 
 /** Steps a run left for the next one because their worst case no longer fitted its budget. */
-export type DeferredStep = 'service_tenants' | 'refresh' | 'job_maintenance' | 'job_recovery';
+export type DeferredStep = 'service_tenants' | 'refresh' | 'job_maintenance' | 'job_recovery' | 'artifact_gc';
 
 /**
  * What the purge costs at most: the 2 schema checks of a run, then 2 statements per audit round and
@@ -198,8 +200,10 @@ export interface GatewayMaintenanceResult {
   serviceTenantsPurged: number | null;
   /** Durable job upkeep: expired, settled and purged rows, plus abandoned jobs resumed. */
   jobs: GatewayJobsResult | null;
+  /** Expired and deleted artifacts whose bytes and rows were removed; null when no storage is bound. */
+  artifactsCollected: number | null;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('refresh' | 'purge' | 'service_tenants' | 'jobs')[];
+  failed: ('refresh' | 'purge' | 'service_tenants' | 'jobs' | 'artifacts')[];
   /** Steps left whole for the next run because the run budget could not afford them. */
   deferred: DeferredStep[];
   /** The run budget left after the run, worst cases charged; infinite when unbounded. */
@@ -212,6 +216,17 @@ export interface GatewayJobsResult extends JobMaintenanceResult {
   /** Abandoned jobs given back unfinished because they did not fit the run's bounds. */
   deferred: number;
 }
+
+/**
+ * Worst case of the scheduled artifact GC: the selection and the row delete, plus one storage call
+ * (an R2 binding delete of up to 1,000 keys), charged as a fetch since bindings count toward the
+ * Workers subrequest limit.
+ */
+export const ARTIFACT_GC_COST: RunCost = { queries: 2, fetches: 1 };
+/** Expired artifacts one Workers Free run collects at most. */
+export const ARTIFACT_GC_LIMIT = 50;
+/** Expired artifacts one paid (or unbounded) run collects at most; within one R2 delete call. */
+export const ARTIFACT_GC_PAID_LIMIT = 500;
 
 /** Abandoned jobs one scheduled run resumes at most, whatever `SCHEDULED_REFRESH_LIMIT` says. */
 export const SCHEDULED_JOB_RECOVERY_LIMIT = 1;
@@ -247,6 +262,35 @@ function connections(cost: RunCost, units: number): RunCost {
   return { queries: cost.queries * units, fetches: cost.fetches * units };
 }
 
+/**
+ * Remove the bytes and rows of expired and deleted artifacts, a bounded batch per run, whenever
+ * storage is bound (also with ARTIFACTS_ENABLED off, so bytes are removed after the feature is
+ * turned off). Skipped, and listed in `deferred`, when its worst case no longer fits.
+ */
+async function collectArtifacts(
+  load: (services: ModuleServices) => Promise<GatewayContext>,
+  services: ModuleServices,
+  budget: RunBudget,
+  limits: RunCost,
+  result: GatewayMaintenanceResult,
+): Promise<void> {
+  if (!services.artifactStorage) return;
+  if (!budget.canAfford(ARTIFACT_GC_COST)) {
+    result.deferred.push('artifact_gc');
+    return;
+  }
+  budget.charge(ARTIFACT_GC_COST);
+  try {
+    const artifacts = (await load(services)).artifacts;
+    if (!artifacts) return;
+    const paid = limits.queries >= WORKERS_PAID_RUN_BUDGET.queries;
+    result.artifactsCollected = (await artifacts.collect(paid ? ARTIFACT_GC_PAID_LIMIT : ARTIFACT_GC_LIMIT)).collected;
+  } catch (error) {
+    console.error('scheduled artifact GC failed', error instanceof Error ? error.name : 'unknown');
+    result.failed.push('artifacts');
+  }
+}
+
 async function runGatewaySteps(
   load: (services: ModuleServices) => Promise<GatewayContext>,
   services: ModuleServices,
@@ -259,6 +303,11 @@ async function runGatewaySteps(
   const { db } = services;
   if (!db) return;
   const { now } = runOptions;
+  // The artifact GC runs last, so it never displaces an earlier step, except in the run of each UTC
+  // hour's first quarter, where it runs first: a Workers Free run that refreshes two catalogs has no
+  // room left for it, and an instance with catalogs due every run would otherwise never collect.
+  const gcFirst = new Date(now).getUTCMinutes() < 15;
+  if (gcFirst) await collectArtifacts(load, services, budget, limits, result);
   if (
     budget.canAfford({
       queries: SERVICE_TENANT_STEP_COST.queries + SERVICE_TENANT_WORK_COST.queries,
@@ -329,6 +378,8 @@ async function runGatewaySteps(
     console.error('scheduled job upkeep failed', error instanceof Error ? error.name : 'unknown');
     result.failed.push('jobs');
   }
+
+  if (!gcFirst) await collectArtifacts(load, services, budget, limits, result);
 }
 
 /**
@@ -371,6 +422,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       if (services.config.mcpTasksEnabled) {
         registerRefreshTask(server, principal, context, { startGraceMs: JOB_START_GRACE_MS });
       }
+      if (services.config.artifactsEnabled && services.artifactStorage) {
+        registerArtifactTools(server, principal, context);
+        if (services.config.fileTransferEnabled) {
+          registerFileTransferExtension(server, services.config.artifactsMaxBytes);
+          registerFileUploadTool(server, principal, context, services.config.artifactsMaxBytes);
+        }
+      }
     },
     dynamicTools(services, principal) {
       // A direct tool both reveals catalog metadata and invokes, so it needs both scopes.
@@ -411,6 +469,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         purge: null,
         serviceTenantsPurged: null,
         jobs: null,
+        artifactsCollected: null,
         failed: [],
         deferred: [],
         budgetRemaining: budget.remaining(),

@@ -6,6 +6,7 @@ import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
+import { registerArtifactRoutes, registerArtifactTransferRoutes } from './rest-artifacts.js';
 import { registerCatalogItemRoutes } from './rest-catalog-items.js';
 import { registerConnectionRoutes } from './rest-connections.js';
 import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
@@ -81,6 +82,7 @@ export function registerGatewayRoutes(
   registerApprovalRoutes(api);
   registerProfileRoutes(api);
   registerJobRoutes(api);
+  registerArtifactRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     console.error('gateway api error', error instanceof Error ? error.name : 'unknown');
@@ -90,5 +92,8 @@ export function registerGatewayRoutes(
   // The OAuth callback and client document are reached without a gateway token, so they are mounted
   // ahead of the authenticated sub-app; the callback is authorized by its single-use state alone.
   registerOAuthPublicRoutes(app, services, load);
+  // The artifact transfer routes are authorized by their intent header alone, so they are mounted
+  // ahead of the authenticated sub-app too.
+  registerArtifactTransferRoutes(app, services, load);
   app.route('/api/v1', api);
 }

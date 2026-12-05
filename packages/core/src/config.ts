@@ -56,6 +56,28 @@ export interface GatewayConfig {
    */
   upstreamMaxResultBytes: number;
   /**
+   * `ARTIFACTS_ENABLED`: serve the artifact gateway (REST `/api/v1/artifacts`, the transfer
+   * endpoints and the artifact MCP tools). Off by default. It also needs a storage adapter (an R2
+   * binding on Workers, `ARTIFACTS_DIR` on Node); without one the feature reports as unavailable.
+   */
+  artifactsEnabled: boolean;
+  /**
+   * `ARTIFACTS_MAX_BYTES`: largest artifact accepted, by upload or pull. Positive integer up to
+   * {@link MAX_ARTIFACTS_MAX_BYTES}; bytes are buffered once to compute their digest.
+   */
+  artifactsMaxBytes: number;
+  /**
+   * `ARTIFACTS_TRANSFER_HOSTS`: hostnames an artifact may be pulled from (exact names, or
+   * `*.example.com` for every name under it). Empty means pulls are refused.
+   */
+  artifactTransferHosts: string[];
+  /**
+   * `MCP_FILE_TRANSFER_ENABLED`: advertise the draft MCP File Transfer extension
+   * (`io.modelcontextprotocol/files`) and serve `artifact_upload`. Off by default; needs
+   * `ARTIFACTS_ENABLED`. The extension is an experimental draft whose wire shape may change.
+   */
+  fileTransferEnabled: boolean;
+  /**
    * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
    */
@@ -161,6 +183,15 @@ export interface SkillxConfig {
 export const DEFAULT_UPSTREAM_MAX_RESULT_BYTES = 2 * 1024 * 1024;
 /** Largest accepted `UPSTREAM_MAX_RESULT_BYTES`: 32 MiB, so one call cannot hold an unbounded body. */
 export const MAX_UPSTREAM_MAX_RESULT_BYTES = 32 * 1024 * 1024;
+/** Default `ARTIFACTS_MAX_BYTES`: 10 MiB. */
+export const DEFAULT_ARTIFACTS_MAX_BYTES = 10 * 1024 * 1024;
+/**
+ * Largest accepted `ARTIFACTS_MAX_BYTES`: 32 MiB. An artifact is held in memory once while its digest
+ * is computed, which a 128 MB Worker isolate must survive alongside its other work.
+ */
+export const MAX_ARTIFACTS_MAX_BYTES = 32 * 1024 * 1024;
+/** Most entries in `ARTIFACTS_TRANSFER_HOSTS`. */
+export const MAX_ARTIFACT_TRANSFER_HOSTS = 32;
 
 const AUTH_MODES: readonly AuthMode[] = ['required', 'optional', 'disabled'];
 
@@ -197,6 +228,15 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
       DEFAULT_UPSTREAM_MAX_RESULT_BYTES,
       MAX_UPSTREAM_MAX_RESULT_BYTES,
     ),
+    artifactsEnabled: parseBoolean(env, 'ARTIFACTS_ENABLED'),
+    artifactsMaxBytes: parsePositiveInteger(
+      env,
+      'ARTIFACTS_MAX_BYTES',
+      DEFAULT_ARTIFACTS_MAX_BYTES,
+      MAX_ARTIFACTS_MAX_BYTES,
+    ),
+    artifactTransferHosts: parseTransferHosts(env.ARTIFACTS_TRANSFER_HOSTS),
+    fileTransferEnabled: parseBoolean(env, 'MCP_FILE_TRANSFER_ENABLED'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
     contributorApiUrl: '',
@@ -211,6 +251,9 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     ? requireUrl(env, 'CONTRIBUTOR_API_URL')
     : `${config.issuer}/api/v1/contributor`;
   if (env.CONTRIBUTOR_API_AUDIENCE) config.contributorApiAudience = requireUrl(env, 'CONTRIBUTOR_API_AUDIENCE');
+  if (config.fileTransferEnabled && !config.artifactsEnabled) {
+    throw new Error('MCP_FILE_TRANSFER_ENABLED needs ARTIFACTS_ENABLED=true');
+  }
   const ownerSubject = parseOwnerSubject(env.GATEWAY_OWNER_SUBJECT);
   if (ownerSubject !== undefined) config.ownerSubject = ownerSubject;
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
@@ -446,6 +489,35 @@ function parseOwnerSubject(raw: string | undefined): string | undefined {
     throw new Error('GATEWAY_OWNER_SUBJECT must be a single subject id without whitespace or control characters');
   }
   return value;
+}
+
+const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
+
+/**
+ * `ARTIFACTS_TRANSFER_HOSTS`: DNS names, each optionally prefixed with `*.` for every name under it.
+ * IP literals, ports and schemes are refused, so the allowlist always names hosts the SSRF guard
+ * resolves and checks. Errors name the entry position, never its value.
+ */
+function parseTransferHosts(raw: string | undefined): string[] {
+  const entries = [...new Set(csv(raw).map((entry) => entry.toLowerCase()))];
+  if (entries.length > MAX_ARTIFACT_TRANSFER_HOSTS) {
+    throw new Error(`ARTIFACTS_TRANSFER_HOSTS allows at most ${MAX_ARTIFACT_TRANSFER_HOSTS} entries`);
+  }
+  for (const [position, entry] of entries.entries()) {
+    const name = entry.startsWith('*.') ? entry.slice(2) : entry;
+    const labels = name.split('.');
+    const valid =
+      name.length <= 253 &&
+      labels.length >= 2 &&
+      labels.every((label) => HOST_LABEL.test(label)) &&
+      !/^[0-9]+$/.test(labels.at(-1) ?? '');
+    if (!valid) {
+      throw new Error(
+        `ARTIFACTS_TRANSFER_HOSTS entry ${position + 1} must be a DNS name like files.example.com or *.example.com`,
+      );
+    }
+  }
+  return entries;
 }
 
 /** `free` or `paid`, case-insensitive; errors never echo the value. */

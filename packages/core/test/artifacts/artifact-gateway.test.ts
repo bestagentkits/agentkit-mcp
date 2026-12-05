@@ -1,0 +1,486 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { UPLOAD_INTENT_TTL_MS } from '../../src/artifacts/artifact-intents.js';
+import { MAX_ARTIFACT_BYTES_PER_OWNER, sha256Hex } from '../../src/artifacts/artifact-service.js';
+import { sqlAuditSink } from '../../src/audit/audit.js';
+import { parseConfig } from '../../src/config.js';
+import {
+  ARTIFACT_GC_COST,
+  createGatewayModule,
+  SCHEDULED_PURGE_AUDIT_ROUNDS,
+  SCHEDULED_PURGE_COUNTER_ROUNDS,
+  scheduledPurgeCost,
+} from '../../src/modules/gateway/index.js';
+import { type RunCost, UNBOUNDED_RUN_BUDGET, WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
+import { auditRows, createGatewayHarness, KEYRING, type Payload, stubResolver } from '../gateway/gateway-harness.js';
+import { STORAGE_FIXTURES, type StorageFixture } from './artifact-fixtures.js';
+
+const MANAGE = 'mcp:manage';
+const TEXT = new TextEncoder().encode('hello artifact\n');
+const ELF = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0]);
+const ZIP = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0, 0, 0, 8, 0]);
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
+const HTML = new TextEncoder().encode('<!doctype html><script>alert(1)</script>');
+
+/** Transfer hosts the pull tests reach; every other host is never contacted. */
+function transferFetch(contacted: string[]) {
+  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    contacted.push(url.host);
+    if (url.host !== 'files.example.com') return new Response('unexpected host', { status: 500 });
+    switch (url.pathname) {
+      case '/notes.txt':
+        return new Response(TEXT, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      case '/page.html':
+        return new Response(HTML, { headers: { 'content-type': 'text/html' } });
+      case '/tool.bin':
+        return new Response(ELF, { headers: { 'content-type': 'application/octet-stream' } });
+      case '/large.bin':
+        return new Response(new Uint8Array(4096).fill(65), { headers: { 'content-type': 'text/plain' } });
+      case '/moved':
+        return new Response(null, { status: 302, headers: { location: 'https://evil.example.org/x' } });
+      default:
+        return new Response('missing', { status: 404 });
+    }
+  };
+}
+
+async function gzipOf(bytes: Uint8Array): Promise<Uint8Array> {
+  const stream = new Response(new Uint8Array(bytes)).body?.pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+const fixtures: StorageFixture[] = [];
+afterEach(() => {
+  for (const fixture of fixtures.splice(0)) fixture.cleanup();
+});
+
+describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFixture) => {
+  async function setup(env: Record<string, string> = {}) {
+    const fixture = await makeFixture();
+    fixtures.push(fixture);
+    const clock = { now: Date.now() };
+    const contacted: string[] = [];
+    const h = await createGatewayHarness(
+      { ARTIFACTS_ENABLED: 'true', ARTIFACTS_TRANSFER_HOSTS: 'files.example.com,rebind.test', ...env },
+      {
+        now: () => clock.now,
+        fetch: transferFetch(contacted),
+        resolver: stubResolver,
+        rateLimits: { api_mutation: [] },
+      },
+      { artifactStorage: fixture.storage },
+    );
+    const manage = await h.token(MANAGE);
+
+    async function create(bearer: string, bytes: Uint8Array, overrides: Record<string, unknown> = {}) {
+      return h.api('POST', '/artifacts', bearer, {
+        filename: 'notes.txt',
+        mimeType: 'text/plain',
+        size: bytes.byteLength,
+        sha256: await sha256Hex(bytes),
+        ...overrides,
+      });
+    }
+
+    async function put(upload: Payload, body: BodyInit, headers: Record<string, string> = upload.headers) {
+      const res = await h.fetchApp(upload.url, {
+        method: 'PUT',
+        headers,
+        body,
+        ...(body instanceof ReadableStream ? { duplex: 'half' } : {}),
+      } as RequestInit);
+      const text = await res.text();
+      return { status: res.status, json: text ? (JSON.parse(text) as Payload) : null };
+    }
+
+    async function uploaded(bytes: Uint8Array, overrides: Record<string, unknown> = {}) {
+      const created = await create(manage, bytes, overrides);
+      expect(created.status).toBe(201);
+      const sent = await put(created.json.upload, new Uint8Array(bytes));
+      return { id: created.json.artifact.id as string, created, sent };
+    }
+
+    async function ready(bytes: Uint8Array, overrides: Record<string, unknown> = {}) {
+      const { id, sent } = await uploaded(bytes, overrides);
+      expect(sent.status).toBe(200);
+      const finalized = await h.api('POST', `/artifacts/${id}/finalize`, manage);
+      expect(finalized.status).toBe(200);
+      return { id, artifact: finalized.json.artifact as Payload };
+    }
+
+    async function download(target: Payload, headers: Record<string, string> = target.headers) {
+      return h.fetchApp(target.url, { method: 'GET', headers });
+    }
+
+    return { h, fixture, clock, contacted, manage, create, put, uploaded, ready, download };
+  }
+
+  it('stores, verifies, finalizes and serves an upload as an attachment', async () => {
+    const t = await setup();
+    const { id, artifact } = await t.ready(TEXT);
+    expect(artifact).toMatchObject({ status: 'ready', filename: 'notes.txt', size: TEXT.byteLength, uploaded: true });
+    expect(artifact.sha256).toBe(await sha256Hex(TEXT));
+
+    const target = await t.h.api('POST', `/artifacts/${id}/download`, t.manage);
+    expect(target.status).toBe(200);
+    expect(target.json.download.url).toBe(`https://gw.test/api/v1/artifact-transfers/${id}`);
+    // The intent travels in a header, never in the URL.
+    expect(target.json.download.url).not.toContain('~');
+    const res = await t.download(target.json.download);
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(TEXT);
+    expect(res.headers.get('content-disposition')).toMatch(/^attachment; filename="notes.txt"/);
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('content-security-policy')).toContain('sandbox');
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+
+    const listed = await t.h.api('GET', '/artifacts', t.manage);
+    expect(listed.json.items.map((item: Payload) => item.id)).toEqual([id]);
+    expect(listed.json.usage).toMatchObject({ count: 1, bytes: TEXT.byteLength });
+    expect(await t.fixture.count()).toBe(1);
+  });
+
+  it('never writes an intent, filename or storage key into the audit trail', async () => {
+    const t = await setup();
+    const { id } = await t.ready(TEXT, { filename: 'secret-plan.txt' });
+    const target = await t.h.api('POST', `/artifacts/${id}/download`, t.manage);
+    await t.download(target.json.download);
+    const { results } = await t.h.db.prepare('SELECT target, detail FROM audit_events').all<Payload>();
+    const dump = JSON.stringify(results);
+    expect(dump).not.toContain('secret-plan');
+    expect(dump).not.toContain(target.json.download.headers['Artifact-Intent']);
+    const row = await t.h.db
+      .prepare('SELECT storage_key, sealed_meta FROM artifacts WHERE id = ?')
+      .bind(id)
+      .first<Payload>();
+    expect(dump).not.toContain(row?.storage_key);
+    // The filename is sealed at rest.
+    expect(row?.sealed_meta).not.toContain('secret-plan');
+    expect((await auditRows(t.h, 'gateway.artifact.download')).map((r) => r.target)).toEqual([id]);
+  });
+
+  describe('authorization', () => {
+    it('refuses callers without a manage token and hides other owners', async () => {
+      const t = await setup();
+      const { id } = await t.ready(TEXT);
+      expect((await t.h.api('GET', '/artifacts')).status).toBe(401);
+      expect((await t.h.api('GET', '/artifacts', await t.h.token('mcp:discover'))).status).toBe(403);
+      const invoker = await t.h.token('mcp:manage mcp:invoke');
+      expect((await t.create(invoker, TEXT)).json.error).toBe('separation_of_duties');
+
+      const other = await t.h.token(MANAGE, 'user-2');
+      expect((await t.h.api('GET', `/artifacts/${id}`, other)).status).toBe(404);
+      expect((await t.h.api('POST', `/artifacts/${id}/finalize`, other)).status).toBe(404);
+      expect((await t.h.api('POST', `/artifacts/${id}/download`, other)).status).toBe(404);
+      expect((await t.h.api('DELETE', `/artifacts/${id}`, other)).status).toBe(404);
+      expect((await t.h.api('GET', '/artifacts', other)).json.items).toEqual([]);
+    });
+
+    it('refuses a transfer without a valid intent for that artifact and action', async () => {
+      const t = await setup();
+      const first = await t.ready(TEXT);
+      const second = await t.ready(TEXT);
+      const target = (await t.h.api('POST', `/artifacts/${first.id}/download`, t.manage)).json.download;
+      const intent = target.headers['Artifact-Intent'] as string;
+
+      expect((await t.download(target, {})).status).toBe(401);
+      expect((await t.download({ ...target, url: target.url.replace(first.id, second.id) })).status).toBe(401);
+      const tampered = `${intent.slice(0, -2)}${intent.endsWith('AA') ? 'BB' : 'AA'}`;
+      expect((await t.download(target, { 'Artifact-Intent': tampered })).status).toBe(401);
+      // A download intent never authorizes an upload.
+      const pending = await t.create(t.manage, TEXT);
+      const crossAction = await t.put({ url: pending.json.upload.url }, TEXT, { 'Artifact-Intent': intent });
+      expect(crossAction.status).toBe(401);
+      expect(crossAction.json?.error).toBe('invalid_intent');
+    });
+
+    it('re-checks the artifact on every download: a deleted artifact stops serving at once', async () => {
+      const t = await setup();
+      const { id } = await t.ready(TEXT);
+      const target = (await t.h.api('POST', `/artifacts/${id}/download`, t.manage)).json.download;
+      expect((await t.download(target)).status).toBe(200);
+      expect((await t.h.api('DELETE', `/artifacts/${id}`, t.manage)).status).toBe(204);
+      expect((await t.download(target)).status).toBe(401);
+      expect(await t.fixture.count()).toBe(0);
+    });
+  });
+
+  it('refuses expired upload and download intents', async () => {
+    const t = await setup();
+    const created = await t.create(t.manage, TEXT);
+    t.clock.now += UPLOAD_INTENT_TTL_MS + 1;
+    const late = await t.put(created.json.upload, TEXT);
+    expect(late.status).toBe(401);
+    expect(await t.fixture.count()).toBe(0);
+
+    const { id } = await t.ready(TEXT);
+    const target = (await t.h.api('POST', `/artifacts/${id}/download`, t.manage)).json.download;
+    t.clock.now += 5 * 60 * 1000 + 1;
+    expect((await t.download(target)).status).toBe(401);
+  });
+
+  describe('content inspection', () => {
+    it('refuses executable content and keeps none of its bytes', async () => {
+      const t = await setup();
+      const { id, sent } = await t.uploaded(ELF, { filename: 'tool', mimeType: 'application/octet-stream' });
+      expect(sent.status).toBe(422);
+      expect(sent.json?.error).toBe('artifact_refused');
+      expect(await t.fixture.count()).toBe(0);
+      expect((await t.h.api('GET', `/artifacts/${id}`, t.manage)).status).toBe(404);
+    });
+
+    it('quarantines active markup declared as text and a mismatched image', async () => {
+      const t = await setup();
+      const html = await t.ready(HTML, { filename: 'notes.txt', mimeType: 'text/plain' });
+      expect(html.artifact).toMatchObject({ status: 'quarantined', quarantineReason: 'active_content' });
+      const fake = await t.ready(TEXT, { filename: 'photo.png', mimeType: 'image/png' });
+      expect(fake.artifact).toMatchObject({ status: 'quarantined', quarantineReason: 'mime_mismatch' });
+      const real = await t.ready(PNG, { filename: 'photo.png', mimeType: 'image/png' });
+      expect(real.artifact.status).toBe('ready');
+      // A quarantined artifact is kept for its owner but never served.
+      const refused = await t.h.api('POST', `/artifacts/${html.id}/download`, t.manage);
+      expect(refused.status).toBe(409);
+      expect(refused.json.error).toBe('artifact_not_ready');
+    });
+
+    it('quarantines archives without opening them, a compression bomb included', async () => {
+      const t = await setup();
+      const zip = await t.ready(ZIP, { filename: 'bundle.zip', mimeType: 'application/zip' });
+      expect(zip.artifact).toMatchObject({ status: 'quarantined', quarantineReason: 'archive' });
+      // 16 MiB of zeros compress to a few KiB: stored as received, never expanded.
+      const bomb = await gzipOf(new Uint8Array(16 * 1024 * 1024));
+      expect(bomb.byteLength).toBeLessThan(64 * 1024);
+      const gz = await t.ready(bomb, { filename: 'data.gz', mimeType: 'application/gzip' });
+      expect(gz.artifact).toMatchObject({ status: 'quarantined', quarantineReason: 'archive', size: bomb.byteLength });
+    });
+  });
+
+  describe('upstream pull', () => {
+    it('pulls from an allowed host, records only the host and inspects the bytes', async () => {
+      const t = await setup();
+      const pulled = await t.h.api('POST', '/artifacts/pull', t.manage, {
+        url: 'https://files.example.com/notes.txt?sig=abc',
+      });
+      expect(pulled.status).toBe(201);
+      expect(pulled.json.artifact).toMatchObject({
+        status: 'ready',
+        origin: 'pull',
+        filename: 'notes.txt',
+        mimeType: 'text/plain',
+        sourceHost: 'files.example.com',
+      });
+      const html = await t.h.api('POST', '/artifacts/pull', t.manage, { url: 'https://files.example.com/page.html' });
+      expect(html.json.artifact).toMatchObject({ status: 'quarantined', quarantineReason: 'active_content' });
+      const elf = await t.h.api('POST', '/artifacts/pull', t.manage, { url: 'https://files.example.com/tool.bin' });
+      expect(elf.json.error).toBe('artifact_refused');
+      expect(await t.fixture.count()).toBe(2);
+      expect(JSON.stringify(await auditRows(t.h, 'gateway.artifact.pull'))).not.toContain('sig=abc');
+    });
+
+    it('refuses hosts off the allowlist, private destinations, redirects and oversized bodies', async () => {
+      const t = await setup({ ARTIFACTS_MAX_BYTES: '1024' });
+      const pull = (url: string) => t.h.api('POST', '/artifacts/pull', t.manage, { url });
+      expect((await pull('https://evil.example.org/x')).json.error).toBe('transfer_host_not_allowed');
+      expect((await pull('http://files.example.com/notes.txt')).json.error).toBe('transfer_host_not_allowed');
+      expect((await pull('https://user:pw@files.example.com/notes.txt')).json.error).toBe('transfer_host_not_allowed');
+      expect((await pull('https://files.example.com:8443/notes.txt')).json.error).toBe('transfer_host_not_allowed');
+      // An allowed name that resolves to the metadata address is refused by the SSRF guard.
+      const rebind = await pull('https://rebind.test/x');
+      expect(rebind.status).toBe(502);
+      expect(rebind.json.error).toBe('transfer_failed');
+      // A redirect is never followed, so an allowed host cannot bounce the pull elsewhere.
+      expect((await pull('https://files.example.com/moved')).json.error).toBe('transfer_failed');
+      expect((await pull('https://files.example.com/large.bin')).json.error).toBe('artifact_too_large');
+      expect(t.contacted).not.toContain('evil.example.org');
+      expect(t.contacted).not.toContain('rebind.test');
+      expect(await t.fixture.count()).toBe(0);
+    });
+  });
+
+  describe('finalize', () => {
+    it('answers a duplicate finalize with the settled artifact and a reused intent with a conflict', async () => {
+      const t = await setup();
+      const { id, created } = await t.uploaded(TEXT);
+      const [a, b] = await Promise.all([
+        t.h.api('POST', `/artifacts/${id}/finalize`, t.manage),
+        t.h.api('POST', `/artifacts/${id}/finalize`, t.manage),
+      ]);
+      expect([a.status, b.status]).toEqual([200, 200]);
+      expect([a.json.alreadyFinalized, b.json.alreadyFinalized].sort()).toEqual([false, true]);
+      const again = await t.h.api('POST', `/artifacts/${id}/finalize`, t.manage);
+      expect(again.json).toMatchObject({ alreadyFinalized: true, artifact: { status: 'ready' } });
+      const reused = await t.put(created.json.upload, TEXT);
+      expect(reused.status).toBe(409);
+      expect(reused.json?.error).toBe('artifact_upload_used');
+      expect(await t.fixture.count()).toBe(1);
+    });
+
+    it('refuses to finalize before the upload, and when the stored bytes changed', async () => {
+      const t = await setup();
+      const created = await t.create(t.manage, TEXT);
+      const early = await t.h.api('POST', `/artifacts/${created.json.artifact.id}/finalize`, t.manage);
+      expect(early.json.error).toBe('artifact_not_uploaded');
+
+      const { id } = await t.uploaded(TEXT);
+      const row = await t.h.db.prepare('SELECT storage_key FROM artifacts WHERE id = ?').bind(id).first<Payload>();
+      await t.fixture.storage.put(
+        row?.storage_key,
+        new TextEncoder().encode('swapped bytes!\n'),
+        await sha256Hex(new TextEncoder().encode('swapped bytes!\n')),
+      );
+      const tampered = await t.h.api('POST', `/artifacts/${id}/finalize`, t.manage);
+      expect(tampered.status).toBe(422);
+      expect(tampered.json.error).toBe('artifact_integrity_failed');
+      expect((await t.h.api('GET', `/artifacts/${id}`, t.manage)).status).toBe(404);
+    });
+  });
+
+  describe('interrupted transfers', () => {
+    it('refuses a short, long or digest-mismatched body and lets the same intent retry', async () => {
+      const t = await setup();
+      const created = await t.create(t.manage, TEXT);
+      const upload = created.json.upload;
+      expect((await t.put(upload, TEXT.slice(0, 5))).json?.error).toBe('artifact_size_mismatch');
+      expect((await t.put(upload, new Uint8Array([...TEXT, 1]))).status).toBe(413);
+      const wrong = new Uint8Array(TEXT.byteLength).fill(66);
+      expect((await t.put(upload, wrong)).json?.error).toBe('artifact_digest_mismatch');
+      const broken = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(TEXT.slice(0, 4));
+          controller.error(new Error('connection reset'));
+        },
+      });
+      expect((await t.put(upload, broken)).status).toBe(500);
+      expect(await t.fixture.count()).toBe(0);
+      expect((await t.put(upload, TEXT)).status).toBe(200);
+    });
+
+    it('lets an abandoned upload expire, and the scheduled GC removes it with its bytes', async () => {
+      const t = await setup();
+      const abandoned = await t.create(t.manage, TEXT);
+      const { id: deleted } = await t.ready(TEXT);
+      await t.h.api('DELETE', `/artifacts/${deleted}`, t.manage);
+      const { id: kept } = await t.ready(TEXT, { ttlSeconds: 3600 });
+      t.clock.now += UPLOAD_INTENT_TTL_MS + 1;
+      expect((await t.h.api('GET', `/artifacts/${abandoned.json.artifact.id}`, t.manage)).status).toBe(404);
+      const rows = async () =>
+        (await t.h.db.prepare('SELECT id FROM artifacts').all<{ id: string }>()).results.map((r) => r.id);
+      expect((await rows()).length).toBe(3);
+      const result = await runGc(t);
+      expect(result.artifactsCollected).toBe(2);
+      expect(await rows()).toEqual([kept]);
+      expect(await t.fixture.count()).toBe(1);
+    });
+
+    it('defers the GC when the run cannot afford it, and runs it within the Workers Free budget', async () => {
+      const t = await setup();
+      await t.ready(TEXT, { ttlSeconds: 300 });
+      t.clock.now += 300_001;
+      const starved = await runGc(t, { queries: ARTIFACT_GC_COST.queries - 1, fetches: 50 });
+      expect(starved.deferred).toContain('artifact_gc');
+      expect(starved.artifactsCollected).toBeNull();
+      expect(await t.fixture.count()).toBe(1);
+      const free = await runGc(t, WORKERS_FREE_RUN_BUDGET);
+      expect(free.deferred).not.toContain('artifact_gc');
+      expect(free.artifactsCollected).toBe(1);
+      expect(free.budgetRemaining.queries).toBeGreaterThanOrEqual(0);
+      expect(free.budgetRemaining.fetches).toBeGreaterThanOrEqual(0);
+      expect(await t.fixture.count()).toBe(0);
+    });
+
+    it('runs the GC first in the first quarter of each UTC hour, ahead of the other steps', async () => {
+      const t = await setup();
+      await t.ready(TEXT, { ttlSeconds: 300 });
+      const hour = 60 * 60 * 1000;
+      t.clock.now = Math.ceil(t.clock.now / hour) * hour + hour + 5 * 60 * 1000;
+      const purge = scheduledPurgeCost(SCHEDULED_PURGE_AUDIT_ROUNDS, SCHEDULED_PURGE_COUNTER_ROUNDS);
+      const first = await runGc(t, {
+        queries: purge.queries + ARTIFACT_GC_COST.queries,
+        fetches: purge.fetches + ARTIFACT_GC_COST.fetches,
+      });
+      expect(first.artifactsCollected).toBe(1);
+      expect(first.deferred).toContain('refresh');
+      expect(first.deferred).not.toContain('artifact_gc');
+      expect(await t.fixture.count()).toBe(0);
+    });
+
+    it("marks a purged service tenant's artifacts deleted so the GC removes their bytes", async () => {
+      const t = await setup();
+      const { id } = await t.ready(TEXT);
+      const other = await t.h.token(MANAGE, 'user-2');
+      const kept = await t.create(other, TEXT);
+      await t.h.db
+        .prepare(
+          'INSERT INTO service_tenants (subject, service_owner, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?)',
+        )
+        .bind('user-1', null, 0, 0)
+        .run();
+      await t.h.db.prepare('DELETE FROM service_tenants WHERE subject = ?').bind('user-1').run();
+      const statuses = await t.h.db
+        .prepare('SELECT id, status FROM artifacts ORDER BY id')
+        .all<{ id: string; status: string }>();
+      expect(statuses.results.find((row) => row.id === id)?.status).toBe('deleted');
+      expect(statuses.results.find((row) => row.id === kept.json.artifact.id)?.status).toBe('pending');
+      expect((await t.h.api('GET', `/artifacts/${id}`, t.manage)).status).toBe(404);
+      expect((await runGc(t)).artifactsCollected).toBe(1);
+      expect(await t.fixture.count()).toBe(0);
+    });
+  });
+
+  it('keeps tenants apart and charges quota per owner', async () => {
+    const t = await setup({ ARTIFACTS_MAX_BYTES: String(32 * 1024 * 1024) });
+    const big = 32 * 1024 * 1024;
+    const perOwner = MAX_ARTIFACT_BYTES_PER_OWNER / big;
+    for (let i = 0; i < perOwner; i++) {
+      expect((await t.create(t.manage, TEXT, { size: big, sha256: undefined })).status).toBe(201);
+    }
+    const over = await t.create(t.manage, TEXT, { size: big, sha256: undefined });
+    expect(over.status).toBe(409);
+    expect(over.json.error).toBe('artifact_quota_exceeded');
+    // Another owner's quota is untouched, and cannot see or use the first owner's artifacts.
+    const other = await t.h.token(MANAGE, 'user-2');
+    expect((await t.create(other, TEXT)).status).toBe(201);
+    // Deleting frees quota.
+    const first = (await t.h.api('GET', '/artifacts?limit=1', t.manage)).json.items[0].id;
+    expect((await t.h.api('DELETE', `/artifacts/${first}`, t.manage)).status).toBe(204);
+    expect((await t.create(t.manage, TEXT, { size: big, sha256: undefined })).status).toBe(201);
+  });
+
+  it('answers artifacts_unavailable while the feature is off', async () => {
+    const t = await setup({ ARTIFACTS_ENABLED: 'false' });
+    const off = await t.h.api('GET', '/artifacts', t.manage);
+    expect(off.status).toBe(404);
+    expect(off.json.error).toBe('artifacts_unavailable');
+    const transfer = await t.h.fetchApp('https://gw.test/api/v1/artifact-transfers/x', { method: 'GET' });
+    expect(transfer.status).toBe(404);
+  });
+});
+
+/** One unbounded scheduled run of the harness's gateway module, with its storage. */
+async function runGc(
+  t: { h: Awaited<ReturnType<typeof createGatewayHarness>>; fixture: StorageFixture; clock: { now: number } },
+  runBudget: RunCost = UNBOUNDED_RUN_BUDGET,
+) {
+  const config = parseConfig(
+    {
+      MCP_RESOURCE_URL: 'https://gw.test/mcp',
+      OAUTH_ISSUER: 'https://issuer.test',
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: KEYRING,
+      ARTIFACTS_ENABLED: 'true',
+    },
+    { version: 'test' },
+  );
+  const module = createGatewayModule({ now: () => t.clock.now, resolver: stubResolver });
+  return module.runScheduled(
+    {
+      config,
+      db: t.h.db,
+      audit: sqlAuditSink(t.h.db),
+      authenticate: async () => new Response(null, { status: 401 }),
+      artifactStorage: t.fixture.storage,
+    },
+    { runBudget, limit: 1 },
+  );
+}

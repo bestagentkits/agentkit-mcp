@@ -12,6 +12,7 @@ import type {
   Tool,
 } from '@modelcontextprotocol/server';
 import type { Hono } from 'hono';
+import type { ArtifactStorage } from '../artifacts/storage.js';
 import type { AuditSink } from '../audit/audit.js';
 import type { Scope } from '../auth/scopes.js';
 import type { Principal } from '../auth/verifier.js';
@@ -29,6 +30,11 @@ export interface ModuleServices {
    * Scope checks stay with the route.
    */
   authenticate(request: Request): Promise<Principal | Response>;
+  /**
+   * Object storage for artifacts (an R2 bucket on Workers, a directory on Node). Absent when the
+   * runtime binds none, which leaves the artifact feature unavailable whatever `ARTIFACTS_ENABLED` says.
+   */
+  artifactStorage?: ArtifactStorage | undefined;
 }
 
 /**
