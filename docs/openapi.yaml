@@ -2512,7 +2512,7 @@ paths:
       operationId: listEventSubscriptions
       tags:
         - events
-      summary: "List the caller's webhook subscriptions (never their secrets)"
+      summary: "List the caller's webhook subscriptions, URLs redacted to scheme, host and port (never their secrets)"
       description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404."
       security:
         - bearerAuth:
@@ -2577,7 +2577,7 @@ paths:
       operationId: createEventSubscription
       tags:
         - events
-      summary: "Register a webhook; answers its signing secret once. It delivers nothing until verified"
+      summary: "Register a webhook; answers its signing secret and full URL once. It delivers nothing until verified"
       description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404. Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed. The URL must be https, carry no credentials or fragment, and resolve only to public addresses that are not this gateway. At most 10 subscriptions per owner."
       security:
         - bearerAuth:
@@ -2655,7 +2655,7 @@ paths:
       operationId: getEventSubscription
       tags:
         - events
-      summary: "One webhook subscription"
+      summary: "One webhook subscription, its URL redacted to scheme, host and port"
       description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404."
       security:
         - bearerAuth:
@@ -4073,7 +4073,7 @@ components:
           type: string
         url:
           type: string
-          description: "The https endpoint, as registered"
+          description: "The https endpoint with its path and query redacted: scheme, host and port, then `/REDACTED` when a path or query was left out (either may carry the receiver's token). Only the creation response shows the full URL"
         types:
           type: array
           items:
@@ -4140,7 +4140,51 @@ components:
       type: object
       properties:
         subscription:
-          "$ref": "#/components/schemas/EventSubscriptionView"
+          type: object
+          properties:
+            id:
+              type: string
+            url:
+              type: string
+              description: "The https endpoint as registered, in full; shown only in this response"
+            types:
+              type: array
+              items:
+                type: string
+            status:
+              type: string
+              enum:
+                - pending_verification
+                - active
+              description: "Nothing is delivered until the endpoint passes the verification challenge"
+            createdAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            verifiedAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            lastDeliveryAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            lastErrorCode:
+              description: "Code of the last failed verification or delivery attempt"
+              type:
+                - string
+                - "null"
+          required:
+            - id
+            - url
+            - types
+            - status
+            - createdAt
+            - verifiedAt
+            - lastDeliveryAt
+            - lastErrorCode
+          additionalProperties: false
         secret:
           type: string
           description: "The `whsec_` signing secret, shown only in this response; it is never readable again or logged"

@@ -1,3 +1,4 @@
+import { REDACTED } from '../net/redact-url.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { CredentialVault, EncryptedCredential } from '../upstream/credential-vault.js';
 import type { EventType } from './event-types.js';
@@ -47,11 +48,31 @@ interface DeliveryRow {
   expires_at: number;
 }
 
-/** The owner's view of a subscription. The signing secret is never part of it. */
-export function subscriptionView(row: SubscriptionRow) {
+/**
+ * The webhook URL as reads show it: scheme, host and port only, like the audit record, because a
+ * path or query may carry the receiver's own token. A dropped path or query is marked with a
+ * `/REDACTED` path; a URL that had none ends in `/`.
+ */
+export function redactWebhookUrl(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return REDACTED;
+  }
+  const hidden = url.pathname !== '/' || url.search !== '';
+  return `${url.origin}/${hidden ? REDACTED : ''}`;
+}
+
+/**
+ * The owner's view of a subscription. The signing secret is never part of it, and the URL is
+ * redacted ({@link redactWebhookUrl}): only the creation response, answered to the person who just
+ * typed it, carries the full URL (`fullUrl`).
+ */
+export function subscriptionView(row: SubscriptionRow, options: { fullUrl?: boolean } = {}) {
   return {
     id: row.id,
-    url: row.url,
+    url: options.fullUrl === true ? row.url : redactWebhookUrl(row.url),
     types: JSON.parse(row.types) as string[],
     status: row.status as SubscriptionStatus,
     createdAt: row.created_at,
@@ -151,7 +172,7 @@ export function createSubscriptionStore(db: SqlDatabase, vault: CredentialVault,
         .bind(owner, limit + 1, offset)
         .all<SubscriptionRow>();
       return {
-        items: results.slice(0, limit).map(subscriptionView),
+        items: results.slice(0, limit).map((row) => subscriptionView(row)),
         nextOffset: results.length > limit ? offset + limit : null,
       };
     },

@@ -173,7 +173,11 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
     keeps the tenant work at 17 queries.
 16. **Diagnostics.** `GET .../{id}/deliveries` lists ids, states, attempts, HTTP status and error
     codes, never the payload or the response body. Audit records creation (host and types only,
-    never the path, query or secret), verification and deletion.
+    never the path, query or secret), verification and deletion. Only the `201` of creation answers
+    the full webhook URL; every list, read and verification response redacts it the same way the
+    audit does, keeping scheme, host and port and showing `/REDACTED` in place of a path or query
+    (either may carry the receiver's own token), so another `mcp:manage` token of the owner cannot
+    read it back.
 
 ## Contract for future producers
 

@@ -6,6 +6,7 @@ import {
   MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION,
   toolSchemaChangedEvent,
 } from '../../src/events/outbox.js';
+import { redactWebhookUrl } from '../../src/events/subscription-store.js';
 import { IMMEDIATE_RETRY_DELAY_MS, MAX_DELIVERY_ATTEMPTS, RETRY_BASE_MS } from '../../src/events/webhook-delivery.js';
 import { verifyWebhook } from '../../src/events/webhook-signature.js';
 import { createGatewayModule } from '../../src/modules/gateway/index.js';
@@ -285,11 +286,26 @@ describe('MCP Events: subscriptions', () => {
     const read = await s.api('GET', `/events/subscriptions/${id}`, s.manager);
     const listed = await s.api('GET', '/events/subscriptions', s.manager);
     expect(JSON.stringify([read.json, listed.json])).not.toContain(secret.slice(6));
+    // The full URL is answered once, at creation; reads keep scheme, host and port only.
+    expect(created.json.subscription.url).toBe(HOOK_URL);
+    expect(read.json.subscription.url).toBe('https://hooks.example.com/REDACTED');
+    expect(listed.json.items.map((item: Payload) => item.url)).toEqual(['https://hooks.example.com/REDACTED']);
+    const verified = await s.api('POST', `/events/subscriptions/${id}/verify`, s.manager);
+    expect(verified.json.subscription).toMatchObject({ status: 'active', url: 'https://hooks.example.com/REDACTED' });
+    expect(JSON.stringify([read.json, listed.json, verified.json])).not.toMatch(/team=ops|\/agentkit/);
     const audit = await s.db.prepare('SELECT * FROM audit_events').all<Payload>();
     expect(JSON.stringify(audit.results)).not.toContain(secret.slice(6));
     expect(JSON.stringify(audit.results)).not.toContain('team=ops');
     const stored = await s.db.prepare('SELECT * FROM event_subscriptions').all<Payload>();
     expect(JSON.stringify(stored.results)).not.toContain(secret.slice(6));
+  });
+
+  it('redacts the path and query of a webhook URL, keeping scheme, host and port', () => {
+    expect(redactWebhookUrl('https://hooks.example.com/agentkit?team=ops')).toBe('https://hooks.example.com/REDACTED');
+    expect(redactWebhookUrl('https://hooks.example.com:8443/t/abc')).toBe('https://hooks.example.com:8443/REDACTED');
+    expect(redactWebhookUrl('https://hooks.example.com/?k=v')).toBe('https://hooks.example.com/REDACTED');
+    expect(redactWebhookUrl('https://hooks.example.com/')).toBe('https://hooks.example.com/');
+    expect(redactWebhookUrl('not a url')).toBe('REDACTED');
   });
 
   it('requires a person without mcp:invoke and caps subscriptions per owner', async () => {

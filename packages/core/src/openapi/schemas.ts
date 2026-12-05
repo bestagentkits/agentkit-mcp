@@ -301,7 +301,11 @@ export const ApprovalView = z.object({
 
 export const EventSubscriptionView = z.object({
   id: z.string(),
-  url: z.string().describe('The https endpoint, as registered'),
+  url: z
+    .string()
+    .describe(
+      "The https endpoint with its path and query redacted: scheme, host and port, then `/REDACTED` when a path or query was left out (either may carry the receiver's token). Only the creation response shows the full URL",
+    ),
   types: z.array(z.string()),
   status: z
     .enum(['pending_verification', 'active'])
@@ -471,7 +475,9 @@ export const EventTypeList = z.object({ items: z.array(EventTypeView) });
 export const EventSubscriptionList = z.object({ items: z.array(EventSubscriptionView), nextOffset: nextOffset() });
 export const EventSubscriptionEnvelope = z.object({ subscription: EventSubscriptionView });
 export const EventSubscriptionCreated = z.object({
-  subscription: EventSubscriptionView,
+  subscription: EventSubscriptionView.extend({
+    url: z.string().describe('The https endpoint as registered, in full; shown only in this response'),
+  }),
   secret: z
     .string()
     .describe('The `whsec_` signing secret, shown only in this response; it is never readable again or logged'),

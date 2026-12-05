@@ -32,6 +32,7 @@ export {
   EVENT_RETENTION_MS,
   MAX_SUBSCRIPTIONS_PER_OWNER,
   PENDING_SUBSCRIPTION_TTL_MS,
+  redactWebhookUrl,
   type SubscriptionStatus,
   type SubscriptionView,
   subscriptionView,

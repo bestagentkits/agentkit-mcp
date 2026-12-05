@@ -116,7 +116,8 @@ export function registerEventRoutes(api: Hono<ApiEnv>): void {
     });
     return c.json(
       {
-        subscription: subscriptionView(created.row),
+        // The full URL once, to the person who registered it; reads redact its path and query.
+        subscription: subscriptionView(created.row, { fullUrl: true }),
         secret: created.secret,
         next: `Store the secret in your receiver, then POST /api/v1/events/subscriptions/${created.row.id}/verify`,
       },
