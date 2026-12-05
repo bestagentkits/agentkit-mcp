@@ -192,16 +192,20 @@ targets and a `requestState`), and how a result offers download targets
 | GC per run                | 50 (Free), 500 (paid or unbounded)                | `modules/gateway/index.ts`  |
 
 An upload or a finalize holds the artifact's bytes in memory once: the upload body is copied into
-one buffer of the declared size as it streams, and finalize reads the stored object back once. A
-pull holds them up to twice while the response body is assembled. Digesting and content inspection
-add almost nothing on top: text is validated as UTF-8 in 64 KiB chunks with a streaming decoder,
-only the first 4 KiB is kept to look for markup, and JSON is checked by a streaming syntax validator
-(`json-syntax.ts`, nesting capped at 512 levels) instead of `JSON.parse`. Measured on Node with a
-JSON document of mostly non-Latin-1 text, sampling live heap after a forced collection during the
-inspection: the earlier whole-file decode and parse peaked at 27 MiB of heap for 8 MiB of JSON,
-87 MiB for 25.6 MiB and 109 MiB for 32 MiB; the streaming inspection stays at 0.3 MiB for each
-(`content-inspection.test.ts` asserts under 8 MiB at 32 MiB). So one 32 MiB transfer needs about
-32 MiB (64 MiB for a pull) of a 128 MB Worker isolate, and concurrent transfers in one isolate add
+one buffer as it streams, and finalize reads the stored object back once. The upload buffer starts
+at 64 KiB and doubles, capped at the declared size, only when the bytes received need it, so a
+request holds what its client actually sent, not what it declared: concurrent PUTs that declare 32
+MiB and send nothing hold almost nothing. While it doubles, the old and new buffers briefly coexist,
+so a complete upload peaks at about 1.5 times its size. A pull holds them up to twice while the
+response body is assembled. Digesting and content inspection add almost nothing on top: text is
+validated as UTF-8 in 64 KiB chunks with a streaming decoder, only the first 4 KiB is kept to look
+for markup, and JSON is checked by a streaming syntax validator (`json-syntax.ts`, nesting capped at
+512 levels) instead of `JSON.parse`. Measured on Node with a JSON document of mostly non-Latin-1
+text, sampling live heap after a forced collection during the inspection: the earlier whole-file
+decode and parse peaked at 27 MiB of heap for 8 MiB of JSON, 87 MiB for 25.6 MiB and 109 MiB for 32
+MiB; the streaming inspection stays at 0.3 MiB for each (`content-inspection.test.ts` asserts under
+8 MiB at 32 MiB). So one 32 MiB transfer needs about 32 MiB (48 MiB at the last doubling of an
+upload, 64 MiB for a pull) of a 128 MB Worker isolate, and concurrent transfers in one isolate add
 up; that is why the largest artifact is capped at 32 MiB and the default is 10 MiB.
 
 ## Not supported

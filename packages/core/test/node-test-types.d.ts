@@ -16,7 +16,10 @@ declare module 'node:url' {
   export function fileURLToPath(url: URL | string): string;
 }
 
-declare const process: { env: Record<string, string | undefined>; memoryUsage(): { heapUsed: number } };
+declare const process: {
+  env: Record<string, string | undefined>;
+  memoryUsage(): { heapUsed: number; arrayBuffers: number };
+};
 
 declare module 'node:os' {
   export function tmpdir(): string;
