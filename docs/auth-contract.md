@@ -337,7 +337,8 @@ client, policy and organization still carry exactly the change times it read (an
 issue time), so an admin change that lands while a token request is running refuses it, whatever the
 clock of the instance that made it (`invalid_grant`, audited as `changed_during_issuance`). The
 refused request has already used up the assertion's `jti`, so the client presents a fresh ID-JAG
-rather than retrying the same one. The per-request check ends any grant a change reached later. Admin revoke, a
+rather than retrying the same one. If an admin instance's clock runs ahead of the token instance's, a
+row it just changed refuses grants for the length of that skew (failing closed). The per-request check ends any grant a change reached later. Admin revoke, a
 role change, a policy change or deletion, unlinking (by the admin or the user), issuer removal or
 key rotation, client removal (a client ID registered again does not revive old grants), and
 organization disabling or deletion each revoke the affected grants and are audited (`ema.*` actions;
