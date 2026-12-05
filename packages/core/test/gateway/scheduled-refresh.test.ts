@@ -999,6 +999,10 @@ describe('gateway module scheduled run', () => {
       complete: true,
     });
     await expect(module.runScheduled(s.services, { purgeAuditRounds: 0 })).rejects.toThrow(RangeError);
+    // Rounds that could never fit the run budget would defer the purge forever, so they are refused.
+    await expect(
+      module.runScheduled(s.services, { purgeAuditRounds: 30, runBudget: { queries: 45, fetches: 50 } }),
+    ).rejects.toThrow(RangeError);
     await expect(module.runScheduled(s.services, { purgeCounterRounds: 101 })).rejects.toThrow(RangeError);
   });
 
