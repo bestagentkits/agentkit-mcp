@@ -216,11 +216,11 @@ capabilities the MCP server advertises.
   authorization server and a fake Build with AK API
   ([`build-with-ak.test.ts`](../packages/core/test/build-with-ak/build-with-ak.test.ts),
   [`build-with-ak-budget.test.ts`](../packages/core/test/build-with-ak/build-with-ak-budget.test.ts),
-  [`token-exchange.test.ts`](../packages/core/test/auth/token-exchange.test.ts)). No deployment
-  enables the module yet: the authorization server must first let the gateway client exchange
-  tokens for the Build with AK audience, so no host has called a Build with AK tool through the
-  gateway. The item-by-item comparison with the standalone server and the staging run an owner
-  needs are in the [Build with AK compatibility matrix](build-with-ak-compatibility.md).
+  [`token-exchange.test.ts`](../packages/core/test/auth/token-exchange.test.ts)). Staging enables
+  the module (`MODULES=gateway,build_with_ak`) and the gateway client secret, but no signed-in host
+  has called a Build with AK tool through the deployed gateway yet. The item-by-item comparison with
+  the standalone server and the staging run an owner needs are in the
+  [Build with AK compatibility matrix](build-with-ak-compatibility.md).
 - **Account and Contributor are verified in-process only.** The `account_*` and `contributor_*`
   tools, scope gating and challenges, token exchange per scope, tenant isolation, error mapping,
   two-call confirmation, idempotency keys and handoff links are covered by UNIT against a fake
@@ -239,16 +239,17 @@ capabilities the MCP server advertises.
   signed-in caller. The 2025-11-25 experimental tasks, `notifications/tasks` and federated upstream tasks
   are not served ([ADR 0014](adr/0014-durable-jobs-and-mcp-tasks.md#not-supported)).
 - **Artifacts and the draft MCP File Transfer extension are verified in-process only.** Off by
-  default and off on staging (no R2 bucket is bound). Uploads, finalize, downloads, quarantine,
-  pulls with the SSRF guard, quotas, GC and cross-tenant refusals are covered by UNIT on both
-  storage adapters, an in-memory R2 fake and a temporary directory
+  default and on in staging (an R2 bucket is bound; no transfer hosts are set, so pulls are
+  refused). Uploads, finalize, downloads, quarantine, pulls with the SSRF guard, quotas, GC and
+  cross-tenant refusals are covered by UNIT on both storage adapters, an in-memory R2 fake and a
+  temporary directory
   ([`artifact-gateway.test.ts`](../packages/core/test/artifacts/artifact-gateway.test.ts),
   [`artifact-storage.test.ts`](../packages/core/test/artifacts/artifact-storage.test.ts)); the MCP
   tools and the draft extension (`upload_required`, `requestState`, `-32021`, download targets) by
   UNIT with the SDK client and raw 2026-era requests
-  ([`artifact-mcp.test.ts`](../packages/core/test/artifacts/artifact-mcp.test.ts)). No real R2
-  bucket, transfer host or host implementing the draft has been exercised
-  ([ADR 0017](adr/0017-artifact-gateway.md#unverified)).
+  ([`artifact-mcp.test.ts`](../packages/core/test/artifacts/artifact-mcp.test.ts)). No signed-in
+  upload and download has run against the staging bucket yet, and no transfer host or host
+  implementing the draft has been exercised ([ADR 0017](adr/0017-artifact-gateway.md#unverified)).
 - **Change notifications are verified in-process and over local HTTP only.** The listen
   acknowledgement is checked on both adapters (CONF). Notifications after a change, per-owner
   isolation, graceful completion and the stream cap are checked in-process (UNIT,
@@ -268,8 +269,8 @@ capabilities the MCP server advertises.
   `mcp.tool.schema_changed` and `mcp.server.disconnected` producers in
   [`events-webhooks.test.ts`](../packages/core/test/events/events-webhooks.test.ts), and the
   whole scheduled run's Workers Free budget with events on in
-  [`scheduled-refresh-budget.test.ts`](../packages/core/test/gateway/scheduled-refresh-budget.test.ts)). No deployment
-  enables it and no real receiver has been tested ([ADR 0015](adr/0015-mcp-events-webhook-gateway.md)).
+  [`scheduled-refresh-budget.test.ts`](../packages/core/test/gateway/scheduled-refresh-budget.test.ts)). Staging
+  enables it (`MCP_EVENTS_ENABLED`); no real receiver has been tested ([ADR 0015](adr/0015-mcp-events-webhook-gateway.md)).
 - **Native skills on a real host.** No native-capable host has listed or activated a skill from the
   gateway. Delivering a skill file is not proof that the host activates it.
 - **Node adapter without a host result.** The Node adapter (`apps/node`, Docker image) exists and
