@@ -132,7 +132,8 @@ capabilities the MCP server advertises.
   [`token-exchange.test.ts`](../packages/core/test/auth/token-exchange.test.ts)). No deployment
   enables the module yet: the authorization server must first let the gateway client exchange
   tokens for the Build with AK audience, so no host has called a Build with AK tool through the
-  gateway.
+  gateway. The item-by-item comparison with the standalone server and the staging run an owner
+  needs are in the [Build with AK compatibility matrix](build-with-ak-compatibility.md).
 - **Account and Contributor are verified in-process only.** The `account_*` and `contributor_*`
   tools, scope gating and challenges, token exchange per scope, tenant isolation, error mapping,
   two-call confirmation, idempotency keys and handoff links are covered by UNIT against a fake

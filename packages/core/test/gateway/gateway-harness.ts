@@ -1,6 +1,7 @@
 import type { Client } from '@modelcontextprotocol/client';
 import type { GatewayAppDeps } from '../../src/http-app.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import type { GatewayModule } from '../../src/modules/module.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import type { SqlDatabase, SqlStatement, SqlValue } from '../../src/store/sql.js';
 import { connectClient, createTestApp } from '../helpers.js';
@@ -138,11 +139,15 @@ export async function createGatewayHarness(
   extraEnv: Record<string, string> = {},
   moduleOptions: GatewayModuleOptions = {},
   // Fake-upstream options plus the app dependencies a test may inject (the OTLP export fetch).
-  // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one).
+  // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one);
+  // `extraModules` are served next to the gateway (MODULES must name them).
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
-    Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> & { wrapDb?: (db: SqlDatabase) => SqlDatabase } = {},
+    Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> & {
+      wrapDb?: (db: SqlDatabase) => SqlDatabase;
+      extraModules?: GatewayModule[];
+    } = {},
 ) {
-  const { otlpFetch, wrapDb, listen, ...upstreamOptions } = extra;
+  const { otlpFetch, wrapDb, listen, extraModules = [], ...upstreamOptions } = extra;
   const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> = {
     ...(otlpFetch ? { otlpFetch } : {}),
     ...(listen ? { listen } : {}),
@@ -153,7 +158,7 @@ export async function createGatewayHarness(
   const module = createGatewayModule({ fetch: upstream.fetch, resolver: stubResolver, ...moduleOptions });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
-    { db: wrapDb ? wrapDb(db) : db, modules: [module], ...appDeps },
+    { db: wrapDb ? wrapDb(db) : db, modules: [module, ...extraModules], ...appDeps },
   );
   const token = (scope: string, sub = 'user-1', clientId = 'client-1', claims: Record<string, string> = {}) =>
     issuer.sign({ scope, sub, client_id: clientId, ...claims });

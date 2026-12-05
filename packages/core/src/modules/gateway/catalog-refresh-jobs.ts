@@ -24,7 +24,7 @@ import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { enabledServer, guarded, isToolResult, ServerRef } from './meta-shared.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
-import { withRenewal } from './rest-connections.js';
+import { connectionWarnings, withRenewal } from './rest-connections.js';
 import type { RunCost } from './run-budget.js';
 import {
   SCHEDULED_CONNECTION_QUERIES,
@@ -134,9 +134,13 @@ const REFRESH_WRITE_SLACK_MS = 1_000;
  * The answer for a refresh asked within {@link REFRESH_COOLDOWN_MS} of the connection's last
  * successful one, while nothing about the connection has changed since: the catalog is current, so
  * the upstream is not contacted again. Undefined outside the cooldown. Bounds what one agent's
- * refreshes can send to a single upstream.
+ * refreshes can send to a single upstream. It carries the connection's warnings, as a refresh does.
  */
-function refreshedJustNow(connection: UpstreamConnection, now: number): CallToolResult | undefined {
+function refreshedJustNow(
+  gateway: GatewayContext,
+  connection: UpstreamConnection,
+  now: number,
+): CallToolResult | undefined {
   const at = connection.lastRefreshedAt;
   if (at === null || now - at >= REFRESH_COOLDOWN_MS || now < at) return undefined;
   if (connection.status !== 'connected' || connection.updatedAt > at + REFRESH_WRITE_SLACK_MS) return undefined;
@@ -148,6 +152,7 @@ function refreshedJustNow(connection: UpstreamConnection, now: number): CallTool
     refreshedRecently: true,
     retryAfter,
     message: `The catalog was refreshed ${Math.floor((now - at) / 1000)} s ago and is current; refresh again in ${retryAfter} s to re-read the upstream.`,
+    ...connectionWarnings(gateway, connection),
   });
 }
 
@@ -173,7 +178,7 @@ async function refreshCatalog(
     );
   }
   if (cooldown) {
-    const recent = refreshedJustNow(connection, gateway.now());
+    const recent = refreshedJustNow(gateway, connection, gateway.now());
     if (recent) return recent;
   }
   const options = { timeoutMs: REFRESH_UPSTREAM_TIMEOUT_MS, ...(signal ? { signal } : {}) };
@@ -202,6 +207,7 @@ async function refreshCatalog(
       server: outcome.connection.name,
       connection: connectionView(outcome.connection),
       catalog: outcome.summary,
+      ...connectionWarnings(gateway, outcome.connection),
     });
   }
   if (isRenewalBusy(outcome.error)) {

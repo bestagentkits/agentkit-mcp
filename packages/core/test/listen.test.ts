@@ -1,5 +1,5 @@
 import type { ServerEvent } from '@modelcontextprotocol/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LISTEN_INVOCATION_QUERY_BUDGET,
   LISTEN_MAX_POLLS,
@@ -11,7 +11,11 @@ import {
 import { changeFeedFor, type ResolvedRuntime } from '../src/mcp-server.js';
 import type { CatalogRevision, ChangeFeed } from '../src/modules/module.js';
 
-const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
+// The bus polls on timers and reads the clock, so its tests drive both with fake timers: a slow host
+// can never make a poll land outside the window a test waits for.
+const settle = async (ms = 30) => {
+  await vi.advanceTimersByTimeAsync(ms);
+};
 
 function feedOf(values: (CatalogRevision | Error)[]) {
   let reads = 0;
@@ -31,6 +35,13 @@ function feedOf(values: (CatalogRevision | Error)[]) {
 const rev = (tools: number, prompts = 0, resources = 0): CatalogRevision => ({ tools, prompts, resources });
 
 describe('pollingEventBus', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('publishes one event per moved counter and nothing while unchanged', async () => {
     const feed = feedOf([rev(1), rev(1), rev(2, 0, 3), rev(2, 0, 3)]);
     const events: ServerEvent[] = [];
@@ -118,8 +129,7 @@ describe('pollingEventBus', () => {
       endedAt = Date.now();
     }).subscribe(() => {});
     await settle(60);
-    expect(endedAt).toBeGreaterThanOrEqual(expiresAtMs);
-    expect(endedAt - expiresAtMs).toBeLessThan(40);
+    expect(endedAt).toBe(expiresAtMs);
   });
 
   it('ignores outside publishes and stops polling once unsubscribed', async () => {
