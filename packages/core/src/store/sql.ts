@@ -23,11 +23,21 @@ export interface SqlDatabase {
 
 /**
  * Statements another module adds to a batch (for example the MCP Events outbox), and work to start
- * once that batch committed. `afterCommit` must not throw: it only schedules background work.
+ * once that batch committed. `afterCommit` receives the batch results of these statements, in their
+ * order, so it can tell what they wrote ({@link batchChanges}); it must not throw: it only schedules
+ * background work.
  */
 export interface BatchExtension {
   statements: SqlStatement[];
-  afterCommit?: () => void;
+  afterCommit?: (results: readonly unknown[]) => void;
+}
+
+/** Rows changed by one batched statement: D1 reports `meta.changes`, `node:sqlite` `changes`. */
+export function batchChanges(result: unknown): number {
+  if (result === null || typeof result !== 'object') return 0;
+  const { meta, changes } = result as { meta?: { changes?: unknown }; changes?: unknown };
+  const value = meta?.changes ?? changes;
+  return typeof value === 'number' || typeof value === 'bigint' ? Number(value) : 0;
 }
 
 /** A column a migration adds only when the table exists without it. */

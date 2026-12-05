@@ -207,8 +207,9 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
           ? await catalogOptions.onSchemaChanged(owner, connectionId, changes, at)
           : null;
       if (also) statements.push(...also.statements);
-      if (statements.length > 0) await db.batch(statements);
-      also?.afterCommit?.();
+      const committed = statements.length > 0 ? await db.batch(statements) : [];
+      // The extension's statements are the batch's last ones.
+      if (also?.afterCommit) also.afterCommit(committed.slice(committed.length - also.statements.length));
       return summary;
     },
 

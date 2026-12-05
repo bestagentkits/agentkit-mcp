@@ -159,7 +159,10 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
             expiresAt: at + ttlMs,
           })
         : undefined;
-      if (also && also.statements.length > 0) await db.batch([insert, ...also.statements]);
+      let extensionResults: unknown[] = [];
+      // The extension's statements follow the insert in the batch.
+      if (also && also.statements.length > 0)
+        extensionResults = (await db.batch([insert, ...also.statements])).slice(1);
       else await insert.run();
       const row = await db
         .prepare(
@@ -169,7 +172,7 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
         .bind(...tuple, at)
         .first<{ id: string }>();
       if (!row) throw new Error('Approval request was not stored');
-      if (row.id === id) also?.afterCommit?.();
+      if (row.id === id) also?.afterCommit?.(extensionResults);
       return row.id;
     },
 

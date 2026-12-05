@@ -640,13 +640,14 @@ export function createConnectionStore(
       const columns = updateColumns(patch, at);
       columns.push(['updated_at', at]);
       const assignments = columns.map(([column]) => `${column} = ?`).join(', ');
-      await db.batch([
+      const results = await db.batch([
         ...also.statements,
         db
           .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ?`)
           .bind(...columns.map(([, value]) => value), owner, id),
       ]);
-      also.afterCommit?.();
+      // The extension's statements run first in the batch.
+      also.afterCommit?.(results.slice(0, also.statements.length));
       return get(owner, id);
     },
 

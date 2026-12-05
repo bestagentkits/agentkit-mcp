@@ -13,7 +13,7 @@ import { DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from '../../net/
 import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
 import { type ApprovalService, createApprovalService } from '../../policy/approvals.js';
-import type { BatchExtension, SqlDatabase } from '../../store/sql.js';
+import { type BatchExtension, batchChanges, type SqlDatabase } from '../../store/sql.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
 import { credentialSecrets } from '../../upstream/credential.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
@@ -239,15 +239,20 @@ async function build(
 
 /**
  * Turns an event write into the statements a producer commits, plus, when the runtime can keep work
- * alive past the response, an immediate attempt at its deliveries once the batch committed. A
- * failed attempt is logged by name only; the delivery stays pending for the scheduled run.
+ * alive past the response, an immediate attempt at its deliveries once the batch committed. The
+ * attempt starts only when the batch recorded the event and fanned it out to at least one
+ * subscription: a guard that did not hold, an event recorded before, or an owner without a matching
+ * subscription costs no delivery query. A failed attempt is logged by name only; the delivery stays
+ * pending for the scheduled run.
  */
 function eventHooks(events: EventsService, background: GatewayModuleOptions['background']) {
   return (write: EventWrite): BatchExtension => ({
     statements: write.statements,
     ...(background
       ? {
-          afterCommit: () => {
+          afterCommit: (results) => {
+            const [recorded, fannedOut] = results;
+            if (batchChanges(recorded) === 0 || batchChanges(fannedOut) === 0) return;
             const work = events.deliverEvents([write.eventId]).catch((error: unknown) => {
               console.error('immediate event delivery failed', error instanceof Error ? error.name : 'unknown');
             });

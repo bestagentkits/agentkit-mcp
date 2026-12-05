@@ -12,7 +12,14 @@ import { createGatewayModule } from '../../src/modules/gateway/index.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createConnectionStore } from '../../src/upstream/connection-store.js';
 import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
-import { createGatewayHarness, KEYRING, type Payload, payload, stubResolver } from './../gateway/gateway-harness.js';
+import {
+  countingDatabase,
+  createGatewayHarness,
+  KEYRING,
+  type Payload,
+  payload,
+  stubResolver,
+} from './../gateway/gateway-harness.js';
 import { ISSUER, RESOURCE } from '../helpers.js';
 
 const MANAGE = 'mcp:manage';
@@ -77,10 +84,41 @@ async function setup(extraEnv: Record<string, string> = ENV, options: { backgrou
   };
   const moduleOptions = { fetch: fetchImpl, resolver: stubResolver, now, sleep };
   const inFlight: Promise<unknown>[] = [];
-  const h = await createGatewayHarness(extraEnv, {
-    ...moduleOptions,
-    ...(options.background ? { background: (work: Promise<unknown>) => void inFlight.push(work) } : {}),
-  });
+  // Immediate delivery attempts handed to the runtime hook, and every statement the app prepared.
+  const kicks = { count: 0 };
+  let appStatements: string[] = [];
+  const h = await createGatewayHarness(
+    extraEnv,
+    {
+      ...moduleOptions,
+      ...(options.background
+        ? {
+            background: (work: Promise<unknown>) => {
+              kicks.count += 1;
+              inFlight.push(work);
+            },
+          }
+        : {}),
+    },
+    {
+      wrapDb: (db) => {
+        const counting = countingDatabase(db);
+        appStatements = counting.counter.statements;
+        return counting.db;
+      },
+    },
+  );
+  /** Delivery claims the app ran since the last call. */
+  const claimsSince = (() => {
+    let seen = 0;
+    return () => {
+      const fresh = appStatements
+        .slice(seen)
+        .filter((sql) => sql.startsWith('UPDATE event_deliveries SET lease_until'));
+      seen = appStatements.length;
+      return fresh.length;
+    };
+  })();
   const settle = async () => {
     while (inFlight.length > 0) await Promise.all(inFlight.splice(0));
   };
@@ -164,6 +202,8 @@ async function setup(extraEnv: Record<string, string> = ENV, options: { backgrou
     upstreamState,
     sleeps,
     inFlight,
+    kicks,
+    claimsSince,
     settle,
     testConnection,
     manager,
@@ -835,6 +875,36 @@ describe('MCP Events: immediate delivery', () => {
     await s.settle();
     expect((await s.deliveryRows())[0]).toMatchObject({ status: 'dead', last_error_code: 'blocked_destination' });
     expect(s.receiver.deliveries()).toEqual([]);
+  });
+
+  it('starts no attempt and runs no delivery query when a commit recorded nothing to deliver', async () => {
+    const s = await setup(ENV, { background: true });
+    await s.subscribe(s.manager, HOOK_URL, ['mcp.server.disconnected']);
+    expect(await s.testConnection()).toBe('connected');
+    s.clock.now += 1_000;
+    s.upstreamState.down = true;
+    expect(await s.testConnection()).toBe('error');
+    await s.settle();
+    expect([s.kicks.count, s.claimsSince()]).toEqual([1, 1]);
+    // Still failing: the guard records no second event, so nothing is attempted or queried.
+    s.clock.now += 1_000;
+    expect(await s.testConnection()).toBe('error');
+    await s.settle();
+    expect([s.kicks.count, s.claimsSince()]).toEqual([1, 0]);
+    // A schema change is recorded, but no subscription takes that type: no delivery to attempt.
+    s.upstreamState.down = false;
+    expect(await s.testConnection()).toBe('connected');
+    s.tools.current = s.tools.current.map((tool) =>
+      tool.name === 'echo' ? { ...tool, description: 'Echo text back, louder' } : tool,
+    );
+    expect((await s.api('POST', `/connections/${s.connectionId}/refresh`, s.manager)).status).toBe(200);
+    await s.settle();
+    expect((await s.outboxRows()).map((event) => event.type)).toEqual([
+      'mcp.server.disconnected',
+      'mcp.tool.schema_changed',
+    ]);
+    expect([s.kicks.count, s.claimsSince()]).toEqual([1, 0]);
+    expect(s.receiver.deliveries()).toHaveLength(1);
   });
 
   it('attempts nothing immediately when the runtime offers no background hook', async () => {
