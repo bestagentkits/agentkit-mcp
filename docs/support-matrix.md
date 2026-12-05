@@ -2,7 +2,12 @@
 
 Which MCP hosts and clients are known to work with the gateway, and on what evidence. A cell says
 **Verified** only when a repeatable check in this repository exercises it; everything else is
-**Unverified**, which means unknown, not broken. Add a host result only with a reproducible check
+**Unverified**, which means unknown, not broken. The machine-readable form, with evidence per cell,
+the mixed-era upstream results and the exact steps an owner runs for each unverified host, is
+[`conformance/compatibility-matrix.json`](conformance/compatibility-matrix.json);
+[`compatibility-matrix.test.ts`](../packages/core/test/compatibility-matrix.test.ts) holds it equal
+to the protocol registry and holds this page to name every extension, rule, upstream and host in
+it. Add a host result only with a reproducible check
 or a recorded run (host name and version, gateway commit, steps, outcome) in the
 [Phase 0 evidence report](phase-0-evidence.md).
 
@@ -36,6 +41,82 @@ Columns:
 | Cursor                    | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
 | VS Code                   | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
 | ChatGPT                   | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
+| Codex CLI                 | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
+
+## Extensions
+
+The [extension registry](../packages/core/src/protocol/extensions.ts) is the one place that decides
+what the gateway negotiates; the decisions are in
+[ADR 0016](adr/0016-extension-registry-and-protocol-era-bridge.md). Only an extension served
+natively in an era lands in that era's `capabilities.extensions` (the `initialize` result on
+2025-11-25, `server/discover` on 2026-07-28), and server construction fails if anything else would.
+No extension is forwarded from or declared to an upstream.
+
+| Extension                                                  | 2026-07-28 | 2025-11-25 | A host without it, or every host when not served                                                | Upstream      |
+| ---------------------------------------------------------- | ---------- | ---------- | ----------------------------------------------------------------------------------------------- | ------------- |
+| `io.modelcontextprotocol/skills`                           | Native     | Native     | `skills_search`, `skills_list_available`, `skills_read`                                         | Not forwarded |
+| `io.modelcontextprotocol/tasks`                            | Optional   | Not served | Synchronous `tools/call`; `mcp_refresh_catalog` answers with the result                         | Not forwarded |
+| `io.modelcontextprotocol/ui`                               | Not served | Not served | Text and structured tool results; no `ui://` reference is relayed                               | Not forwarded |
+| `io.modelcontextprotocol/events`                           | Not served | Not served | `list_changed` over `subscriptions/listen` (2026 era), with no payload                          | Not forwarded |
+| `io.modelcontextprotocol/oauth-client-credentials`         | Accepted   | Accepted   | Interactive OAuth sign-in; negotiated in authorization metadata, not here                       | Not forwarded |
+| `io.modelcontextprotocol/enterprise-managed-authorization` | Optional   | Optional   | Interactive OAuth sign-in or client credentials; negotiated in authorization metadata, not here | Not forwarded |
+
+Optional means served only when the instance turns the feature on: Tasks while `MCP_TASKS_ENABLED`
+is on and the gateway module runs with its database, Enterprise-Managed Authorization while
+`EMA_ENABLED` is on (the capability document states the condition). When it is off, the capability
+document still lists it, as not served (`enabled: false`, `protocolVersions: []`). Enterprise-Managed
+Authorization is an authorization extension: the gateway's EMA authorization server appears in the
+protected resource metadata's `authorization_servers` with its RFC 8414 metadata, never in
+`capabilities.extensions`, and the capability document marks it `verified: false` until a real IdP
+proof of concept ([ADR 0018](adr/0018-enterprise-managed-authorization.md#verification-status)). The extension is not defined before 2026-07-28, so the 2025-11-25 era never
+advertises it; while it is on, a 2025-11-25 `tasks/*` request is refused with `-32021` naming the
+extension, as a client that does not declare it is on 2026-07-28.
+
+A client that declares an extension the gateway does not serve is served as if it had not, and the
+methods of such an extension answer `-32601`. Malformed extension metadata is refused: `400` with
+`-32602` on the 2026 era, and a JSON-RPC error (the pinned SDK uses `-32603`) on the 2025 era.
+Evidence: [`protocol-registry.test.ts`](../packages/core/test/protocol-registry.test.ts) (UNIT) and the
+extension checks of the [conformance suite](../test/conformance/conformance-suite.ts) (CONF).
+
+## Protocol era bridging
+
+Where the gateway proxies connected MCP servers, each upstream operation is a separate client session
+in the upstream's own era, and the answer is rebuilt for the client's era. The
+[bridge rules](../packages/core/src/protocol/bridge.ts) list what crosses and how, each with its
+tests:
+
+| Rule                           | Treatment  | What happens                                                                                                             |
+| ------------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `upstream-era-selection`       | Translated | Legacy first; pinned 2026-07-28 when stored or when the handshake gets a JSON-RPC refusal; one fallback, era then stored |
+| `upstream-version-unsupported` | Refused    | Before a session opens: `protocol_error` naming the revisions offered and the ones the gateway can negotiate upstream    |
+| `tool-definitions`             | Translated | Rebuilt: scrubbed text, no `x-mcp-header`, output schema, icons, `execution` or upstream `_meta`                         |
+| `tool-results`                 | Translated | Projected per client era; reserved `_meta` of the upstream hop dropped, vendor `_meta` kept                              |
+| `request-meta`                 | Dropped    | The client's `_meta` and capabilities are not forwarded; the gateway declares none upstream                              |
+| `server-to-client-requests`    | Refused    | Sampling, elicitation, roots and 2026 `input_required` answers fail the operation                                        |
+| `mcp-param-headers`            | Translated | Never listed to clients; mirrored to a 2026 upstream by the SDK client inside the call allowance                         |
+| `progress`                     | Translated | Relayed to the client's own progress token: increasing, throttled, scrubbed                                              |
+| `cancellation`                 | Translated | Aborts the upstream request; an unknown write outcome is reported, never repeated                                        |
+| `list-changed`                 | Translated | Upstream notices mark the catalog stale; clients learn of changes over `subscriptions/listen` (2026 era only)            |
+| `resource-uris`                | Translated | Wrapped in `agentkit-mcp://` URIs bound to the connection                                                                |
+| `pagination`                   | Translated | Gateway cursors over the stored catalog; upstream cursors never reach the client                                         |
+| `cache-hints`                  | Dropped    | Upstream hints dropped; every gateway answer is private with `ttlMs: 0`                                                  |
+| `trace-context`                | Translated | `traceparent` continued; `tracestate` and `baggage` dropped                                                              |
+| `upstream-extensions`          | Dropped    | An upstream's extensions are never stored, relayed or advertised                                                         |
+
+### Upstreams of each era
+
+In-process results, with clients of both eras through the gateway
+([`gateway-mixed-era.test.ts`](../packages/core/test/gateway/gateway-mixed-era.test.ts)) and the
+upstream client alone ([`upstream-era.test.ts`](../packages/core/test/upstream/upstream-era.test.ts)):
+
+| Upstream             | Negotiated   | 2026-07-28 client   | 2025-11-25 client   | Known limitation                                                                                                                                               |
+| -------------------- | ------------ | ------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `legacy-only`        | 2025-11-25   | Verified in process | Verified in process | A stale stored modern era costs one refused discovery, refunded when answered directly; the working era is stored at once                                      |
+| `dual-era`           | 2025-11-25   | Verified in process | Verified in process | Spoken to in the legacy era unless its stored revision is 2026-07-28                                                                                           |
+| `modern-only`        | 2026-07-28   | Verified in process | Verified in process | Recognized when it refuses `initialize` with a JSON-RPC error (HTTP 400, 404 or 200), named or not; a plain-text 400, 5xx or auth refusal is reported as it is |
+| `no-shared-revision` | None         | Refused             | Refused             | None: the error names both version lists                                                                                                                       |
+| `deployed-fixture`   | Not recorded | Unverified          | Unverified          | Needs the fixture key (LIVE)                                                                                                                                   |
+| `third-party`        | Not recorded | Unverified          | Unverified          | Needs an owner-connected server                                                                                                                                |
 
 ## Protocol features
 
@@ -81,18 +162,18 @@ configuration and module state, and its shape is the `CapabilitiesDocument` sche
 register its tools for a caller holding every scope it enforces, and a scope is listed for a tool when
 the tool disappears without it.
 
-| Field           | What it states                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server`        | Name, version, build commit when known, deployment environment                                                                                                                                                                                                                                                                                                                                                                     |
-| `protocol`      | MCP revisions served (newest first), Streamable HTTP, the endpoint, and that the 2025 era is served statelessly                                                                                                                                                                                                                                                                                                                    |
-| `extensions`    | `io.modelcontextprotocol/skills` and the compatibility tools that cover hosts without it; `io.modelcontextprotocol/tasks` while `MCP_TASKS_ENABLED` is on and the gateway runs; `io.modelcontextprotocol/enterprise-managed-authorization` with `verified: false` while `EMA_ENABLED` is on                                                                                                                                        |
-| `modules`       | Each module, whether it runs here, why not, `servicePrincipals`: whether a service principal (OAuth client credentials) may use it, and `enterprisePrincipals`: whether an Enterprise-Managed Authorization principal may                                                                                                                                                                                                          |
-| `tools`         | Every tool this instance can serve, the module that registers it and the scopes an authenticated caller needs for it; module tools only while their module runs                                                                                                                                                                                                                                                                    |
-| `content`       | Whether resources, prompts and completions are served (resources always, for the skills) and the running modules that serve them                                                                                                                                                                                                                                                                                                   |
-| `auth`          | `AUTH_MODE`, the resource, the authorization server, the protected resource metadata URL and the advertised scopes; with `EMA_ENABLED`, the EMA issuer among the authorization servers and `enterpriseManaged` (issuer, metadata URL, token endpoint, spec revision, ID-JAG draft, the entitlement source, `verified: false`), else `null`                                                                                         |
-| `upstream`      | While the gateway runs: upstream OAuth, approval of new tools, resources and prompts, the result size cap, `exposure` (the exposure modes, the default mode, the hybrid and direct tool limits, and the scopes direct tools need) and `content` (the gateway's own prompts, the scopes gateway and upstream content need, the list page size, the items stored per connection and kind, and the completion value cap); else `null` |
-| `subscriptions` | Whether `subscriptions/listen` delivers `list_changed` (a running module offers a change feed), that per-resource subscriptions are not served, and the poll interval, stream lifetime and per-instance stream cap per owner                                                                                                                                                                                                       |
-| `telemetry`     | Whether OpenTelemetry traces are exported (`OTEL_EXPORTER_OTLP_ENDPOINT` set) and whether metrics are (`OTEL_METRICS_EXPORTER=otlp`), never the collector or its headers                                                                                                                                                                                                                                                           |
+| Field           | What it states                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server`        | Name, version, build commit when known, deployment environment                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `protocol`      | MCP revisions served (newest first), Streamable HTTP, the endpoint, and that the 2025 era is served statelessly                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `extensions`    | Every extension in the registry: whether it is served natively, its stage, where it is negotiated, the revisions that serve it, when an optional one is served (`io.modelcontextprotocol/tasks` while `MCP_TASKS_ENABLED` is on and the gateway runs; `io.modelcontextprotocol/enterprise-managed-authorization` while `EMA_ENABLED` is on), what a host without it gets, the compatibility tools, how an upstream's support is treated, and `verified: false` for an extension not yet verified end to end with a real client and identity provider (Enterprise-Managed Authorization) |
+| `modules`       | Each module, whether it runs here, why not, `servicePrincipals`: whether a service principal (OAuth client credentials) may use it, and `enterprisePrincipals`: whether an Enterprise-Managed Authorization principal may                                                                                                                                                                                                                                                                                                                                                               |
+| `tools`         | Every tool this instance can serve, the module that registers it and the scopes an authenticated caller needs for it; module tools only while their module runs                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `content`       | Whether resources, prompts and completions are served (resources always, for the skills) and the running modules that serve them                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `auth`          | `AUTH_MODE`, the resource, the authorization server, the protected resource metadata URL and the advertised scopes; with `EMA_ENABLED`, the EMA issuer among the authorization servers and `enterpriseManaged` (issuer, metadata URL, token endpoint, spec revision, ID-JAG draft, the entitlement source, `verified: false`), else `null`                                                                                                                                                                                                                                              |
+| `upstream`      | While the gateway runs: upstream OAuth, approval of new tools, resources and prompts, the revisions the gateway can negotiate with upstreams (era by era in the order tried, newest first within an era), the result size cap, `exposure` (the exposure modes, the default mode, the hybrid and direct tool limits, and the scopes direct tools need) and `content` (the gateway's own prompts, the scopes gateway and upstream content need, the list page size, the items stored per connection and kind, and the completion value cap); else `null`                                  |
+| `subscriptions` | Whether `subscriptions/listen` delivers `list_changed` (a running module offers a change feed), that per-resource subscriptions are not served, and the poll interval, stream lifetime and per-instance stream cap per owner                                                                                                                                                                                                                                                                                                                                                            |
+| `telemetry`     | Whether OpenTelemetry traces are exported (`OTEL_EXPORTER_OTLP_ENDPOINT` set) and whether metrics are (`OTEL_METRICS_EXPORTER=otlp`), never the collector or its headers                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 It describes the deployment, not a host: a capability listed there is served by the gateway, and
 whether a host uses it is what the matrix above records. Tests in
@@ -133,7 +214,8 @@ capabilities the MCP server advertises.
   [`token-exchange.test.ts`](../packages/core/test/auth/token-exchange.test.ts)). No deployment
   enables the module yet: the authorization server must first let the gateway client exchange
   tokens for the Build with AK audience, so no host has called a Build with AK tool through the
-  gateway.
+  gateway. The item-by-item comparison with the standalone server and the staging run an owner
+  needs are in the [Build with AK compatibility matrix](build-with-ak-compatibility.md).
 - **Account and Contributor are verified in-process only.** The `account_*` and `contributor_*`
   tools, scope gating and challenges, token exchange per scope, tenant isolation, error mapping,
   two-call confirmation, idempotency keys and handoff links are covered by UNIT against a fake
@@ -175,11 +257,18 @@ capabilities the MCP server advertises.
   the conformance suite runs against it in process over real HTTP, next to the Workers adapter. No
   host result has been recorded against a Node deployment yet.
 
+- **Mixed-era upstreams are verified in-process only.** The legacy-only, dual-era and modern-only
+  upstreams are synthetic, built on the pinned SDK. No third-party upstream of either era has been
+  connected through a deployment.
+
 ## Adding a host result
+
+The host rows of the [JSON matrix](conformance/compatibility-matrix.json) carry the connect steps
+for each host and `hostProcedure` the checks to record.
 
 1. Record the host name and exact version, the gateway endpoint and commit (`/healthz` reports it),
    the auth mode, and the steps.
 2. For each column, record pass, fail or not supported, with the observed error code.
 3. Put the run in the [Phase 0 evidence report](phase-0-evidence.md) (or its successor record) and
-   change the cell here, citing that run. Do not mark a cell Verified from documentation or vendor
-   claims.
+   change the cell here and in the JSON matrix (status `verified`, with the run in `runs`), citing
+   that run. Do not mark a cell Verified from documentation or vendor claims.

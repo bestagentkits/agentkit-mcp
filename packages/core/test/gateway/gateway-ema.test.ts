@@ -1,6 +1,7 @@
 import { exportJWK, generateKeyPair, type JWK, type JWTPayload, SignJWT } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { EMA_EXTENSION_ID, ID_JAG_GRANT_PROFILE, JWT_BEARER_GRANT } from '../../src/enterprise/ema-model.js';
+import { SUPPORTED_PROTOCOL_VERSIONS } from '../../src/protocol/eras.js';
 import { RESOURCE } from '../helpers.js';
 import { auditRows, countRows, createGatewayHarness, payload } from './gateway-harness.js';
 
@@ -223,7 +224,10 @@ describe('enterprise-managed authorization: disabled', () => {
     expect(token.status).toBe(unknown.status);
     expect((await h.api('GET', '/ema/orgs', await h.token(MANAGE, 'admin-a'))).status).toBe(404);
     const capabilities = (await h.api('GET', '/capabilities')).json;
-    expect(capabilities.extensions.map((extension: { id: string }) => extension.id)).not.toContain(EMA_EXTENSION_ID);
+    // The registry still lists the extension, as not served and not yet verified.
+    expect(capabilities.extensions).toContainEqual(
+      expect.objectContaining({ id: EMA_EXTENSION_ID, enabled: false, protocolVersions: [], verified: false }),
+    );
     expect(capabilities.auth.enterpriseManaged).toBeNull();
     expect(capabilities.auth.authorizationServers).toEqual(['https://as.test']);
     // A bearer shaped like an EMA access token is verified as a JWT, and fails like any bad token.
@@ -237,7 +241,7 @@ describe('enterprise-managed authorization: disabled', () => {
 });
 
 describe('enterprise-managed authorization: discovery', () => {
-  it('advertises its authorization server, the grant profile and the unverified extension only when on', async () => {
+  it('advertises its authorization server, the grant profile and the unverified extension only when on, never in MCP capabilities', async () => {
     const { h } = await emaHarness();
     const prm = await (await h.fetchApp('https://gw.test/.well-known/oauth-protected-resource/mcp')).json();
     expect(prm.authorization_servers).toEqual(['https://as.test', EMA_ISSUER]);
@@ -252,17 +256,26 @@ describe('enterprise-managed authorization: discovery', () => {
     // The metadata never reveals which issuers are trusted.
     expect(JSON.stringify(metadata)).not.toContain('idp-');
     const capabilities = (await h.api('GET', '/capabilities')).json;
-    expect(capabilities.extensions).toContainEqual({
-      id: EMA_EXTENSION_ID,
-      enabled: true,
-      compatibilityTools: [],
-      verified: false,
-    });
+    // Served from the registry: an authorization extension, enabled by EMA_ENABLED, still unverified.
+    expect(capabilities.extensions).toContainEqual(
+      expect.objectContaining({
+        id: EMA_EXTENSION_ID,
+        enabled: true,
+        compatibilityTools: [],
+        stage: 'stable',
+        negotiation: 'authorization',
+        protocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
+        upstream: 'not-forwarded',
+        condition: expect.stringContaining('EMA_ENABLED'),
+        verified: false,
+      }),
+    );
     expect(capabilities.auth.enterpriseManaged).toMatchObject({ issuer: EMA_ISSUER, verified: false });
     const gateway = capabilities.modules.find((module: { id: string }) => module.id === 'gateway');
     expect(gateway.enterprisePrincipals).toBe(true);
+    // Negotiated in authorization metadata: the MCP capabilities never carry it.
     const client = await h.mcp(await h.token(AGENT));
-    expect(client.getServerCapabilities()?.extensions?.[EMA_EXTENSION_ID]).toEqual({});
+    expect(client.getServerCapabilities()?.extensions?.[EMA_EXTENSION_ID]).toBeUndefined();
   });
 });
 

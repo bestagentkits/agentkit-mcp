@@ -29,7 +29,10 @@ export type RefreshOutcome =
   | { ok: true; connection: UpstreamConnection; summary: RefreshSummary }
   | { ok: false; connection: UpstreamConnection; error: OpFailure };
 
-/** Upstream target for one connection: stored credential and the SSRF-safe fetch. Never the caller's token. */
+/**
+ * Upstream target for one connection: stored credential, the SSRF-safe fetch and the revision the
+ * upstream last negotiated (its cached era). Never the caller's token.
+ */
 export async function targetFor(
   ctx: GatewayContext,
   connection: UpstreamConnection,
@@ -43,7 +46,7 @@ export async function targetFor(
   const fetch = budget
     ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: budget.maxRedirects }))
     : ctx.upstreamFetch(headerNames);
-  return { url: connection.url, credential, fetch };
+  return { url: connection.url, credential, fetch, protocolVersion: connection.negotiatedVersion };
 }
 
 /**
@@ -74,10 +77,52 @@ export interface RequestBudget {
  * a grant renewed while its connection was deleted one more (3 fetches): 42 at worst, inside the 50
  * external subrequests Workers Free allows one invocation. Every request counts, so a client that
  * sends one more (for example a version probe before the handshake) has its `tools/call` refused
- * and the call fails closed with `budget_exceeded`; it is never sent past the allowance.
+ * and the call fails closed with `budget_exceeded`; it is never sent past the allowance. A 2026-era
+ * upstream needs fewer: `server/discover` and the call, or a re-list and repeated call when the tool
+ * needs `Mcp-Param-*` headers.
+ *
+ * A stored era that no longer answers costs one refused handshake or discovery. When the upstream
+ * answered it directly, without a redirect, the allowance grows by that one request
+ * ({@link eraTracking}), so the stale era never refuses a call that would otherwise fit: the refused
+ * request adds 3 fetches (45 at worst), and a session opened in the legacy era after a refusal sends
+ * no standalone stream GET. The era that worked is stored at once, so only the first call after the
+ * upstream changed pays the extra request.
  */
 export const CALL_MAX_REQUESTS = 4;
 export const CALL_MAX_REDIRECTS = 2;
+
+/**
+ * Era bookkeeping for one call-sized operation under `budget`: pass `options` to the upstream client,
+ * then call `store` once the operation ended, whatever its outcome. A stale era's refused request,
+ * answered directly, is refunded to the allowance, and a session that opened in the other era stores
+ * the revision it negotiated on the connection, the way a refresh would.
+ */
+export function eraTracking(budget: RequestBudget): {
+  options: Pick<CallOptions, 'onEraRefused' | 'onEraChanged'>;
+  store(ctx: GatewayContext, connection: UpstreamConnection): Promise<void>;
+} {
+  let learned: string | undefined;
+  return {
+    options: {
+      onEraRefused: () => budget.allow(1),
+      onEraChanged: (negotiatedVersion) => {
+        learned = negotiatedVersion;
+      },
+    },
+    async store(ctx, connection) {
+      if (learned === undefined || learned === connection.negotiatedVersion) return;
+      try {
+        await ctx.connections.update(connection.owner, connection.id, { negotiatedVersion: learned });
+      } catch (error) {
+        // Best effort: the operation's outcome stands, and the next refresh stores the era anyway.
+        console.error(
+          'gateway could not store the upstream protocol era',
+          error instanceof Error ? error.name : 'unknown',
+        );
+      }
+    },
+  };
+}
 
 /** The failure a tool call returns when the upstream needs more requests than one call allows. */
 export const CALL_BUDGET_EXCEEDED: OpFailure = {
@@ -267,6 +312,17 @@ export async function refreshConnection(
       { ...target, fetch: span.instrumentFetch(target.fetch) },
       {
         ...callOptions,
+        // The allowance never refills, so a refused resume of the refresh's own response stream
+        // would leave it waiting out its deadline. Only a certain one ends it: a refused background
+        // reconnect must never replace the upstream's real error (an `auth_required` would become a
+        // `budget_exceeded` that keeps the connection's status), so an unsure resume, whose id the
+        // standalone stream also ended with, waits for the bounded refresh deadline instead.
+        ...(budget
+          ? {
+              resumeFailureIsFinal: (error: unknown) => budget.caused(error),
+              resumeFailureScope: 'certain-own' as const,
+            }
+          : {}),
         catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },
       },
     );

@@ -4887,6 +4887,11 @@ components:
         error:
           description: "Present when the test or the refresh failed"
           "$ref": "#/components/schemas/OperationFailure"
+        warnings:
+          description: "Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools"
+          type: array
+          items:
+            type: string
       required:
         - connection
       additionalProperties: false
@@ -4916,6 +4921,11 @@ components:
           "$ref": "#/components/schemas/ConnectionView"
         catalog:
           "$ref": "#/components/schemas/RefreshSummary"
+        warnings:
+          description: "Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools"
+          type: array
+          items:
+            type: string
       required:
         - connection
         - catalog
@@ -5585,19 +5595,58 @@ components:
                 type: string
               enabled:
                 type: boolean
+                description: "Served natively in at least one protocol version; false entries are known and not served"
               compatibilityTools:
                 type: array
                 items:
                   type: string
                 description: "Tools offering the same capability to hosts without it"
+              stage:
+                type: string
+                enum:
+                  - experimental
+                  - beta
+                  - stable
+                description: "The extension's own lifecycle stage"
+              negotiation:
+                type: string
+                enum:
+                  - capabilities
+                  - authorization
+                description: "Negotiated in capabilities.extensions, or in OAuth authorization metadata (never advertised)"
+              protocolVersions:
+                type: array
+                items:
+                  type: string
+                description: "MCP revisions in which it is served natively"
+              degradesTo:
+                type: string
+                description: "What a host without it gets (or every host, when it is not served)"
+              upstream:
+                type: string
+                enum:
+                  - pass-through
+                  - translated
+                  - not-forwarded
+                description: "How an upstream's support for it is treated"
+              condition:
+                description: "When an optional extension is served on an instance; absent for one that is always served"
+                type: string
               verified:
                 description: "Present and false while the extension has not been verified end to end with a real client and identity provider"
                 type: boolean
+                const: false
             required:
               - id
               - enabled
               - compatibilityTools
+              - stage
+              - negotiation
+              - protocolVersions
+              - degradesTo
+              - upstream
             additionalProperties: false
+          description: "Every extension the registry knows; only enabled ones appear in capabilities.extensions"
         modules:
           type: array
           items:
@@ -5757,6 +5806,11 @@ components:
                 toolApprovalRequired:
                   type: boolean
                   description: "Newly discovered upstream tools, resources and prompts stay quarantined until approved"
+                protocolVersions:
+                  type: array
+                  items:
+                    type: string
+                  description: "MCP revisions the gateway can negotiate with upstreams, era by era in the order it tries the eras (newest first within an era); a connection that last negotiated a modern revision starts in that era"
                 maxResultBytes:
                   type: integer
                 exposure:
@@ -5842,6 +5896,7 @@ components:
               required:
                 - oauth
                 - toolApprovalRequired
+                - protocolVersions
                 - maxResultBytes
                 - exposure
                 - content

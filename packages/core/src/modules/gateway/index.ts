@@ -1,7 +1,6 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
-import { EMA_EXTENSION_ID } from '../../enterprise/ema-model.js';
 import { enterpriseScopedContext } from '../../enterprise/ema-scope.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
@@ -9,6 +8,7 @@ import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import {
   gatewayJobRunner,
+  gatewayTaskAccess,
   JOB_MAINTENANCE_COST,
   JOB_RECOVERY_COST,
   registerRefreshTask,
@@ -384,11 +384,12 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerDiagnoseTool(server, principal, context);
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
-      if (services.config.mcpTasksEnabled) {
-        registerRefreshTask(server, principal, context, { startGraceMs: JOB_START_GRACE_MS });
-      }
-      // Advertised only with the mode on; the extension adds no MCP method, its flow is OAuth.
-      if (services.config.ema) server.server.registerCapabilities({ extensions: { [EMA_EXTENSION_ID]: {} } });
+      if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
+    },
+    extensionDeps(services, principal) {
+      // The Tasks extension rides on the gateway's durable jobs; the registry attaches it for this access.
+      if (!services.config.mcpTasksEnabled) return {};
+      return { tasks: gatewayTaskAccess(callerContext(services, principal), JOB_START_GRACE_MS) };
     },
     dynamicTools(services, principal) {
       // A direct tool both reveals catalog metadata and invokes, so it needs both scopes.

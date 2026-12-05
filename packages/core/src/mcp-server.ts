@@ -19,12 +19,8 @@ import {
   type ModuleServices,
   moduleServes,
 } from './modules/module.js';
-import {
-  createSkillsExtension,
-  requireSkillsRead,
-  type SkillProvider,
-  skillsScopeChallenge,
-} from './skills/skill-provider.js';
+import { type AdapterDeps, assertDeclaredExtensions, attachExtensions } from './protocol/extensions.js';
+import { requireSkillsRead, type SkillProvider, skillsScopeChallenge } from './skills/skill-provider.js';
 import { registerDiagnosticsTools } from './tools/diagnostics-tools.js';
 import { registerSkillCompatTools } from './tools/skill-compat-tools.js';
 
@@ -151,18 +147,22 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   if (deps.trackWork) trackToolCalls(server, deps.trackWork);
   // Every skills path below reads through this one scope-checking provider.
   const skills = requireSkillsRead(deps.skills);
-  createSkillsExtension(skills, principalFromContext).attach(server);
+  // A module that does not serve this principal (a service principal on a person-only module) is
+  // left out entirely: no tools, content or scope challenge, so it looks exactly like a disabled one.
+  const enabled = runtime.modules
+    .filter((state) => state.enabled && moduleServes(state.module, principal))
+    .map((state) => state.module);
+  // The extension registry decides what lands in capabilities.extensions for this era, with what the
+  // enabled modules contribute to its adapters, and refuses an advertisement it does not declare.
+  const adapterDeps: AdapterDeps = { skills, principalFromContext };
+  for (const module of enabled) Object.assign(adapterDeps, module.extensionDeps?.(runtime.services, principal));
+  attachExtensions(server, ctx.era, adapterDeps);
   // Answer a missing skills:read with the HTTP 403 scope challenge before dispatch. The SDK routes
   // only tools, resources and prompts through per-registration challenges, and the skills
   // extension registers none, so native skills/* methods and skill resources need this server-level
   // resolver (an SDK-internal field, covered by the HTTP tests). Every other request, including the
   // compatibility tools with their own scopeChallenge, keeps the SDK's routing.
   const sdkChallenge = server.resolveScopeChallenge;
-  // A module that does not serve this principal (a service principal on a person-only module) is
-  // left out entirely: no tools, content or scope challenge, so it looks exactly like a disabled one.
-  const enabled = runtime.modules
-    .filter((state) => state.enabled && moduleServes(state.module, principal))
-    .map((state) => state.module);
   server.resolveScopeChallenge = (context) => {
     const skillsChallenge = skillsScopeChallenge(context);
     if (skillsChallenge) return skillsChallenge;
@@ -184,6 +184,8 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     if (contentSource) content.push(contentSource);
   }
   if (dynamic.length > 0) serveDynamicTools(server, staticTools, dynamic, deps.trackWork);
+  // Modules register after the adapters; none of them may advertise an extension of its own.
+  assertDeclaredExtensions(server, ctx.era, adapterDeps);
   if (content.length > 0) serveDynamicContent(server, content, deps.trackWork, listChanged);
   return server;
 }

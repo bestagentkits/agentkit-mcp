@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { auditRows, createGatewayHarness, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, payload, standaloneEventOne } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -11,6 +11,7 @@ const AGENT = 'mcp:discover mcp:invoke';
  */
 async function setup() {
   const state = { down: false };
+  const reuse = standaloneEventOne();
   const route: { fetch: typeof fetch } = { fetch };
   const h = await createGatewayHarness(
     {},
@@ -36,6 +37,17 @@ async function setup() {
             });
           }
         }
+        if (hostname === 'reuse.test' && request.method === 'GET') {
+          // Never reached at the call's allowance: every resume is refused before it is sent.
+          if (request.headers.has('last-event-id')) return new Response('reached', { status: 500 });
+          return reuse.answer(request);
+        }
+        if (hostname === 'reuse.test' && (await request.clone().text()).includes('"tools/call"')) {
+          // The call's stream also starts at event 1 and breaks before the result, so its resume
+          // carries an id the standalone stream ended with too.
+          await reuse.sent();
+          return new Response('id: 1\ndata: \n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
         if (hostname === 'resume.test' && request.method === 'GET' && request.headers.has('last-event-id')) {
           return new Response('id: e2\ndata: \n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } });
         }
@@ -51,6 +63,7 @@ async function setup() {
     ['flaky', 'https://flaky.test/mcp'],
     ['loop', 'https://loop.test/mcp'],
     ['resume', 'https://resume.test/mcp'],
+    ['reuse', 'https://reuse.test/mcp'],
   ] as const) {
     expect((await h.addConnection(manager, name, url)).status).toBe(201);
   }
@@ -62,7 +75,7 @@ async function setup() {
         arguments: { server, tool, arguments: { text: 'hi' }, ...extra },
       }),
     );
-  return { h, state, manager, agent, call };
+  return { h, state, reuse, manager, agent, call };
 }
 
 describe('upstream failures', () => {
@@ -105,6 +118,17 @@ describe('upstream failures', () => {
       code: 'budget_exceeded',
       outcomeUnknown: true,
     });
+  }, 15_000);
+
+  it('ends at once when the budget refuses a resume whose id the standalone stream also ended with', async () => {
+    const { reuse, call } = await setup();
+    reuse.reset();
+    const startedAt = Date.now();
+    const read = await call('reuse', 'echo');
+    // The resume may continue the call's own stream, so its refusal ends the call at once rather
+    // than after the 30 s upstream deadline.
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
+    expect(read.error).toMatchObject({ code: 'budget_exceeded', outcome: 'unknown', retryable: true });
   }, 15_000);
 
   it('reports an unknown outcome when the call broke after it was sent, retryable only for a read', async () => {

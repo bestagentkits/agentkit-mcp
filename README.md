@@ -357,8 +357,10 @@ only what the code in this repository does today.
     a token the upstream rejects with 401 is not renewed and retried within the run, so the
     connection moves to `auth_required` and its next use renews it.
     Not counted: the first run on a new or upgrading database, which also applies one batch per
-    pending migration. An upstream that needs more requests (several `tools/list` pages, or a
-    redirect) is not refreshed by the cron: it fails with `budget_exceeded`, keeps its connection
+    pending migration. An upstream that needs more requests (several `tools/list` pages, a
+    redirect, or a resume of a broken list response stream, which ends the refresh at once rather
+    than at its deadline unless the upstream's standalone stream last sent the same event id) is
+    not refreshed by the cron: it fails with `budget_exceeded`, keeps its connection
     status, shows the reason as the connection's `lastError` and backs off, and its owner refreshes
     it manually. An upstream that sends more than 1 MiB fails fast with `too_large` the same way:
     its status stays, `lastError` says the scheduled 1 MiB limit was exceeded, it backs off, and a
@@ -563,7 +565,10 @@ only what the code in this repository does today.
   New connections start `pending`; check each with `.../test`.
 
 - **Build with AK** (`MODULES=build_with_ak`, off by default): the tools, prompts and resources of
-  the standalone Build with AK MCP, served by the gateway under the same names and input schemas.
+  the standalone Build with AK MCP, served by the gateway under the same names and input schemas
+  (`build_with_ak_list_media_assets` also takes optional `limit` and `cursor` and returns the API's
+  `{ assets, pagination: { hasMore, nextCursor } }`; pass `pagination.nextCursor` as `cursor` for the
+  next page).
   - Tools (17): `build_with_ak_get_analytics`, `build_with_ak_list_listings`,
     `build_with_ak_get_listing`, `build_with_ak_create_listing`, `build_with_ak_update_listing`,
     `build_with_ak_submit_listing`, `build_with_ak_validate_listing`, `build_with_ak_list_templates`,
@@ -587,8 +592,14 @@ only what the code in this repository does today.
     caller's token. See the [auth contract](docs/auth-contract.md#build-with-ak-token-exchange) and
     [ADR 0009](docs/adr/0009-first-party-build-with-ak-module-and-token-exchange.md).
   - Results are capped at 1 MiB from the API and token-scrubbed; failures use the typed error
-    envelope `{"error": {"code", "message", "remediation", ...}}`. Writes are never retried; the API
-    has no idempotency keys, so concurrent edits rely on `expectedDraftRevisionId`.
+    envelope `{"error": {"code", "message", "remediation", ...}}`, with `legacyCode` carrying the
+    standalone server's error code where it has one. Writes are never retried; the API has no
+    idempotency keys, so concurrent edits rely on `expectedDraftRevisionId`.
+  - The [compatibility matrix](docs/build-with-ak-compatibility.md) compares every tool, prompt and
+    resource with the standalone server and covers coexistence, fresh consent, migration and
+    rollback; the standalone endpoint keeps working and is never redirected. Adding, importing or
+    refreshing a connection to that endpoint while the module is enabled succeeds with a
+    `warnings` entry naming the duplicate tools and how to remove them.
   - Per call on Workers Free: a cold read makes 3 external subrequests (metadata, exchange, API), a
     cached one 1; `build_with_ak_upload_media_payload` makes 7 (with 2 DNS-over-HTTPS lookups for
     the presigned URL), plus one trace export when tracing is on; each call writes 1 audit event

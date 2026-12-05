@@ -4,6 +4,7 @@ import {
   type Resource,
   type ResourceTemplateType,
   Server,
+  type ServerCapabilities,
 } from '@modelcontextprotocol/server';
 
 export const UPSTREAM_URL = 'https://upstream.test/mcp';
@@ -31,7 +32,35 @@ export interface FakeUpstreamOptions {
     description?: string;
     inputSchema: { type: 'object'; [k: string]: unknown };
     annotations?: Record<string, unknown>;
+    /** Fields a 2025-11-25 or 2026 upstream may add, which the gateway must not relay. */
+    _meta?: Record<string, unknown>;
+    execution?: { taskSupport?: 'forbidden' | 'optional' | 'required' };
+    icons?: Array<{ src: string }>;
   }>;
+  /**
+   * The protocol era served: `dual` (default) answers both, `modern` refuses the legacy handshake
+   * with -32022 naming 2026-07-28, `legacy` answers a 2026 request as a pre-2026 server would (a
+   * 400 without a modern error), and `{ only }` refuses every revision but the listed ones.
+   */
+  era?: 'dual' | 'modern' | 'legacy' | { only: string[] };
+  /**
+   * How a `modern` upstream refuses the legacy handshake, when not with -32022 naming its revisions:
+   * a JSON-RPC error without a revision list in an HTTP 400 (`unnamed`), in an HTTP 404
+   * (`not-found`) or in an HTTP 200 (`rpc-error`); a JSON-RPC error in an HTTP 500 (`server-error`);
+   * or a plain-text HTTP 400 (`plain`).
+   */
+  initializeRefusal?: 'unnamed' | 'not-found' | 'rpc-error' | 'server-error' | 'plain';
+  /**
+   * How a `legacy` upstream refuses a 2026 request, when not with a 400 without a modern error: with
+   * -32022 naming these revisions.
+   */
+  modernRefusal?: string[];
+  /** Extensions advertised in the upstream's capabilities. */
+  extensions?: ServerCapabilities['extensions'];
+  /** Every tools/call `_meta` the upstream received, in order. */
+  callMeta?: Array<Record<string, unknown> | undefined>;
+  /** Client capabilities the upstream saw, per request (initialize params or 2026 request `_meta`). */
+  clientCapabilities?: unknown[];
   /** Advertise and serve resources, resource templates, prompts and completions. */
   content?: FakeContent;
 }
@@ -93,6 +122,7 @@ function buildServer(options: FakeUpstreamOptions): Server {
       capabilities: {
         tools: { listChanged: true },
         ...(content ? { resources: {}, prompts: {}, ...(content.noCompletions ? {} : { completions: {} }) } : {}),
+        ...(options.extensions ? { extensions: options.extensions } : {}),
       },
       instructions: 'Synthetic upstream for tests.',
     },
@@ -107,6 +137,32 @@ function buildServer(options: FakeUpstreamOptions): Server {
   });
   server.setRequestHandler('tools/call', async (request, ctx) => {
     const { name, arguments: args } = request.params;
+    options.callMeta?.push(request.params._meta as Record<string, unknown> | undefined);
+    if (name === 'hop_meta') {
+      // A result carrying protocol-reserved keys of this hop next to a vendor key.
+      return {
+        content: [{ type: 'text', text: 'meta' }],
+        _meta: {
+          'io.modelcontextprotocol/serverInfo': { name: 'fake-upstream', version: '9.9.9' },
+          'dev.mcp/hop': true,
+          traceparent: '00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01',
+          progressToken: 7,
+          'com.example/kept': 'vendor value',
+        },
+      };
+    }
+    if (name === 'needs_input') {
+      // A 2026 multi round-trip answer asking the client to elicit input.
+      return {
+        resultType: 'input_required',
+        inputRequests: {
+          confirm: {
+            method: 'elicitation/create',
+            params: { mode: 'form', message: 'Confirm?', requestedSchema: { type: 'object', properties: {} } },
+          },
+        },
+      } as never;
+    }
     if (name === 'big') return { content: [{ type: 'text', text: 'x'.repeat(Number(args?.bytes ?? 0)) }] };
     if (name === 'progress') {
       const progressToken = ctx.mcpReq._meta?.progressToken;
@@ -223,18 +279,95 @@ export function serveContent(server: Server, content: FakeContent): void {
 }
 
 /** An in-process upstream MCP server and a fetch that routes to it, recording request headers. */
+/** A JSON-RPC error answer with HTTP 400, as an upstream refusing a request's era sends it. */
+function refusal(error: Record<string, unknown>): Response {
+  return new Response(JSON.stringify({ jsonrpc: '2.0', id: null, error }), {
+    status: 400,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+/** A legacy handshake refused without naming revisions, in the form `kind` describes. */
+function initializeRefusal(kind: NonNullable<FakeUpstreamOptions['initializeRefusal']>, id: unknown): Response {
+  if (kind === 'plain') return new Response('Bad Request', { status: 400, headers: { 'content-type': 'text/plain' } });
+  const status = { unnamed: 400, 'not-found': 404, 'rpc-error': 200, 'server-error': 500 }[kind];
+  const error =
+    kind === 'server-error'
+      ? { code: -32603, message: 'Internal error' }
+      : { code: -32601, message: 'Method not found' };
+  return new Response(JSON.stringify({ jsonrpc: '2.0', id: id ?? null, error }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+/** What a request declares: its revision (header or initialize) and its client capabilities. */
+async function declared(
+  request: Request,
+): Promise<{ version: string | null; capabilities: unknown; initialize: boolean; id?: unknown }> {
+  if (request.method !== 'POST')
+    return { version: request.headers.get('mcp-protocol-version'), capabilities: undefined, initialize: false };
+  let body: {
+    id?: unknown;
+    method?: string;
+    params?: { protocolVersion?: string; capabilities?: unknown; _meta?: Record<string, unknown> };
+  };
+  try {
+    body = JSON.parse(await request.clone().text());
+  } catch {
+    return { version: null, capabilities: undefined, initialize: false };
+  }
+  if (body.method === 'initialize') {
+    return {
+      version: body.params?.protocolVersion ?? null,
+      capabilities: body.params?.capabilities,
+      initialize: true,
+      id: body.id,
+    };
+  }
+  const meta = body.params?._meta;
+  return {
+    version: request.headers.get('mcp-protocol-version'),
+    capabilities: meta?.['io.modelcontextprotocol/clientCapabilities'],
+    initialize: false,
+  };
+}
+
 export function createFakeUpstream(options: FakeUpstreamOptions = {}) {
-  const handler = createMcpHandler(() => buildServer(options), { legacy: 'stateless' });
+  const era = options.era ?? 'dual';
+  const handler = createMcpHandler(() => buildServer(options), { legacy: era === 'modern' ? 'reject' : 'stateless' });
   const requests: Headers[] = [];
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
     requests.push(new Headers(request.headers));
+    const seen = await declared(request);
+    if (seen.capabilities !== undefined) options.clientCapabilities?.push(seen.capabilities);
+    if (typeof era === 'object' && seen.version && !era.only.includes(seen.version)) {
+      return refusal({
+        code: -32022,
+        message: 'Unsupported protocol version',
+        data: { supported: era.only, requested: seen.version },
+      });
+    }
+    if (era === 'legacy' && seen.version?.startsWith('2026')) {
+      if (options.modernRefusal) {
+        return refusal({
+          code: -32022,
+          message: 'Unsupported protocol version',
+          data: { supported: options.modernRefusal, requested: seen.version },
+        });
+      }
+      return refusal({ code: -32000, message: 'Bad Request: Server not initialized' });
+    }
     if (options.requiredKey !== undefined && request.headers.get(API_KEY_HEADER) !== options.requiredKey) {
       const status = options.forbidWithChallenge ? 403 : 401;
       return new Response(`denied; you sent ${request.headers.get(API_KEY_HEADER) ?? 'nothing'}`, {
         status,
         headers: { 'WWW-Authenticate': 'Bearer realm="upstream"' },
       });
+    }
+    if (era === 'modern' && seen.initialize && options.initializeRefusal) {
+      return initializeRefusal(options.initializeRefusal, seen.id);
     }
     return handler.fetch(request);
   };

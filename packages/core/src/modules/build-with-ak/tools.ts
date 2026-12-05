@@ -92,6 +92,20 @@ const blockIdSchema = z
   .refine((id) => id !== '.' && id !== '..', { message: 'blockId cannot be "." or ".."' });
 const patchBlockInputSchema = z.object({ blockId: blockIdSchema, patch: patchBlockSchema, listingId: listingIdSchema });
 const reorderBlocksInputSchema = z.object({ blockIds: z.array(blockIdSchema).min(1), listingId: listingIdSchema });
+/**
+ * Media listing input: the standalone `kind` filter plus the API's paging, an additive extension
+ * beyond the standalone schema. Omitting `limit` and `cursor` asks for the API's first page.
+ */
+const listMediaInputSchema = z.object({
+  kind: mediaKindSchema.optional(),
+  limit: z.number().int().min(1).max(100).optional().describe('Page size, 1-100 (server default 50).'),
+  cursor: z
+    .string()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe('Opaque pagination.nextCursor from the previous page; omit for the first page.'),
+});
 const uploadIntentInputSchema = z.object({ kind: mediaKindSchema, mimeType: mediaMimeSchema });
 const finalizeMediaInputSchema = z.object({ stagingKey: z.string().min(1), kind: mediaKindSchema });
 const uploadPayloadInputSchema = z.object({
@@ -155,7 +169,12 @@ function isObject(value: unknown): value is Record<string, unknown> {
 async function uploadPayload(session: DelegatedSession, input: z.infer<typeof uploadPayloadInputSchema>) {
   const bytes = decodeBase64(input.base64Content);
   if (!bytes) throw apiError('invalid_arguments', 'base64Content is not valid base64');
-  if (bytes.byteLength > MAX_PAYLOAD_BYTES) throw apiError('too_large', `Payload exceeds ${MAX_PAYLOAD_BYTES} bytes.`);
+  // Defensive only: the schema's `maxLength` (MAX_PAYLOAD_BASE64_CHARS) refuses longer base64 text
+  // first, as an MCP input validation error without a `legacyCode`, and text within it never
+  // decodes past MAX_PAYLOAD_BYTES. A client never sees this `PAYLOAD_TOO_LARGE`; it guards the limit
+  // should the schema and the constant ever drift apart.
+  if (bytes.byteLength > MAX_PAYLOAD_BYTES)
+    throw apiError('too_large', `Payload exceeds ${MAX_PAYLOAD_BYTES} bytes.`, { legacyCode: 'PAYLOAD_TOO_LARGE' });
   const intent = await session.call({
     method: 'POST',
     path: '/media/upload-intent',
@@ -173,6 +192,7 @@ async function uploadPayload(session: DelegatedSession, input: z.infer<typeof up
     throw apiError(
       'too_large',
       `File size (${bytes.byteLength} bytes) exceeds maximum allowed size (${intent.maxByteSize} bytes) for ${input.kind}.`,
+      { legacyCode: 'FILE_TOO_LARGE' },
     );
   }
   await session.upload(intent.presignedUrl, bytes, input.mimeType);
@@ -312,7 +332,7 @@ const TOOLS = [
           code: 'invalid_arguments',
           message: `Unknown template "${templateId}".`,
           remediation: 'List the templates with build_with_ak_list_templates.',
-          extra: {},
+          extra: { legacyCode: 'UNKNOWN_TEMPLATE' },
         });
       }
       return okResult({ blocks: instantiateTemplate(templateId, metadata) });
@@ -329,10 +349,12 @@ const TOOLS = [
   tool({
     name: 'build_with_ak_list_media_assets',
     title: 'List Media Assets',
-    description: "Query the customer's finalized asset library (requires target contract capability).",
-    inputSchema: z.object({ kind: mediaKindSchema.optional() }),
+    description:
+      "Query the customer's finalized asset library (requires target contract capability). Returns { assets, pagination: { hasMore, nextCursor } }. Optional limit and cursor page through it: while pagination.hasMore is true, pass pagination.nextCursor as cursor for the next page.",
+    inputSchema: listMediaInputSchema,
     annotations: READ,
-    remote: (session, { kind }) => session.call({ method: 'GET', path: '/media', query: { kind } }),
+    remote: (session, { kind, limit, cursor }) =>
+      session.call({ method: 'GET', path: '/media', query: { kind, limit, cursor } }),
   }),
   tool({
     name: 'build_with_ak_get_blocks',

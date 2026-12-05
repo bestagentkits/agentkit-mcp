@@ -162,9 +162,17 @@ authority.
     The two are disjoint: a service principal works in its own client tenant and holds no link; an
     enterprise principal works in its linked person's tenant and is never a service. The token
     verifier dispatches on the `akema_` prefix, so neither path can produce the other's principal.
-14. **Advertised as unverified.** With the mode on, the capability registry lists the extension
-    with `verified: false` and `auth.enterpriseManaged.verified: false`, and the MCP server declares
-    the extension in its capabilities. Limits: 10 organizations per admin; 5 issuers, 20 clients,
+14. **Advertised as unverified, through the extension registry.** The extension's entry in the
+    extension registry ([ADR 0016](0016-extension-registry-and-protocol-era-bridge.md),
+    [`extensions.ts`](../../packages/core/src/protocol/extensions.ts)) is the single description
+    of it: a stable authorization extension, served in both protocol eras only while `EMA_ENABLED`
+    is on, not forwarded upstream, and `verified: false`. The capability document derives its
+    `extensions` entry from that registry (listed as not served with the mode off) and adds
+    `auth.enterpriseManaged.verified: false`. As an authorization extension it is negotiated in OAuth
+    metadata (the EMA issuer in the protected resource metadata's `authorization_servers` and the
+    RFC 8414 metadata with the ID-JAG grant profile), never in MCP `capabilities.extensions`; the
+    registry's attach check refuses a server that would declare it there. This replaces ADR 0016's
+    listing of the extension as not served. Limits: 10 organizations per admin; 5 issuers, 20 clients,
     50 policies and 1000 links per organization; 50 servers per policy; 60 token requests per
     minute per client network (`ema_token` bucket).
 
@@ -210,8 +218,10 @@ interoperability.
    and re-enable the organization, and unlink, checking each time that the client's next request is refused and a new ID-JAG reflects
    the change.
 8. **Record the result** (IdP, client, versions, what worked and any deviation) in this ADR and
-   flip `verified` in [`capabilities.ts`](../../packages/core/src/capabilities.ts) only for the
-   combinations proven.
+   drop `verified: false` from the extension's registry entry in
+   [`extensions.ts`](../../packages/core/src/protocol/extensions.ts) and from
+   `auth.enterpriseManaged` in [`capabilities.ts`](../../packages/core/src/capabilities.ts) only for
+   the combinations proven, then regenerate the compatibility matrix.
 
 ## Not supported
 

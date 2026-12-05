@@ -4,7 +4,8 @@ import type { Principal } from '../auth/principal.js';
 import type { Capabilities } from '../capabilities.js';
 import { jsonResult } from './tool-results.js';
 
-export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25'] as const;
+/** The served revisions, newest first; owned by the protocol era registry. */
+export { SUPPORTED_PROTOCOL_VERSIONS } from '../protocol/eras.js';
 
 /** Tools every instance registers, whatever its modules and the caller's scopes. */
 export const DIAGNOSTICS_TOOL_NAMES = ['server_info', 'server_health'] as const;
