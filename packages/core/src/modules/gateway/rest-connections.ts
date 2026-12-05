@@ -9,6 +9,7 @@ import { traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { ConnectionStoreError } from '../../upstream/connection-model.js';
 import { CredentialError, parseCredential, type UpstreamCredential } from '../../upstream/credential.js';
+import { duplicateBuildWithAkWarning } from '../build-with-ak/legacy-endpoint.js';
 import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
@@ -130,17 +131,27 @@ export async function withRenewal<T extends TestOutcome | RefreshOutcome>(
   return outcome;
 }
 
+/**
+ * Non-blocking notes on a connection, present only when there is one: today, that it duplicates
+ * the tools a first-party module already serves.
+ */
+export function connectionWarnings(gateway: GatewayContext, connection: UpstreamConnection): { warnings?: string[] } {
+  const duplicate = duplicateBuildWithAkWarning(gateway.config, connection.url, connection.id);
+  return duplicate ? { warnings: [duplicate] } : {};
+}
+
 /** Test the connection with its stored credential and, when that works, refresh its catalog. */
 async function testAndRefresh(c: ApiContext, connection: UpstreamConnection) {
   const { gateway, principal } = c.var;
   const trace = traceOf(c.req.raw);
+  const warnings = connectionWarnings(gateway, connection);
   const test = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current, trace));
-  if (!test.ok) return { connection: connectionView(test.connection), error: test.error };
+  if (!test.ok) return { connection: connectionView(test.connection), error: test.error, ...warnings };
   const refreshed = await refreshConnection(gateway, test.connection, { trace });
   await auditRefresh(gateway, principal, refreshed);
   return refreshed.ok
-    ? { connection: connectionView(refreshed.connection), catalog: refreshed.summary }
-    : { connection: connectionView(refreshed.connection), error: refreshed.error };
+    ? { connection: connectionView(refreshed.connection), catalog: refreshed.summary, ...warnings }
+    : { connection: connectionView(refreshed.connection), error: refreshed.error, ...warnings };
 }
 
 /** Connection routes; mounted behind the `mcp:manage` gate, owner-scoped. */
@@ -327,7 +338,13 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       refreshConnection(c.var.gateway, current, { trace: traceOf(c.req.raw) }),
     );
     await auditRefresh(c.var.gateway, c.var.principal, outcome);
-    if (outcome.ok) return c.json({ connection: connectionView(outcome.connection), catalog: outcome.summary });
+    if (outcome.ok) {
+      return c.json({
+        connection: connectionView(outcome.connection),
+        catalog: outcome.summary,
+        ...connectionWarnings(c.var.gateway, outcome.connection),
+      });
+    }
     if (isRenewalBusy(outcome.error)) {
       c.header('Retry-After', String(RENEWAL_BUSY_RETRY_AFTER_S));
       return c.json({ error: outcome.error.code, message: outcome.error.message }, 503);

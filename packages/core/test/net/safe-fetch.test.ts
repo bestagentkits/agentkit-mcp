@@ -84,6 +84,16 @@ describe('createSafeFetch redirects', () => {
     });
     expect(await res.text()).toBe('final https://b.example/3');
     expect(res.url).toBe('https://b.example/3');
+    expect(res.redirected).toBe(true);
+  });
+
+  it('reports a direct answer as not redirected, with or without a body', async () => {
+    for (const body of ['ok', null]) {
+      handler = () => new Response(body, { status: body === null ? 204 : 200 });
+      expect((await createSafeFetch()('https://a.example/')).redirected).toBe(false);
+    }
+    handler = (url) => (url === 'https://a.example/1' ? redirect('/2') : new Response(null, { status: 204 }));
+    expect((await createSafeFetch()('https://a.example/1')).redirected).toBe(true);
   });
 
   it('refuses a redirect to a blocked or insecure destination', async () => {

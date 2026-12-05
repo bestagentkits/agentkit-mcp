@@ -44,6 +44,12 @@ export interface BuildWithAkErrorExtra {
   details?: unknown;
   retryAfterSeconds?: number;
   retryable?: boolean;
+  /**
+   * The `code` the standalone Build with AK MCP puts in its `{error, code}` body for the same
+   * failure, so a client migrating from it can keep its error handling; absent when the standalone
+   * server would set none.
+   */
+  legacyCode?: string;
 }
 
 export class BuildWithAkApiError extends Error {
@@ -137,6 +143,19 @@ export function apiError(code: BuildWithAkErrorCode, message: string, extra: Bui
   return new BuildWithAkApiError(code, message, REMEDIATION[code], extra);
 }
 
+/**
+ * The standalone server's code for an API error response: its client normalizes 401/403, 404, 422
+ * and 429 and defaults a 409 to `STALE_REVISION`; any other status keeps the API's own code.
+ */
+function legacyResponseCode(status: number, apiCode: string | undefined): string | undefined {
+  if (status === 401 || status === 403) return 'AUTH_FAILED';
+  if (status === 404) return 'NOT_FOUND';
+  if (status === 409) return apiCode ?? 'STALE_REVISION';
+  if (status === 422) return 'VALIDATION_ERROR';
+  if (status === 429) return 'RATE_LIMITED';
+  return apiCode;
+}
+
 /** The gateway error for an API error response; the envelope is `{ error, message?, code?, details? }`. */
 function responseError(status: number, envelope: unknown, headers: Headers, secrets: readonly string[]) {
   const body = isObject(envelope) ? envelope : {};
@@ -144,9 +163,15 @@ function responseError(status: number, envelope: unknown, headers: Headers, secr
   const text = raw ? scrubUpstreamText(raw, secrets) : '';
   const message = text ? `Build with AK answered HTTP ${status}: ${text}` : `Build with AK answered HTTP ${status}`;
   const extra: BuildWithAkErrorExtra = { status };
+  // Only a code matching this pattern is passed on, so an arbitrary upstream string is never echoed.
+  // A code that fails it is dropped: `legacyCode` then falls back to the status mapping (409 gives
+  // `STALE_REVISION`, other unmapped statuses none), where the standalone server passes the raw code
+  // through. Every code the API sends today matches.
   if (typeof body.code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(body.code)) extra.apiCode = body.code;
   const details = boundedDetails(body.details, secrets);
   if (details !== undefined) extra.details = details;
+  const legacyCode = legacyResponseCode(status, extra.apiCode);
+  if (legacyCode !== undefined) extra.legacyCode = legacyCode;
   const apiCode = extra.apiCode?.toLowerCase();
   if (status === 400 || status === 422) return apiError('invalid_arguments', message, extra);
   if (status === 401) return apiError('auth_required', message, extra);
@@ -195,9 +220,16 @@ export function createApiClient(options: ApiClientOptions): BuildWithAkApiClient
           signal,
         });
       } catch {
-        if (context.signal?.aborted) throw apiError('cancelled', 'The Build with AK request was cancelled');
-        if (timeout.aborted) throw apiError('timeout', 'Build with AK did not answer in time', { retryable: true });
-        throw apiError('transport_error', 'Build with AK could not be reached', { retryable: true });
+        if (context.signal?.aborted) {
+          throw apiError('cancelled', 'The Build with AK request was cancelled', { legacyCode: 'TIMEOUT' });
+        }
+        if (timeout.aborted) {
+          throw apiError('timeout', 'Build with AK did not answer in time', { retryable: true, legacyCode: 'TIMEOUT' });
+        }
+        throw apiError('transport_error', 'Build with AK could not be reached', {
+          retryable: true,
+          legacyCode: 'NETWORK_ERROR',
+        });
       }
       if (response.status >= 300 && response.status < 400) {
         await response.body?.cancel().catch(() => undefined);

@@ -1,12 +1,17 @@
-import type { ServerContext } from '@modelcontextprotocol/server';
+import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
 
 /**
- * What a request's client declared for the draft MCP File Transfer extension, and the download
- * targets the extension adds to an artifact result. Kept apart from the upload tool so the artifact
- * tools can use it without depending on that tool.
+ * What a request's client declared for the draft MCP File Transfer extension, the download targets
+ * the extension adds to an artifact result, and the extension's advertisement. Kept apart from the
+ * upload tool so the artifact tools and the extension registry can use it without depending on that
+ * tool.
  */
 
 export const FILES_EXTENSION_ID = 'io.modelcontextprotocol/files';
+/** Largest inline `data` accepted, decoded. */
+export const MAX_INLINE_BYTES = 256 * 1024;
+/** The tools a client without the extension uploads with: reserve a target, PUT the bytes, finalize. */
+export const FILE_TRANSFER_COMPAT_TOOL_NAMES = ['artifact_create_upload', 'artifact_finalize'] as const;
 const MIN_PROTOCOL_VERSION = '2026-07-28';
 const PROTOCOL_VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
 const CLIENT_CAPABILITIES_KEY = 'io.modelcontextprotocol/clientCapabilities';
@@ -15,6 +20,13 @@ const KNOWN_REVISIONS = new Set(['draft']);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** Advertise the extension on this request's server; the extension registry calls it. */
+export function registerFileTransferExtension(server: McpServer, maxBytes: number): void {
+  server.server.registerCapabilities({
+    extensions: { [FILES_EXTENSION_ID]: { upload: {}, maxInlineBytes: Math.min(MAX_INLINE_BYTES, maxBytes) } },
+  });
+}
 
 /** What this request's client declared for the extension. */
 export function clientFileCapabilities(ctx: ServerContext | undefined): { upload: boolean; download: boolean } {

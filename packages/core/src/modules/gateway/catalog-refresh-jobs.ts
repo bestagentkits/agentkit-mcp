@@ -12,19 +12,13 @@ import {
   type JobOrigin,
   type JobPrincipal,
 } from '../../tasks/job-store.js';
-import {
-  clientDeclaresTasks,
-  createTaskResult,
-  registerTasksExtension,
-  runInBackground,
-  type TaskAccess,
-} from '../../tasks/mcp-tasks.js';
+import { clientDeclaresTasks, createTaskResult, runInBackground, type TaskAccess } from '../../tasks/mcp-tasks.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { enabledServer, guarded, isToolResult, ServerRef } from './meta-shared.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
-import { withRenewal } from './rest-connections.js';
+import { connectionWarnings, withRenewal } from './rest-connections.js';
 import type { RunCost } from './run-budget.js';
 import {
   SCHEDULED_CONNECTION_QUERIES,
@@ -134,9 +128,13 @@ const REFRESH_WRITE_SLACK_MS = 1_000;
  * The answer for a refresh asked within {@link REFRESH_COOLDOWN_MS} of the connection's last
  * successful one, while nothing about the connection has changed since: the catalog is current, so
  * the upstream is not contacted again. Undefined outside the cooldown. Bounds what one agent's
- * refreshes can send to a single upstream.
+ * refreshes can send to a single upstream. It carries the connection's warnings, as a refresh does.
  */
-function refreshedJustNow(connection: UpstreamConnection, now: number): CallToolResult | undefined {
+function refreshedJustNow(
+  gateway: GatewayContext,
+  connection: UpstreamConnection,
+  now: number,
+): CallToolResult | undefined {
   const at = connection.lastRefreshedAt;
   if (at === null || now - at >= REFRESH_COOLDOWN_MS || now < at) return undefined;
   if (connection.status !== 'connected' || connection.updatedAt > at + REFRESH_WRITE_SLACK_MS) return undefined;
@@ -148,6 +146,7 @@ function refreshedJustNow(connection: UpstreamConnection, now: number): CallTool
     refreshedRecently: true,
     retryAfter,
     message: `The catalog was refreshed ${Math.floor((now - at) / 1000)} s ago and is current; refresh again in ${retryAfter} s to re-read the upstream.`,
+    ...connectionWarnings(gateway, connection),
   });
 }
 
@@ -173,7 +172,7 @@ async function refreshCatalog(
     );
   }
   if (cooldown) {
-    const recent = refreshedJustNow(connection, gateway.now());
+    const recent = refreshedJustNow(gateway, connection, gateway.now());
     if (recent) return recent;
   }
   const options = { timeoutMs: REFRESH_UPSTREAM_TIMEOUT_MS, ...(signal ? { signal } : {}) };
@@ -202,6 +201,7 @@ async function refreshCatalog(
       server: outcome.connection.name,
       connection: connectionView(outcome.connection),
       catalog: outcome.summary,
+      ...connectionWarnings(gateway, outcome.connection),
     });
   }
   if (isRenewalBusy(outcome.error)) {
@@ -316,7 +316,7 @@ export async function pollJob(
  * job acted on still exists; anything else reads as not found. A poll that finds a job abandoned by
  * a stopped runtime starts recovery in the background, or settles it when it was being cancelled.
  */
-function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGraceMs: number): TaskAccess {
+export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGraceMs: number): TaskAccess {
   async function lookup(taskId: string, ctx: ServerContext) {
     const authInfo = ctx.http?.authInfo;
     const principal = principalOf(authInfo);
@@ -362,17 +362,16 @@ export function startJob(
 }
 
 /**
- * `mcp_refresh_catalog` and the Tasks extension's methods, registered when `MCP_TASKS_ENABLED` is on.
- * A client that declared the extension on the request gets a task (`resultType: "task"`) at once and
- * polls `tasks/get`; any other client gets the refresh synchronously, under the same deadline.
+ * `mcp_refresh_catalog`, registered when `MCP_TASKS_ENABLED` is on. The Tasks extension's methods are
+ * attached through the extension registry with {@link gatewayTaskAccess}. A client that declared the
+ * extension on the request gets a task (`resultType: "task"`) at once and polls `tasks/get`; any
+ * other client gets the refresh synchronously, under the same deadline.
  */
 export function registerRefreshTask(
   server: McpServer,
   principal: Principal | undefined,
   load: () => Promise<GatewayContext>,
-  options: { startGraceMs: number },
 ): void {
-  registerTasksExtension(server, gatewayTaskAccess(load, options.startGraceMs));
   if (!hasScope(principal, SCOPES.mcpDiscover)) return;
   const owner = principal.subject;
   server.registerTool(

@@ -5,10 +5,11 @@ import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
-import { registerFileTransferExtension, registerFileUploadTool } from './artifact-file-transfer.js';
+import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
 import {
   gatewayJobRunner,
+  gatewayTaskAccess,
   JOB_MAINTENANCE_COST,
   JOB_RECOVERY_COST,
   registerRefreshTask,
@@ -382,6 +383,11 @@ async function runGatewaySteps(
   if (!gcFirst) await collectArtifacts(load, services, budget, limits, result);
 }
 
+/** Whether this instance serves artifacts: the flag is on and an object store is bound. */
+function artifactsServed(services: ModuleServices): boolean {
+  return services.config.artifactsEnabled && services.artifactStorage !== undefined;
+}
+
 /**
  * MCP over MCP: meta-tools to discover and invoke tools of the caller's connected upstream MCP
  * servers under policy and single-use approvals, upstream tools listed directly as the owner's
@@ -419,16 +425,26 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerDiagnoseTool(server, principal, context);
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
-      if (services.config.mcpTasksEnabled) {
-        registerRefreshTask(server, principal, context, { startGraceMs: JOB_START_GRACE_MS });
-      }
-      if (services.config.artifactsEnabled && services.artifactStorage) {
+      if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
+      if (artifactsServed(services)) {
         registerArtifactTools(server, principal, context);
+        // The registry advertises the Files extension (see extensionDeps); only its tool lives here.
         if (services.config.fileTransferEnabled) {
-          registerFileTransferExtension(server, services.config.artifactsMaxBytes);
           registerFileUploadTool(server, principal, context, services.config.artifactsMaxBytes);
         }
       }
+    },
+    extensionDeps(services, principal) {
+      // Tasks ride on the gateway's durable jobs and the draft Files extension on its artifact store;
+      // the registry attaches each one only when its dependency is present here.
+      return {
+        ...(services.config.mcpTasksEnabled
+          ? { tasks: gatewayTaskAccess(callerContext(services, principal), JOB_START_GRACE_MS) }
+          : {}),
+        ...(artifactsServed(services) && services.config.fileTransferEnabled
+          ? { files: { maxBytes: services.config.artifactsMaxBytes } }
+          : {}),
+      };
     },
     dynamicTools(services, principal) {
       // A direct tool both reveals catalog metadata and invokes, so it needs both scopes.

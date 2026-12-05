@@ -1,0 +1,650 @@
+{
+  "$comment": "Machine-readable compatibility matrix. The `registry` object is generated from packages/core/src/protocol/ (regenerate with COMPAT_MATRIX_WRITE=1 pnpm --filter @agentkit-mcp/core exec vitest run test/compatibility-matrix.test.ts); everything else is maintained by hand and checked by the same test. A cell is `verified` only with a recorded run; see docs/support-matrix.md.",
+  "schemaVersion": 1,
+  "registry": {
+    "protocolEras": [
+      {
+        "era": "modern",
+        "versions": ["2026-07-28"],
+        "discovery": "server/discover"
+      },
+      {
+        "era": "legacy",
+        "versions": ["2025-11-25"],
+        "discovery": "initialize"
+      }
+    ],
+    "upstreamProtocolVersions": ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07", "2026-07-28"],
+    "extensions": [
+      {
+        "id": "io.modelcontextprotocol/skills",
+        "title": "Skills over MCP",
+        "stage": "beta",
+        "negotiation": "capabilities",
+        "downstream": {
+          "modern": "native",
+          "legacy": "native"
+        },
+        "upstream": {
+          "modern": "not-forwarded",
+          "legacy": "not-forwarded"
+        },
+        "fallback": "tools",
+        "compatibilityTools": ["skills_search", "skills_list_available", "skills_read"],
+        "condition": null
+      },
+      {
+        "id": "io.modelcontextprotocol/tasks",
+        "title": "Tasks",
+        "stage": "beta",
+        "negotiation": "capabilities",
+        "downstream": {
+          "modern": "native",
+          "legacy": "unsupported"
+        },
+        "upstream": {
+          "modern": "not-forwarded",
+          "legacy": "not-forwarded"
+        },
+        "fallback": "core",
+        "compatibilityTools": [],
+        "condition": "MCP_TASKS_ENABLED is on and the gateway module runs with its database"
+      },
+      {
+        "id": "io.modelcontextprotocol/files",
+        "title": "File Transfer",
+        "stage": "experimental",
+        "negotiation": "capabilities",
+        "downstream": {
+          "modern": "native",
+          "legacy": "unsupported"
+        },
+        "upstream": {
+          "modern": "not-forwarded",
+          "legacy": "not-forwarded"
+        },
+        "fallback": "tools",
+        "compatibilityTools": ["artifact_create_upload", "artifact_finalize"],
+        "condition": "ARTIFACTS_ENABLED and MCP_FILE_TRANSFER_ENABLED are on and the gateway module runs with an artifact store"
+      },
+      {
+        "id": "io.modelcontextprotocol/ui",
+        "title": "MCP Apps",
+        "stage": "stable",
+        "negotiation": "capabilities",
+        "downstream": {
+          "modern": "unsupported",
+          "legacy": "unsupported"
+        },
+        "upstream": {
+          "modern": "not-forwarded",
+          "legacy": "not-forwarded"
+        },
+        "fallback": "core",
+        "compatibilityTools": [],
+        "condition": null
+      },
+      {
+        "id": "io.modelcontextprotocol/events",
+        "title": "Events",
+        "stage": "beta",
+        "negotiation": "capabilities",
+        "downstream": {
+          "modern": "unsupported",
+          "legacy": "unsupported"
+        },
+        "upstream": {
+          "modern": "not-forwarded",
+          "legacy": "not-forwarded"
+        },
+        "fallback": "core",
+        "compatibilityTools": [],
+        "condition": null
+      },
+      {
+        "id": "io.modelcontextprotocol/oauth-client-credentials",
+        "title": "OAuth Client Credentials",
+        "stage": "stable",
+        "negotiation": "authorization",
+        "downstream": {
+          "modern": "native",
+          "legacy": "native"
+        },
+        "upstream": {
+          "modern": "not-forwarded",
+          "legacy": "not-forwarded"
+        },
+        "fallback": "none",
+        "compatibilityTools": [],
+        "condition": null
+      },
+      {
+        "id": "io.modelcontextprotocol/enterprise-managed-authorization",
+        "title": "Enterprise-Managed Authorization",
+        "stage": "stable",
+        "negotiation": "authorization",
+        "downstream": {
+          "modern": "unsupported",
+          "legacy": "unsupported"
+        },
+        "upstream": {
+          "modern": "not-forwarded",
+          "legacy": "not-forwarded"
+        },
+        "fallback": "none",
+        "compatibilityTools": [],
+        "condition": null
+      }
+    ],
+    "bridge": [
+      {
+        "id": "upstream-era-selection",
+        "treatment": "translated",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": [
+          "packages/core/test/upstream/upstream-era.test.ts",
+          "packages/core/test/gateway/gateway-mixed-era.test.ts"
+        ]
+      },
+      {
+        "id": "upstream-version-unsupported",
+        "treatment": "refused",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": ["packages/core/test/upstream/upstream-era.test.ts"]
+      },
+      {
+        "id": "tool-definitions",
+        "treatment": "translated",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": [
+          "packages/core/test/gateway/direct-tools.test.ts",
+          "packages/core/test/gateway/gateway-mixed-era.test.ts"
+        ]
+      },
+      {
+        "id": "tool-results",
+        "treatment": "translated",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": [
+          "packages/core/test/upstream/upstream-era.test.ts",
+          "packages/core/test/gateway/gateway-mixed-era.test.ts"
+        ]
+      },
+      {
+        "id": "request-meta",
+        "treatment": "dropped",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": [
+          "packages/core/test/upstream/upstream-era.test.ts",
+          "packages/core/test/gateway/gateway-mixed-era.test.ts"
+        ]
+      },
+      {
+        "id": "server-to-client-requests",
+        "treatment": "refused",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": ["packages/core/test/upstream/upstream-era.test.ts"]
+      },
+      {
+        "id": "mcp-param-headers",
+        "treatment": "translated",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern"],
+        "evidence": [
+          "packages/core/test/gateway/direct-tools.test.ts",
+          "packages/core/test/upstream/upstream-era.test.ts"
+        ]
+      },
+      {
+        "id": "progress",
+        "treatment": "translated",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": [
+          "packages/core/test/upstream/upstream-client.test.ts",
+          "packages/core/test/gateway/gateway-call-safety.test.ts"
+        ]
+      },
+      {
+        "id": "cancellation",
+        "treatment": "translated",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": [
+          "packages/core/test/upstream/upstream-client.test.ts",
+          "packages/core/test/gateway/gateway-outcome.test.ts"
+        ]
+      },
+      {
+        "id": "list-changed",
+        "treatment": "translated",
+        "clientEras": ["modern"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": [
+          "packages/core/test/upstream/upstream-client.test.ts",
+          "packages/core/test/gateway/gateway-listen.test.ts"
+        ]
+      },
+      {
+        "id": "resource-uris",
+        "treatment": "translated",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": [
+          "packages/core/test/gateway/resource-uris.test.ts",
+          "packages/core/test/gateway/gateway-content.test.ts"
+        ]
+      },
+      {
+        "id": "pagination",
+        "treatment": "translated",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": [
+          "packages/core/test/gateway/content-listing-budget.test.ts",
+          "packages/core/test/upstream/upstream-client.test.ts"
+        ]
+      },
+      {
+        "id": "cache-hints",
+        "treatment": "dropped",
+        "clientEras": ["modern"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": ["packages/core/test/gateway/gateway-content.test.ts"]
+      },
+      {
+        "id": "trace-context",
+        "treatment": "translated",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": ["packages/core/test/telemetry-propagation.test.ts"]
+      },
+      {
+        "id": "upstream-extensions",
+        "treatment": "dropped",
+        "clientEras": ["modern", "legacy"],
+        "upstreamEras": ["modern", "legacy"],
+        "evidence": [
+          "packages/core/test/upstream/upstream-era.test.ts",
+          "packages/core/test/gateway/gateway-mixed-era.test.ts"
+        ]
+      }
+    ]
+  },
+  "statuses": {
+    "verified": "A recorded run against a deployment (host and version, gateway commit, steps, outcome) in the evidence report",
+    "verified-in-process": "A repeatable test in this repository exercises it in process or over local HTTP",
+    "partial": "Part of the cell is verified; the note says which part",
+    "refused": "The gateway refuses it with an actionable error, and a test proves it",
+    "not verified here": "Unknown, not broken: the steps below have not been run and recorded",
+    "unsupported": "The gateway does not serve it and does not claim it"
+  },
+  "evidenceSources": {
+    "UNIT": "pnpm test (vitest, packages/core): in-process requests to the Hono app with a test issuer",
+    "CONF": "test/conformance: the same MCP checks against the Workers and Node adapters over real HTTP",
+    "SMOKE": "scripts/smoke.mjs (pnpm smoke:staging): the TypeScript SDK client against a deployed endpoint",
+    "LIVE": "packages/core/test/live/fixture-smoke.live.test.ts: the gateway against the deployed fixture upstream"
+  },
+  "upstreams": [
+    {
+      "id": "legacy-only",
+      "description": "Answers only the 2025-11-25 initialize handshake; a 2026-07-28 request gets a 400 without a modern error",
+      "protocolVersions": ["2025-11-25"],
+      "negotiated": "2025-11-25",
+      "clients": {
+        "modern": {
+          "status": "verified-in-process",
+          "evidence": ["packages/core/test/gateway/gateway-mixed-era.test.ts"]
+        },
+        "legacy": {
+          "status": "verified-in-process",
+          "evidence": ["packages/core/test/gateway/gateway-mixed-era.test.ts"]
+        }
+      },
+      "evidence": ["packages/core/test/upstream/upstream-era.test.ts"],
+      "limitations": [
+        "A connection whose stored era is modern but which now answers only legacy pays one refused discovery on its next operation; a direct refusal is refunded to the call allowance, the legacy session skips its standalone stream GET (so that call sees no list_changed notice), and the legacy revision is stored at once"
+      ]
+    },
+    {
+      "id": "dual-era",
+      "description": "Answers both eras on one endpoint (the pinned SDK's createMcpHandler with legacy: 'stateless')",
+      "protocolVersions": ["2026-07-28", "2025-11-25"],
+      "negotiated": "2025-11-25",
+      "clients": {
+        "modern": {
+          "status": "verified-in-process",
+          "evidence": ["packages/core/test/gateway/gateway-mixed-era.test.ts"]
+        },
+        "legacy": {
+          "status": "verified-in-process",
+          "evidence": ["packages/core/test/gateway/gateway-mixed-era.test.ts"]
+        }
+      },
+      "evidence": ["packages/core/test/upstream/upstream-era.test.ts"],
+      "limitations": [
+        "Spoken to in the legacy era, because the handshake is tried first and succeeds; a connection whose stored revision is 2026-07-28 is spoken to in the modern era"
+      ]
+    },
+    {
+      "id": "modern-only",
+      "description": "Answers only 2026-07-28 and refuses initialize: with -32022 naming it, or with a JSON-RPC error that names no revision (HTTP 400, 404 or 200)",
+      "protocolVersions": ["2026-07-28"],
+      "negotiated": "2026-07-28",
+      "clients": {
+        "modern": {
+          "status": "verified-in-process",
+          "evidence": ["packages/core/test/gateway/gateway-mixed-era.test.ts"]
+        },
+        "legacy": {
+          "status": "verified-in-process",
+          "evidence": ["packages/core/test/gateway/gateway-mixed-era.test.ts"]
+        }
+      },
+      "evidence": ["packages/core/test/upstream/upstream-era.test.ts"],
+      "limitations": [
+        "A refusal of initialize that carries no JSON-RPC error (a plain-text 400), a server error (5xx), an authentication refusal or a transport failure is reported as it is; the modern era is not tried",
+        "With no stored era, or a stale legacy one, a tool needing Mcp-Param-* headers costs five requests: the refused handshake is refunded to the call allowance only when the upstream answered it without a redirect"
+      ]
+    },
+    {
+      "id": "no-shared-revision",
+      "description": "Supports only revisions the gateway does not speak",
+      "protocolVersions": ["2099-01-01"],
+      "negotiated": null,
+      "clients": {
+        "modern": {
+          "status": "refused",
+          "evidence": ["packages/core/test/upstream/upstream-era.test.ts"]
+        },
+        "legacy": {
+          "status": "refused",
+          "evidence": ["packages/core/test/upstream/upstream-era.test.ts"]
+        }
+      },
+      "evidence": ["packages/core/test/upstream/upstream-era.test.ts"],
+      "limitations": []
+    },
+    {
+      "id": "deployed-fixture",
+      "description": "apps/fixture-upstream deployed on Workers (dual-era, API key)",
+      "protocolVersions": ["2026-07-28", "2025-11-25"],
+      "negotiated": null,
+      "clients": {
+        "modern": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "legacy": {
+          "status": "not verified here",
+          "evidence": []
+        }
+      },
+      "evidence": ["packages/core/test/live/fixture-smoke.live.test.ts"],
+      "steps": [
+        "Export the fixture URL and key the live test reads (see packages/core/test/live/fixture-smoke.live.test.ts) and run pnpm --filter @agentkit-mcp/core exec vitest run test/live",
+        "Record the gateway commit, the fixture commit, the negotiated revision the test reports and the outcome in the evidence report"
+      ],
+      "limitations": []
+    },
+    {
+      "id": "third-party",
+      "description": "A representative third-party remote MCP server of each era, connected by its owner",
+      "protocolVersions": [],
+      "negotiated": null,
+      "clients": {
+        "modern": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "legacy": {
+          "status": "not verified here",
+          "evidence": []
+        }
+      },
+      "evidence": [],
+      "steps": [
+        "As the owner, POST /api/v1/connections with the server URL and a credential, then GET /api/v1/connections/{id} and record negotiatedVersion and serverInfo",
+        "Call one read tool through mcp_call_tool from a 2026-era and a 2025-era client and record both outcomes",
+        "Record the server name and version, the gateway commit and the outcome in the evidence report"
+      ],
+      "limitations": []
+    }
+  ],
+  "hostProcedure": [
+    "Record the host name and exact version, the gateway endpoint and its commit (GET /healthz), and AUTH_MODE",
+    "Connect the host with the steps of its row, then call server_info and record protocolVersions, the capabilities.extensions entries and the principal",
+    "Record the revision the host negotiated: the host's MCP log, or the gateway's mcp.protocol.version span attribute when telemetry is on",
+    "Native skills: record whether the host lists the gateway's skills without calling skills_search (a skills/list request in the gateway's spans), and whether it activates one; delivering a file is not activation",
+    "Compatibility tools: call skills_search and skills_read and record the outcome",
+    "OAuth: record whether the host followed the 401 challenge, signed in and called with an accepted token",
+    "Write the run into the evidence report and change only the cells it proves"
+  ],
+  "hosts": [
+    {
+      "host": "MCP TypeScript SDK client",
+      "version": "2.4.0",
+      "direction": "client",
+      "cells": {
+        "modern": {
+          "status": "verified-in-process",
+          "evidence": ["test/conformance/conformance-suite.ts", "scripts/smoke.mjs"]
+        },
+        "legacy": {
+          "status": "verified-in-process",
+          "evidence": ["test/conformance/conformance-suite.ts", "scripts/smoke.mjs"]
+        },
+        "nativeSkills": {
+          "status": "partial",
+          "evidence": ["packages/core/test/skills.test.ts", "scripts/smoke.mjs"],
+          "note": "resources/read verified on staging (SMOKE); skills/list verified in process only"
+        },
+        "compatTools": {
+          "status": "verified-in-process",
+          "evidence": ["scripts/smoke.mjs"]
+        },
+        "oauth": {
+          "status": "partial",
+          "evidence": ["scripts/smoke.mjs", "packages/core/test/http-app.test.ts"],
+          "note": "Challenge and metadata verified (SMOKE); token acceptance with a test issuer only"
+        }
+      },
+      "connect": []
+    },
+    {
+      "host": "Claude Code",
+      "version": null,
+      "direction": "client",
+      "cells": {
+        "modern": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "legacy": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "nativeSkills": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "compatTools": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "oauth": {
+          "status": "not verified here",
+          "evidence": []
+        }
+      },
+      "connect": [
+        "claude --version",
+        "claude mcp add --transport http agentkit <endpoint>",
+        "Start claude, run /mcp, authenticate agentkit when prompted and confirm it shows as connected"
+      ]
+    },
+    {
+      "host": "Claude Desktop",
+      "version": null,
+      "direction": "client",
+      "cells": {
+        "modern": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "legacy": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "nativeSkills": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "compatTools": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "oauth": {
+          "status": "not verified here",
+          "evidence": []
+        }
+      },
+      "connect": [
+        "Record the app version from its About window",
+        "Add <endpoint> as a custom connector in the app's connector settings and complete the sign-in"
+      ]
+    },
+    {
+      "host": "VS Code",
+      "version": null,
+      "direction": "client",
+      "cells": {
+        "modern": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "legacy": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "nativeSkills": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "compatTools": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "oauth": {
+          "status": "not verified here",
+          "evidence": []
+        }
+      },
+      "connect": [
+        "code --version, and the version of the chat extension in use",
+        "Add {\"servers\": {\"agentkit\": {\"type\": \"http\", \"url\": \"<endpoint>\"}}} to .vscode/mcp.json",
+        "Run MCP: List Servers, start agentkit, complete the sign-in, and keep MCP: Show Output open for the negotiated revision"
+      ]
+    },
+    {
+      "host": "ChatGPT",
+      "version": null,
+      "direction": "client",
+      "cells": {
+        "modern": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "legacy": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "nativeSkills": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "compatTools": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "oauth": {
+          "status": "not verified here",
+          "evidence": []
+        }
+      },
+      "connect": [
+        "Record the date and the plan; the web app shows no version",
+        "Turn on developer mode in the connector settings, create a connector for <endpoint> with OAuth, and enable it in a chat"
+      ]
+    },
+    {
+      "host": "Codex CLI",
+      "version": null,
+      "direction": "client",
+      "cells": {
+        "modern": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "legacy": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "nativeSkills": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "compatTools": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "oauth": {
+          "status": "not verified here",
+          "evidence": []
+        }
+      },
+      "connect": [
+        "codex --version",
+        "Add [mcp_servers.agentkit] with url = \"<endpoint>\" to ~/.codex/config.toml",
+        "Start codex, sign in to agentkit through its MCP OAuth flow when asked, and run /mcp to confirm the server and its tools"
+      ]
+    },
+    {
+      "host": "Cursor",
+      "version": null,
+      "direction": "client",
+      "cells": {
+        "modern": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "legacy": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "nativeSkills": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "compatTools": {
+          "status": "not verified here",
+          "evidence": []
+        },
+        "oauth": {
+          "status": "not verified here",
+          "evidence": []
+        }
+      },
+      "connect": [
+        "Record the version from About Cursor",
+        "Add {\"mcpServers\": {\"agentkit\": {\"url\": \"<endpoint>\"}}} to ~/.cursor/mcp.json and complete the sign-in from the MCP settings"
+      ]
+    }
+  ]
+}

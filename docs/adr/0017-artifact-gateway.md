@@ -128,6 +128,16 @@ targets and a `requestState`), and how a result offers download targets
     the extension's download target to `_meta` for a client that declared `download`. The SDK turns
     errors thrown by registered tools into tool results, so the extension's JSON-RPC errors are
     served by a wrapper around the SDK's `tools/call` handler, the same seam dynamic tools use.
+    The extension is an entry in the versioned extension registry
+    ([ADR 0016](0016-extension-registry-and-protocol-era-bridge.md),
+    [`extensions.ts`](../../packages/core/src/protocol/extensions.ts)): stage `experimental`
+    (a draft), revision `draft`, served natively on 2026-07-28 only, because the draft builds on
+    that era's per-request client capabilities, and never forwarded to or from upstreams. The
+    gateway module hands its upload limit to the registry through `extensionDeps` only when
+    artifacts are served and the flag is on; the registry's adapter then advertises it, so a
+    2025-11-25 `initialize` result never names it and the capability document lists it with
+    `enabled: false` when it is off. Its fallback is the `artifact_create_upload` and
+    `artifact_finalize` compatibility tools, served whenever artifacts are.
 14. **Not wired to Tasks.** Every artifact operation is bounded (at most 32 MiB, 30 s for a pull)
     and completes within one request; a task would add a second state machine without making
     anything resumable that is not already retryable with the same intent.

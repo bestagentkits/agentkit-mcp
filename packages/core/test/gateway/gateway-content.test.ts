@@ -11,7 +11,7 @@ import { INSUFFICIENT_SCOPE_ERROR_CODE } from '../../src/skills/skill-provider.j
 import type { SqlStatement } from '../../src/store/sql.js';
 import { RESOURCE, rpc } from '../helpers.js';
 import { API_KEY, type FakeContent, syntheticPrompts, syntheticTemplates } from '../upstream/fake-upstream.js';
-import { auditRows, createGatewayHarness } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, standaloneEventOne } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -1084,6 +1084,55 @@ describe('federated reads under the request allowance', () => {
     const startedAt = Date.now();
     const refused = await refusal(agent.readResource({ uri: README }));
     // Ends after the SDK's reconnect delay, not the 30 s upstream deadline.
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
+    expect(refused.data).toMatchObject({ error: 'budget_exceeded' });
+  }, 15_000);
+
+  it('end at once when the allowance refuses a resume whose id the standalone stream also ended with', async () => {
+    const route: { fetch: typeof fetch } = { fetch };
+    const reuse = standaloneEventOne();
+    const state = { breakReads: false };
+    const h = await createGatewayHarness(
+      {},
+      {
+        fetch: async (input: string | URL | Request, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (state.breakReads && request.method === 'GET') {
+            // Never reached at the read's allowance: every resume is refused before it is sent.
+            if (request.headers.has('last-event-id')) return new Response('reached', { status: 500 });
+            return reuse.answer(request);
+          }
+          if (
+            state.breakReads &&
+            request.method === 'POST' &&
+            (await request.clone().text()).includes('"resources/read"')
+          ) {
+            // The read's stream also starts at event 1 and breaks before the result, so its resume
+            // carries an id the standalone stream ended with too.
+            await reuse.sent();
+            return new Response('id: 1\ndata: \n\n', {
+              status: 200,
+              headers: { 'content-type': 'text/event-stream' },
+            });
+          }
+          return route.fetch(request);
+        },
+      },
+      { content: { calls: [] } },
+    );
+    route.fetch = h.upstream.fetch as typeof fetch;
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    const added = await h.addConnection(manager);
+    const connectionId = added.json.connection.id as string;
+    await h.api('PATCH', `/connections/${connectionId}`, manager, { autoApproveContent: true });
+    expect((await h.api('POST', `/connections/${connectionId}/refresh`, manager)).status).toBe(200);
+    const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent'));
+    reuse.reset();
+    state.breakReads = true;
+    const startedAt = Date.now();
+    const refused = await refusal(agent.readResource({ uri: README }));
+    // The resume may continue the read's own stream, so its refusal ends the read at once rather
+    // than after the 30 s upstream deadline.
     expect(Date.now() - startedAt).toBeLessThan(10_000);
     expect(refused.data).toMatchObject({ error: 'budget_exceeded' });
   }, 15_000);

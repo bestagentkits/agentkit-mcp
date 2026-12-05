@@ -193,6 +193,11 @@ describe('draft MCP File Transfer extension', () => {
     expect(offDiscover.result.capabilities.extensions ?? {}).not.toHaveProperty([FILES_EXTENSION_ID]);
     const offTools = await modern(off.h, off.agent, 'tools/list', {}, UPLOADS);
     expect(offTools.result.tools.map((tool: Payload) => tool.name)).not.toContain('artifact_upload');
+    // The registry lists every extension it knows, so the capability document shows it as off.
+    const offRegistry = await (await off.h.fetchApp('https://gw.test/api/v1/capabilities')).json();
+    expect(offRegistry.extensions).toContainEqual(
+      expect.objectContaining({ id: FILES_EXTENSION_ID, enabled: false, protocolVersions: [] }),
+    );
 
     const { h, agent } = await setup(ENV);
     const discover = await modern(h, agent, 'server/discover', {});
@@ -205,11 +210,41 @@ describe('draft MCP File Transfer extension', () => {
     expect(upload.inputSchema.properties.file['x-mcp-file']).toMatchObject({ maxSize: 10 * 1024 * 1024 });
     expect(upload.inputSchema.properties.file['x-mcp-file'].accept).toContain('text/plain');
     const registry = await (await h.fetchApp('https://gw.test/api/v1/capabilities')).json();
-    expect(registry.extensions).toContainEqual({
-      id: FILES_EXTENSION_ID,
-      enabled: true,
-      compatibilityTools: ['artifact_create_upload', 'artifact_finalize'],
+    expect(registry.extensions).toContainEqual(
+      expect.objectContaining({
+        id: FILES_EXTENSION_ID,
+        enabled: true,
+        stage: 'experimental',
+        negotiation: 'capabilities',
+        protocolVersions: ['2026-07-28'],
+        compatibilityTools: ['artifact_create_upload', 'artifact_finalize'],
+        upstream: 'not-forwarded',
+        condition: expect.stringContaining('MCP_FILE_TRANSFER_ENABLED'),
+      }),
+    );
+  });
+
+  it('is not advertised to a 2025-11-25 client, which uploads with the compatibility tools', async () => {
+    const { h, agent } = await setup(ENV);
+    const init = rpc('initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: UPLOADS,
+      clientInfo: { name: 'legacy', version: '1' },
     });
+    const res = await h.fetchApp(RESOURCE, { ...init, headers: { ...init.headers, authorization: `Bearer ${agent}` } });
+    const text = await res.text();
+    const json = text.startsWith('{')
+      ? text
+      : (text
+          .split('\n')
+          .find((line) => line.startsWith('data: '))
+          ?.slice(6) ?? '{}');
+    const answer = JSON.parse(json) as Payload;
+    expect(answer.result.capabilities.extensions ?? {}).not.toHaveProperty([FILES_EXTENSION_ID]);
+    const client = await h.mcp(agent);
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(['artifact_create_upload', 'artifact_finalize']));
+    await client.close();
   });
 
   it('stores a small file sent inline at once', async () => {

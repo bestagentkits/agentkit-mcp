@@ -10,7 +10,7 @@ import type { Principal } from '../../auth/verifier.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import { toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
-import { clientFileCapabilities, FILES_EXTENSION_ID } from './artifact-file-meta.js';
+import { clientFileCapabilities, FILES_EXTENSION_ID, MAX_INLINE_BYTES } from './artifact-file-meta.js';
 import { artifactResult, artifactServiceOf, artifactsUnavailable, artifactToolError } from './artifact-tools.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
@@ -22,7 +22,8 @@ import { budgetScope } from './service-tenants.js';
  * Draft whose wire shape may change; this follows the draft specification as published in
  * `modelcontextprotocol/experimental-ext-file-uploads` (specification/draft/file-uploads.md):
  *
- * - the server advertises `{upload: {}, maxInlineBytes}` under `capabilities.extensions`;
+ * - the server advertises `{upload: {}, maxInlineBytes}` under `capabilities.extensions` (the extension
+ *   registry attaches that advertisement, see `registerFileTransferExtension`);
  * - `artifact_upload` takes a `FileInput` argument whose schema carries the `x-mcp-file` annotation;
  * - a FileInput with inline `data` (up to `maxInlineBytes`) is stored at once;
  * - without `data`, a client that declared `upload` gets `resultType: "upload_required"` with one
@@ -33,8 +34,6 @@ import { budgetScope } from './service-tenants.js';
  *   declared `download`.
  */
 
-/** Largest inline `data` accepted, decoded. */
-export const MAX_INLINE_BYTES = 256 * 1024;
 const STATE_PURPOSE = 'artifact.upload_state';
 const STATE_BINDING = 'artifact-upload';
 const TOOL = 'artifact_upload';
@@ -117,13 +116,6 @@ async function openState(gateway: GatewayContext, owner: string, token: string):
   } catch {
     return null;
   }
-}
-
-/** Advertise the extension on this request's server. */
-export function registerFileTransferExtension(server: McpServer, maxBytes: number): void {
-  server.server.registerCapabilities({
-    extensions: { [FILES_EXTENSION_ID]: { upload: {}, maxInlineBytes: Math.min(MAX_INLINE_BYTES, maxBytes) } },
-  });
 }
 
 type UploadArgs = z.infer<ReturnType<typeof uploadArgs>>;

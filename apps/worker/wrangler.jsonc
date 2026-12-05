@@ -40,17 +40,19 @@
         "OAUTH_ISSUER": "https://staging.agentkit.best",
         "AUTH_MODE": "optional",
         "DEPLOY_ENV": "staging",
-        "MODULES": "gateway",
+        "MODULES": "gateway,build_with_ak",
         // Advertises the MCP Tasks extension and serves catalog refreshes as tasks (see README).
-        "MCP_TASKS_ENABLED": "true"
+        "MCP_TASKS_ENABLED": "true",
+        // The confidential client the authorization server registers for RFC 8693 token exchange.
+        // Its secret is the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET Worker secret.
+        "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
+        // The Build with AK API audience is fixed, so staging and production request the same one.
+        "BUILD_WITH_AK_AUDIENCE": "https://agentkit.best/api/build-with-ak"
       },
-      // DATA_ENCRYPTION_KEYS (and DATA_ENCRYPTION_KEY_ID once rotated) are Worker secrets.
-      // The build_with_ak module stays off until the authorization server lets the gateway client
-      // exchange tokens for the Build with AK audience; enabling it needs the
-      // AGENTKIT_MCP_GATEWAY_CLIENT_ID var, the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET secret and
-      // BUILD_WITH_AK_AUDIENCE set to the audience the authorization server issues for.
-      // The account and contributor modules follow the same rule with ACCOUNT_API_AUDIENCE and
-      // CONTRIBUTOR_API_AUDIENCE.
+      // DATA_ENCRYPTION_KEYS (and DATA_ENCRYPTION_KEY_ID once rotated) and
+      // AGENTKIT_MCP_GATEWAY_CLIENT_SECRET are Worker secrets. The client ID and the secret are set
+      // together or not at all. The account and contributor modules also need ACCOUNT_API_AUDIENCE
+      // and CONTRIBUTOR_API_AUDIENCE before they can be enabled.
       "d1_databases": [
         {
           "binding": "DB",

@@ -12,12 +12,14 @@ import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
-import { downloadMeta } from './artifact-file-meta.js';
+import { downloadMeta, FILE_TRANSFER_COMPAT_TOOL_NAMES } from './artifact-file-meta.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
 import { FIRST_PARTY_URI_PREFIX } from './resource-uris.js';
 import { budgetScope } from './service-tenants.js';
+
+const [CREATE_UPLOAD_TOOL, FINALIZE_TOOL] = FILE_TRANSFER_COMPAT_TOOL_NAMES;
 
 /**
  * MCP tools over the artifact gateway. They return metadata and a `resource_link` to
@@ -173,7 +175,7 @@ export function registerArtifactTools(
   if (!hasScope(principal, SCOPES.mcpInvoke)) return;
 
   server.registerTool(
-    'artifact_create_upload',
+    CREATE_UPLOAD_TOOL,
     {
       title: 'Create an artifact upload',
       description:
@@ -206,7 +208,7 @@ export function registerArtifactTools(
   );
 
   server.registerTool(
-    'artifact_finalize',
+    FINALIZE_TOOL,
     {
       title: 'Finalize an artifact upload',
       description:

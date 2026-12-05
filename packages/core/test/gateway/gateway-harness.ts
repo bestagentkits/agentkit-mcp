@@ -1,6 +1,7 @@
 import type { Client } from '@modelcontextprotocol/client';
 import type { GatewayAppDeps } from '../../src/http-app.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import type { GatewayModule } from '../../src/modules/module.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import type { SqlDatabase, SqlStatement, SqlValue } from '../../src/store/sql.js';
 import { connectClient, createTestApp } from '../helpers.js';
@@ -138,13 +139,15 @@ export async function createGatewayHarness(
   extraEnv: Record<string, string> = {},
   moduleOptions: GatewayModuleOptions = {},
   // Fake-upstream options plus the app dependencies a test may inject (the OTLP export fetch).
-  // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one).
+  // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one);
+  // `extraModules` are served next to the gateway (MODULES must name them).
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
     Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage'> & {
       wrapDb?: (db: SqlDatabase) => SqlDatabase;
+      extraModules?: GatewayModule[];
     } = {},
 ) {
-  const { otlpFetch, wrapDb, listen, artifactStorage, ...upstreamOptions } = extra;
+  const { otlpFetch, wrapDb, listen, artifactStorage, extraModules = [], ...upstreamOptions } = extra;
   const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage'> = {
     ...(otlpFetch ? { otlpFetch } : {}),
     ...(listen ? { listen } : {}),
@@ -156,7 +159,7 @@ export async function createGatewayHarness(
   const module = createGatewayModule({ fetch: upstream.fetch, resolver: stubResolver, ...moduleOptions });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
-    { db: wrapDb ? wrapDb(db) : db, modules: [module], ...appDeps },
+    { db: wrapDb ? wrapDb(db) : db, modules: [module, ...extraModules], ...appDeps },
   );
   const token = (scope: string, sub = 'user-1', clientId = 'client-1', claims: Record<string, string> = {}) =>
     issuer.sign({ scope, sub, client_id: clientId, ...claims });
@@ -216,4 +219,32 @@ export async function countRows(h: Harness, sql: string, ...values: string[]): P
       .bind(...values)
       .first<{ n: number }>()
   )?.n;
+}
+
+/**
+ * An upstream that numbers each stream's events from 1, as the spec allows: the SDK's standalone
+ * stream GET gets event `1` and stays open until the request ends. `sent()` resolves once such an
+ * event was queued after the last `reset()`, so a test can answer another request on its own stream
+ * with event `1` only after the standalone stream's.
+ */
+export function standaloneEventOne() {
+  let queued = () => {};
+  let sent = Promise.resolve();
+  const reset = () => {
+    sent = new Promise<void>((resolve) => {
+      queued = resolve;
+    });
+  };
+  const answer = (request: Request): Response =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('id: 1\ndata: \n\n'));
+          queued();
+          request.signal.addEventListener('abort', () => controller.error(request.signal.reason), { once: true });
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  return { answer, reset, sent: () => sent };
 }

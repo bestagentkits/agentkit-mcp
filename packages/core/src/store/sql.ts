@@ -460,6 +460,8 @@ export const MIGRATIONS: readonly Migration[] = [
       ...revisionTriggers(),
     ],
   },
+  // 0013 (artifacts) reads only `service_tenants` (0009) and touches no table that 0010, 0011 or a
+  // later-landing 0012 owns, so a database that recorded 0013 first can apply 0012 after it.
   {
     // Artifacts: files the gateway stores for a principal (uploaded, or pulled from an allowlisted
     // transfer host). The bytes live in object storage under `storage_key`, a random key the gateway
