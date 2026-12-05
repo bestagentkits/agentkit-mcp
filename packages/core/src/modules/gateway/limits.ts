@@ -61,6 +61,14 @@ export const EMA_TOKEN_REQUESTS_PER_MINUTE = 60;
  * streams across instances; one client re-listening on 4 streams uses 12 an hour.
  */
 export const LISTEN_OPENS_PER_HOUR = 30;
+/**
+ * Requests to the artifact transfer routes (`PUT`/`GET /api/v1/artifact-transfers/{id}`) one owner's
+ * intents may make per minute, counted once the intent is verified. Each request reads storage, so a
+ * leaked download intent cannot be replayed without bound within its five minutes.
+ */
+export const ARTIFACT_TRANSFERS_PER_MINUTE = 60;
+/** Daily budget of artifact transfer requests per owner. */
+export const ARTIFACT_TRANSFERS_PER_DAY = 5_000;
 /** Daily budget of management API changes per owner. */
 export const API_MUTATIONS_PER_DAY = 1_000;
 /**

@@ -1,3 +1,4 @@
+import { type ArtifactService, createArtifactService, transferPrincipal } from '../../artifacts/artifact-service.js';
 import { type AuditSink, redactPayload, withoutPayloads } from '../../audit/audit.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { type GatewayConfig, isLoopback } from '../../config.js';
@@ -18,17 +19,19 @@ import { type ApprovalService, createApprovalService } from '../../policy/approv
 import { type BatchExtension, batchChanges, type SqlDatabase } from '../../store/sql.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
 import { credentialSecrets } from '../../upstream/credential.js';
-import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
+import { type CredentialVault, createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
 import { createOAuthService, type OAuthService } from '../../upstream/oauth-service.js';
 import type { ModuleServices } from '../module.js';
 import { MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { createProfileStore, type ProfileStore } from './profile-store.js';
 import {
+  auditRateLimited,
   createRateLimiter,
   type RateLimitBucket,
   type RateLimiter,
   type RateLimitRule,
   type RateLimitRules,
+  rateLimitMessage,
   resolveRateLimitRules,
 } from './rate-limit.js';
 
@@ -43,6 +46,13 @@ export interface GatewayModuleOptions {
    * instead of its upstream fetch, which honours the private-network opt-in.
    */
   eventsFetch?: typeof fetch;
+  /**
+   * Underlying fetch behind the SSRF guard for `artifact_pull`; defaults to `fetch`. A pull reads a
+   * whole response that the caller can download afterwards, so its destinations are public only,
+   * whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says: the guard refuses private addresses in its DNS
+   * check, and a runtime that pins connections passes one that refuses them at connect time.
+   */
+  transferFetch?: typeof fetch;
   /**
    * DNS check for upstream destinations: every resolved address must be public. Defaults to the
    * DoH resolver, so a public name pointing at a private or metadata address is refused in every
@@ -154,9 +164,17 @@ export interface GatewayContext {
   destinationPolicy: DestinationPolicy;
   /**
    * SSRF-safe fetch for one connection; requests carrying `credentialHeaders` never follow
-   * cross-origin redirects. `options.maxRedirects` lowers the redirect allowance (0 refuses all).
+   * cross-origin redirects. `options.maxRedirects` lowers the redirect allowance (0 refuses all);
+   * `maxResponseBytes` and `timeoutMs` replace the guard's body and time bounds.
    */
-  upstreamFetch(credentialHeaders: readonly string[], options?: { maxRedirects?: number }): typeof fetch;
+  upstreamFetch(credentialHeaders: readonly string[], options?: UpstreamFetchOptions): typeof fetch;
+  /** The keyring's sealing operations (credentials, flows, intents, artifact metadata). */
+  vault: CredentialVault;
+  /**
+   * The artifact gateway, present whenever the runtime binds artifact storage, so the scheduled GC
+   * can remove bytes after the feature is turned off. Surfaces also check `config.artifactsEnabled`.
+   */
+  artifacts: ArtifactService | undefined;
   now: () => number;
   /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
   clientAddress(request: Request): string | undefined;
@@ -164,6 +182,12 @@ export interface GatewayContext {
   enterprise: EnterpriseRuntime | undefined;
   /** MCP Events webhook delivery; present only with `MCP_EVENTS_ENABLED`. */
   events?: EventsService;
+}
+
+export interface UpstreamFetchOptions {
+  maxRedirects?: number;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
 }
 
 export class GatewayUnavailableError extends Error {
@@ -244,13 +268,54 @@ async function build(
     ...(options.sleep ? { sleep: options.sleep } : {}),
     ...(outbox ? { onFailure: async (failure) => outbox(await serverDisconnectedEvent(db, failure)) } : {}),
   });
+  const audit =
+    options.recordAuditPayloads === true
+      ? stripConnectionSecrets(services.audit, connections)
+      : withoutPayloads(services.audit);
+  const upstreamFetch = (credentialHeaders: readonly string[], fetchOptions: UpstreamFetchOptions = {}) =>
+    createSafeFetch({
+      ...destinationPolicy,
+      credentialHeaders,
+      ...(fetchOptions.maxRedirects !== undefined ? { maxRedirects: fetchOptions.maxRedirects } : {}),
+      ...(fetchOptions.maxResponseBytes !== undefined ? { maxResponseBytes: fetchOptions.maxResponseBytes } : {}),
+      ...(fetchOptions.timeoutMs !== undefined ? { timeoutMs: fetchOptions.timeoutMs } : {}),
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+    });
+  const rateLimiter = createRateLimiter(db, { now, rules });
+  const artifacts = services.artifactStorage
+    ? createArtifactService({
+        db,
+        vault,
+        storage: services.artifactStorage,
+        audit,
+        now,
+        origin: new URL(config.resourceUrl).origin,
+        maxBytes: config.artifactsMaxBytes,
+        transferHosts: config.artifactTransferHosts,
+        // No credential is ever sent, and no redirect is followed: an allowlisted host cannot bounce
+        // the pull to a host that is not on the list. Public destinations only, like webhooks.
+        pullFetch: (limits) =>
+          createSafeFetch({
+            ...destinationPolicy,
+            allowPrivateNetworks: false,
+            credentialHeaders: [],
+            maxRedirects: 0,
+            ...limits,
+            ...((options.transferFetch ?? options.fetch) ? { fetch: options.transferFetch ?? options.fetch } : {}),
+          }),
+        admitTransfer: async (record) => {
+          const limited = await rateLimiter.checkAndConsume(record.owner, 'artifact_transfer');
+          if (limited.ok) return null;
+          await auditRateLimited(audit, transferPrincipal(record), 'gateway.artifact.transfer', limited, record.id);
+          return { retryAfter: limited.retryAfter, message: rateLimitMessage(limited) };
+        },
+        firstUse: (owner, key, expiresAt) => rateLimiter.firstUntil(owner, key, expiresAt),
+      })
+    : undefined;
   return {
     db,
     config,
-    audit:
-      options.recordAuditPayloads === true
-        ? stripConnectionSecrets(services.audit, connections)
-        : withoutPayloads(services.audit),
+    audit,
     connections,
     oauth,
     catalog: createCatalog(
@@ -271,15 +336,11 @@ async function build(
       ...(options.approvalTtlMs !== undefined ? { ttlMs: options.approvalTtlMs } : {}),
       ...(outbox ? { onPending: async (approval) => outbox(await approvalRequiredEvent(db, approval)) } : {}),
     }),
-    rateLimiter: createRateLimiter(db, { now, rules }),
+    rateLimiter,
     destinationPolicy,
-    upstreamFetch: (credentialHeaders, fetchOptions = {}) =>
-      createSafeFetch({
-        ...destinationPolicy,
-        credentialHeaders,
-        ...(fetchOptions.maxRedirects !== undefined ? { maxRedirects: fetchOptions.maxRedirects } : {}),
-        ...(options.fetch ? { fetch: options.fetch } : {}),
-      }),
+    upstreamFetch,
+    vault,
+    artifacts,
     now,
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
     enterprise: config.ema

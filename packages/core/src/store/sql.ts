@@ -537,11 +537,58 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS event_deliveries_updated_at ON event_deliveries (updated_at)',
     ],
   },
+  // 0013 (artifacts) does not depend on 0012 (events outbox): it reads only `service_tenants` (0009)
+  // and touches no table that 0010, 0011 or 0012 owns, so a database that recorded 0013 first can
+  // apply 0012 after it.
+  {
+    // Artifacts: files the gateway stores for a principal (uploaded, or pulled from an allowlisted
+    // transfer host). The bytes live in object storage under `storage_key`, a random key the gateway
+    // generated, never the id or the digest; this row is their only index. An upload claims a fresh
+    // key before writing, so concurrent uploads under one intent never write the same object. `owner`, `client_id` and
+    // `grant_id` bind the artifact to the principal that created it. The filename and a pulled
+    // artifact's source URL are sealed with the keyring (`sealed_meta`), so a database read alone
+    // does not reveal them. A deleted row stays until the scheduled GC has removed its bytes.
+    // Every statement is idempotent.
+    id: '0013_artifacts',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        grant_id TEXT,
+        connection_id TEXT,
+        storage_key TEXT UNIQUE,
+        mime_type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        sha256 TEXT,
+        origin TEXT NOT NULL,
+        status TEXT NOT NULL,
+        quarantine_reason TEXT,
+        sealed_meta TEXT NOT NULL,
+        ttl_ms INTEGER NOT NULL,
+        uploaded_at INTEGER,
+        finalized_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS artifacts_owner_created ON artifacts (owner, created_at)',
+      'CREATE INDEX IF NOT EXISTS artifacts_expires_at ON artifacts (expires_at)',
+      // Purging an idle service tenant deletes its row last in one batch. Its artifact rows point
+      // at stored bytes, so they are marked deleted and expired instead of removed: the scheduled
+      // artifact GC deletes the bytes, then the rows. As a trigger it costs the purge no query.
+      `CREATE TRIGGER IF NOT EXISTS artifacts_service_tenant_purge AFTER DELETE ON service_tenants
+        BEGIN
+          UPDATE artifacts SET status = 'deleted', expires_at = 0
+            WHERE owner = OLD.subject AND status <> 'deleted';
+        END`,
+    ],
+  },
   // Migrations apply in array order, and a database that recorded a later id applies an earlier
-  // missing one after it, so 0012 (events outbox), 0013 (reserved for another pending migration)
-  // and 0014 (enterprise authorization) must not depend on each other's order: the EMA tables
-  // reference no events table, no events table references an EMA table, and the only column 0014
-  // adds is on `audit_events`, which every one of them predates.
+  // missing one after it, so 0012 (events outbox), 0013 (artifacts) and 0014 (enterprise
+  // authorization) must not depend on each other's order: the EMA tables reference no events or
+  // artifacts table, neither references an EMA table, and the only column 0014 adds is on
+  // `audit_events`, which every one of them predates.
   {
     // Enterprise-Managed Authorization (off unless EMA_ENABLED): organizations an EMA admin owns,
     // the IdP issuers each trusts (one issuer and tenant belong to exactly one organization, so an

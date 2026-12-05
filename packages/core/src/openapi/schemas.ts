@@ -1,4 +1,6 @@
 import * as z from 'zod/v4';
+import type { ArtifactErrorCode } from '../artifacts/artifact-service.js';
+import { ARTIFACT_MIME_TYPES } from '../artifacts/content-inspection.js';
 import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
 import { JOB_STATUSES } from '../tasks/job-store.js';
@@ -70,6 +72,25 @@ export const APPROVAL_FAILURE_CODES = exhaustive<ApprovalFailure>()([
   'expired',
   'mismatch',
 ]);
+/** Codes an artifact operation or transfer is refused with. */
+export const ARTIFACT_CODES = exhaustive<ArtifactErrorCode>()([
+  'artifact_not_found',
+  'artifact_quota_exceeded',
+  'invalid_intent',
+  'artifact_upload_used',
+  'artifact_too_large',
+  'artifact_size_mismatch',
+  'artifact_digest_mismatch',
+  'artifact_refused',
+  'artifact_not_uploaded',
+  'artifact_integrity_failed',
+  'artifact_not_ready',
+  'transfer_host_not_allowed',
+  'transfer_failed',
+  'storage_unavailable',
+  'rate_limited',
+  'invalid_request',
+]);
 /** Destination checks run on a new connection's URL before it is stored. */
 export const DESTINATION_CODES = ['blocked_destination', 'insecure_scheme', 'dns_failed'] as const;
 
@@ -112,6 +133,9 @@ export const API_ERROR_CODES = [
     'idempotency_conflict',
     'job_expired',
     'job_finished',
+    // Artifacts.
+    'artifacts_unavailable',
+    ...ARTIFACT_CODES,
     // Enterprise-Managed Authorization.
     'issuer_taken',
     'unknown_role',
@@ -496,6 +520,59 @@ export const ProfileList = z.object({
   effective: ProfileView.describe('The profile MCP requests use now: the stored default, or the built-in one'),
 });
 export const ProfileEnvelope = z.object({ profile: ProfileView });
+export const ArtifactView = z
+  .object({
+    id: z.string().describe('Opaque artifact id (32 random bytes, base64url)'),
+    filename: z.string().describe('Name the artifact is downloaded under'),
+    mimeType: z.enum(ARTIFACT_MIME_TYPES).describe('Declared type, checked against the bytes on finalize'),
+    size: z.number().int().describe('Size in bytes'),
+    sha256: z.string().nullable().describe('Lowercase hex SHA-256 of the bytes, once known'),
+    status: z
+      .enum(['pending', 'ready', 'quarantined'])
+      .describe('`pending` until finalized; only `ready` artifacts are ever served'),
+    quarantineReason: z
+      .string()
+      .nullable()
+      .describe('Why a quarantined artifact is not served: `archive`, `active_content` or `mime_mismatch`'),
+    origin: z.enum(['upload', 'pull']),
+    uploaded: z.boolean().describe('Whether bytes were received'),
+    sourceHost: z.string().nullable().describe('Host a pulled artifact came from; the full URL is never shown'),
+    connectionId: z.string().nullable(),
+    clientId: z.string().describe('OAuth client that created the artifact'),
+    createdAt: z.string().describe('RFC 3339 time'),
+    finalizedAt: z.string().nullable().describe('RFC 3339 time'),
+    expiresAt: z.string().describe('RFC 3339 time after which the artifact is removed'),
+  })
+  .describe('Artifact metadata; never its bytes or storage location');
+export const TransferTarget = z
+  .object({
+    method: z.enum(['PUT', 'GET']),
+    url: z.string().describe('Transfer URL; it carries no secret'),
+    headers: z
+      .record(z.string(), z.string())
+      .describe('Headers to send, `Artifact-Intent` among them: a short-lived intent that authorizes whoever holds it'),
+    expiresAt: z.string().describe('RFC 3339 time the intent expires'),
+  })
+  .describe('Where to send or fetch the bytes, and the header that authorizes it');
+export const ArtifactUsage = z.object({
+  count: z.number().int().describe('Live artifacts of the owner'),
+  bytes: z.number().int().describe('Their total declared size'),
+  maxCount: z.number().int(),
+  maxBytes: z.number().int(),
+});
+export const ArtifactList = z.object({
+  items: z.array(ArtifactView),
+  total: z.number().int(),
+  nextOffset: nextOffset(),
+  usage: ArtifactUsage,
+});
+export const ArtifactEnvelope = z.object({ artifact: ArtifactView });
+export const ArtifactUploadResult = z.object({ artifact: ArtifactView, upload: TransferTarget });
+export const ArtifactFinalizeResult = z.object({
+  artifact: ArtifactView,
+  alreadyFinalized: z.boolean().describe('True when an earlier call had already settled the artifact'),
+});
+export const ArtifactDownloadResult = z.object({ download: TransferTarget });
 export const ClientMetadataDocument = objectRecord().describe(
   'OAuth client ID metadata document of this gateway (its client_id is this URL)',
 );

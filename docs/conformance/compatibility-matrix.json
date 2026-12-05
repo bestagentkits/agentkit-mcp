@@ -51,6 +51,23 @@
         "condition": "MCP_TASKS_ENABLED is on and the gateway module runs with its database"
       },
       {
+        "id": "io.modelcontextprotocol/files",
+        "title": "File Transfer",
+        "stage": "experimental",
+        "negotiation": "capabilities",
+        "downstream": {
+          "modern": "native",
+          "legacy": "unsupported"
+        },
+        "upstream": {
+          "modern": "not-forwarded",
+          "legacy": "not-forwarded"
+        },
+        "fallback": "tools",
+        "compatibilityTools": ["artifact_create_upload", "artifact_finalize"],
+        "condition": "ARTIFACTS_ENABLED and MCP_FILE_TRANSFER_ENABLED are on and the gateway module runs with an artifact store"
+      },
+      {
         "id": "io.modelcontextprotocol/ui",
         "title": "MCP Apps",
         "stage": "stable",

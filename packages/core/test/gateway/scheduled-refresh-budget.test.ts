@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createR2ArtifactStorage, newStorageKey } from '../../src/artifacts/storage.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
 import { parseConfig } from '../../src/config.js';
@@ -17,6 +18,9 @@ import {
 import { diagnosticHint } from '../../src/modules/gateway/connection-health.js';
 import { contextLoader } from '../../src/modules/gateway/context.js';
 import {
+  ARTIFACT_GC_COST,
+  ARTIFACT_GC_LIMIT,
+  ARTIFACT_GC_PAID_LIMIT,
   createGatewayModule,
   type GatewayMaintenanceResult,
   type GatewayModuleOptions,
@@ -44,11 +48,12 @@ import { BUDGET_EXCEEDED } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
+import { ensureSchema, ensureSchemaCounted, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import { JOB_LEASE_MS } from '../../src/tasks/job-runner.js';
 import { claimJob, createJob } from '../../src/tasks/job-store.js';
 import { OAUTH_LEASE_WAITS } from '../../src/upstream/connection-store.js';
 import { parseCredential } from '../../src/upstream/credential.js';
+import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { AS_ISSUER, createFakeOAuth, OAUTH_UPSTREAM_URL } from '../upstream/fake-oauth.js';
 import { API_KEY, createFakeUpstream } from '../upstream/fake-upstream.js';
 import {
@@ -85,6 +90,10 @@ const WEBHOOK_URL = 'https://hooks.example.com/agentkit';
 const eventQueries = (deliveries: number) => 1 + (deliveries > 0 ? 3 + deliveries : 0);
 /** Each delivery is one POST with its two DNS lookups. */
 const eventFetches = (deliveries: number) => deliveries * 3;
+
+/** The newest schema migration; its 4 idempotent statements apply again with their record in one batch. */
+const NEWEST_MIGRATION = '0013_artifacts';
+const NEWEST_MIGRATION_STATEMENTS = 4 + 1;
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -137,12 +146,26 @@ async function worstCaseRun(
     upstreamDown?: boolean;
     /** The run budget passed to the run; the configured `free` one when absent. */
     runBudget?: RunCost;
+    /**
+     * Binds artifact storage holding this many expired artifacts, more than one run collects, so the
+     * run includes the artifact GC step; no storage is bound when absent.
+     */
+    expiredArtifacts?: number;
+    /**
+     * When the run happens: {@link NOW}, the first minute of a UTC hour, unless given. The artifact GC
+     * runs first in an hour's first 15 minutes and last otherwise.
+     */
+    at?: number;
+    /** The newest migration is recorded as not applied, so the run applies it again first. */
+    pendingMigration?: boolean;
   } = {},
 ) {
+  const at = contention.at ?? NOW;
   const limit = contention.limit === undefined ? 2 : contention.limit;
   const raw = openNodeSqlite();
   await ensureSchema(raw);
-  const fetches = { upstream: 0, doh: 0 };
+  /** Upstream and DNS-over-HTTPS fetches, and the artifact storage calls charged as fetches. */
+  const fetches = { upstream: 0, doh: 0, storage: 0 };
   const webhooks: string[] = [];
   const upstreams = new Map<string, ReturnType<typeof createFakeUpstream>>();
   const redirecting = new Set<string>();
@@ -152,7 +175,7 @@ async function worstCaseRun(
       return dohAnswer(new URL(String(input)));
     },
   });
-  const oauth = createFakeOAuth({ now: NOW }, contention.content ? { content: {} } : {});
+  const oauth = createFakeOAuth({ now: at }, contention.content ? { content: {} } : {});
   const oauthHosts = new Set([new URL(OAUTH_UPSTREAM_URL).hostname, new URL(AS_ISSUER).hostname]);
   let rejected = false;
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -195,7 +218,7 @@ async function worstCaseRun(
       )
       .run();
   };
-  const options: GatewayModuleOptions = { fetch, resolver, now: () => NOW, sleep };
+  const options: GatewayModuleOptions = { fetch, resolver, now: () => at, sleep };
   const config = parseConfig(
     {
       MCP_RESOURCE_URL: 'https://gw.test/mcp',
@@ -243,8 +266,8 @@ async function worstCaseRun(
           client: { id: 'budget-client', authMethod: 'none', registration: 'dynamic' },
           accessToken: tokens.access,
           refreshToken: tokens.refresh,
-          expiresAt: NOW - 1,
-          obtainedAt: NOW - DAY,
+          expiresAt: at - 1,
+          obtainedAt: at - DAY,
         },
       });
     }
@@ -259,7 +282,7 @@ async function worstCaseRun(
       kind: 'service' as const,
       serviceOwner: { type: 'user' as const, id: 'owner-9' },
     };
-    await touchServiceTenant(raw, principal, NOW - SERVICE_TENANT_PURGE_IDLE_MS - DAY);
+    await touchServiceTenant(raw, principal, at - SERVICE_TENANT_PURGE_IDLE_MS - DAY);
     for (let i = 0; i < contention.idleTenantGrants; i++) {
       const added = await setup.connections.add(IDLE_CLIENT, {
         name: `idle${i}`,
@@ -277,7 +300,7 @@ async function worstCaseRun(
           client: { id: 'idle-client', authMethod: 'none', registration: 'dynamic' },
           accessToken: tokens.access,
           refreshToken: tokens.refresh,
-          obtainedAt: NOW - 40 * DAY,
+          obtainedAt: at - 40 * DAY,
         },
       });
     }
@@ -295,23 +318,23 @@ async function worstCaseRun(
   if (contention.leaseHeld) {
     await raw
       .prepare('UPDATE upstream_credentials SET refresh_lease_until = ?')
-      .bind(NOW + 30_000)
+      .bind(at + 30_000)
       .run();
   }
-  await markCatalogStale(raw, 'owner-gone', 'removed-connection', NOW - DAY);
+  await markCatalogStale(raw, 'owner-gone', 'removed-connection', at - DAY);
   const insert = raw.prepare("INSERT INTO audit_events (id, at, action, outcome) VALUES (?, ?, 'test', 'success')");
   const payload = raw.prepare("INSERT INTO audit_payloads (event_id, at, payload) VALUES (?, ?, '{}')");
   await raw.batch(
     Array.from({ length: 1_500 }, (_, i) => [
-      insert.bind(`old-${i}`, NOW - 400 * DAY),
-      payload.bind(`old-${i}`, NOW - 400 * DAY),
+      insert.bind(`old-${i}`, at - 400 * DAY),
+      payload.bind(`old-${i}`, at - 400 * DAY),
     ]).flat(),
   );
   // Expired rate limit counters past one delete batch.
   const expiredCounter = raw.prepare(
     "INSERT INTO rate_limit_counters (owner, bucket, window_ms, window_start, count, expires_at) VALUES ('o', 'tool_call', 60000, ?, 1, ?)",
   );
-  await raw.batch(Array.from({ length: 600 }, (_, i) => expiredCounter.bind(i, NOW - DAY)));
+  await raw.batch(Array.from({ length: 600 }, (_, i) => expiredCounter.bind(i, at - DAY)));
 
   if (contention.events) {
     const events = setup.events;
@@ -325,7 +348,7 @@ async function worstCaseRun(
       );
       await raw.batch(
         [...ids].flatMap(([id, owner]) =>
-          ['whoami', ...defaultTools().map((tool) => tool.name)].map((name) => stored.bind(id, owner, name, NOW - DAY)),
+          ['whoami', ...defaultTools().map((tool) => tool.name)].map((name) => stored.bind(id, owner, name, at - DAY)),
         ),
       );
     }
@@ -351,8 +374,8 @@ async function worstCaseRun(
             type: 'mcp.server.disconnected',
             subject: `connections/${watched.id}`,
             data: { connectionId: watched.id, status: 'error', errorCode: 'transport_error' },
-            occurredAt: NOW,
-            expiresAt: NOW + DAY,
+            occurredAt: at,
+            expiresAt: at + DAY,
           }),
         );
       }
@@ -376,27 +399,65 @@ async function worstCaseRun(
         pollIntervalMs: 2_000,
         maxActivePerOwner: 5,
       },
-      NOW - JOB_LEASE_MS,
+      at - JOB_LEASE_MS,
     );
     if (!created.ok) throw new Error(created.reason);
-    await claimJob(raw, created.job.id, { id: 'stopped-runtime', until: NOW - 1 }, NOW - JOB_LEASE_MS);
+    await claimJob(raw, created.job.id, { id: 'stopped-runtime', until: at - 1 }, at - JOB_LEASE_MS);
   }
   if (contention.fresh) {
-    await raw.prepare('UPDATE upstream_connections SET last_refreshed_at = ?').bind(NOW).run();
+    await raw.prepare('UPDATE upstream_connections SET last_refreshed_at = ?').bind(at).run();
   }
+  const bucket = memoryR2Bucket();
+  if (contention.expiredArtifacts) {
+    const artifact = raw.prepare(
+      `INSERT INTO artifacts (id, owner, client_id, storage_key, mime_type, size, origin, status, sealed_meta,
+         ttl_ms, created_at, updated_at, expires_at)
+       VALUES (?, 'owner-0', 'agent', ?, 'text/plain', 1, 'upload', 'ready', '{}', 60000, ?, ?, ?)`,
+    );
+    const seeded = Array.from({ length: contention.expiredArtifacts }, (_, i) => ({
+      id: `art_${i}`,
+      key: newStorageKey(),
+    }));
+    await raw.batch(seeded.map(({ id, key }) => artifact.bind(id, key, at - DAY, at - DAY, at - 1)));
+    for (const { key } of seeded) bucket.objects.set(key, new Uint8Array([1]));
+  }
+  const artifactStorage = contention.expiredArtifacts ? createR2ArtifactStorage(bucket.bucket) : undefined;
   // A fresh services object, as each cron invocation builds, so schema checks are counted too.
   const run = async () => {
     const { db, counter } = countingDatabase(raw);
-    const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate };
+    const deletes = bucket.calls.delete;
+    const services: ModuleServices = {
+      config,
+      db,
+      audit: sqlAuditSink(db),
+      authenticate,
+      ...(artifactStorage ? { artifactStorage } : {}),
+    };
     const result = await createGatewayModule(options).runScheduled(services, {
-      now: NOW,
+      now: at,
       ...(limit === null ? {} : { limit }),
       ...(contention.runBudget ? { runBudget: contention.runBudget } : {}),
     });
+    fetches.storage += bucket.calls.delete - deletes;
     return { result, counter };
   };
+  if (contention.pendingMigration) {
+    await raw.prepare('DELETE FROM schema_migrations WHERE id = ?').bind(NEWEST_MIGRATION).run();
+  }
   const { result, counter } = await run();
-  return { raw, setup, ids, result, counter, fetches, webhooks, oauth, pauses: () => pauses, run };
+  return {
+    raw,
+    setup,
+    ids,
+    result,
+    counter,
+    fetches,
+    webhooks,
+    oauth,
+    pauses: () => pauses,
+    run,
+    objects: bucket.objects,
+  };
 }
 
 type Counter = ReturnType<typeof countingDatabase>['counter'];
@@ -420,16 +481,15 @@ function queries(counter: Counter): number {
  */
 function expectWithinFreeLimits(
   counter: Counter,
-  fetches: { upstream: number; doh: number },
+  fetches: { upstream: number; doh: number; storage: number },
   result: GatewayMaintenanceResult,
 ) {
+  const fetched = fetches.upstream + fetches.doh + fetches.storage;
   expect(counter.calls).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
   expect(queries(counter)).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
-  expect(fetches.upstream + fetches.doh).toBeLessThanOrEqual(FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION);
+  expect(fetched).toBeLessThanOrEqual(FREE_EXTERNAL_SUBREQUESTS_PER_INVOCATION);
   expect(queries(counter)).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries - result.budgetRemaining.queries);
-  expect(fetches.upstream + fetches.doh).toBeLessThanOrEqual(
-    WORKERS_FREE_RUN_BUDGET.fetches - result.budgetRemaining.fetches,
-  );
+  expect(fetched).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.fetches - result.budgetRemaining.fetches);
 }
 
 /** The audit details of one action, oldest first. */
@@ -998,7 +1058,7 @@ describe('scheduled run budget with MCP Events', () => {
   const worst = { owner1: 'oauth', leaseHeld: true, content: true } as const;
   // Every refreshed connection redefines its tools, so the catalog batch also records an event.
   const events = { connected: true, drift: true } as const;
-  const total = (f: { upstream: number; doh: number }) => f.upstream + f.doh;
+  const total = (f: { upstream: number; doh: number; storage: number }) => f.upstream + f.doh + f.storage;
   const ceiling = WORKERS_FREE_RUN_BUDGET;
   const connection = scheduledConnectionCost(SCHEDULED_REFRESH_DEFAULTS.maxRequests, true);
   const recovery = jobRecoveryCost(true);
@@ -1211,5 +1271,328 @@ describe('scheduled run budget with MCP Events', () => {
     expect(run(35)).toEqual({ refreshed: 35, delivered: DEFAULT_DELIVERIES_PER_RUN });
     // A 36th connection and the resumed job take every fetch; delivery waits for the next run.
     expect(run(36)).toEqual({ refreshed: 36, delivered: 0 });
+  });
+});
+
+describe('scheduled run budget with the artifact GC', () => {
+  // The worst connection: OAuth, waits for a held lease, renews and lists every optional catalog.
+  const worst = { owner1: 'oauth', leaseHeld: true, content: true } as const;
+  /** Half past the hour, where the GC runs last. */
+  const MID_HOUR = NOW + 30 * 60_000;
+  /** More expired artifacts than one free run collects. */
+  const BACKLOG = ARTIFACT_GC_LIMIT + 10;
+  const total = (f: { upstream: number; doh: number; storage: number }) => f.upstream + f.doh + f.storage;
+  const connection = scheduledConnectionCost();
+  const eventConnection = scheduledConnectionCost(SCHEDULED_REFRESH_DEFAULTS.maxRequests, true);
+
+  type Run = Awaited<ReturnType<typeof worstCaseRun>>;
+  /** The run charged its budget at least what it measurably spent, and stayed within `ceiling`. */
+  function expectWithinDeclared({ result, counter, fetches }: Run, ceiling: RunCost = WORKERS_FREE_RUN_BUDGET) {
+    const declared = {
+      queries: ceiling.queries - result.budgetRemaining.queries,
+      fetches: ceiling.fetches - result.budgetRemaining.fetches,
+    };
+    expect(declared.queries).toBeLessThanOrEqual(ceiling.queries);
+    expect(declared.fetches).toBeLessThanOrEqual(ceiling.fetches);
+    expect(queries(counter)).toBeLessThanOrEqual(declared.queries);
+    expect(counter.calls).toBeLessThanOrEqual(declared.queries);
+    expect(total(fetches)).toBeLessThanOrEqual(declared.fetches);
+    return declared;
+  }
+  /** What the GC added to the same run without artifact storage: exactly its declared worst case. */
+  function expectGcSpent(run: Run, baseline: Run) {
+    expect(queries(run.counter) - queries(baseline.counter)).toBe(ARTIFACT_GC_COST.queries);
+    expect(run.counter.calls - baseline.counter.calls).toBe(ARTIFACT_GC_COST.queries);
+    expect(total(run.fetches) - total(baseline.fetches)).toBe(ARTIFACT_GC_COST.fetches);
+    expect(run.fetches.storage).toBe(ARTIFACT_GC_COST.fetches);
+    const gc = run.counter.statements.filter((sql) => /\bFROM artifacts\b/.test(sql));
+    expect(gc).toHaveLength(ARTIFACT_GC_COST.queries);
+  }
+  const gcAt = (run: Run) =>
+    run.counter.statements.findIndex((sql) => /^SELECT id, storage_key FROM artifacts\b/.test(sql));
+
+  it('declares the selection, the row delete and one storage call within one R2 delete', () => {
+    expect(ARTIFACT_GC_COST).toEqual({ queries: 2, fetches: 1 });
+    expect(ARTIFACT_GC_LIMIT).toBe(50);
+    expect(ARTIFACT_GC_PAID_LIMIT).toBe(500);
+    // R2 deletes up to 1,000 keys per call, so a paid batch is still one storage call.
+    expect(ARTIFACT_GC_PAID_LIMIT).toBeLessThanOrEqual(1_000);
+  });
+
+  it('keeps every free combination with the GC within 45 queries and 50 fetches', () => {
+    const within = (queries: number, fetches: number) => {
+      expect(queries).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries);
+      expect(fetches).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.fetches);
+    };
+    const gc = ARTIFACT_GC_COST;
+    // Last at the default limit: 11 + 17 + 3 + 2 = 33 queries, 24 + 1 = 25 fetches.
+    expect(RUN_QUERIES + connection.queries + JOB_MAINTENANCE_COST.queries + gc.queries).toBe(33);
+    within(33, connection.fetches + gc.fetches);
+    // Last after two connections, or after tenant work and one, it no longer fits (45 + 2).
+    expect(RUN_QUERIES + 2 * connection.queries + gc.queries).toBeGreaterThan(45);
+    expect(RUN_QUERIES + TENANT_QUERIES + connection.queries + gc.queries).toBeGreaterThan(45);
+    // First, in an hour's first quarter, it takes 2 queries and leaves one connection to a limit of 2.
+    expect(RUN_QUERIES + gc.queries + connection.queries + JOB_MAINTENANCE_COST.queries).toBe(33);
+    expect(RUN_QUERIES + gc.queries + 2 * connection.queries).toBeGreaterThan(45);
+    // With MCP Events on, last at the default limit: 11 + 19 + 3 + 9 + 2 = 44, 24 + 15 + 1 = 40.
+    const five = 1 + EVENT_DELIVERY_STEP_COST.queries + DEFAULT_DELIVERIES_PER_RUN * EVENT_DELIVERY_COST.queries;
+    expect(RUN_QUERIES + eventConnection.queries + JOB_MAINTENANCE_COST.queries + five + gc.queries).toBe(44);
+    within(44, eventConnection.fetches + DEFAULT_DELIVERIES_PER_RUN * EVENT_DELIVERY_COST.fetches + gc.fetches);
+  });
+
+  it('leaves the paid budget room for the GC up to a refresh limit of 35, events on or off', () => {
+    /** The paid run in order with the GC last: what the refresh, the resumed job and the GC got. */
+    const run = (limit: number, events: boolean) => {
+      const budget = createRunBudget(WORKERS_PAID_RUN_BUDGET);
+      const perConnection = events ? eventConnection : connection;
+      budget.charge({ queries: RUN_QUERIES - 3, fetches: 0 });
+      budget.charge(SERVICE_TENANT_WORK_COST);
+      const refreshed = affordableUnits(budget, { queries: 3, fetches: 0 }, perConnection, limit);
+      budget.charge({ queries: 3 + refreshed * perConnection.queries, fetches: refreshed * perConnection.fetches });
+      if (budget.canAfford(JOB_MAINTENANCE_COST)) budget.charge(JOB_MAINTENANCE_COST);
+      const recovery = jobRecoveryCost(events);
+      const recovered = budget.canAfford(recovery);
+      if (recovered) budget.charge(recovery);
+      if (events) {
+        budget.charge(eventRetentionCost('all'));
+        const delivered = affordableUnits(budget, EVENT_DELIVERY_STEP_COST, EVENT_DELIVERY_COST, 5);
+        if (delivered > 0) budget.charge(EVENT_DELIVERY_STEP_COST);
+        budget.charge({ queries: delivered, fetches: delivered * EVENT_DELIVERY_COST.fetches });
+      }
+      const collected = budget.canAfford(ARTIFACT_GC_COST);
+      return { refreshed, recovered, collected };
+    };
+    // Fetches bind: 12 + 35 × 24 + 24 + 1 = 877 of 900 without events, 891 + 1 = 892 with them.
+    expect(TENANT_FETCHES + 35 * connection.fetches + JOB_RECOVERY_COST.fetches + ARTIFACT_GC_COST.fetches).toBe(877);
+    expect(run(35, false)).toEqual({ refreshed: 35, recovered: true, collected: true });
+    expect(run(35, true)).toEqual({ refreshed: 35, recovered: true, collected: true });
+    // At 36 the resumed job takes the last fetch, so the GC waits for the hour's first quarter.
+    expect(run(36, false)).toEqual({ refreshed: 36, recovered: true, collected: false });
+  });
+
+  it('runs first in an hour first quarter and spends exactly what it declares', async () => {
+    const baseline = await worstCaseRun('oauth', { ...worst, limit: null });
+    const run = await worstCaseRun('oauth', { ...worst, limit: null, expiredArtifacts: BACKLOG });
+
+    expect(run.result.failed).toEqual([]);
+    expect(run.result.artifactsCollected).toBe(ARTIFACT_GC_LIMIT);
+    expect(run.result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
+    expect(run.result.deferred).toEqual(baseline.result.deferred);
+    expectGcSpent(run, baseline);
+    expect(expectWithinDeclared(run)).toEqual({ queries: 33, fetches: connection.fetches + 1 });
+    expectWithinFreeLimits(run.counter, run.fetches, run.result);
+    expect(run.objects.size).toBe(BACKLOG - ARTIFACT_GC_LIMIT);
+    // Before the idle tenant check, the first step of the gateway.
+    const tenantAt = run.counter.statements.findIndex((sql) => /\bservice_tenants\b/.test(sql));
+    expect(gcAt(run)).toBeGreaterThanOrEqual(0);
+    expect(gcAt(run)).toBeLessThan(tenantAt);
+  });
+
+  it('runs last outside the first quarter and spends exactly what it declares', async () => {
+    const baseline = await worstCaseRun('oauth', { ...worst, limit: null, at: MID_HOUR });
+    const run = await worstCaseRun('oauth', { ...worst, limit: null, at: MID_HOUR, expiredArtifacts: BACKLOG });
+
+    expect(run.result.failed).toEqual([]);
+    expect(run.result.artifactsCollected).toBe(ARTIFACT_GC_LIMIT);
+    expect(run.result.deferred).toEqual(['job_recovery']);
+    expectGcSpent(run, baseline);
+    expect(expectWithinDeclared(run)).toEqual({ queries: 33, fetches: connection.fetches + 1 });
+    // After the job upkeep, the last step before it.
+    const upkeepAt = run.counter.statements.findIndex((sql) => /^UPDATE jobs\b/.test(sql));
+    expect(upkeepAt).toBeGreaterThanOrEqual(0);
+    expect(gcAt(run)).toBeGreaterThan(upkeepAt);
+  });
+
+  it('defers the GC when the refresh took the budget, and collects in the next first quarter', async () => {
+    const run = await worstCaseRun('oauth', { ...worst, limit: 2, at: MID_HOUR, expiredArtifacts: BACKLOG });
+
+    expect(run.result.failed).toEqual([]);
+    expect(run.result.refresh).toMatchObject({ selected: 2 });
+    expect(run.result.deferred).toContain('artifact_gc');
+    expect(run.result.artifactsCollected).toBeNull();
+    expect(run.fetches.storage).toBe(0);
+    expect(gcAt(run)).toBe(-1);
+    expect(run.objects.size).toBe(BACKLOG);
+    expectWithinDeclared(run);
+
+    const first = await worstCaseRun('oauth', { ...worst, limit: 2, expiredArtifacts: BACKLOG });
+    expect(first.result.artifactsCollected).toBe(ARTIFACT_GC_LIMIT);
+    // It gave up the second connection, which stays due for the next run.
+    expect(first.result.refresh).toMatchObject({ selected: 1 });
+    expectWithinDeclared(first);
+  });
+
+  it('fits after the refresh, the job upkeep and 5 deliveries with MCP Events on', async () => {
+    const events = { connected: true, drift: true } as const;
+    const baseline = await worstCaseRun('oauth', { ...worst, limit: null, at: MID_HOUR, events });
+    const run = await worstCaseRun('oauth', {
+      ...worst,
+      limit: null,
+      at: MID_HOUR,
+      events,
+      expiredArtifacts: BACKLOG,
+    });
+
+    expect(run.result.failed).toEqual([]);
+    expect(run.result.events).toMatchObject({ delivered: DEFAULT_DELIVERIES_PER_RUN });
+    expect(run.result.artifactsCollected).toBe(ARTIFACT_GC_LIMIT);
+    expectGcSpent(run, baseline);
+    expect(expectWithinDeclared(run)).toEqual({ queries: 44, fetches: 40 });
+    const claimAt = run.counter.statements.findIndex((sql) =>
+      sql.startsWith('UPDATE event_deliveries SET lease_until'),
+    );
+    expect(gcAt(run)).toBeGreaterThan(claimAt);
+  });
+
+  it('collects a paid batch with one storage call and spends exactly what it declares', async () => {
+    const backlog = ARTIFACT_GC_PAID_LIMIT + 1;
+    const paid = { ...worst, limit: null, at: MID_HOUR, runBudget: WORKERS_PAID_RUN_BUDGET } as const;
+    const baseline = await worstCaseRun('oauth', paid);
+    const run = await worstCaseRun('oauth', { ...paid, expiredArtifacts: backlog });
+
+    expect(run.result.failed).toEqual([]);
+    expect(run.result.deferred).toEqual([]);
+    expect(run.result.artifactsCollected).toBe(ARTIFACT_GC_PAID_LIMIT);
+    expectGcSpent(run, baseline);
+    expectWithinDeclared(run, WORKERS_PAID_RUN_BUDGET);
+    expect(run.objects.size).toBe(1);
+    const left = await run.raw.prepare('SELECT COUNT(*) AS n FROM artifacts').first<{ n: number }>();
+    expect(left?.n).toBe(1);
+  });
+});
+
+describe('scheduled run budget with a pending migration', () => {
+  /** What the run declared spent: its budget minus what it reports left. */
+  const declared = (result: GatewayMaintenanceResult, budget: RunCost) =>
+    budget.queries - result.budgetRemaining.queries;
+
+  it('charges the migration statements to the run and spends exactly what it declares', async () => {
+    const paid = { limit: null, runBudget: WORKERS_PAID_RUN_BUDGET } as const;
+    const baseline = await worstCaseRun('healthy', paid);
+    const run = await worstCaseRun('healthy', { ...paid, pendingMigration: true });
+
+    expect(run.result.failed).toEqual([]);
+    expect(run.result.deferred).toEqual(baseline.result.deferred);
+    const applied = await run.raw
+      .prepare('SELECT COUNT(*) AS n FROM schema_migrations WHERE id = ?')
+      .bind(NEWEST_MIGRATION)
+      .first<{ n: number }>();
+    expect(applied?.n).toBe(1);
+    const measured = queries(run.counter) - queries(baseline.counter);
+    const charged = declared(run.result, WORKERS_PAID_RUN_BUDGET) - declared(baseline.result, WORKERS_PAID_RUN_BUDGET);
+    expect(measured).toBe(NEWEST_MIGRATION_STATEMENTS);
+    expect(charged).toBe(NEWEST_MIGRATION_STATEMENTS);
+  });
+
+  it('keeps a free run that applies a migration within 45 queries and 50 fetches', async () => {
+    const { result, counter, fetches } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      leaseHeld: true,
+      content: true,
+      limit: null,
+      pendingMigration: true,
+    });
+
+    expect(result.failed).toEqual([]);
+    expectWithinFreeLimits(counter, fetches, result);
+  });
+
+  it('defers every step, the purge included, when migrating a new database uses up a free run', async () => {
+    // Every step is enabled: MCP Events on and artifact storage bound.
+    const config = parseConfig(
+      {
+        MCP_RESOURCE_URL: 'https://gw.test/mcp',
+        OAUTH_ISSUER: 'https://as.test',
+        MODULES: 'gateway',
+        DATA_ENCRYPTION_KEYS: KEYRING,
+        MCP_EVENTS_ENABLED: 'true',
+      },
+      { version: '0.0.0-test' },
+    );
+    const bucket = memoryR2Bucket();
+    const fetches = { upstream: 0, doh: 0 };
+    const options: GatewayModuleOptions = {
+      now: () => NOW,
+      fetch: async () => {
+        fetches.upstream += 1;
+        return new Response(null, { status: 500 });
+      },
+      resolver: createDohResolver({
+        fetch: async (input) => {
+          fetches.doh += 1;
+          return dohAnswer(new URL(String(input)));
+        },
+      }),
+    };
+    const raw = openNodeSqlite();
+    const run = async () => {
+      const { db, counter } = countingDatabase(raw);
+      const result = await createGatewayModule(options).runScheduled(
+        {
+          config,
+          db,
+          audit: sqlAuditSink(db),
+          authenticate: async () => new Response(null, { status: 401 }),
+          artifactStorage: createR2ArtifactStorage(bucket.bucket),
+        },
+        { now: NOW },
+      );
+      return { result, counter, fetched: fetches.upstream + fetches.doh + bucket.calls.delete };
+    };
+    // The statements migrating a new database takes, measured on another one.
+    const migration = await ensureSchemaCounted(openNodeSqlite());
+    expect(migration).toBeGreaterThan(WORKERS_FREE_RUN_BUDGET.queries);
+
+    const first = await run();
+    expect(first.result.failed).toEqual([]);
+    expect(first.result.purge).toBeNull();
+    // At the top of the hour the artifact GC comes first among the gateway steps.
+    expect(first.result.deferred).toEqual([
+      'purge',
+      'artifact_gc',
+      'service_tenants',
+      'refresh',
+      'job_maintenance',
+      'job_recovery',
+      'event_retention',
+      'event_delivery',
+    ]);
+    expect(first.result.budgetRemaining).toEqual({ queries: 0, fetches: WORKERS_FREE_RUN_BUDGET.fetches });
+    // Nothing beyond the migration itself: no purge or step statement, no fetch.
+    expect(queries(first.counter)).toBe(migration);
+    expect(first.counter.statements.some((sql) => sql.startsWith('DELETE FROM'))).toBe(false);
+    expect(first.fetched).toBe(0);
+    // One D1 call per migration batch, within the per-invocation limit.
+    expect(first.counter.calls).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries);
+
+    // The next run finds the schema migrated and purges first, within the Free limits it declares.
+    const second = await run();
+    expect(second.result.failed).toEqual([]);
+    expect(second.result.deferred).not.toContain('purge');
+    expect(second.result.purge).not.toBeNull();
+    expect(queries(second.counter)).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries);
+    expect(queries(second.counter)).toBeLessThanOrEqual(
+      WORKERS_FREE_RUN_BUDGET.queries - second.result.budgetRemaining.queries,
+    );
+    expect(second.fetched).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.fetches - second.result.budgetRemaining.fetches);
+  });
+
+  it('runs no step when the schema cannot be migrated', async () => {
+    const { run, raw } = await worstCaseRun('healthy');
+    await raw.prepare('DELETE FROM schema_migrations WHERE id = ?').bind(NEWEST_MIGRATION).run();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const prepare = raw.prepare.bind(raw);
+    vi.spyOn(raw, 'prepare').mockImplementation((sql) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS artifacts')) throw new Error('disk I/O error');
+      return prepare(sql);
+    });
+
+    const { result, counter } = await run();
+
+    expect(result.failed).toEqual(['schema']);
+    expect(result.purge).toBeNull();
+    expect(result.refresh).toBeNull();
+    expect(counter.statements.some((sql) => sql.startsWith('DELETE FROM audit_events'))).toBe(false);
+    expect(error).toHaveBeenCalledWith('scheduled schema migration failed', 'Error');
   });
 });

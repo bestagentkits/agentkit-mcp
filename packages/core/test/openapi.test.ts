@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type * as z from 'zod/v4';
+import type { ArtifactView, TransferTarget } from '../src/artifacts/artifact-service.js';
 import type { deliveryView, subscriptionView } from '../src/events/subscription-store.js';
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
@@ -58,7 +59,15 @@ const viewChecks: [
   Assignable<ReturnType<typeof subscriptionView>, z.infer<typeof S.EventSubscriptionView>>,
   SameKeys<ReturnType<typeof deliveryView>, z.infer<typeof S.EventDeliveryView>>,
   Assignable<ReturnType<typeof deliveryView>, z.infer<typeof S.EventDeliveryView>>,
+  SameKeys<ArtifactView, z.infer<typeof S.ArtifactView>>,
+  Assignable<ArtifactView, z.infer<typeof S.ArtifactView>>,
+  SameKeys<TransferTarget, z.infer<typeof S.TransferTarget>>,
+  Assignable<TransferTarget, z.infer<typeof S.TransferTarget>>,
 ] = [
+  true,
+  true,
+  true,
+  true,
   true,
   true,
   true,
@@ -140,7 +149,12 @@ describe('OpenAPI contract', () => {
     for (const [path, item] of Object.entries(doc.paths)) {
       for (const [method, op] of Object.entries(item) as [string, Record<string, unknown>][]) {
         const tags = op.tags as string[];
-        if (tags.includes('oauth-public') || tags.includes('capabilities') || tags.includes('ema-public')) {
+        if (
+          tags.includes('oauth-public') ||
+          tags.includes('capabilities') ||
+          tags.includes('ema-public') ||
+          tags.includes('artifact-transfers')
+        ) {
           expect(op.security, `${method} ${path}`).toEqual([]);
           continue;
         }
@@ -196,6 +210,8 @@ describe('OpenAPI contract', () => {
       'NewEmaLinkRequest',
       'ConfirmEmaLinkRequest',
       'EmaTokenRequest',
+      'NewArtifactRequest',
+      'PullArtifactRequest',
     ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);
     }

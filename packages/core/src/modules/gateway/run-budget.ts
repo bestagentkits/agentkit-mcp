@@ -22,8 +22,9 @@ export interface RunBudget {
 }
 
 /**
- * The Workers Free ceiling: 45 of the 50 D1 queries per invocation, leaving 5 for a cold-start
- * migration check and anything uncounted, and all 50 external subrequests.
+ * The Workers Free ceiling: 45 of the 50 D1 queries per invocation, leaving 5 for anything
+ * uncounted, and all 50 external subrequests. A run that applies pending migrations charges their
+ * statements to this budget before its steps start.
  */
 export const WORKERS_FREE_RUN_BUDGET: RunCost = { queries: 45, fetches: 50 };
 

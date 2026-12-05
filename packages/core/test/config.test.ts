@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_UPSTREAM_MAX_RESULT_BYTES, MAX_UPSTREAM_MAX_RESULT_BYTES, parseConfig } from '../src/config.js';
+import {
+  DEFAULT_ARTIFACTS_MAX_BYTES,
+  DEFAULT_UPSTREAM_MAX_RESULT_BYTES,
+  MAX_ARTIFACTS_MAX_BYTES,
+  MAX_UPSTREAM_MAX_RESULT_BYTES,
+  parseConfig,
+} from '../src/config.js';
 
 const base = {
   MCP_RESOURCE_URL: 'https://staging.mcp.agentkit.best/mcp',
@@ -296,6 +302,66 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
         'GATEWAY_OWNER_SUBJECT must be a single subject id without whitespace or control characters',
       );
     }
+  });
+
+  it('keeps artifacts and the draft file transfer extension off by default', () => {
+    expect(parseConfig(base, { version: '1' })).toMatchObject({
+      artifactsEnabled: false,
+      artifactsMaxBytes: DEFAULT_ARTIFACTS_MAX_BYTES,
+      artifactTransferHosts: [],
+      fileTransferEnabled: false,
+    });
+    expect(DEFAULT_ARTIFACTS_MAX_BYTES).toBe(10 * 1024 * 1024);
+  });
+
+  it('parses the artifact settings and refuses invalid ones without echoing them', () => {
+    const config = parseConfig(
+      {
+        ...base,
+        ARTIFACTS_ENABLED: 'true',
+        ARTIFACTS_MAX_BYTES: String(MAX_ARTIFACTS_MAX_BYTES),
+        ARTIFACTS_TRANSFER_HOSTS: 'Files.Example.com, *.cdn.example.net,files.example.com',
+        MCP_FILE_TRANSFER_ENABLED: 'true',
+      },
+      { version: '1' },
+    );
+    expect(config).toMatchObject({
+      artifactsEnabled: true,
+      artifactsMaxBytes: MAX_ARTIFACTS_MAX_BYTES,
+      artifactTransferHosts: ['files.example.com', '*.cdn.example.net'],
+      fileTransferEnabled: true,
+    });
+    expect(() =>
+      parseConfig({ ...base, ARTIFACTS_MAX_BYTES: String(MAX_ARTIFACTS_MAX_BYTES + 1) }, { version: '1' }),
+    ).toThrow('ARTIFACTS_MAX_BYTES');
+    expect(() => parseConfig({ ...base, ARTIFACTS_MAX_BYTES: '0' }, { version: '1' })).toThrow('ARTIFACTS_MAX_BYTES');
+    expect(() => parseConfig({ ...base, ARTIFACTS_ENABLED: 'maybe' }, { version: '1' })).toThrow('ARTIFACTS_ENABLED');
+    for (const bad of [
+      '10.0.0.1',
+      'files.example.com:8443',
+      'https://files.example.com',
+      'localhost',
+      '*.x',
+      'a..b',
+      '-x.example.com',
+    ]) {
+      expect(() =>
+        parseConfig({ ...base, ARTIFACTS_TRANSFER_HOSTS: `ok.example.com,${bad}` }, { version: '1' }),
+      ).toThrow('ARTIFACTS_TRANSFER_HOSTS entry 2');
+      try {
+        parseConfig({ ...base, ARTIFACTS_TRANSFER_HOSTS: bad }, { version: '1' });
+      } catch (error) {
+        expect((error as Error).message).not.toContain(bad);
+      }
+    }
+    const many = Array.from({ length: 33 }, (_, i) => `h${i}.example.com`).join(',');
+    expect(() => parseConfig({ ...base, ARTIFACTS_TRANSFER_HOSTS: many }, { version: '1' })).toThrow('at most 32');
+  });
+
+  it('refuses the draft file transfer extension without artifacts', () => {
+    expect(() => parseConfig({ ...base, MCP_FILE_TRANSFER_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'MCP_FILE_TRANSFER_ENABLED needs ARTIFACTS_ENABLED=true',
+    );
   });
 });
 

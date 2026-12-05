@@ -8,6 +8,7 @@ import {
 import { type Context, Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { COMPOSED_HANDLER } from 'hono/utils/constants';
+import type { ArtifactStorage } from './artifacts/storage.js';
 import { type AuditSink, logAuditSink, sqlAuditSink } from './audit/audit.js';
 import { rateLimitKey } from './auth/principal.js';
 import { SCOPES } from './auth/scopes.js';
@@ -69,6 +70,8 @@ export interface GatewayAppDeps extends ServerDeps {
   db?: SqlDatabase;
   /** Audit sink; defaults to the database when bound, else structured log lines. */
   audit?: AuditSink;
+  /** Object storage for artifacts; without it the artifact feature is unavailable. */
+  artifactStorage?: ArtifactStorage;
   /**
    * Every module this build ships; defaults to {@link DEFAULT_MODULES}. Each runs only when listed
    * in `MODULES` and available.
@@ -101,6 +104,7 @@ export function resolveRuntime(
     db: deps.db,
     audit: deps.audit ?? (deps.db ? sqlAuditSink(deps.db) : logAuditSink),
     authenticate,
+    ...(deps.artifactStorage ? { artifactStorage: deps.artifactStorage } : {}),
   };
   const modules: ModuleState[] = registry.map((module) => {
     if (!config.enabledModules.includes(module.id)) {

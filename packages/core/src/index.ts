@@ -1,4 +1,17 @@
 export {
+  ARTIFACT_MIME_TYPES,
+  type ArtifactMimeType,
+  type InspectionVerdict,
+  inspectContent,
+} from './artifacts/content-inspection.js';
+export {
+  type ArtifactStorage,
+  type ArtifactStorageKind,
+  createR2ArtifactStorage,
+  type R2BucketLike,
+  type R2ObjectBodyLike,
+} from './artifacts/storage.js';
+export {
   type AuditEvent,
   type AuditPurgeResult,
   type AuditSink,

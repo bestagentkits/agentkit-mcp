@@ -87,7 +87,8 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
    gives no `background` hook gets cron delivery only.
 8. **The cron retries and recovers, at least once.** The events steps run last in the scheduled
    run, after the idle service tenant purge, the catalog refresh and durable job upkeep and
-   recovery, so an event the refresh or a resumed job records goes out in the same run. Retention
+   recovery, so an event the refresh or a resumed job records goes out in the same run; only the
+   artifact GC ([ADR 0017](0017-artifact-gateway.md)) may follow them. Retention
    purges one events table (each in turn, so each is cleaned every third run; all three with a
    Workers Paid or unbounded budget, so on Node), then delivery claims due deliveries with a lease
    in one statement, at most 2 per owner, loads them in one query and writes all results in one
@@ -98,18 +99,20 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 
    **Run budget.** The events steps join the shared scheduled run budget of
    [ADR 0014](0014-durable-jobs-and-mcp-tasks.md)
-   ([`run-budget.ts`](../../packages/core/src/modules/gateway/run-budget.ts)): `SCHEDULED_RUN_BUDGET`
-   picks 45 D1 queries and 50 fetches (`free`, the default) or 900 and 900 (`paid`); Node runs
-   unbounded. The run charges, in order: the purge (always), the idle tenant step, the refresh,
-   job upkeep, one resumed job, events retention, then event delivery. Each declares the worst case
-   of a unit of its work and starts it only while the budget still covers it; whatever it cannot
-   cover stays due or pending, unclaimed, and is named in the run's `deferred` list
-   (`event_retention`, `event_delivery` for these two). Declared costs, each batched statement
-   counted as a query (the catalog writes as one, as the refresh budget does):
+   ([`run-budget.ts`](../../packages/core/src/modules/gateway/run-budget.ts)):
+   `SCHEDULED_RUN_BUDGET` picks 45 D1 queries and 50 fetches (`free`, the default) or 900 and 900
+   (`paid`); Node runs unbounded. The run charges, in order: the schema check (its statements,
+   migrations included), the purge, the idle tenant step, the refresh, job upkeep, one resumed job,
+   events retention, event delivery, then the artifact GC when storage is bound (first instead in
+   each UTC hour's first quarter). Each declares the worst case of a unit of its work and starts it
+   only while the budget still covers it; whatever it cannot cover stays due or pending, unclaimed,
+   and is named in the run's `deferred` list (`event_retention`, `event_delivery` for these two).
+   Declared costs, each batched statement counted as a query (the catalog writes as one, as the
+   refresh budget does):
 
    | Unit                                                           | D1 queries | Fetches |
    | -------------------------------------------------------------- | ---------- | ------- |
-   | Purge and schema checks (always)                               | 7          | 0       |
+   | Schema checks (2, plus any migration statements), then purge   | 2, then 5  | 0       |
    | Tenant selection, then the work on one idle tenant             | 1, then 17 | 0, 12   |
    | Refresh's own statements, then one connection (19, events on)  | 3, then 17 | 0, 24   |
    | Job upkeep batch, then one resumed job (23, events on)         | 3, then 21 | 0, 24   |

@@ -1,6 +1,11 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { Principal } from '../auth/verifier.js';
 import { EMA_EXTENSION_ID } from '../enterprise/ema-model.js';
+import {
+  FILE_TRANSFER_COMPAT_TOOL_NAMES,
+  FILES_EXTENSION_ID,
+  registerFileTransferExtension,
+} from '../modules/gateway/artifact-file-meta.js';
 import { createSkillsExtension, type SkillProvider } from '../skills/skill-provider.js';
 import {
   registerTasksExtension,
@@ -60,10 +65,13 @@ export interface ExtensionFallback {
 
 /**
  * What an enabled module contributes to the adapters of one per-request server. `tasks` is the
- * gateway module's principal-bound job access, present only when `MCP_TASKS_ENABLED` is on.
+ * gateway module's principal-bound job access, present only when `MCP_TASKS_ENABLED` is on. `files`
+ * is the gateway module's artifact upload limit, present only when artifacts are served and
+ * `MCP_FILE_TRANSFER_ENABLED` is on.
  */
 export interface ModuleExtensionDeps {
   tasks?: TaskAccess;
+  files?: { maxBytes: number };
 }
 
 /** What an adapter may use when it attaches to one per-request server. */
@@ -76,20 +84,25 @@ export interface AdapterDeps extends ModuleExtensionDeps {
 export interface ServedFeatures {
   /** Durable jobs behind the Tasks extension: the gateway module (with its database) and `MCP_TASKS_ENABLED`. */
   tasks: boolean;
+  /**
+   * Artifact uploads behind the draft Files extension: the gateway module with an artifact store,
+   * `ARTIFACTS_ENABLED` and `MCP_FILE_TRANSFER_ENABLED`.
+   */
+  files: boolean;
   /** Enterprise-Managed Authorization: `EMA_ENABLED` is on (which needs the gateway module). */
   ema: boolean;
 }
 
 /** No optional feature served: the registry's always-on extensions only. */
-export const NO_OPTIONAL_FEATURES: ServedFeatures = { tasks: false, ema: false };
-const ALL_FEATURES: ServedFeatures = { tasks: true, ema: true };
+export const NO_OPTIONAL_FEATURES: ServedFeatures = { tasks: false, files: false, ema: false };
+const ALL_FEATURES: ServedFeatures = { tasks: true, files: true, ema: true };
 
 /**
  * The features the adapters' dependencies provide. An authorization extension never attaches to an
  * MCP server nor lands in `capabilities.extensions`, so whether one is served does not matter here.
  */
 export function featuresOf(deps: ModuleExtensionDeps): ServedFeatures {
-  return { tasks: deps.tasks !== undefined, ema: false };
+  return { tasks: deps.tasks !== undefined, files: deps.files !== undefined, ema: false };
 }
 
 export interface ExtensionAdapter {
@@ -199,6 +212,40 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
       if (deps.tasks) registerTasksExtension(server, deps.tasks);
     },
     refuse: (server) => registerTasksRefusal(server),
+  },
+  {
+    id: FILES_EXTENSION_ID,
+    title: 'File Transfer',
+    // A draft outside the extensions overview's stages; the closest stage is experimental.
+    stage: 'experimental',
+    revision: 'draft',
+    spec: 'https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/main/specification/draft/file-uploads.md',
+    negotiation: 'capabilities',
+    downstream: {
+      modern: {
+        mode: 'native',
+        note: "Advertised by server/discover with upload and maxInlineBytes; artifact_upload takes one x-mcp-file FileInput, inline (an empty file always inline) or through an upload_required round with one url target, answering the draft's errors (-32021, isError results, -32602 for requestState only), and artifact_get adds download targets for a client that declared download; several files per call and form targets are not served (ADR 0017)",
+      },
+      legacy: {
+        mode: 'unsupported',
+        note: 'The draft builds on the 2026-07-28 per-request client capabilities: not advertised in the initialize result, and artifact_upload answers a call that needs an upload target with -32021',
+      },
+    },
+    upstream: NOT_FORWARDED_UPSTREAM,
+    fallback: {
+      kind: 'tools',
+      tools: FILE_TRANSFER_COMPAT_TOOL_NAMES,
+      description:
+        'Clients without it reserve an upload with artifact_create_upload, PUT the bytes to the returned target and settle it with artifact_finalize',
+    },
+    requires: {
+      feature: 'files',
+      condition:
+        'ARTIFACTS_ENABLED and MCP_FILE_TRANSFER_ENABLED are on and the gateway module runs with an artifact store',
+    },
+    attach: (server, deps) => {
+      if (deps.files) registerFileTransferExtension(server, deps.files.maxBytes);
+    },
   },
   {
     id: 'io.modelcontextprotocol/ui',

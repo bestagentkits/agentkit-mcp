@@ -6,6 +6,7 @@ import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
+import { registerArtifactRoutes, registerArtifactTransferRoutes } from './rest-artifacts.js';
 import { registerCatalogItemRoutes } from './rest-catalog-items.js';
 import { registerConnectionRoutes } from './rest-connections.js';
 import { registerEmaRoutes } from './rest-ema.js';
@@ -84,6 +85,7 @@ export function registerGatewayRoutes(
   registerApprovalRoutes(api);
   registerProfileRoutes(api);
   registerJobRoutes(api);
+  registerArtifactRoutes(api);
   if (services.config.ema) registerEmaRoutes(api, services.config.ema);
   // MCP Events stay unmounted (404) unless the operator turns them on.
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);
@@ -96,6 +98,9 @@ export function registerGatewayRoutes(
   // The OAuth callback and client document are reached without a gateway token, so they are mounted
   // ahead of the authenticated sub-app; the callback is authorized by its single-use state alone.
   registerOAuthPublicRoutes(app, services, load);
+  // The artifact transfer routes are authorized by their intent header alone, so they are mounted
+  // ahead of the authenticated sub-app too.
+  registerArtifactTransferRoutes(app, services, load);
   // The EMA token endpoint authenticates the organization's client and the ID-JAG itself.
   if (services.config.ema) registerEmaTokenRoute(app, services, load);
   app.route('/api/v1', api);

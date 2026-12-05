@@ -6,7 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./node-sqlite": "./src/store/node-sqlite.ts"
+    "./node-sqlite": "./src/store/node-sqlite.ts",
+    "./fs-storage": "./src/artifacts/fs-storage.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

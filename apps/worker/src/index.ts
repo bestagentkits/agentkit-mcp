@@ -3,12 +3,14 @@ import {
   configWarnings,
   createGatewayApp,
   createGatewayModule,
+  createR2ArtifactStorage,
   createStaticSkillProvider,
   DEFAULT_MODULES,
   type GatewayConfig,
   gatewayModule,
   type ModuleServices,
   parseConfig,
+  type R2BucketLike,
   type SkillProvider,
   type SqlDatabase,
   sqlAuditSink,
@@ -27,6 +29,19 @@ export interface Env {
   MODULES?: string;
   /** D1 database for the gateway module (connections, catalog, approvals, policies, audit). */
   DB?: SqlDatabase;
+  /**
+   * Optional R2 bucket binding for artifact bytes. Without it the artifact feature is unavailable
+   * whatever `ARTIFACTS_ENABLED` says; with it, the scheduled GC also runs.
+   */
+  ARTIFACTS?: R2BucketLike;
+  /** `true` serves the artifact gateway (needs the ARTIFACTS binding). */
+  ARTIFACTS_ENABLED?: string;
+  /** Largest artifact in bytes (default 10 MiB, at most 32 MiB). */
+  ARTIFACTS_MAX_BYTES?: string;
+  /** Comma-separated hosts artifacts may be pulled from (`files.example.com`, `*.example.com`). */
+  ARTIFACTS_TRANSFER_HOSTS?: string;
+  /** `true` serves the draft MCP File Transfer extension (needs ARTIFACTS_ENABLED). */
+  MCP_FILE_TRANSFER_ENABLED?: string;
   /** Secret: JSON keyring sealing upstream credentials. Never logged. */
   DATA_ENCRYPTION_KEYS?: string;
   DATA_ENCRYPTION_KEY_ID?: string;
@@ -119,9 +134,9 @@ type App = ReturnType<typeof createGatewayApp>;
 let cached: { key: string; app: Promise<App> } | undefined;
 let skillsPromise: Promise<SkillProvider> | undefined;
 
-/** Parse the string variables; the database binding is never part of the configuration. */
+/** Parse the string variables; the database and bucket bindings are never part of the configuration. */
 function configFor(env: Env): GatewayConfig {
-  const { DB: _db, ...vars } = env;
+  const { DB: _db, ARTIFACTS: _artifacts, ...vars } = env;
   return parseConfig(vars as unknown as Record<string, string | undefined>, { version: VERSION });
 }
 
@@ -141,6 +156,11 @@ function appFor(env: Env): Promise<App> {
     env.UPSTREAM_REQUIRE_TOOL_APPROVAL,
     env.UPSTREAM_MAX_RESULT_BYTES,
     env.MCP_TASKS_ENABLED,
+    env.ARTIFACTS_ENABLED,
+    env.ARTIFACTS_MAX_BYTES,
+    env.ARTIFACTS_TRANSFER_HOSTS,
+    env.MCP_FILE_TRANSFER_ENABLED,
+    Boolean(env.ARTIFACTS),
     env.EMA_ENABLED,
     env.EMA_ISSUER,
     env.EMA_ADMIN_SUBJECTS,
@@ -179,6 +199,8 @@ function appFor(env: Env): Promise<App> {
       // SkillX refreshes outlive the request that started them; keep the isolate alive for them.
       skills: withSkillxSkills(builtin, config.skillx, { onRefresh: (refresh) => liveContext?.waitUntil(refresh) }),
       db,
+      // Wrapped per app build (never at module load), like every other binding.
+      ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
       modules: workerModules,
     }),
   );
@@ -207,10 +229,10 @@ const noRequestAuth: ModuleServices['authenticate'] = async () =>
  * is enabled) delete idle service tenants, refresh due upstream catalogs, at most
  * `SCHEDULED_REFRESH_LIMIT` of them, expire, settle and purge durable jobs and resume one a
  * stopped isolate abandoned, then (with `MCP_EVENTS_ENABLED`) purge expired events data and
- * deliver due MCP Events webhooks. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by default)
- * bounds the steps together; work that does not fit waits for the next run, listed under
- * `deferred`. Safe to overlap with a slow previous run. Throws after every
- * step when one failed, so the invocation shows as failed in Workers Observability; errors are
+ * deliver due MCP Events webhooks, then (with the ARTIFACTS binding) remove expired artifacts, last
+ * except in the first 15 minutes of each UTC hour. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by
+ * default) bounds the steps together; work that does not fit waits for the next run, listed under
+ * `deferred`. Safe to overlap with a slow previous run. Throws after every step when one failed, so the invocation shows as failed in Workers Observability; errors are
  * logged by name only.
  */
 async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
@@ -225,7 +247,13 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
     console.error('scheduled maintenance configuration error', error instanceof Error ? error.message : 'unknown');
     throw new Error('Scheduled maintenance could not parse the configuration');
   }
-  const services: ModuleServices = { config, db: env.DB, audit: sqlAuditSink(env.DB), authenticate: noRequestAuth };
+  const services: ModuleServices = {
+    config,
+    db: env.DB,
+    audit: sqlAuditSink(env.DB),
+    authenticate: noRequestAuth,
+    ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
+  };
   const result = await gatewayModule.runScheduled(services, { now: scheduledTime });
   console.log(
     JSON.stringify({
@@ -235,6 +263,7 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
       serviceTenantsPurged: result.serviceTenantsPurged,
       jobs: result.jobs,
       events: result.events,
+      artifactsCollected: result.artifactsCollected,
       deferred: result.deferred,
       budgetRemaining: result.budgetRemaining,
       failed: result.failed,
