@@ -74,7 +74,11 @@ targets and a `requestState`), and how a result offers download targets
    intent can still be finalized. A download intent is
    tightly bounded rather than single-use (a browser or resumable client may need several GETs), and
    each GET re-checks that the artifact is still `ready`, bound to the intent's principal and
-   unexpired, so a delete stops serving at once.
+   unexpired, so a delete stops serving at once. Every transfer request whose intent checks out
+   counts against the artifact owner's `artifact_transfer` rate limit (60 a minute, 5,000 a day,
+   `429` with `Retry-After` past it, the first refusal per window audited), so a leaked download
+   intent cannot be replayed without bound. A download intent is audited once, on its first
+   successful GET (keyed by the intent's nonce until it expires), not on every GET.
 6. **Verify on upload and again on finalize.** The upload reads exactly the declared size (a short,
    long or digest-mismatched body is refused and nothing is kept) and refuses executables at once.
    `artifact_finalize` re-reads the stored bytes, checks size and digest again
@@ -179,6 +183,7 @@ targets and a `requestState`), and how a result offers download targets
 | Upload intent             | 15 min, single successful use                     | `artifact-intents.ts`       |
 | Finalize window           | at least 15 min after the upload completes        | `artifact-intents.ts`       |
 | Download intent           | 5 min, repeatable, re-checked per GET             | `artifact-intents.ts`       |
+| Transfer requests         | 60 per minute, 5,000 per day, per owner           | `limits.ts`                 |
 | Pull                      | 30 s, no redirects, allowlisted hosts             | `artifact-service.ts`       |
 | Inline upload (extension) | 256 KiB decoded                                   | `artifact-file-transfer.ts` |
 | GC per run                | 50 (Free), 500 (paid or unbounded)                | `modules/gateway/index.ts`  |

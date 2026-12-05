@@ -83,9 +83,10 @@ export type ArtifactErrorCode =
   | 'transfer_host_not_allowed'
   | 'transfer_failed'
   | 'storage_unavailable'
+  | 'rate_limited'
   | 'invalid_request';
 
-const STATUS: Record<ArtifactErrorCode, 400 | 401 | 403 | 404 | 409 | 413 | 422 | 502 | 503> = {
+const STATUS: Record<ArtifactErrorCode, 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 502 | 503> = {
   artifact_not_found: 404,
   artifact_quota_exceeded: 409,
   invalid_intent: 401,
@@ -100,6 +101,7 @@ const STATUS: Record<ArtifactErrorCode, 400 | 401 | 403 | 404 | 409 | 413 | 422 
   transfer_host_not_allowed: 403,
   transfer_failed: 502,
   storage_unavailable: 503,
+  rate_limited: 429,
   invalid_request: 400,
 };
 
@@ -113,6 +115,8 @@ export class ArtifactError extends Error {
   constructor(
     readonly code: ArtifactErrorCode,
     message: string,
+    /** Seconds until a `rate_limited` request can succeed. */
+    readonly retryAfter?: number,
   ) {
     super(message);
     this.status = STATUS[code];
@@ -134,6 +138,16 @@ export interface ArtifactServiceDeps {
   /** SSRF-guarded fetch that sends no credentials and follows no redirect, with the given bounds. */
   pullFetch(limits: { maxResponseBytes: number; timeoutMs: number }): typeof fetch;
   quota?: ArtifactQuota;
+  /**
+   * Admit one transfer route request for the artifact once its intent checks out, or answer how long
+   * to wait (a per-owner rate limit). Absent admits every request.
+   */
+  admitTransfer?(record: ArtifactRecord): Promise<{ retryAfter: number; message: string } | null>;
+  /**
+   * True the first time `key` is used for `owner` before `expiresAt`, false afterwards; lets a
+   * download intent be audited once however many GETs it serves. Absent is always true.
+   */
+  firstUse?(owner: string, key: string, expiresAt: number): Promise<boolean>;
 }
 
 /** What callers see of an artifact. No storage key, sealed value or source path. */
@@ -189,7 +203,7 @@ export function artifactPrincipal(principal: Principal): ArtifactPrincipal {
 }
 
 /** A principal for audit rows of a transfer route, which has no token: the gateway acting for the owner. */
-function systemPrincipal(record: { owner: string; clientId: string; grantId: string | null }): Principal {
+export function transferPrincipal(record: { owner: string; clientId: string; grantId: string | null }): Principal {
   return {
     subject: record.owner,
     clientId: record.clientId,
@@ -395,6 +409,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
         'The transfer intent is missing, expired or not valid for this artifact',
       );
     }
+    const refused = await deps.admitTransfer?.(record);
+    if (refused) throw new ArtifactError('rate_limited', refused.message, refused.retryAfter);
     return { intent, record };
   }
 
@@ -542,7 +558,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       if (bytes === null) {
         throw new ArtifactError('artifact_too_large', `The body exceeds the declared ${record.size} bytes`);
       }
-      return store(record, bytes, systemPrincipal(record));
+      return store(record, bytes, transferPrincipal(record));
     },
 
     async receiveInline(principal, record, bytes) {
@@ -618,7 +634,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     },
 
     async openDownload(artifactId, request) {
-      const { record } = await intentRecord(artifactId, request, 'download');
+      const { intent, record } = await intentRecord(artifactId, request, 'download');
       if (record.status !== 'ready' || record.storageKey === null) {
         throw new ArtifactError('artifact_not_ready', 'The artifact cannot be downloaded');
       }
@@ -630,12 +646,19 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
         throw new ArtifactError('storage_unavailable', 'The artifact could not be read; retry');
       }
       if (!object) throw new ArtifactError('artifact_not_found', 'No such artifact');
-      await audit(systemPrincipal(record), {
-        action: 'gateway.artifact.download',
-        outcome: 'success',
-        target: record.id,
-        detail: { size: object.size },
-      });
+      // One audit row per download intent: its first successful GET. Repeated GETs within the
+      // intent's five minutes are rate limited but not audited again.
+      const first = deps.firstUse
+        ? await deps.firstUse(record.owner, `artifact_download:${intent.nonce}`, intent.exp)
+        : true;
+      if (first) {
+        await audit(transferPrincipal(record), {
+          action: 'gateway.artifact.download',
+          outcome: 'success',
+          target: record.id,
+          detail: { size: object.size },
+        });
+      }
       return { record, filename: (await openMeta(record)).filename, body: object.body, size: object.size };
     },
 

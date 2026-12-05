@@ -7,6 +7,8 @@ import { toolError } from '../../tools/tool-results.js';
 import {
   API_MUTATIONS_PER_DAY,
   API_MUTATIONS_PER_MINUTE,
+  ARTIFACT_TRANSFERS_PER_DAY,
+  ARTIFACT_TRANSFERS_PER_MINUTE,
   CATALOG_REFRESHES_PER_DAY,
   CATALOG_REFRESHES_PER_MINUTE,
   COMPLETIONS_PER_DAY,
@@ -24,9 +26,9 @@ import {
 
 /**
  * What a limit counts: `mcp_call_tool` calls (and federated resource reads and prompt gets),
- * federated completions, management API changes, `mcp_refresh_catalog` calls, upstream OAuth starts
- * or `subscriptions/listen` stream opens per owner, or requests to the unauthenticated OAuth callback
- * routes per client address.
+ * federated completions, management API changes, `mcp_refresh_catalog` calls, upstream OAuth starts,
+ * `subscriptions/listen` stream opens or artifact transfer requests per owner, or requests to the
+ * unauthenticated OAuth callback routes per client address.
  */
 export type RateLimitBucket =
   | 'tool_call'
@@ -35,7 +37,8 @@ export type RateLimitBucket =
   | 'catalog_refresh'
   | 'oauth_start'
   | 'oauth_callback'
-  | 'listen';
+  | 'listen'
+  | 'artifact_transfer';
 
 export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'tool_call',
@@ -45,6 +48,7 @@ export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'oauth_start',
   'oauth_callback',
   'listen',
+  'artifact_transfer',
 ];
 
 /** At most `limit` consumptions per owner in each fixed, epoch-aligned window of `windowMs`. */
@@ -81,6 +85,11 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
   oauth_callback: [{ windowMs: MINUTE_MS, limit: OAUTH_CALLBACKS_PER_MINUTE }],
   // Bounds an owner's listen streams across runtime instances, which the per-instance cap cannot.
   listen: [{ windowMs: HOUR_MS, limit: LISTEN_OPENS_PER_HOUR }],
+  // Keyed by the artifact's owner once the intent checks out, so a bad intent costs no counter.
+  artifact_transfer: [
+    { windowMs: MINUTE_MS, limit: ARTIFACT_TRANSFERS_PER_MINUTE },
+    { windowMs: DAY_MS, limit: ARTIFACT_TRANSFERS_PER_DAY },
+  ],
 };
 
 const MIN_WINDOW_MS = 1_000;
@@ -159,6 +168,11 @@ export interface RateLimiter {
    * to record a repeated refusal once per window instead of once per request.
    */
   firstInWindow(owner: string, key: string, windowMs: number): Promise<boolean>;
+  /**
+   * True for the first call per owner and `key` until `expiresAt` (Unix milliseconds); false
+   * afterwards. Used to record one event per short-lived token instead of one per request.
+   */
+  firstUntil(owner: string, key: string, expiresAt: number): Promise<boolean>;
 }
 
 /**
@@ -268,6 +282,13 @@ export function createRateLimiter(
       return { ok: true };
     },
 
+    async firstUntil(owner, key, expiresAt) {
+      // A window of 0 ms starting at 0 marks a key that is not a time window; the purge removes the
+      // row once `expiresAt` has passed, like an ended window.
+      const row = await db.prepare(FIRST_IN_WINDOW_SQL).bind(owner, key, 0, 0, expiresAt).first<{ first: number }>();
+      return row !== null;
+    },
+
     async firstInWindow(owner, key, windowMs) {
       const window = windowOf(options.now(), windowMs);
       const row = await db
@@ -317,6 +338,7 @@ export function rateLimitMessage(refusal: RateLimitRefusal): string {
     oauth_start: 'OAuth authorization starts',
     oauth_callback: 'OAuth callback requests from one address',
     listen: 'listen streams opened',
+    artifact_transfer: 'artifact transfer requests',
   }[refusal.bucket];
   return `Rate limit reached: at most ${refusal.limit} ${what} per ${describeWindow(refusal.windowMs)}; retry after ${refusal.retryAfter} s`;
 }

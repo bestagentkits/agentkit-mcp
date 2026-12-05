@@ -1,4 +1,4 @@
-import { type ArtifactService, createArtifactService } from '../../artifacts/artifact-service.js';
+import { type ArtifactService, createArtifactService, transferPrincipal } from '../../artifacts/artifact-service.js';
 import { type AuditSink, redactPayload, withoutPayloads } from '../../audit/audit.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { type GatewayConfig, isLoopback } from '../../config.js';
@@ -23,11 +23,13 @@ import type { ModuleServices } from '../module.js';
 import { MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { createProfileStore, type ProfileStore } from './profile-store.js';
 import {
+  auditRateLimited,
   createRateLimiter,
   type RateLimitBucket,
   type RateLimiter,
   type RateLimitRule,
   type RateLimitRules,
+  rateLimitMessage,
   resolveRateLimitRules,
 } from './rate-limit.js';
 
@@ -237,6 +239,7 @@ async function build(
       ...(fetchOptions.timeoutMs !== undefined ? { timeoutMs: fetchOptions.timeoutMs } : {}),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
+  const rateLimiter = createRateLimiter(db, { now, rules });
   const artifacts = services.artifactStorage
     ? createArtifactService({
         db,
@@ -258,6 +261,13 @@ async function build(
             ...limits,
             ...((options.transferFetch ?? options.fetch) ? { fetch: options.transferFetch ?? options.fetch } : {}),
           }),
+        admitTransfer: async (record) => {
+          const limited = await rateLimiter.checkAndConsume(record.owner, 'artifact_transfer');
+          if (limited.ok) return null;
+          await auditRateLimited(audit, transferPrincipal(record), 'gateway.artifact.transfer', limited, record.id);
+          return { retryAfter: limited.retryAfter, message: rateLimitMessage(limited) };
+        },
+        firstUse: (owner, key, expiresAt) => rateLimiter.firstUntil(owner, key, expiresAt),
       })
     : undefined;
   return {
@@ -284,7 +294,7 @@ async function build(
       ...(options.approvalTtlMs !== undefined ? { ttlMs: options.approvalTtlMs } : {}),
       ...(outbox ? { onPending: async (approval) => outbox(await approvalRequiredEvent(db, approval)) } : {}),
     }),
-    rateLimiter: createRateLimiter(db, { now, rules }),
+    rateLimiter,
     destinationPolicy,
     upstreamFetch,
     vault,

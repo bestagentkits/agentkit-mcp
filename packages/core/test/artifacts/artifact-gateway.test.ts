@@ -57,7 +57,11 @@ afterEach(() => {
 });
 
 describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFixture) => {
-  async function setup(env: Record<string, string> = {}, wrapDb?: (db: SqlDatabase) => SqlDatabase) {
+  async function setup(
+    env: Record<string, string> = {},
+    extra: { wrapDb?: (db: SqlDatabase) => SqlDatabase; transferLimit?: number } = {},
+  ) {
+    const { wrapDb, transferLimit } = extra;
     const fixture = await makeFixture();
     fixtures.push(fixture);
     const clock = { now: Date.now() };
@@ -68,7 +72,10 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
         now: () => clock.now,
         fetch: transferFetch(contacted),
         resolver: stubResolver,
-        rateLimits: { api_mutation: [] },
+        rateLimits: {
+          api_mutation: [],
+          ...(transferLimit === undefined ? {} : { artifact_transfer: [{ windowMs: 60_000, limit: transferLimit }] }),
+        },
       },
       { artifactStorage: fixture.storage, ...(wrapDb ? { wrapDb } : {}) },
     );
@@ -207,6 +214,39 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
     });
   });
 
+  it('rate limits the transfer routes per owner and audits each download intent once', async () => {
+    const t = await setup({}, { transferLimit: 4 });
+    // One PUT, two GETs under one intent and one under another reach the limit of 4.
+    const { id } = await t.ready(TEXT);
+    const first = (await t.h.api('POST', `/artifacts/${id}/download`, t.manage)).json.download;
+    expect((await t.download(first)).status).toBe(200);
+    expect((await t.download(first)).status).toBe(200);
+    const second = (await t.h.api('POST', `/artifacts/${id}/download`, t.manage)).json.download;
+    expect((await t.download(second)).status).toBe(200);
+    const limited = await t.download(second);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('retry-after')).toMatch(/^\d+$/);
+    expect(await limited.json()).toMatchObject({ error: 'rate_limited', retryAfter: expect.any(Number) });
+    expect((await t.download(first)).status).toBe(429);
+    // A bad intent is refused before it can spend the owner's limit or be counted.
+    expect((await t.download(first, { 'Artifact-Intent': 'x' })).status).toBe(401);
+
+    const downloads = await auditRows(t.h, 'gateway.artifact.download');
+    expect(downloads.map((row) => row.target)).toEqual([id, id]);
+    const refusals = await auditRows(t.h, 'gateway.artifact.transfer');
+    expect(refusals).toEqual([
+      expect.objectContaining({
+        outcome: 'denied',
+        target: id,
+        detail: expect.objectContaining({ bucket: 'artifact_transfer' }),
+      }),
+    ]);
+    // Another owner's transfers are counted apart.
+    const other = await t.h.token(MANAGE, 'user-2');
+    const created = await t.create(other, TEXT);
+    expect((await t.put(created.json.upload, new Uint8Array(TEXT))).status).toBe(200);
+  });
+
   it('refuses expired upload and download intents', async () => {
     const t = await setup();
     const created = await t.create(t.manage, TEXT);
@@ -330,7 +370,7 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
           batch: (statements) => db.batch(statements.map((statement) => inner.get(statement) ?? statement)),
         };
       };
-      const t = await setup({}, purgeBeforeSettle);
+      const t = await setup({}, { wrapDb: purgeBeforeSettle });
       const pulled = await t.h.api('POST', '/artifacts/pull', t.manage, { url: 'https://files.example.com/notes.txt' });
       expect(pulled.status).toBe(404);
       expect(pulled.json.error).toBe('artifact_not_found');

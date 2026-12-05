@@ -41,7 +41,9 @@ export const PullArtifactBody = z
 
 /** The error envelope of a refused artifact operation. */
 export function artifactErrorResponse(c: Context, error: ArtifactError): Response {
-  return c.json({ error: error.code, message: error.message }, error.status);
+  if (error.retryAfter === undefined) return c.json({ error: error.code, message: error.message }, error.status);
+  c.header('Retry-After', String(error.retryAfter));
+  return c.json({ error: error.code, message: error.message, retryAfter: error.retryAfter }, error.status);
 }
 
 /** Run an artifact operation, answering its refusal as the error envelope. */

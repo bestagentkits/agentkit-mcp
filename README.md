@@ -468,6 +468,8 @@ only what the code in this repository does today.
     repeating an approved call uses a second call. A call refused by the limit itself, by scope or
     by separation of duties does not count. Federated resource reads and prompt gets count as
     tool calls; federated completions have their own bucket of 300 per minute and 20,000 per day.
+    Requests to the artifact transfer routes count against the artifact owner's `artifact_transfer`
+    bucket, 60 per minute and 5,000 per day, once their intent checks out.
     Discovery tools and reads are not limited. Embedders tune or disable the
     limits with the `rateLimits` option of `createGatewayModule`.
   - Refused requests and every gateway decision are audited with error codes, never credentials.

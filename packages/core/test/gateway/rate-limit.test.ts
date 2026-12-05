@@ -183,6 +183,16 @@ describe('rate limiter: fixed windows', () => {
     expect(await limiter.firstInWindow('alice', 'refusal:x', MINUTE)).toBe(true);
   });
 
+  it('answers firstUntil once per owner and key until it expires, and lets the purge remove it', async () => {
+    const db = await freshDb();
+    const limiter = createRateLimiter(db, { now: () => T0 });
+    expect(await limiter.firstUntil('alice', 'download:n1', T0 + MINUTE)).toBe(true);
+    expect(await limiter.firstUntil('alice', 'download:n1', T0 + MINUTE)).toBe(false);
+    expect(await limiter.firstUntil('alice', 'download:n2', T0 + MINUTE)).toBe(true);
+    expect(await limiter.firstUntil('bob', 'download:n1', T0 + MINUTE)).toBe(true);
+    expect((await purgeExpiredRateLimits(db, T0 + MINUTE)).deleted).toBe(3);
+  });
+
   it('turns a bucket off with an empty rule list', async () => {
     const db = await freshDb();
     const limiter = createRateLimiter(db, { now: () => T0, rules: rules([]) });
@@ -387,8 +397,13 @@ describe('rate limiter: rule validation', () => {
       oauth_start: DEFAULT_RATE_LIMITS.oauth_start,
       oauth_callback: DEFAULT_RATE_LIMITS.oauth_callback,
       listen: DEFAULT_RATE_LIMITS.listen,
+      artifact_transfer: DEFAULT_RATE_LIMITS.artifact_transfer,
     });
     expect(DEFAULT_RATE_LIMITS.listen).toEqual([{ windowMs: 60 * MINUTE, limit: 30 }]);
+    expect(DEFAULT_RATE_LIMITS.artifact_transfer).toEqual([
+      { windowMs: MINUTE, limit: 60 },
+      { windowMs: 24 * 60 * MINUTE, limit: 5_000 },
+    ]);
     expect(DEFAULT_RATE_LIMITS.oauth_start).toEqual([{ windowMs: 60 * MINUTE, limit: 30 }]);
     expect(DEFAULT_RATE_LIMITS.oauth_callback).toEqual([{ windowMs: MINUTE, limit: 20 }]);
     // Refreshes have their own budget, no larger than the management budget at either window.

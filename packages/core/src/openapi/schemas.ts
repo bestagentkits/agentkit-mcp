@@ -88,6 +88,7 @@ export const ARTIFACT_CODES = exhaustive<ArtifactErrorCode>()([
   'transfer_host_not_allowed',
   'transfer_failed',
   'storage_unavailable',
+  'rate_limited',
   'invalid_request',
 ]);
 /** Destination checks run on a new connection's URL before it is stored. */
