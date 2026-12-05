@@ -3733,7 +3733,7 @@ paths:
       tags:
         - ema-public
       summary: "Exchange an ID-JAG for an access token (RFC 7523 JWT bearer grant, Enterprise-Managed Authorization)"
-      description: "Only with EMA_ENABLED. A confidential client an organization registered authenticates with `client_secret_basic` or `client_secret_post` and presents an ID-JAG its enterprise IdP issued for this gateway. Answers an opaque access token for the linked AgentKit user, valid 300 s, with no refresh token. Errors follow RFC 6749 section 5.2 with a fixed description per code. Rate limited per client network (`ema_token`)."
+      description: "Only with EMA_ENABLED. A confidential client an organization registered authenticates with `client_secret_basic` or `client_secret_post` and presents an ID-JAG its enterprise IdP issued for this gateway; the client is authenticated before the assertion is read, so a caller with bad credentials always gets `invalid_client`, and the assertion's issuer must be one the client's organization trusts. Answers an opaque access token for the linked AgentKit user, valid 300 s, with no refresh token, carrying at most the role's current policy narrowed to what the person consented to. Errors use only RFC 6749 section 5.2 codes, with a fixed description per code; an identity that is not linked, not entitled or under a disabled organization gets `invalid_grant`. Rate limited per client network (`ema_token`): HTTP 429 with `Retry-After` and `invalid_request`."
       security: []
       requestBody:
         required: true
@@ -3749,13 +3749,12 @@ paths:
               schema:
                 "$ref": "#/components/schemas/EmaTokenResponse"
         "400":
-          description: "Invalid request: `access_denied`, `invalid_grant`, `invalid_request`, `invalid_scope`, `invalid_target`, `unsupported_grant_type`"
+          description: "Invalid request: `invalid_grant`, `invalid_request`, `invalid_scope`, `invalid_target`, `unsupported_grant_type`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/EmaTokenError"
           x-error-codes:
-            - access_denied
             - invalid_grant
             - invalid_request
             - invalid_scope
@@ -3775,7 +3774,7 @@ paths:
           x-error-codes:
             - invalid_client
         "429":
-          description: "Too many requests: `rate_limited`"
+          description: "Too many requests: `invalid_request`"
           headers:
             Retry-After:
               description: "Seconds to wait before retrying"
@@ -3786,7 +3785,7 @@ paths:
               schema:
                 "$ref": "#/components/schemas/EmaTokenError"
           x-error-codes:
-            - rate_limited
+            - invalid_request
         "503":
           description: "Temporarily unavailable: `temporarily_unavailable`"
           headers:
@@ -5278,13 +5277,13 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
-  /ema/links/confirm:
+  /ema/links/preview:
     post:
-      operationId: confirmEmaLink
+      operationId: previewEmaLink
       tags:
         - enterprise
-      summary: "Confirm a link with its one-time code, binding the enterprise identity to the caller"
-      description: "Only with EMA_ENABLED. Needs a user principal (signed in with AgentKit as themselves)."
+      summary: "Show what confirming a one-time link code would consent to, without confirming it"
+      description: "Only with EMA_ENABLED. Needs a user principal (signed in with AgentKit as themselves). Read-only; a POST so the code never appears in a URL. Answers the organization, the role and its current scopes, servers and profile."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -5293,14 +5292,14 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/ConfirmEmaLinkRequest"
+              "$ref": "#/components/schemas/PreviewEmaLinkRequest"
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/EmaLinkEnvelope"
+                "$ref": "#/components/schemas/EmaLinkPreview"
         "400":
           description: "Invalid request: `invalid_link_code`, `invalid_request`"
           content:
@@ -5345,12 +5344,175 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /ema/links/confirm:
+    post:
+      operationId: confirmEmaLink
+      tags:
+        - enterprise
+      summary: "Confirm a link with its one-time code, binding the enterprise identity to the caller and recording consent"
+      description: "Only with EMA_ENABLED. Needs a user principal (signed in with AgentKit as themselves). Records the role's current policy as what the person consented to; a grant never gets more than that, even after the organization widens the role. Send `consent` as the preview showed it to confirm only that exact policy (`consent_mismatch` when it changed meanwhile)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ConfirmEmaLinkRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaLinkConsented"
+        "400":
+          description: "Invalid request: `invalid_link_code`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_link_code
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `consent_mismatch`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - consent_mismatch
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/links/{linkId}/consent:
+    post:
+      operationId: consentEmaLink
+      tags:
+        - enterprise
+      summary: "Consent again to what a link's role offers now"
+      description: "Only with EMA_ENABLED. Needs a user principal bound to the link (an enterprise principal is refused). Records the role's current policy (the link list's `offered`) as consented, so a widening the organization made applies to the next grant. Narrowing needs no consent. Send `consent` as `offered` showed it to accept only that exact policy (`consent_mismatch` when it changed meanwhile)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: linkId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ConsentEmaLinkRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaLinkConsented"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `consent_mismatch`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - consent_mismatch
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /ema/links:
     get:
       operationId: listOwnEmaLinks
       tags:
         - enterprise
-      summary: "The enterprise links bound to the caller"
+      summary: "The enterprise links bound to the caller, each with what its role offers now"
       description: "Only with EMA_ENABLED. Needs a user principal."
       security:
         - bearerAuth:
@@ -5545,6 +5707,7 @@ components:
         - client_registration_failed
         - client_required
         - connection_disabled
+        - consent_mismatch
         - discovery_failed
         - dns_failed
         - expired
@@ -7310,6 +7473,10 @@ components:
                   items:
                     type: string
                 description: "Present when several scope sets each suffice: holding any one of them is enough"
+              enterprisePrincipals:
+                description: "Present and false when an enterprise principal does not get this tool although its module serves enterprise principals"
+                type: boolean
+                const: false
             required:
               - name
               - module
@@ -7709,11 +7876,15 @@ components:
         createdAt:
           type: integer
           description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "When the client was registered; a grant issued before it does not work"
       required:
         - id
         - orgId
         - clientId
         - createdAt
+        - updatedAt
       additionalProperties: false
     EmaPolicyView:
       type: object
@@ -7795,6 +7966,11 @@ components:
             - type: integer
               description: "Unix time in milliseconds"
             - type: "null"
+        consent:
+          anyOf:
+            - "$ref": "#/components/schemas/EmaConsent"
+            - type: "null"
+          description: "Null while pending"
       required:
         - id
         - orgId
@@ -7807,6 +7983,87 @@ components:
         - createdAt
         - updatedAt
         - confirmedAt
+        - consent
+      additionalProperties: false
+    EmaConsent:
+      type: object
+      properties:
+        scopes:
+          type: array
+          items:
+            type: string
+          description: "Enterprise principal scopes: skills:read, mcp:discover, mcp:invoke"
+        servers:
+          type: array
+          items:
+            type: string
+        profile:
+          type:
+            - string
+            - "null"
+      required:
+        - scopes
+        - servers
+        - profile
+      additionalProperties: false
+      description: "What the person consented to: the role's policy when they confirmed or last consented. A grant gets at most the intersection of this and the role's current policy; a role that now names another profile exposes nothing until the person consents again"
+    EmaConsentOffer:
+      type: object
+      properties:
+        organization:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+          required:
+            - id
+            - name
+          additionalProperties: false
+        role:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+          description: "Enterprise principal scopes: skills:read, mcp:discover, mcp:invoke"
+        servers:
+          type: array
+          items:
+            type: string
+          description: "HTTPS origins of upstream MCP servers the role may reach"
+        profile:
+          description: "Your exposure profile the role uses, or null for your default"
+          type:
+            - string
+            - "null"
+      required:
+        - organization
+        - role
+        - scopes
+        - servers
+        - profile
+      additionalProperties: false
+      description: "The organization, the link's role and that role's current policy"
+    EmaLinkPreview:
+      type: object
+      properties:
+        consent:
+          "$ref": "#/components/schemas/EmaConsentOffer"
+      required:
+        - consent
+      additionalProperties: false
+    EmaLinkConsented:
+      type: object
+      properties:
+        link:
+          "$ref": "#/components/schemas/EmaLinkView"
+        consent:
+          "$ref": "#/components/schemas/EmaConsentOffer"
+      required:
+        - link
+        - consent
       additionalProperties: false
     EmaGrantView:
       type: object
@@ -8015,7 +8272,70 @@ components:
         items:
           type: array
           items:
-            "$ref": "#/components/schemas/EmaLinkView"
+            type: object
+            properties:
+              id:
+                type: string
+              orgId:
+                type: string
+              issuerId:
+                type: string
+              enterpriseSubject:
+                type: string
+                description: "The `sub` the IdP puts in ID-JAGs for this person"
+              role:
+                type: string
+              agentkitSubject:
+                description: "The AgentKit user who confirmed the link; null while pending"
+                type:
+                  - string
+                  - "null"
+              status:
+                type: string
+                enum:
+                  - pending
+                  - active
+              codeExpiresAt:
+                anyOf:
+                  - type: integer
+                    description: "Unix time in milliseconds"
+                  - type: "null"
+              createdAt:
+                type: integer
+                description: "Unix time in milliseconds"
+              updatedAt:
+                type: integer
+                description: "Unix time in milliseconds"
+              confirmedAt:
+                anyOf:
+                  - type: integer
+                    description: "Unix time in milliseconds"
+                  - type: "null"
+              consent:
+                anyOf:
+                  - "$ref": "#/components/schemas/EmaConsent"
+                  - type: "null"
+                description: "Null while pending"
+              offered:
+                anyOf:
+                  - "$ref": "#/components/schemas/EmaConsentOffer"
+                  - type: "null"
+                description: "What the link's role offers now (null when the role has no policy); when it differs from consent, POST /ema/links/{linkId}/consent to accept it"
+            required:
+              - id
+              - orgId
+              - issuerId
+              - enterpriseSubject
+              - role
+              - agentkitSubject
+              - status
+              - codeExpiresAt
+              - createdAt
+              - updatedAt
+              - confirmedAt
+              - consent
+              - offered
+            additionalProperties: false
       required:
         - items
       additionalProperties: false
@@ -8111,16 +8431,14 @@ components:
             - invalid_scope
             - invalid_target
             - unsupported_grant_type
-            - access_denied
             - temporarily_unavailable
-            - rate_limited
         error_description:
           type: string
       required:
         - error
         - error_description
       additionalProperties: false
-      description: "RFC 6749 section 5.2 token error; the description never says which check failed"
+      description: "RFC 6749 section 5.2 token error; the description never says which check failed. Rate limiting answers HTTP 429 with Retry-After and invalid_request"
     CredentialInput:
       oneOf:
         - type: object
@@ -8628,7 +8946,7 @@ components:
       required:
         - role
       additionalProperties: false
-    ConfirmEmaLinkRequest:
+    PreviewEmaLinkRequest:
       type: object
       properties:
         code:
@@ -8636,6 +8954,69 @@ components:
           maxLength: 64
       required:
         - code
+      additionalProperties: false
+    ConfirmEmaLinkRequest:
+      type: object
+      properties:
+        code:
+          type: string
+          maxLength: 64
+        consent:
+          type: object
+          properties:
+            scopes:
+              maxItems: 3
+              type: array
+              items:
+                type: string
+                maxLength: 64
+            servers:
+              maxItems: 50
+              type: array
+              items:
+                type: string
+                maxLength: 512
+            profile:
+              anyOf:
+                - type: string
+                  maxLength: 64
+                - type: "null"
+          required:
+            - scopes
+            - servers
+            - profile
+          additionalProperties: false
+      required:
+        - code
+      additionalProperties: false
+    ConsentEmaLinkRequest:
+      type: object
+      properties:
+        consent:
+          type: object
+          properties:
+            scopes:
+              maxItems: 3
+              type: array
+              items:
+                type: string
+                maxLength: 64
+            servers:
+              maxItems: 50
+              type: array
+              items:
+                type: string
+                maxLength: 512
+            profile:
+              anyOf:
+                - type: string
+                  maxLength: 64
+                - type: "null"
+          required:
+            - scopes
+            - servers
+            - profile
+          additionalProperties: false
       additionalProperties: false
     EmaTokenRequest:
       type: object

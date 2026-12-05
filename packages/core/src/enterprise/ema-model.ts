@@ -19,6 +19,17 @@ export const ID_JAG_GRANT_PROFILE = 'urn:ietf:params:oauth:grant-profile:id-jag'
 /** JOSE `typ` every ID-JAG carries. */
 export const ID_JAG_TYP = 'oauth-id-jag+jwt';
 
+/**
+ * Whether a JOSE `typ` header names an ID-JAG. RFC 7515 section 4.1.9: media type names are
+ * case-insensitive and the `application/` prefix may be omitted, so `application/oauth-id-jag+jwt`
+ * is the same type.
+ */
+export function isIdJagType(typ: unknown): boolean {
+  if (typeof typ !== 'string') return false;
+  const lower = typ.toLowerCase();
+  return (lower.startsWith('application/') ? lower.slice('application/'.length) : lower) === ID_JAG_TYP;
+}
+
 /** Lifetime of an EMA access token. No refresh token is issued: the client presents a new ID-JAG. */
 export const EMA_ACCESS_TOKEN_TTL_SECONDS = 300;
 /** Longest ID-JAG lifetime (`exp - iat`) accepted. */
@@ -75,6 +86,7 @@ export interface EmaClient {
   orgId: string;
   clientId: string;
   createdAt: number;
+  updatedAt: number;
 }
 
 export interface EmaPolicy {
@@ -92,6 +104,18 @@ export interface EmaPolicy {
 
 export type EmaLinkStatus = 'pending' | 'active';
 
+/**
+ * What a person agreed to when confirming a link (or consenting again): the role's scopes, servers
+ * and profile at that moment. A grant gets at most the intersection of this and the role's current
+ * policy, so an organization widening the policy later grants nothing more until the person consents
+ * again; narrowing needs no consent.
+ */
+export interface EmaConsent {
+  scopes: string[];
+  servers: string[];
+  profile: string | null;
+}
+
 export interface EmaLink {
   id: string;
   orgId: string;
@@ -105,6 +129,8 @@ export interface EmaLink {
   createdAt: number;
   updatedAt: number;
   confirmedAt: number | null;
+  /** What the person consented to; null while pending. */
+  consent: EmaConsent | null;
 }
 
 export interface EmaGrant {
@@ -135,6 +161,27 @@ export type EmaRevocationReason =
 
 /** A role or organization name: lowercase letters, digits, `_` and `-`, starting with a letter. */
 export const EMA_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/** A role's policy narrowed to a person's consent, as a grant gets it. */
+export interface ConsentedPolicy extends EmaPolicy {
+  /** False when the role now names another profile than the one consented to: it then exposes nothing. */
+  profileConsented: boolean;
+}
+
+/**
+ * The policy a grant actually gets: the role's current policy narrowed to what the person consented
+ * to. Scopes and servers are intersected; a profile other than the consented one exposes nothing
+ * (fail closed), since a change of profile cannot be told apart from a widening. Without a recorded
+ * consent nothing is granted.
+ */
+export function consentedPolicy(policy: EmaPolicy, consent: EmaConsent | null): ConsentedPolicy {
+  return {
+    ...policy,
+    scopes: policy.scopes.filter((scope) => consent?.scopes.includes(scope) === true),
+    servers: policy.servers.filter((server) => consent?.servers.includes(server) === true),
+    profileConsented: consent !== null && consent.profile === policy.profile,
+  };
+}
 
 /** A stored JSON list of strings; anything malformed reads as empty, which grants nothing. */
 export function stringList(json: string | null): string[] {

@@ -268,27 +268,46 @@ after `OAUTH_ISSUER` in the protected resource metadata's `authorization_servers
   (a client the organization registered; a request authenticating no client is `invalid_client`),
   optional `scope` (narrows further) and `resource` (exactly `MCP_RESOURCE_URL`). A repeated
   parameter is `invalid_request`.
+- **Client first:** the client ID and secret are checked (in constant time) before the assertion is
+  read, so a caller without valid credentials always gets `invalid_client` and cannot learn which
+  IdPs or tenants the instance trusts. The assertion's issuer and tenant must then be a pair the
+  authenticated client's own organization trusts, else `invalid_grant`.
 - **ID-JAG rules** (draft-ietf-oauth-identity-assertion-authz-grant-06 section 4.4.1): JOSE `typ`
-  `oauth-id-jag+jwt`; an algorithm the issuer is configured for (RS256, ES256, PS256); signature
-  against that issuer's JWKS; `iss` and (for a multi-tenant issuer) `tenant` exactly a pair one
-  organization trusts; `aud` exactly `EMA_ISSUER` (a string or one-element array); `sub`,
-  `client_id`, `jti`, `iat`, `exp` present; lifetime at most 600 s and 5 s of skew; `client_id`
-  exactly the authenticated client, registered by that same organization; every `resource` exactly
-  `MCP_RESOURCE_URL`; no `cnf`; `jti` not seen before for that issuer.
+  `oauth-id-jag+jwt` (also `application/oauth-id-jag+jwt`, case-insensitively, per RFC 7515
+  section 4.1.9); an algorithm the issuer is configured for (RS256, ES256, PS256); signature
+  against that issuer's JWKS; `iss` and (for a multi-tenant issuer) `tenant` exactly a pair the
+  client's organization trusts; `aud` exactly `EMA_ISSUER` (a string or one-element array); `sub`,
+  `client_id`, `jti`, `iat`, `exp` present; lifetime at most 600 s, `iat` and `nbf` not in the
+  future and 5 s of skew; `client_id` exactly the authenticated client; every `resource` exactly
+  `MCP_RESOURCE_URL`; no `cnf`; `jti` not seen before for that issuer identifier and tenant (the
+  replay record outlives the assertion and survives removing and re-adding the issuer or its
+  organization).
 - **Then:** `sub` must have an active link in that organization under that issuer, the link's role a
-  policy, the granted scopes (role ∩ ID-JAG `scope` ∩ request `scope` ∩ the enterprise scopes) must
-  be non-empty, the organization must not be disabled, the entitlement decision must answer true
-  (by default the organization registry: the organization was registered by an admin still in
-  `EMA_ADMIN_SUBJECTS`; a deployment's `checkEntitlement` hook replaces it), and with
-  `GATEWAY_OWNER_SUBJECT` set the linked user must be the owner.
+  policy, the granted scopes (role ∩ the person's consent ∩ ID-JAG `scope` ∩ request `scope` ∩ the
+  enterprise scopes) must be non-empty, the organization must not be disabled, the entitlement
+  decision must answer true (by default the organization registry: the organization was registered
+  by an admin still in `EMA_ADMIN_SUBJECTS`; a deployment's `checkEntitlement` hook replaces it),
+  and with `GATEWAY_OWNER_SUBJECT` set the linked user must be the owner.
 - **Answer:** `{access_token, token_type: "Bearer", expires_in: 300, scope}` with
-  `Cache-Control: no-store`; no refresh token. Errors are RFC 6749 section 5.2 bodies
-  `{error, error_description}` with one fixed description per code: `invalid_request`,
-  `unsupported_grant_type`, `invalid_client` (401), `invalid_grant` (every assertion failure and a
-  replay), `invalid_scope`, `invalid_target`, `access_denied` (valid identity, not authorized: not
-  linked, no policy, organization disabled, no entitlement, owner pin), `rate_limited` (429, 60 a minute per client
-  network) and `temporarily_unavailable` (503: storage, IdP keys or the entitlement check
-  unreachable).
+  `Cache-Control: no-store`; no refresh token. Errors use only the RFC 6749 section 5.2 codes, as
+  `{error, error_description}` bodies with one fixed description per code: `invalid_request`,
+  `unsupported_grant_type`, `invalid_client` (401), `invalid_grant` (every assertion failure, a
+  replay, and a valid identity that is not authorized: not linked, no policy, organization
+  disabled, no entitlement, owner pin), `invalid_scope`, `invalid_target`, `temporarily_unavailable`
+  (503: storage, IdP keys or the entitlement check unreachable), and for rate limiting (60 a minute
+  per client network) HTTP 429 with `Retry-After` and `invalid_request`.
+
+**Consent.** A person links an enterprise identity by confirming the one-time code the admin gave
+them, signed in with AgentKit as themselves. `POST /api/v1/ema/links/preview` with the code shows
+what confirming would consent to (organization, role, scopes, servers, profile) without confirming;
+`POST /api/v1/ema/links/confirm` records the role's policy at that moment as the link's consent and
+answers it. Sending `consent` as the preview showed it confirms only that exact policy
+(`409 consent_mismatch` when it changed meanwhile). A grant, and every request it makes, gets at most
+the role's current policy intersected with that consent: an organization widening the role later
+grants nothing more, and a role that now names another profile exposes nothing, until the person
+consents again with `POST /api/v1/ema/links/{id}/consent` (only the linked user, with
+`mcp:manage`; `GET /api/v1/ema/links` shows each link's consent next to what its role `offered`
+now). Narrowing needs no consent.
 
 The resulting principal has kind `enterprise`, `subject` the linked AgentKit user, `clientId` the
 organization's client and the grant's scopes, and carries the organization, link and grant ids. It:
@@ -297,18 +316,29 @@ organization's client and the grant's scopes, and carries the organization, link
 - reaches only modules that opt in (`enterprisePrincipals`: the gateway), never `account`,
   `contributor` or `build_with_ak`, and never holds `mcp:manage`, so the management API answers
   `403 insufficient_scope`;
-- sees only the user's connections whose origin the role's policy lists, through the role's named
-  exposure profile (or the user's default), narrowed to those connections, for listing, discovery,
-  direct tools, `mcp_call_tool`, diagnosis, refresh and federated content;
+- sees only the user's connections whose origin the role's policy (narrowed to the consent) lists,
+  through the role's named exposure profile (or the user's default), narrowed to those connections,
+  for listing, discovery, direct tools, `mcp_call_tool`, diagnosis, refresh and federated content;
+- gets no artifact tools (`artifact_*`, the Files upload tool) and no artifact routes: artifacts use
+  the linked user's storage and budget and fetch URLs, which a role policy cannot narrow, so the
+  capability document marks those tools `enterprisePrincipals: false`;
+- binds its catalog refresh jobs (and anything else bound to a token's grant) to its link
+  (`ema-link:<linkId>`), not the per-token grant, so they survive the client's next token;
 - cannot decide approvals; the user's policies, approvals and quarantine apply unchanged;
 - reaches upstreams with the user's stored credentials; the EMA token is never forwarded.
 
 Revocation is immediate: each request looks the grant up and requires it unexpired and unrevoked,
-its link active and unchanged, its issuer still trusted and unchanged and its policy unchanged since
-issue. Admin revoke, a role change, a policy change or deletion, unlinking (by the admin or the
-user), issuer removal or key rotation, client removal and organization deletion each revoke the
-affected grants and are audited (`ema.*` actions; the `enterprise` audit column holds
-`org:<id>/link:<id>/grant:<id>` for every request an enterprise principal makes).
+its link active, its issuer still trusted, its client still registered, its policy present and its
+organization enabled, each of those rows unchanged since strictly before the grant's issue time. The
+token endpoint takes that time before its first read, so an admin change that lands while a token
+request is running (after its revocation statement) still ends the grant it issues. Admin revoke, a
+role change, a policy change or deletion, unlinking (by the admin or the user), issuer removal or
+key rotation, client removal (a client ID registered again does not revive old grants), and
+organization disabling or deletion each revoke the affected grants and are audited (`ema.*` actions;
+the `enterprise` audit column holds `org:<id>/link:<id>/grant:<id>` for every request an enterprise
+principal makes). Two changes outside the database are not revocations: removing an admin from
+`EMA_ADMIN_SUBJECTS` (with the default entitlement) and a deployment's entitlement hook changing its
+answer stop new grants, while live tokens keep working until they expire, at most 300 s.
 
 ## Auth modes
 
@@ -393,7 +423,7 @@ Read routes (GET) work with any `mcp:manage` token. Change routes (POST, PATCH, 
 | Tools                  | [`rest-tools.ts`](../packages/core/src/modules/gateway/rest-tools.ts): list, enable or disable, approve a reviewed fingerprint                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Resources and prompts  | [`rest-catalog-items.ts`](../packages/core/src/modules/gateway/rest-catalog-items.ts): `GET /resources` (resources and templates) and `GET /prompts`, paged, optional `connectionId`; `POST /resources/approve` and `POST /prompts/approve` approve a reviewed fingerprint (`404 not_found`, `409 fingerprint_mismatch`)                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Approvals and policies | [`rest-approvals.ts`](../packages/core/src/modules/gateway/rest-approvals.ts): list and decide approvals; list, create and delete policies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Enterprise (EMA)       | [`rest-ema.ts`](../packages/core/src/modules/gateway/rest-ema.ts), only with `EMA_ENABLED`: `/ema/orgs` and below (organizations, which `PATCH` disables or re-enables, issuers with `rotate`, clients, policies, links, grants with `revoke`) for a `user` principal named in `EMA_ADMIN_SUBJECTS`, on organizations it created (else `403 principal_not_allowed` or `404`); `POST /ema/links/confirm`, `GET /ema/links` and `DELETE /ema/links/{id}` for any `user` principal, on links bound to itself                                                                                                                                                                                                                                                |
+| Enterprise (EMA)       | [`rest-ema.ts`](../packages/core/src/modules/gateway/rest-ema.ts), only with `EMA_ENABLED`: `/ema/orgs` and below (organizations, which `PATCH` disables or re-enables, issuers with `rotate`, clients, policies, links, grants with `revoke`) for a `user` principal named in `EMA_ADMIN_SUBJECTS`, on organizations it created (else `403 principal_not_allowed` or `404`); `POST /ema/links/preview`, `POST /ema/links/confirm`, `GET /ema/links`, `POST /ema/links/{id}/consent` and `DELETE /ema/links/{id}` for any `user` principal, on links bound to itself                                                                                                                                                                                     |
 | Exposure profiles      | [`rest-profiles.ts`](../packages/core/src/modules/gateway/rest-profiles.ts): `GET /profiles` (with the `effective` profile, the built-in hybrid default while none is stored), `POST /profiles`, `GET`, `PATCH` and `DELETE /profiles/{id}`; `isDefault: true` moves the owner's single default; deleting the default or demoting it with `isDefault: false` returns the owner to the built-in default, which reaches every connection, so removing a restrictive default widens reach                                                                                                                                                                                                                                                                   |
 | MCP Events (flagged)   | [`rest-events.ts`](../packages/core/src/modules/gateway/rest-events.ts), mounted only with `MCP_EVENTS_ENABLED`: `GET /events/types`, webhook subscriptions (`POST` answers the signing secret once; creating, verifying and deleting need a person's own token, never a service or delegated token), `POST /events/subscriptions/{id}/verify`, `DELETE`, and redacted `GET /events/subscriptions/{id}/deliveries`; see [ADR 0015](adr/0015-mcp-events-webhook-gateway.md)                                                                                                                                                                                                                                                                               |
 
@@ -555,7 +585,8 @@ with these differences ([ADR 0010](adr/0010-first-party-account-and-contributor-
 | 409    | `idempotency_conflict`                                                                                                    | `POST /jobs`: this token's subject, client and grant already used the `idempotencyKey` for a different request                                                                                                                                                                                                                                                                                                 |
 | 409    | `issuer_taken`                                                                                                            | `ema/orgs/{id}/issuers`: another organization on this instance already trusts this issuer and tenant                                                                                                                                                                                                                                                                                                           |
 | 409    | `unknown_role`                                                                                                            | `ema/orgs/{id}/links`: the organization has no policy for the role; create it first                                                                                                                                                                                                                                                                                                                            |
-| 400    | `invalid_link_code`                                                                                                       | `ema/links/confirm`: the code is unknown, expired or already used                                                                                                                                                                                                                                                                                                                                              |
+| 400    | `invalid_link_code`                                                                                                       | `ema/links/preview`, `ema/links/confirm`: the code is unknown, expired or already used                                                                                                                                                                                                                                                                                                                         |
+| 409    | `consent_mismatch`                                                                                                        | `ema/links/confirm`, `ema/links/{id}/consent`: the role's policy is not the `consent` sent (it changed); preview or list again and consent to what it offers now                                                                                                                                                                                                                                               |
 | 409    | `job_finished`                                                                                                            | `jobs/{id}/cancel`: the job already ended `completed` or `failed`                                                                                                                                                                                                                                                                                                                                              |
 | 410    | `job_expired`                                                                                                             | `jobs/{id}`: the job passed its TTL; its result is no longer kept                                                                                                                                                                                                                                                                                                                                              |
 | 404    | `artifacts_unavailable`                                                                                                   | `artifacts`: `ARTIFACTS_ENABLED` is off or no storage is bound (also on the transfer routes)                                                                                                                                                                                                                                                                                                                   |

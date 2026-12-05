@@ -51,8 +51,9 @@ export interface Env {
   /** `true` advertises the MCP Tasks extension and serves catalog refreshes as tasks. */
   MCP_TASKS_ENABLED?: string;
   /**
-   * `true` turns on Enterprise-Managed Authorization (off by default). Every ID-JAG is refused until
-   * the deployment wires an AgentKit entitlement check into the gateway module.
+   * `true` turns on Enterprise-Managed Authorization (off by default). Without an entitlement hook
+   * wired into the gateway module, the organization registry decides entitlement: an organization an
+   * `EMA_ADMIN_SUBJECTS` admin registered and has not disabled or deleted is entitled.
    */
   EMA_ENABLED?: string;
   /** The gateway's EMA authorization server issuer; defaults to `<resource origin>/ema`. */

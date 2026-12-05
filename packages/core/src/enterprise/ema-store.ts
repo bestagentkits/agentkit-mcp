@@ -1,8 +1,11 @@
 import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 import {
+  type ConsentedPolicy,
+  consentedPolicy,
   EMA_GRANT_RETENTION_MS,
   type EmaAlgorithm,
   type EmaClient,
+  type EmaConsent,
   type EmaGrant,
   type EmaIssuer,
   type EmaLink,
@@ -51,6 +54,7 @@ interface ClientRow {
   client_id: string;
   secret_hash: string;
   created_at: number;
+  updated_at: number;
 }
 interface PolicyRow {
   id: string;
@@ -74,6 +78,9 @@ interface LinkRow {
   created_at: number;
   updated_at: number;
   confirmed_at: number | null;
+  consented_scopes: string | null;
+  consented_servers: string | null;
+  consented_profile: string | null;
 }
 interface GrantRow {
   id: string;
@@ -112,6 +119,7 @@ const toClient = (row: ClientRow): EmaClient => ({
   orgId: row.org_id,
   clientId: row.client_id,
   createdAt: row.created_at,
+  updatedAt: row.updated_at,
 });
 const toPolicy = (row: PolicyRow): EmaPolicy => ({
   id: row.id,
@@ -135,6 +143,7 @@ const toLink = (row: LinkRow): EmaLink => ({
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   confirmedAt: row.confirmed_at,
+  consent: consentOf(row),
 });
 const toGrant = (row: GrantRow): EmaGrant => ({
   id: row.id,
@@ -193,6 +202,38 @@ export interface LinkedIdentity {
   policy: EmaPolicy;
 }
 
+/** A registered client sharing a presented client ID, for authenticating a token request. */
+export interface ClientCandidate {
+  orgId: string;
+  /** The admin who owns the client's organization; refusals for it are audited under this subject. */
+  owner: string;
+  secretHash: string;
+}
+
+/**
+ * What a person is asked to consent to for a link: the organization, the link's role and that role's
+ * current policy. `policyUpdatedAt` pins the policy version, so consent is recorded only for the
+ * exact policy shown.
+ */
+export interface ConsentOffer {
+  linkId: string;
+  organization: { id: string; name: string };
+  role: string;
+  scopes: string[];
+  servers: string[];
+  profile: string | null;
+  policyUpdatedAt: number;
+}
+
+/** The ID-JAG identifier a grant consumes, keyed on the issuer identifier string and tenant. */
+export interface ReplayKey {
+  issuer: string;
+  tenant: string;
+  jti: string;
+  /** Unix milliseconds after which the assertion can no longer be accepted anyway. */
+  expiresAt: number;
+}
+
 /** A live grant behind an access token, as the resource server needs it. */
 export interface LiveGrant {
   grantId: string;
@@ -203,6 +244,51 @@ export interface LiveGrant {
   scopes: string[];
   expiresAt: number;
 }
+
+/** Most clients sharing one client ID that one token request compares its secret against. */
+const MAX_CLIENT_CANDIDATES = 20;
+
+interface OfferColumns {
+  role: string;
+  org_id: string;
+  org_name?: string;
+  p_scopes: string | null;
+  p_servers: string | null;
+  p_profile: string | null;
+}
+
+const toOffer = (row: OfferColumns & { link_id: string; org_name?: string; p_updated_at: number }): ConsentOffer => ({
+  linkId: row.link_id,
+  organization: { id: row.org_id, name: row.org_name ?? '' },
+  role: row.role,
+  scopes: stringList(row.p_scopes),
+  servers: stringList(row.p_servers),
+  profile: row.p_profile,
+  policyUpdatedAt: row.p_updated_at,
+});
+
+const consentOf = (row: Pick<LinkRow, 'consented_scopes' | 'consented_servers' | 'consented_profile'>) =>
+  row.consented_scopes === null
+    ? null
+    : ({
+        scopes: stringList(row.consented_scopes),
+        servers: stringList(row.consented_servers),
+        profile: row.consented_profile,
+      } satisfies EmaConsent);
+
+/** The stored consent columns for an offer. */
+const consentValues = (consent: ConsentOffer) =>
+  [JSON.stringify(consent.scopes), JSON.stringify(consent.servers), consent.profile] as const;
+
+/**
+ * A condition on an `ema_links` row being updated: its role is the offer's and that role's policy
+ * still is exactly the offer (same scopes, servers, profile and version).
+ */
+const OFFER_STILL_CURRENT = `role = ? AND EXISTS (SELECT 1 FROM ema_policies p WHERE p.org_id = ema_links.org_id
+  AND p.role = ema_links.role AND p.scopes = ? AND p.servers = ? AND p.profile IS ? AND p.updated_at = ?)`;
+
+const offerMatch = (consent: ConsentOffer) =>
+  [consent.role, ...consentValues(consent), consent.policyUpdatedAt] as const;
 
 function unique(error: unknown): boolean {
   return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
@@ -233,11 +319,28 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
 
   /**
    * Revoke first, as its own statement, then change the row that caused it: a failure in between
-   * leaves grants revoked (the safe side), and a grant issued in that gap is still refused because
-   * the resource server compares its issue time with the changed row's `updated_at`.
+   * leaves grants revoked (the safe side). A grant this statement misses (a token request that read
+   * the old row and inserts its grant afterwards) is refused by the resource server instead: the token
+   * endpoint stamps a grant's `issued_at` before its first read, and `findLiveGrant` accepts a grant
+   * only while every row it depends on last changed strictly before that time.
    */
   async function revokeNow(where: string, values: (string | number)[], reason: EmaRevocationReason): Promise<number> {
     return (await revoke(where, values, reason).run()).meta.changes;
+  }
+
+  /** The consent offer of the one link `where` (over `ema_links l`) selects, or null. */
+  async function offer(where: string, values: (string | number)[]): Promise<ConsentOffer | null> {
+    const row = await db
+      .prepare(
+        `SELECT l.id AS link_id, l.role, l.org_id, o.name AS org_name, p.scopes AS p_scopes, p.servers AS p_servers,
+                p.profile AS p_profile, p.updated_at AS p_updated_at
+         FROM ema_links l JOIN ema_orgs o ON o.id = l.org_id
+           JOIN ema_policies p ON p.org_id = l.org_id AND p.role = l.role
+         WHERE ${where}`,
+      )
+      .bind(...values)
+      .first<OfferColumns & { link_id: string; p_updated_at: number }>();
+    return row ? toOffer(row) : null;
   }
 
   return {
@@ -408,14 +511,15 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
 
     async addClient(owner: string, orgId: string, clientId: string, secretHash: string): Promise<EmaWrite<EmaClient>> {
       if (!(await ownedOrg(owner, orgId))) return { ok: false, reason: 'not_found' };
+      const at = now();
       try {
         const row = await db
           .prepare(
-            `INSERT INTO ema_clients (id, org_id, client_id, secret_hash, created_at)
-             SELECT ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM ema_clients WHERE org_id = ?) < ?
+            `INSERT INTO ema_clients (id, org_id, client_id, secret_hash, created_at, updated_at)
+             SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM ema_clients WHERE org_id = ?) < ?
              RETURNING *`,
           )
-          .bind(crypto.randomUUID(), orgId, clientId, secretHash, now(), orgId, MAX_EMA_CLIENTS_PER_ORG)
+          .bind(crypto.randomUUID(), orgId, clientId, secretHash, at, at, orgId, MAX_EMA_CLIENTS_PER_ORG)
           .first<ClientRow>();
         return row ? { ok: true, value: toClient(row) } : { ok: false, reason: 'limit_reached' };
       } catch (error) {
@@ -424,7 +528,11 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
       }
     },
 
-    /** Remove a client; grants issued to it end. */
+    /**
+     * Remove a client; grants issued to it end. The resource server also requires a grant's client to
+     * still exist, unchanged since the grant was issued, so a grant inserted after the revocation is
+     * refused too, and a client ID removed and registered again does not revive old grants.
+     */
     async removeClient(owner: string, orgId: string, id: string): Promise<{ removed: boolean; revoked: number }> {
       if (!(await ownedOrg(owner, orgId))) return { removed: false, revoked: 0 };
       const row = await db
@@ -613,31 +721,77 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
       return removeLink('org_id = ? AND id = ?', [orgId, linkId]);
     },
 
+    /** What confirming a pending link with this code hash would consent to, or null for no such code. */
+    async previewLink(codeHash: string): Promise<ConsentOffer | null> {
+      return offer("l.code_hash = ? AND l.status = 'pending' AND l.code_expires_at > ?", [codeHash, now()]);
+    },
+
     /**
-     * Confirm a pending link with its one-time code, binding it to the redeeming AgentKit user. The
-     * code is cleared in the same statement, so it can be redeemed once.
+     * Confirm a pending link with its one-time code, binding it to the redeeming AgentKit user and
+     * recording `consent` (the offer the person saw) as what they agreed to. The statement matches
+     * only while the role's policy still is exactly that offer, and clears the code, so a code is
+     * redeemed once and never for a policy the person was not shown. Null when nothing matched.
      */
-    async confirmLink(codeHash: string, agentkitSubject: string): Promise<EmaLink | null> {
+    async confirmLink(codeHash: string, agentkitSubject: string, consent: ConsentOffer): Promise<EmaLink | null> {
       const at = now();
       const row = await db
         .prepare(
           `UPDATE ema_links SET agentkit_subject = ?, status = 'active', code_hash = NULL, code_expires_at = NULL,
-             confirmed_at = ?, updated_at = ?
-           WHERE code_hash = ? AND status = 'pending' AND code_expires_at > ?
+             confirmed_at = ?, updated_at = ?, consented_scopes = ?, consented_servers = ?, consented_profile = ?
+           WHERE id = ? AND code_hash = ? AND status = 'pending' AND code_expires_at > ? AND ${OFFER_STILL_CURRENT}
            RETURNING *`,
         )
-        .bind(agentkitSubject, at, at, codeHash, at)
+        .bind(agentkitSubject, at, at, ...consentValues(consent), consent.linkId, codeHash, at, ...offerMatch(consent))
         .first<LinkRow>();
       return row ? toLink(row) : null;
     },
 
-    /** The links an AgentKit user confirmed, newest first (at most 100). */
-    async listLinksOf(agentkitSubject: string): Promise<EmaLink[]> {
+    /**
+     * The links an AgentKit user confirmed, newest first (at most 100), each with what its role's
+     * current policy offers (null when the role has no policy), so the person can tell whether the
+     * organization changed it since they consented.
+     */
+    async listLinksOf(agentkitSubject: string): Promise<{ link: EmaLink; offer: ConsentOffer | null }[]> {
       const { results } = await db
-        .prepare('SELECT * FROM ema_links WHERE agentkit_subject = ? ORDER BY confirmed_at DESC, id LIMIT 100')
+        .prepare(
+          `SELECT l.*, o.name AS o_name, p.scopes AS p_scopes, p.servers AS p_servers, p.profile AS p_profile,
+                  p.updated_at AS p_updated_at
+           FROM ema_links l JOIN ema_orgs o ON o.id = l.org_id
+             LEFT JOIN ema_policies p ON p.org_id = l.org_id AND p.role = l.role
+           WHERE l.agentkit_subject = ? ORDER BY l.confirmed_at DESC, l.id LIMIT 100`,
+        )
         .bind(agentkitSubject)
-        .all<LinkRow>();
-      return results.map(toLink);
+        .all<LinkRow & OfferColumns & { o_name: string; p_updated_at: number | null }>();
+      return results.map((row) => ({
+        link: toLink(row),
+        offer:
+          row.p_updated_at === null
+            ? null
+            : toOffer({ ...row, link_id: row.id, org_name: row.o_name, p_updated_at: row.p_updated_at }),
+      }));
+    },
+
+    /** What consenting again to an active link of the user's would record, or null for no such link or policy. */
+    async consentOffer(agentkitSubject: string, linkId: string): Promise<ConsentOffer | null> {
+      return offer("l.agentkit_subject = ? AND l.id = ? AND l.status = 'active'", [agentkitSubject, linkId]);
+    },
+
+    /**
+     * Record that the linked user consents to `consent`, their link's role's current policy. Matches
+     * only while the policy still is exactly that offer. The link's `updated_at` is left alone: the
+     * effective policy (the role's policy narrowed to the consent) can only grow here, so live grants
+     * need not end. Null when nothing matched.
+     */
+    async consentOwn(agentkitSubject: string, consent: ConsentOffer): Promise<EmaLink | null> {
+      const row = await db
+        .prepare(
+          `UPDATE ema_links SET consented_scopes = ?, consented_servers = ?, consented_profile = ?
+           WHERE agentkit_subject = ? AND id = ? AND status = 'active' AND ${OFFER_STILL_CURRENT}
+           RETURNING *`,
+        )
+        .bind(...consentValues(consent), agentkitSubject, consent.linkId, ...offerMatch(consent))
+        .first<LinkRow>();
+      return row ? toLink(row) : null;
     },
 
     /** The user side of unlinking: an AgentKit user removes a link bound to them. */
@@ -713,13 +867,20 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
       };
     },
 
-    /** The stored secret hash of a client of one organization. */
-    async clientSecretHash(orgId: string, clientId: string): Promise<string | null> {
-      const row = await db
-        .prepare('SELECT secret_hash FROM ema_clients WHERE org_id = ? AND client_id = ?')
-        .bind(orgId, clientId)
-        .first<{ secret_hash: string }>();
-      return row?.secret_hash ?? null;
+    /**
+     * Every registered client with this client ID, across organizations (a client ID is unique only
+     * within its organization), with its stored secret hash, for authenticating a token request
+     * before anything else is looked up.
+     */
+    async findClients(clientId: string): Promise<ClientCandidate[]> {
+      const { results } = await db
+        .prepare(
+          `SELECT c.org_id, c.secret_hash, o.owner FROM ema_clients c JOIN ema_orgs o ON o.id = c.org_id
+           WHERE c.client_id = ? LIMIT ?`,
+        )
+        .bind(clientId, MAX_CLIENT_CANDIDATES)
+        .all<{ org_id: string; secret_hash: string; owner: string }>();
+      return results.map((row) => ({ orgId: row.org_id, owner: row.owner, secretHash: row.secret_hash }));
     },
 
     /** The active link of an enterprise subject under one issuer, with its role's policy. */
@@ -766,19 +927,30 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
     },
 
     /**
-     * Record a grant for an accepted ID-JAG. Its (issuer, jti) is unique, so a replayed ID-JAG is
-     * refused (`replayed`). Grants whose retention ended are purged in the same batch, bounded.
+     * Record a grant for an accepted ID-JAG, consuming its identifier: `replay` (issuer identifier,
+     * tenant, jti) is recorded in `ema_jti_replay` in the same batch, so a replayed ID-JAG is refused
+     * (`replayed`) even after its issuer or organization was removed and added again. Replay records
+     * and grants whose retention ended are purged in the same batch, bounded.
      */
     async insertGrant(
-      grant: Omit<EmaGrant, 'revokedAt' | 'revokedReason'> & { jti: string; tokenHash: string },
+      grant: Omit<EmaGrant, 'revokedAt' | 'revokedReason'> & { jti: string; tokenHash: string; replay: ReplayKey },
     ): Promise<'ok' | 'replayed'> {
+      const at = now();
       try {
         await db.batch([
           db
             .prepare(
               `DELETE FROM ema_grants WHERE id IN (SELECT id FROM ema_grants WHERE org_id = ? AND expires_at < ? LIMIT 50)`,
             )
-            .bind(grant.orgId, now() - EMA_GRANT_RETENTION_MS),
+            .bind(grant.orgId, at - EMA_GRANT_RETENTION_MS),
+          db
+            .prepare(
+              'DELETE FROM ema_jti_replay WHERE rowid IN (SELECT rowid FROM ema_jti_replay WHERE expires_at < ? LIMIT 50)',
+            )
+            .bind(at),
+          db
+            .prepare('INSERT INTO ema_jti_replay (issuer, tenant, jti, expires_at) VALUES (?, ?, ?, ?)')
+            .bind(grant.replay.issuer, grant.replay.tenant, grant.replay.jti, grant.replay.expiresAt),
           db
             .prepare(
               `INSERT INTO ema_grants (id, org_id, link_id, issuer_id, agentkit_subject, client_id, scopes, jti, token_hash,
@@ -809,8 +981,10 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
     /**
      * The live grant behind an access token hash, in one query. Live means not revoked or expired,
      * its link still active and bound to the same AgentKit user, its issuer still trusted by the same
-     * organization, its role's policy present and unchanged since the grant was issued, and its
-     * organization enabled and unchanged since then (so disabling, even re-enabled, ends it).
+     * organization, its client still registered, its role's policy present, and its organization
+     * enabled, each of those rows unchanged since strictly before the grant's `issued_at` (which the
+     * token endpoint takes before its first read). So a change racing an issuance, disabling even when
+     * re-enabled, and a client ID removed and registered again all end the grant.
      */
     async findLiveGrant(tokenHash: string): Promise<LiveGrant | null> {
       const at = now();
@@ -819,10 +993,11 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
           `SELECT g.id, g.org_id, g.link_id, g.agentkit_subject, g.client_id, g.scopes, g.expires_at
            FROM ema_grants g
            JOIN ema_links l ON l.id = g.link_id AND l.org_id = g.org_id AND l.status = 'active'
-             AND l.agentkit_subject = g.agentkit_subject AND l.updated_at <= g.issued_at
-           JOIN ema_issuers i ON i.id = g.issuer_id AND i.org_id = g.org_id AND i.updated_at <= g.issued_at
-           JOIN ema_policies p ON p.org_id = g.org_id AND p.role = l.role AND p.updated_at <= g.issued_at
-           JOIN ema_orgs o ON o.id = g.org_id AND o.disabled_at IS NULL AND o.updated_at <= g.issued_at
+             AND l.agentkit_subject = g.agentkit_subject AND l.updated_at < g.issued_at
+           JOIN ema_issuers i ON i.id = g.issuer_id AND i.org_id = g.org_id AND i.updated_at < g.issued_at
+           JOIN ema_clients c ON c.org_id = g.org_id AND c.client_id = g.client_id AND c.updated_at < g.issued_at
+           JOIN ema_policies p ON p.org_id = g.org_id AND p.role = l.role AND p.updated_at < g.issued_at
+           JOIN ema_orgs o ON o.id = g.org_id AND o.disabled_at IS NULL AND o.updated_at < g.issued_at
            WHERE g.token_hash = ? AND g.revoked_at IS NULL AND g.expires_at > ?`,
         )
         .bind(tokenHash, at)
@@ -847,16 +1022,20 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
       };
     },
 
-    /** The policy of an enterprise principal's grant, for narrowing what its requests reach. */
-    async grantPolicy(orgId: string, linkId: string): Promise<EmaPolicy | null> {
+    /**
+     * The effective policy of an enterprise principal's grant, for narrowing what its requests reach:
+     * its link's role's current policy narrowed to what the linked person consented to.
+     */
+    async grantPolicy(orgId: string, linkId: string): Promise<ConsentedPolicy | null> {
       const row = await db
         .prepare(
-          `SELECT p.* FROM ema_links l JOIN ema_policies p ON p.org_id = l.org_id AND p.role = l.role
+          `SELECT p.*, l.consented_scopes, l.consented_servers, l.consented_profile
+           FROM ema_links l JOIN ema_policies p ON p.org_id = l.org_id AND p.role = l.role
            WHERE l.org_id = ? AND l.id = ? AND l.status = 'active'`,
         )
         .bind(orgId, linkId)
-        .first<PolicyRow>();
-      return row ? toPolicy(row) : null;
+        .first<PolicyRow & Pick<LinkRow, 'consented_scopes' | 'consented_servers' | 'consented_profile'>>();
+      return row ? consentedPolicy(toPolicy(row), consentOf(row)) : null;
     },
   };
 

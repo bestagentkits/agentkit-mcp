@@ -20,7 +20,7 @@ import {
   MAX_EMA_POLICIES_PER_ORG,
   MAX_EMA_SERVERS_PER_POLICY,
 } from '../../enterprise/ema-model.js';
-import type { EmaWriteFailure } from '../../enterprise/ema-store.js';
+import type { ConsentOffer, EmaWriteFailure } from '../../enterprise/ema-store.js';
 import { hashSecret, mintSecret } from '../../enterprise/ema-tokens.js';
 import type { EnterpriseRuntime } from './context.js';
 import { PROFILE_NAME } from './profile-store.js';
@@ -32,8 +32,10 @@ import { type ApiContext, type ApiEnv, apiError, pageParams, readBody } from './
  * - organization routes (`/ema/orgs/...`) for the configured `EMA_ADMIN_SUBJECTS`, each acting only
  *   on organizations that admin created: trusted issuers, registered clients, role policies, links
  *   and grants;
- * - account routes (`/ema/links...`) for any AgentKit user, to confirm a link with its one-time code,
- *   list the links bound to them and unlink.
+ * - account routes (`/ema/links...`) for any AgentKit user signed in as themselves: preview what a
+ *   one-time code would link and consent to, confirm it (recording that consent), list the links bound
+ *   to them with what each role offers now, consent again after the organization widened a role, and
+ *   unlink.
  * Every change and every revocation it causes is audited. Secrets (client secrets, link codes) are
  * returned once, at creation, and stored only as hashes.
  */
@@ -123,7 +125,25 @@ export const NewEmaLinkBody = z.object({ issuerId: Id, enterpriseSubject: Printa
 
 export const EmaLinkPatch = z.object({ role: RoleName }).strict();
 
-export const ConfirmEmaLinkBody = z.object({ code: z.string().max(64) }).strict();
+const LinkCode = z.string().max(64);
+
+/**
+ * What the person agrees to, echoed from the preview (or the link list's `offered`): consent is
+ * recorded only when it is exactly the role's current policy, so nothing is agreed to unseen.
+ */
+export const EmaConsentBody = z
+  .object({
+    scopes: z.array(z.string().max(64)).max(EMA_POLICY_SCOPES.length),
+    servers: z.array(z.string().max(512)).max(MAX_EMA_SERVERS_PER_POLICY),
+    profile: z.string().max(64).nullable(),
+  })
+  .strict();
+
+export const PreviewEmaLinkBody = z.object({ code: LinkCode }).strict();
+
+export const ConfirmEmaLinkBody = z.object({ code: LinkCode, consent: EmaConsentBody.optional() }).strict();
+
+export const ConsentEmaLinkBody = z.object({ consent: EmaConsentBody.optional() }).strict();
 
 const unique = (items: readonly string[]) => [...new Set(items)];
 
@@ -133,6 +153,23 @@ export const clientView = (client: EmaClient) => ({ ...client });
 export const policyView = (policy: EmaPolicy) => ({ ...policy });
 export const linkView = (link: EmaLink) => ({ ...link });
 export const grantView = (grant: EmaGrant) => ({ ...grant });
+/** What a person consents to: the organization, the role and that role's current policy. */
+export const consentView = (offer: ConsentOffer) => ({
+  organization: offer.organization,
+  role: offer.role,
+  scopes: offer.scopes,
+  servers: offer.servers,
+  profile: offer.profile,
+});
+
+/** Whether the consent a person echoed is exactly the offer (order of the lists aside). */
+function sameConsent(echoed: z.infer<typeof EmaConsentBody>, offer: ConsentOffer): boolean {
+  const sameSet = (a: readonly string[], b: readonly string[]) =>
+    new Set(a).size === new Set(b).size && a.every((item) => b.includes(item));
+  return (
+    sameSet(echoed.scopes, offer.scopes) && sameSet(echoed.servers, offer.servers) && echoed.profile === offer.profile
+  );
+}
 
 const WRITE_FAILURES: Record<EmaWriteFailure, [404 | 409, string]> = {
   not_found: [404, 'No such organization, issuer or link'],
@@ -501,20 +538,35 @@ export function registerEmaRoutes(api: Hono<ApiEnv>, ema: EmaConfig): void {
     );
   };
 
-  api.post('/ema/links/confirm', async (c) => {
-    const enterprise = await personOnly(c, 'ema.link.confirm');
+  const invalidCode = async (c: ApiContext) => {
+    await c.var.gateway.audit.record(c.var.principal, {
+      action: 'ema.link.confirm',
+      outcome: 'denied',
+      detail: { reason: 'invalid_link_code' },
+    });
+    return apiError(
+      c,
+      400,
+      'invalid_link_code',
+      'The link code is unknown, expired or already used; ask your organization for a new one',
+    );
+  };
+  const consentMismatch = (c: ApiContext) =>
+    apiError(
+      c,
+      409,
+      'consent_mismatch',
+      "The organization's policy for this role is not what you consented to; review it again and consent to what it offers now",
+    );
+
+  // Read-only, but a POST so the one-time code never appears in a URL or an access log.
+  api.post('/ema/links/preview', async (c) => {
+    const enterprise = await personOnly(c, 'ema.link.preview');
     if (enterprise instanceof Response) return enterprise;
-    const body = await readBody(c, ConfirmEmaLinkBody);
+    const body = await readBody(c, PreviewEmaLinkBody);
     if (body instanceof Response) return body;
-    const link = LINK_CODE.test(body.code)
-      ? await enterprise.store.confirmLink(await hashSecret(body.code), owner(c))
-      : null;
-    if (!link) {
-      await c.var.gateway.audit.record(c.var.principal, {
-        action: 'ema.link.confirm',
-        outcome: 'denied',
-        detail: { reason: 'invalid_link_code' },
-      });
+    const offer = LINK_CODE.test(body.code) ? await enterprise.store.previewLink(await hashSecret(body.code)) : null;
+    if (!offer) {
       return apiError(
         c,
         400,
@@ -522,15 +574,57 @@ export function registerEmaRoutes(api: Hono<ApiEnv>, ema: EmaConfig): void {
         'The link code is unknown, expired or already used; ask your organization for a new one',
       );
     }
+    c.header('Cache-Control', 'no-store');
+    return c.json({ consent: consentView(offer) });
+  });
+
+  api.post('/ema/links/confirm', async (c) => {
+    const enterprise = await personOnly(c, 'ema.link.confirm');
+    if (enterprise instanceof Response) return enterprise;
+    const body = await readBody(c, ConfirmEmaLinkBody);
+    if (body instanceof Response) return body;
+    if (!LINK_CODE.test(body.code)) return invalidCode(c);
+    const codeHash = await hashSecret(body.code);
+    const offer = await enterprise.store.previewLink(codeHash);
+    if (!offer) return invalidCode(c);
+    if (body.consent && !sameConsent(body.consent, offer)) return consentMismatch(c);
+    const link = await enterprise.store.confirmLink(codeHash, owner(c), offer);
+    if (!link) {
+      // The code was redeemed meanwhile, or the policy changed after it was read.
+      return (await enterprise.store.previewLink(codeHash)) ? consentMismatch(c) : invalidCode(c);
+    }
     await audit(c, 'ema.link.confirm', `org:${link.orgId}`, { link: link.id, role: link.role });
-    return c.json({ link: linkView(link) });
+    return c.json({ link: linkView(link), consent: consentView(offer) });
   });
 
   api.get('/ema/links', async (c) => {
     const enterprise = await personOnly(c, 'ema.link.mine');
     if (enterprise instanceof Response) return enterprise;
     const links = await enterprise.store.listLinksOf(owner(c));
-    return c.json({ items: links.map(linkView) });
+    return c.json({
+      items: links.map(({ link, offer }) => ({ ...linkView(link), offered: offer ? consentView(offer) : null })),
+    });
+  });
+
+  // Consent again to what the link's role offers now, after the organization widened it.
+  api.post('/ema/links/:linkId/consent', async (c) => {
+    const enterprise = await personOnly(c, 'ema.link.consent');
+    if (enterprise instanceof Response) return enterprise;
+    const body = await readBody(c, ConsentEmaLinkBody);
+    if (body instanceof Response) return body;
+    const linkId = c.req.param('linkId');
+    const offer = await enterprise.store.consentOffer(owner(c), linkId);
+    if (!offer) return apiError(c, 404, 'not_found', 'No such active link, or its role has no policy');
+    if (body.consent && !sameConsent(body.consent, offer)) return consentMismatch(c);
+    const link = await enterprise.store.consentOwn(owner(c), offer);
+    if (!link) return consentMismatch(c);
+    await audit(c, 'ema.link.consent', `org:${link.orgId}`, {
+      link: link.id,
+      role: link.role,
+      scopes: offer.scopes.join(' '),
+      servers: offer.servers.length,
+    });
+    return c.json({ link: linkView(link), consent: consentView(offer) });
   });
 
   api.delete('/ema/links/:linkId', async (c) => {

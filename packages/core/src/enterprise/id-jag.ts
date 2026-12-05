@@ -15,6 +15,7 @@ import {
   ID_JAG_CLOCK_TOLERANCE_SECONDS,
   ID_JAG_MAX_LIFETIME_SECONDS,
   ID_JAG_TYP,
+  isIdJagType,
 } from './ema-model.js';
 
 /**
@@ -83,7 +84,7 @@ export function routeIdJag(assertion: string): IdJagRouting {
     throw new IdJagError('malformed');
   }
   // An ID token or access token presented as an ID-JAG is refused by its type before any lookup.
-  if (header.typ !== ID_JAG_TYP) throw new IdJagError('wrong_type');
+  if (!isIdJagType(header.typ)) throw new IdJagError('wrong_type');
   if (!nonEmpty(claims.iss)) throw new IdJagError('malformed');
   if (claims.tenant !== undefined && !nonEmpty(claims.tenant)) throw new IdJagError('malformed');
   return { issuer: claims.iss, tenant: claims.tenant ?? '' };
@@ -124,7 +125,8 @@ const TOKEN_ERRORS = [
 
 /**
  * Verify an ID-JAG against the organization that trusts its issuer:
- * 1. JOSE `typ` `oauth-id-jag+jwt` and one of the issuer's configured algorithms;
+ * 1. JOSE `typ` `oauth-id-jag+jwt` (or `application/oauth-id-jag+jwt`, case-insensitively, which jose
+ *    normalizes the same way) and one of the issuer's configured algorithms;
  * 2. signature against the issuer's JWKS (fetched through the SSRF-safe fetch, cached, refetched once
  *    for an unknown key id so a rotated key is picked up);
  * 3. `iss` exactly the trusted issuer, `aud` exactly the organization's audience (this gateway's EMA

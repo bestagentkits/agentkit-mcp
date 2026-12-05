@@ -17,6 +17,11 @@ import { createEmaStore } from './ema-store.js';
 
 const ACCESS_TOKEN = new RegExp(`^${EMA_ACCESS_TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`);
 
+/** The `grantId` an enterprise principal's rows are bound to: its link, stable across token refreshes. */
+export function enterpriseBinding(linkId: string): string {
+  return `ema-link:${linkId}`;
+}
+
 /** Whether a bearer value has the shape of an EMA access token. */
 export function isEmaAccessToken(token: string): boolean {
   return ACCESS_TOKEN.test(token);
@@ -81,7 +86,10 @@ export function createEmaTokenVerifier(db: SqlDatabase, config: GatewayConfig, n
       extra: {
         subject: grant.agentkitSubject,
         principalKind: 'enterprise',
-        grantId: grant.grantId,
+        // Jobs and other rows bound to a grant are bound to the link instead: one stable value for
+        // every token the link is issued, so they survive the client's next token (the grant behind
+        // each request is still audited through `enterprise.grantId`).
+        grantId: enterpriseBinding(grant.linkId),
         enterprise: { orgId: grant.orgId, linkId: grant.linkId, grantId: grant.grantId },
       },
     };

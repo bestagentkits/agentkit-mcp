@@ -1,4 +1,5 @@
 import type { ReadResourceResult, Resource, ResourceTemplateType } from '@modelcontextprotocol/server';
+import type { Principal } from '../../auth/principal.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { loadOwnerPolicies } from './exposure.js';
@@ -73,14 +74,24 @@ function jsonContents(uri: string, value: unknown): ReadResourceResult {
   return { contents: [{ uri, mimeType: JSON_MIME, text: JSON.stringify(value, null, 2) }] };
 }
 
-/** The policy summary: the owner's rules with connection names resolved, and the defaults. */
-async function policySummary(ctx: GatewayContext, owner: string) {
+/**
+ * The policy summary: the owner's rules with connection names resolved, and the defaults. With a
+ * narrowed context (an enterprise principal's), rules of connections the context does not list are
+ * left out, so it never names a connection or tool outside what the caller may reach; user-level
+ * rules always apply and are always shown.
+ */
+async function policySummary(ctx: GatewayContext, owner: string, scoped: boolean) {
   const [rules, connections] = await Promise.all([loadOwnerPolicies(ctx.db, owner), ctx.connections.list(owner)]);
   const names = new Map(connections.map((connection) => [connection.id, connection.name]));
+  const connectionOf = (rule: (typeof rules)[number]) => {
+    const slash = rule.target.indexOf('/');
+    return rule.level === 'tool' && slash > 0 ? rule.target.slice(0, slash) : rule.target;
+  };
+  const shown = scoped ? rules.filter((rule) => rule.level === 'user' || names.has(connectionOf(rule))) : rules;
   return {
-    rules: rules.map((rule) => {
+    rules: shown.map((rule) => {
       const slash = rule.target.indexOf('/');
-      const connectionId = rule.level === 'tool' && slash > 0 ? rule.target.slice(0, slash) : rule.target;
+      const connectionId = connectionOf(rule);
       return {
         id: rule.id,
         level: rule.level,
@@ -104,14 +115,18 @@ async function policySummary(ctx: GatewayContext, owner: string) {
 
 /**
  * Read one first-party resource of the owner, or null when the URI names none (also for a connection
- * id the owner does not have). Costs at most 2 D1 queries.
+ * id the owner does not have). `principal` is the caller, whose kind tells whether `ctx` is narrowed.
+ * Costs at most 2 D1 queries.
  */
 export async function readFirstParty(
   ctx: GatewayContext,
   owner: string,
   uri: string,
+  principal?: Principal,
 ): Promise<ReadResourceResult | null> {
-  if (uri === POLICY_SUMMARY_URI) return jsonContents(uri, await policySummary(ctx, owner));
+  if (uri === POLICY_SUMMARY_URI) {
+    return jsonContents(uri, await policySummary(ctx, owner, principal?.kind === 'enterprise'));
+  }
   if (uri === EFFECTIVE_PROFILE_URI) {
     return jsonContents(uri, { profile: profileView(await ctx.profiles.effective(owner)) });
   }

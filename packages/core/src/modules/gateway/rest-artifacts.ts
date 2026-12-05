@@ -57,7 +57,17 @@ async function answer(c: Context, run: () => Promise<Response>): Promise<Respons
 }
 
 function service(c: ApiContext): ArtifactService | Response {
-  const { gateway } = c.var;
+  const { gateway, principal } = c.var;
+  // The route gate already requires mcp:manage, which an enterprise principal never holds; artifacts
+  // are outside what an organization's policy can narrow, so it is refused here explicitly too.
+  if (principal.kind === 'enterprise') {
+    return apiError(
+      c,
+      403,
+      'principal_not_allowed',
+      'Artifacts are not available to an enterprise-managed token; use an AgentKit access token',
+    );
+  }
   if (!gateway.config.artifactsEnabled || !gateway.artifacts) {
     return apiError(
       c,

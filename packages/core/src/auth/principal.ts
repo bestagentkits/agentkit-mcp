@@ -39,6 +39,11 @@ export interface Principal {
   clientId: string;
   /** Effective scopes: the token's scopes narrowed by {@link effectiveScopes}. */
   scopes: string[];
+  /**
+   * The authorization grant the token belongs to, when it names one; jobs and artifacts are bound to
+   * it. For an `enterprise` principal it is the stable link binding (`ema-link:<linkId>`), not the
+   * per-token EMA grant, which `enterprise.grantId` carries.
+   */
   grantId?: string;
   /** Unix seconds. */
   expiresAt: number;

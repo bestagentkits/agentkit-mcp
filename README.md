@@ -66,11 +66,14 @@ only what the code in this repository does today.
   from the organization's IdP at this gateway's own token endpoint (`POST /api/v1/ema/token`, MCP
   extension `io.modelcontextprotocol/enterprise-managed-authorization`, revision 2026-07-28) for a
   5-minute opaque access token. The token acts as the AgentKit user the enterprise identity was
-  explicitly linked to (the user confirms a one-time code), narrowed to the role's scopes (never
-  `mcp:manage`), approved upstream origins and exposure profile, and is never forwarded upstream.
+  explicitly linked to (the user previews and confirms a one-time code), narrowed to the role's
+  scopes (never `mcp:manage`), approved upstream origins and exposure profile, each capped by what
+  the user consented to when confirming (a later widening applies only after they consent again),
+  and is never forwarded upstream. It gets no artifact tools or routes.
   Organizations, trusted issuers, clients, role policies, links and grants are managed under
   `/api/v1/ema/...` by `EMA_ADMIN_SUBJECTS`; a role change, policy change, unlink, issuer removal,
-  key rotation, or disabling or deleting the organization ends live tokens at their next request.
+  key rotation, client removal, or disabling or deleting the organization ends live tokens at their
+  next request, including a token issued while the change was being made.
   Entitlement needs no extra configuration: an organization an `EMA_ADMIN_SUBJECTS` admin
   registered and has not disabled or deleted is entitled, and an embedder can replace that default
   with its own `checkEntitlement` hook. Still advertised as unverified (no real IdP proof yet). See

@@ -2,8 +2,12 @@ import type { Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Principal } from '../../auth/verifier.js';
 import { EMA_TOKEN_PATH } from '../../enterprise/ema-metadata.js';
-import { EMA_ACCESS_TOKEN_TTL_SECONDS, JWT_BEARER_GRANT } from '../../enterprise/ema-model.js';
-import type { TrustedIssuer } from '../../enterprise/ema-store.js';
+import {
+  consentedPolicy,
+  EMA_ACCESS_TOKEN_TTL_SECONDS,
+  ID_JAG_CLOCK_TOLERANCE_SECONDS,
+  JWT_BEARER_GRANT,
+} from '../../enterprise/ema-model.js';
 import { hashSecret, mintEmaAccessToken, sameHash } from '../../enterprise/ema-tokens.js';
 import {
   grantedScopes,
@@ -27,10 +31,19 @@ import { readCappedText } from './rest-helpers.js';
  * RFC 7523 JWT bearer grant, and gets a short-lived opaque access token for the linked AgentKit user,
  * narrowed to the organization's policy for the link's role. No refresh token is issued.
  *
- * Errors follow RFC 6749 section 5.2 with one fixed description per code, so a refusal never says
- * which check failed; the reason is audited (once per organization, reason and minute) under the
- * organization's admin. An assertion naming an issuer no organization trusts is refused before any
+ * The client is authenticated first, before the assertion is even parsed, so an unauthenticated
+ * caller always gets `invalid_client` and cannot learn which enterprise IdPs or tenants the instance
+ * trusts; the assertion's issuer must then be one the client's own organization trusts.
+ *
+ * Errors use only the RFC 6749 section 5.2 codes, with one fixed description per code, so a refusal
+ * never says which check failed; the reason is audited (once per organization, reason and minute)
+ * under the organization's admin. Rate limiting answers HTTP 429 with `Retry-After` and
+ * `invalid_request`. A request naming a client ID no organization registered is refused before any
  * write and is not audited, so unauthenticated callers cannot fill the audit table.
+ *
+ * Every read the decision depends on happens after the grant's `issued_at` is taken, so an admin
+ * change that lands while the request runs (after its revocation statement already ran) leaves a
+ * grant the resource server refuses; see `findLiveGrant`.
  */
 
 /** Largest token request body read. An ID-JAG is a few kilobytes; 16 KiB leaves room for the rest. */
@@ -47,39 +60,58 @@ type TokenErrorCode =
   | 'invalid_scope'
   | 'invalid_target'
   | 'unsupported_grant_type'
-  | 'access_denied'
-  | 'temporarily_unavailable'
-  | 'rate_limited';
+  | 'temporarily_unavailable';
 
-const DESCRIPTIONS: Record<TokenErrorCode, string> = {
-  invalid_request: 'The token request is malformed',
-  invalid_client: 'Client authentication failed',
-  invalid_grant: 'The assertion is invalid, expired, replayed or not issued for this server',
-  invalid_scope: 'None of the requested scopes can be granted to this identity',
-  invalid_target: 'The requested resource is not served by this authorization server',
-  unsupported_grant_type: `Only the ${JWT_BEARER_GRANT} grant with an ID-JAG is accepted`,
-  access_denied: 'This enterprise identity is not authorized to use this gateway',
-  temporarily_unavailable: 'The authorization server cannot answer right now; retry later',
-  rate_limited: 'Too many token requests from this network; retry later',
-};
+/** A refusal as answered: the RFC 6749 code, its HTTP status and its one fixed description. */
+interface TokenRefusal {
+  code: TokenErrorCode;
+  status: ContentfulStatusCode;
+  description: string;
+}
 
-const STATUS: Record<TokenErrorCode, ContentfulStatusCode> = {
-  invalid_request: 400,
-  invalid_client: 401,
-  invalid_grant: 400,
-  invalid_scope: 400,
-  invalid_target: 400,
-  unsupported_grant_type: 400,
-  access_denied: 400,
-  temporarily_unavailable: 503,
-  rate_limited: 429,
-};
+const REFUSALS = {
+  invalid_request: { code: 'invalid_request', status: 400, description: 'The token request is malformed' },
+  invalid_client: { code: 'invalid_client', status: 401, description: 'Client authentication failed' },
+  invalid_grant: {
+    code: 'invalid_grant',
+    status: 400,
+    description:
+      'The assertion is invalid, expired, replayed, not issued for this server, or not for an identity authorized here',
+  },
+  invalid_scope: {
+    code: 'invalid_scope',
+    status: 400,
+    description: 'None of the requested scopes can be granted to this identity',
+  },
+  invalid_target: {
+    code: 'invalid_target',
+    status: 400,
+    description: 'The requested resource is not served by this authorization server',
+  },
+  unsupported_grant_type: {
+    code: 'unsupported_grant_type',
+    status: 400,
+    description: `Only the ${JWT_BEARER_GRANT} grant with an ID-JAG is accepted`,
+  },
+  temporarily_unavailable: {
+    code: 'temporarily_unavailable',
+    status: 503,
+    description: 'The authorization server cannot answer right now; retry later',
+  },
+  // RFC 6749 defines no rate-limit code: HTTP 429 with a standard code, Retry-After telling when.
+  rate_limited: {
+    code: 'invalid_request',
+    status: 429,
+    description: 'Too many token requests from this network; retry after the number of seconds in Retry-After',
+  },
+} as const satisfies Record<string, TokenRefusal>;
+
+type RefusalKind = keyof typeof REFUSALS;
 
 /** Why a token request was refused, as audited. Never a value the client sent. */
 type RefusalReason =
   | IdJagFailure
   | 'replayed'
-  | 'unknown_client'
   | 'wrong_client_secret'
   | 'not_linked'
   | 'no_policy'
@@ -88,12 +120,13 @@ type RefusalReason =
   | 'org_disabled'
   | 'owner_pin';
 
-function tokenError(c: Context, code: TokenErrorCode, extra: { basic?: boolean; retryAfter?: number } = {}) {
+function tokenError(c: Context, kind: RefusalKind, extra: { basic?: boolean; retryAfter?: number } = {}) {
+  const refusal: TokenRefusal = REFUSALS[kind];
   c.header('Cache-Control', 'no-store');
   c.header('Pragma', 'no-cache');
-  if (code === 'invalid_client' && extra.basic) c.header('WWW-Authenticate', 'Basic realm="ema"');
+  if (refusal.code === 'invalid_client' && extra.basic) c.header('WWW-Authenticate', 'Basic realm="ema"');
   if (extra.retryAfter !== undefined) c.header('Retry-After', String(extra.retryAfter));
-  return c.json({ error: code, error_description: DESCRIPTIONS[code] }, STATUS[code]);
+  return c.json({ error: refusal.code, error_description: refusal.description }, refusal.status);
 }
 
 interface ClientCredentials {
@@ -169,39 +202,41 @@ function endpointPrincipal(owner: string): Principal {
   return { subject: owner, clientId: TOKEN_CLIENT_ID, scopes: [], expiresAt: 0, kind: 'system' };
 }
 
-/** Audit a refusal for a trusted organization under its admin, once per reason and window. */
+/** The organization a refusal is audited for: its id, its admin and the issuer row when known. */
+interface RefusalScope {
+  orgId: string;
+  owner: string;
+  issuerId?: string;
+}
+
+/** Audit a refusal for an organization under its admin, once per reason and window. */
 async function auditRefusal(
   gateway: GatewayContext,
-  trusted: TrustedIssuer,
+  scope: RefusalScope,
   reason: RefusalReason,
-  clientId: string | undefined,
+  clientId: string,
 ): Promise<void> {
   try {
     const first = await gateway.rateLimiter.firstInWindow(
-      trusted.owner,
-      `refusal:ema_token:${trusted.org.id}:${reason}`,
+      scope.owner,
+      `refusal:ema_token:${scope.orgId}:${reason}`,
       REFUSAL_AUDIT_WINDOW_MS,
     );
     if (!first) return;
-    await gateway.audit.record(endpointPrincipal(trusted.owner), {
+    await gateway.audit.record(endpointPrincipal(scope.owner), {
       action: 'ema.token.issue',
       outcome: 'denied',
-      target: `org:${trusted.org.id}`,
-      detail: { reason, issuer: trusted.issuer.id, ...(clientId !== undefined ? { clientId } : {}) },
+      target: `org:${scope.orgId}`,
+      detail: { reason, ...(scope.issuerId !== undefined ? { issuer: scope.issuerId } : {}), clientId },
     });
   } catch (error) {
     console.error('ema token refusal audit failed', error instanceof Error ? error.name : 'unknown');
   }
 }
 
-const REFUSAL_CODES: Partial<Record<RefusalReason, TokenErrorCode>> = {
-  unknown_client: 'invalid_client',
+/** The answer of each refusal reason; every other reason is `invalid_grant`. */
+const REFUSAL_CODES: Partial<Record<RefusalReason, RefusalKind>> = {
   wrong_client_secret: 'invalid_client',
-  not_linked: 'access_denied',
-  no_policy: 'access_denied',
-  no_entitlement: 'access_denied',
-  org_disabled: 'access_denied',
-  owner_pin: 'access_denied',
   no_scope: 'invalid_scope',
 };
 
@@ -236,13 +271,6 @@ export function registerEmaTokenRoute(
     const resource = form.get('resource');
     if (resource !== null && resource !== config.resourceUrl) return tokenError(c, 'invalid_target');
 
-    let routing: ReturnType<typeof routeIdJag>;
-    try {
-      routing = routeIdJag(assertion);
-    } catch {
-      return tokenError(c, 'invalid_grant');
-    }
-
     let gateway: GatewayContext;
     try {
       gateway = await load(services);
@@ -256,21 +284,48 @@ export function registerEmaTokenRoute(
     if (!admission.ok) return tokenError(c, 'rate_limited', { retryAfter: admission.retryAfter });
 
     try {
-      const trusted = await enterprise.store.findTrustedIssuer(routing.issuer, routing.tenant);
-      if (!trusted) return tokenError(c, 'invalid_grant');
-      const refuse = async (reason: RefusalReason, code?: TokenErrorCode) => {
-        await auditRefusal(gateway, trusted, reason, credentials.clientId);
-        return tokenError(c, code ?? REFUSAL_CODES[reason] ?? 'invalid_grant', { basic: credentials.basic });
+      // The grant's issue time, taken before the first read: every row read below must still be
+      // unchanged since strictly before it when the resource server looks the grant up.
+      const issuedAt = gateway.now();
+
+      // Client authentication comes first. A client ID is unique only within its organization, so
+      // the presented secret is compared, in constant time, with every client registered under it.
+      const presented = await hashSecret(credentials.secret);
+      const candidates = await enterprise.store.findClients(credentials.clientId);
+      let client: (typeof candidates)[number] | undefined;
+      for (const candidate of candidates) {
+        if (sameHash(candidate.secretHash, presented) && client === undefined) client = candidate;
+      }
+      if (!client) {
+        for (const candidate of candidates) {
+          await auditRefusal(gateway, candidate, 'wrong_client_secret', credentials.clientId);
+        }
+        return tokenError(c, 'invalid_client', { basic: credentials.basic });
+      }
+      const authenticated = client;
+      const refuse = async (reason: RefusalReason, issuerId?: string) => {
+        await auditRefusal(
+          gateway,
+          { ...authenticated, ...(issuerId !== undefined ? { issuerId } : {}) },
+          reason,
+          credentials.clientId,
+        );
+        return tokenError(c, REFUSAL_CODES[reason] ?? 'invalid_grant', { basic: credentials.basic });
       };
 
-      // Client authentication against the organization that trusts the issuer: a client registered
-      // by another organization cannot redeem this organization's assertions (confused deputy).
-      const stored = await enterprise.store.clientSecretHash(trusted.org.id, credentials.clientId);
-      const presented = await hashSecret(credentials.secret);
-      if (!stored) return refuse('unknown_client');
-      if (!sameHash(stored, presented)) return refuse('wrong_client_secret');
+      let routing: ReturnType<typeof routeIdJag>;
+      try {
+        routing = routeIdJag(assertion);
+      } catch (error) {
+        return refuse(error instanceof IdJagError ? error.reason : 'malformed');
+      }
+      // The assertion's issuer must be one the client's own organization trusts: a client cannot
+      // redeem another organization's assertions (confused deputy).
+      const trusted = await enterprise.store.findTrustedIssuer(routing.issuer, routing.tenant);
+      if (!trusted || trusted.org.id !== authenticated.orgId) return refuse('untrusted_issuer');
+      const issuerId = trusted.issuer.id;
       // A disabled organization grants nothing, whatever the entitlement decision would say.
-      if (trusted.org.disabledAt !== null) return refuse('org_disabled');
+      if (trusted.org.disabledAt !== null) return refuse('org_disabled', issuerId);
 
       let verified: Awaited<ReturnType<typeof verifyIdJag>>;
       try {
@@ -283,7 +338,7 @@ export function registerEmaTokenRoute(
           now: gateway.now,
         });
       } catch (error) {
-        if (error instanceof IdJagError) return refuse(error.reason);
+        if (error instanceof IdJagError) return refuse(error.reason, issuerId);
         if (error instanceof IdJagKeysUnavailableError) {
           console.warn('ema issuer keys unavailable', error.message);
           return tokenError(c, 'temporarily_unavailable');
@@ -291,12 +346,16 @@ export function registerEmaTokenRoute(
         throw error;
       }
 
-      const identity = await enterprise.store.findLinkedIdentity(trusted.org.id, trusted.issuer.id, verified.subject);
-      if (identity === 'not_linked' || identity === 'no_policy') return refuse(identity);
-      const { link, policy } = identity;
-      if (config.ownerSubject !== undefined && link.agentkitSubject !== config.ownerSubject) return refuse('owner_pin');
+      const identity = await enterprise.store.findLinkedIdentity(trusted.org.id, issuerId, verified.subject);
+      if (identity === 'not_linked' || identity === 'no_policy') return refuse(identity, issuerId);
+      const { link } = identity;
+      if (config.ownerSubject !== undefined && link.agentkitSubject !== config.ownerSubject) {
+        return refuse('owner_pin', issuerId);
+      }
+      // The role's current policy, narrowed to what the person consented to.
+      const policy = consentedPolicy(identity.policy, link.consent);
       const scopes = grantedScopes(policy.scopes, verified.scopes, requested);
-      if (scopes.length === 0) return refuse('no_scope');
+      if (scopes.length === 0) return refuse('no_scope', issuerId);
 
       // The deployment's hook when supplied, else the organization registry itself.
       let entitled: boolean;
@@ -306,16 +365,15 @@ export function registerEmaTokenRoute(
         console.error('ema entitlement check failed', error instanceof Error ? error.name : 'unknown');
         return tokenError(c, 'temporarily_unavailable');
       }
-      if (entitled !== true) return refuse('no_entitlement');
+      if (entitled !== true) return refuse('no_entitlement', issuerId);
 
-      const issuedAt = gateway.now();
       const token = mintEmaAccessToken();
       const grantId = crypto.randomUUID();
       const inserted = await enterprise.store.insertGrant({
         id: grantId,
         orgId: trusted.org.id,
         linkId: link.id,
-        issuerId: trusted.issuer.id,
+        issuerId,
         agentkitSubject: link.agentkitSubject,
         clientId: credentials.clientId,
         scopes,
@@ -323,8 +381,15 @@ export function registerEmaTokenRoute(
         expiresAt: issuedAt + EMA_ACCESS_TOKEN_TTL_SECONDS * 1000,
         jti: verified.jti,
         tokenHash: await hashSecret(token),
+        replay: {
+          issuer: trusted.issuer.issuer,
+          tenant: trusted.issuer.tenant,
+          jti: verified.jti,
+          // Past this the assertion is refused as expired anyway.
+          expiresAt: (verified.expiresAt + ID_JAG_CLOCK_TOLERANCE_SECONDS) * 1000,
+        },
       });
-      if (inserted === 'replayed') return refuse('replayed');
+      if (inserted === 'replayed') return refuse('replayed', issuerId);
 
       const principal: Principal = {
         subject: link.agentkitSubject,
@@ -338,7 +403,7 @@ export function registerEmaTokenRoute(
         action: 'ema.token.issue',
         outcome: 'success',
         target: `org:${trusted.org.id}`,
-        detail: { role: link.role, scopes: scopes.join(' '), issuer: trusted.issuer.id },
+        detail: { role: link.role, scopes: scopes.join(' '), issuer: issuerId },
       });
       c.header('Cache-Control', 'no-store');
       c.header('Pragma', 'no-cache');

@@ -515,7 +515,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     // invocation path refuses it human approval; see invokeTool and the approval service.
     servicePrincipals: true,
     // An enterprise principal acts on its linked user's rows, narrowed to its organization's policy
-    // (see enterpriseScopedContext); it never holds mcp:manage and never decides approvals.
+    // (see enterpriseScopedContext); it never holds mcp:manage, never decides approvals and gets no
+    // artifact tools (the capability document marks those tools `enterprisePrincipals: false`).
     enterprisePrincipals: true,
     enterpriseEntitlement: options.enterprise?.checkEntitlement ? 'deployment-hook' : 'organization-registry',
     available(services) {
@@ -532,7 +533,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
-      if (artifactsServed(services)) {
+      // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
+      // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.
+      if (artifactsServed(services) && principal?.kind !== 'enterprise') {
         registerArtifactTools(server, principal, context);
         // The registry advertises the Files extension (see extensionDeps); only its tool lives here.
         if (services.config.fileTransferEnabled) {
@@ -547,7 +550,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         ...(services.config.mcpTasksEnabled
           ? { tasks: gatewayTaskAccess(callerContext(services, principal), JOB_START_GRACE_MS) }
           : {}),
-        ...(artifactsServed(services) && services.config.fileTransferEnabled
+        ...(artifactsServed(services) && services.config.fileTransferEnabled && principal?.kind !== 'enterprise'
           ? { files: { maxBytes: services.config.artifactsMaxBytes } }
           : {}),
       };

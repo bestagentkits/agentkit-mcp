@@ -6,6 +6,7 @@ import {
   MAX_ARTIFACT_TTL_S,
   MAX_ARTIFACTS_PER_OWNER,
 } from './artifacts/artifact-service.js';
+import { ENTERPRISE_PRINCIPAL_SCOPES } from './auth/principal.js';
 import { SCOPES } from './auth/scopes.js';
 import type { Principal } from './auth/verifier.js';
 import { MAX_CATALOG_ITEMS_PER_LIST } from './catalog/catalog-items.js';
@@ -66,6 +67,12 @@ const ToolRef = z.object({
       'Scopes an authenticated caller needs to use the tool (all of them; with scopesAnyOf, those every set shares)',
     ),
   scopesAnyOf: ScopeSets.optional(),
+  enterprisePrincipals: z
+    .literal(false)
+    .optional()
+    .describe(
+      'Present and false when an enterprise principal does not get this tool although its module serves enterprise principals',
+    ),
 });
 
 export const CapabilitiesDocument = z
@@ -290,12 +297,15 @@ interface ScopeRequirement {
 const MAX_PROBED_SCOPES = 8;
 
 /** A synthetic principal holding exactly `scopes`, used only to ask a module what it would register. */
-const probePrincipal = (scopes: readonly string[]): Principal => ({
+const probePrincipal = (scopes: readonly string[], kind: 'user' | 'enterprise' = 'user'): Principal => ({
   subject: 'capability-probe',
   clientId: 'capability-probe',
   scopes: [...scopes],
   expiresAt: 0,
-  kind: 'user',
+  kind,
+  ...(kind === 'enterprise'
+    ? { enterprise: { orgId: 'capability-probe', linkId: 'capability-probe', grantId: 'capability-probe' } }
+    : {}),
 });
 
 /** Every subset of `scopes`, smallest first, each in declaration order. */
@@ -333,7 +343,12 @@ function scopeRequirement(
  * Names of the tools `module` registers for a caller holding `scopes`. The module contract makes
  * registration synchronous and free of I/O; one that returns a promise breaks it and is refused.
  */
-function registeredTools(module: GatewayModule, services: ModuleServices, scopes: readonly string[]): Set<string> {
+function registeredTools(
+  module: GatewayModule,
+  services: ModuleServices,
+  scopes: readonly string[],
+  kind: 'user' | 'enterprise' = 'user',
+): Set<string> {
   const server = new McpServer({ name: 'capability-probe', version: '0' });
   const names = new Set<string>();
   const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
@@ -341,7 +356,7 @@ function registeredTools(module: GatewayModule, services: ModuleServices, scopes
     if (typeof args[0] === 'string') names.add(args[0]);
     return register(...args);
   }) as typeof server.registerTool;
-  const result: unknown = module.registerTools?.(server, services, probePrincipal(scopes));
+  const result: unknown = module.registerTools?.(server, services, probePrincipal(scopes, kind));
   if (result instanceof Promise) {
     result.catch(() => undefined);
     throw new TypeError('registerTools returned a promise; it must register synchronously');
@@ -352,16 +367,28 @@ function registeredTools(module: GatewayModule, services: ModuleServices, scopes
 /**
  * The static tools an enabled module registers, each with the scopes it needs: the module is asked
  * what it registers for a caller holding each subset of the scopes it enforces, and a tool needs the
- * smallest subsets that list it. Throws when the module's registration fails.
+ * smallest subsets that list it. For a module that serves enterprise principals, it is also asked as
+ * an enterprise principal holding every scope one may hold, and a tool missing then is marked
+ * `enterprisePrincipals: false`. Throws when the module's registration fails.
  */
 export function moduleTools(module: GatewayModule, services: ModuleServices): ToolRecord[] {
   const subsets = scopeSubsets(module.scopes);
   const listed = new Map(subsets.map((subset) => [subset.join(' '), registeredTools(module, services, subset)]));
   const toolsFor = (held: readonly string[]) => listed.get(held.join(' ')) ?? new Set<string>();
+  const enterprise =
+    module.enterprisePrincipals === true
+      ? registeredTools(
+          module,
+          services,
+          module.scopes.filter((scope) => ENTERPRISE_PRINCIPAL_SCOPES.includes(scope)),
+          'enterprise',
+        )
+      : null;
   return [...toolsFor(module.scopes)].map((name) => ({
     name,
     module: module.id,
     ...scopeRequirement(subsets, (held) => toolsFor(held).has(name)),
+    ...(enterprise && !enterprise.has(name) ? { enterprisePrincipals: false as const } : {}),
   }));
 }
 

@@ -77,21 +77,32 @@ authority.
    mints a 256-bit secret, shows it once and stores its SHA-256 hash. Public clients, Client ID
    Metadata Documents, DPoP and mTLS are not supported, and an ID-JAG carrying `cnf` is refused
    rather than accepted unbound. A request that authenticates no client gets `invalid_client`.
+   The client is authenticated (its secret compared in constant time with every client registered
+   under that client ID) before the assertion is even parsed, so a caller without valid credentials
+   always gets `invalid_client` and cannot learn which IdPs or tenants the instance trusts.
 4. **Strict ID-JAG validation** ([`id-jag.ts`](../../packages/core/src/enterprise/id-jag.ts)):
-   JOSE `typ` `oauth-id-jag+jwt`; an algorithm from the issuer's configured list (RS256, ES256,
-   PS256; default RS256 and ES256); signature against the issuer's JWKS; `iss` exactly the trusted
-   issuer; `aud` exactly the organization's audience (a string or a one-element array); `sub`,
-   `client_id`, `jti`, `iat` and `exp` present; not expired, not issued in the future, lifetime at
-   most 600 s, 5 s of clock skew; a multi-tenant issuer's `tenant` exactly the configured one;
+   JOSE `typ` `oauth-id-jag+jwt` (also `application/oauth-id-jag+jwt`, case-insensitively, per
+   RFC 7515 section 4.1.9); an algorithm from the issuer's configured list (RS256, ES256, PS256;
+   default RS256 and ES256); signature against the issuer's JWKS; `iss` exactly the trusted issuer;
+   `aud` exactly the organization's audience (a string or a one-element array); `sub`, `client_id`,
+   `jti`, `iat` and `exp` present; not expired, `iat` and `nbf` not in the future, lifetime at most
+   600 s, 5 s of clock skew; a multi-tenant issuer's `tenant` exactly the configured one;
    `client_id` exactly the authenticated client; every `resource` exactly `MCP_RESOURCE_URL`; and
-   `jti` used once per issuer (enforced by a unique index for longer than any accepted lifetime).
-   Every refusal answers one fixed `invalid_grant` description, so a caller never learns which
-   check failed; the reason is audited.
+   `jti` used once per issuer identifier and tenant. Replay records live in their own table
+   (`ema_jti_replay`), keyed on the issuer string rather than an issuer row, kept until the
+   assertion expires and never deleted with an issuer or organization, so removing and re-adding
+   either does not make a used assertion new; expired records are pruned, a bounded batch, when the
+   next assertion is accepted. Every assertion refusal answers one fixed `invalid_grant`
+   description, so a caller never learns which check failed; the reason is audited. The token
+   endpoint uses only RFC 6749 section 5.2 codes: a valid identity that is not authorized (not
+   linked, no policy, disabled organization, no entitlement, owner pin) is `invalid_grant` too, and
+   rate limiting is HTTP 429 with `Retry-After` and `invalid_request`.
 5. **Issuer confusion and cross-organization grants are impossible by construction.** An issuer
    and tenant pair is trusted by at most one organization on the instance (`issuer_taken`), so an
    ID-JAG routes to exactly one organization before its signature is checked against that
-   organization's keys only. The client must be registered by that same organization, the link
-   must be under that same issuer, and the organization's audience is this instance's EMA issuer
+   organization's keys only. That organization must be the authenticated client's own (else
+   `invalid_grant`), the link must be under that same issuer, and the organization's audience is
+   this instance's EMA issuer
    (a configuration copied from another instance is refused). Admins act only on organizations
    they created.
 6. **JWKS are fetched safely.** Through the gateway's SSRF-safe fetch
@@ -100,11 +111,23 @@ authority.
    runtime for 10 minutes; an unknown key id triggers one refetch at most every 30 s, which picks up
    an IdP's routine rotation without letting forged key ids force a fetch per request. An
    unreachable key set answers `503 temporarily_unavailable`, never `invalid_grant`.
-7. **Linking is explicit and confirmed by the person.** An admin declares a pending link (issuer,
-   enterprise `sub`, role) and receives a one-time code, valid 24 hours and stored hashed. The
-   AgentKit user redeems it at `POST /api/v1/ema/links/confirm` while signed in as themselves (a
-   `user` principal; delegated, service and enterprise principals are refused). Email addresses
-   are never used to link. The user lists their links and unlinks at any time.
+7. **Linking is explicit, confirmed by the person, and bounded by their consent.** An admin declares
+   a pending link (issuer, enterprise `sub`, role) and receives a one-time code, valid 24 hours and
+   stored hashed. The AgentKit user, signed in as themselves (a `user` principal; delegated, service
+   and enterprise principals are refused), can preview what the code would consent to
+   (`POST /api/v1/ema/links/preview`: organization name, role, scopes, servers and profile; a POST
+   so the code never appears in a URL) and redeems it at `POST /api/v1/ema/links/confirm`, which
+   records the role's policy at that moment on the link (`consented_scopes`, `consented_servers`,
+   `consented_profile`) and answers it. A client that sends `consent` as the preview showed it
+   confirms only that exact policy (`409 consent_mismatch` when the organization changed it in
+   between). Every grant and every request it makes gets the role's _current_ policy intersected
+   with that consent, so an organization widening a role later never grants more than the person
+   agreed to; a role that now names another profile exposes nothing, since a profile change cannot
+   be told apart from a widening. The person accepts a widening with
+   `POST /api/v1/ema/links/{id}/consent` (only the linked user, with `mcp:manage`); `GET
+   /api/v1/ema/links` shows each link's consent next to what its role offers now. Narrowing needs
+   no consent. Email addresses are never used to link. The user lists their links and unlinks at
+   any time.
 8. **A new `enterprise` principal kind.** An EMA access token resolves to a principal whose subject
    is the linked AgentKit user, so it acts only on that user's rows and EMA never overrides
    ownership. Its scopes are the role's scopes, narrowed by the ID-JAG's `scope` and the token
@@ -113,7 +136,12 @@ authority.
    change them. It reaches only modules that opt in with `enterprisePrincipals` (the gateway);
    account, contributor and Build with AK need a delegated AgentKit token exchange, which an EMA
    token cannot take part in. It cannot decide approvals, and it shares the linked user's rate
-   limits.
+   limits. It gets no artifact tools and no artifact routes: artifacts run on the linked user's
+   storage and budget and pull arbitrary allowed URLs, which no role policy can narrow, so the
+   gateway leaves them out for this kind and the capability document marks each such tool
+   `enterprisePrincipals: false`. Jobs (and anything else bound to a token's grant) are bound to the
+   principal's link (`ema-link:<linkId>`) rather than the per-token grant, so a catalog refresh it
+   started survives its next token; the grant behind each request is still audited.
    It is not a person acting directly for MCP Events either
    ([ADR 0015](0015-mcp-events-webhook-gateway.md)): an organization's client acting for the
    linked user under the organization's policy must not choose, prove or remove where that user's
@@ -125,29 +153,40 @@ authority.
    only to subscriptions that user made.
 9. **Policies narrow, per role.** A role's policy names its scopes, the HTTPS origins of upstream
    servers it may reach (matched against the origin of each of the user's connections) and
-   optionally which of the user's exposure profiles to use. For an enterprise principal the gateway
+   optionally which of the user's exposure profiles to use, each narrowed to the linked person's
+   consent (decision 7). For an enterprise principal the gateway
    context hides every other connection from listing, lookup by id or name, diagnosis and refresh,
    and the effective profile's connections are narrowed to the approved ones, so discovery, direct
    tools, `mcp_call_tool` and federated content reach nothing else
    ([`ema-scope.ts`](../../packages/core/src/enterprise/ema-scope.ts)). A named profile the user
-   deleted exposes nothing. The user's policies, approvals, quarantine and limits apply unchanged.
+   deleted exposes nothing. The user's policies, approvals, quarantine and limits apply unchanged,
+   and the policy summary resource (which needs `mcp:manage`, so an enterprise principal cannot read
+   it anyway) leaves out rules of connections the narrowed context does not list.
 10. **Opaque, short, revocable tokens; no passthrough.** An access token is `akema_` plus 256
     random bits, valid 300 s, with no refresh token (the client presents a new ID-JAG). Only its
     SHA-256 hash is stored, next to the grant, and every request looks the grant up in one indexed
-    query that also requires the link, issuer and policy to be unchanged since the grant was issued.
+    query that also requires its link, issuer, client, policy and organization to exist and to have
+    last changed strictly before the grant's issue time. The token endpoint takes that time before
+    its first read, so a change that lands while a token request runs (after the change's own
+    revocation statement) leaves a grant the lookup refuses.
     Upstreams are reached with the linked user's own stored credentials; the EMA token is never
     forwarded.
 11. **Lifecycle, each step audited.** Revocation happens first, then the change that caused it, so
     a failure in between leaves access revoked: admin revoke of one grant, membership change (a
     link's role), policy change or deletion, link deletion and user unlink, issuer removal, issuer
-    key rotation (with an optional new JWKS URL; the cache is dropped), client removal,
-    organization disable (`PATCH /api/v1/ema/orgs/{id}` with `{"disabled": true}`) and
+    key rotation (with an optional new JWKS URL; the cache is dropped), client removal (the lookup
+    also requires the client to still exist, so a client ID registered again does not revive old
+    grants), organization disable (`PATCH /api/v1/ema/orgs/{id}` with `{"disabled": true}`) and
     organization deletion. A disabled organization's grants are also refused by the per-request
     lookup, which requires the organization enabled and unchanged since the grant was issued, so
-    re-enabling never revives a grant; clients present a new ID-JAG. Audit rows carry `org:<id>/link:<id>/grant:<id>` in a new
-    `audit_events.enterprise` column; token endpoint refusals for a trusted issuer are audited under
-    the organization's admin once per reason and minute, and assertions from untrusted issuers are
-    not audited at all, so unauthenticated callers cannot fill the audit table. Grant rows are
+    re-enabling never revives a grant; clients present a new ID-JAG. Audit rows carry
+    `org:<id>/link:<id>/grant:<id>` in a new `audit_events.enterprise` column; token endpoint
+    refusals for a registered client ID are audited under its organization's admin once per reason
+    and minute, and requests naming a client ID no organization registered are not audited at all,
+    so unauthenticated callers cannot fill the audit table. Entitlement changes outside the
+    database are not revocations: removing an admin from `EMA_ADMIN_SUBJECTS` (default entitlement)
+    or a deployment hook changing its answer stops new grants, and live tokens work until they
+    expire, at most 300 s; disabling the organization ends them at once. Grant rows are
     kept 24 hours past expiry for the admin's grant list; up to 50 of an organization's expired
     rows are purged in the batch that records its next grant, so EMA adds no step to the scheduled
     run and nothing to its shared per-invocation budget (`SCHEDULED_RUN_BUDGET`).
@@ -194,9 +233,14 @@ that issues ID-JAGs, an MCP client with EMA enabled for that tenant, and a deplo
 the mode on. The tests in
 [`gateway-ema.test.ts`](../../packages/core/test/gateway/gateway-ema.test.ts) drive the whole flow
 against fake IdPs whose keys are generated per test: two organizations and users, expired and
-replayed assertions, revoked grants, issuer and audience mismatch, forged signatures, wrong scope,
-the registry entitlement and a hook replacing it, organization disable and deletion, membership
-and policy changes, key rotation, cross-organization attempts and the mode off; each adapter's
+replayed assertions (also after the issuer was removed and trusted again), revoked grants, issuer
+and audience mismatch, multi-tenant routing and tenant mismatch, an algorithm outside the issuer's
+list, future `iat` and `nbf`, the long and mixed-case `typ`, forged signatures, wrong client
+secrets and client authentication before any issuer lookup, wrong scope, the registry entitlement
+and a hook replacing it, organization disable and deletion, membership and policy changes, policy,
+role, issuer and client changes racing an issuance, link preview, consent and re-consent, artifact
+refusal, job binding across token refreshes, key rotation, cross-organization attempts and the mode
+off; each adapter's
 tests check that the default entitlement is in place with nothing extra configured. The
 `verified: false` marking stays until a real IdP proof of concept. They prove this implementation matches the specification as read; they do not prove
 interoperability.
@@ -220,8 +264,8 @@ interoperability.
    `POST .../clients` (the client ID the IdP puts in `client_id`; keep the returned secret),
    `POST .../policies` (a role with `mcp:discover` and `mcp:invoke` and the origins of upstreams
    you have connected), and `POST .../links` (the IdP `sub` of your test person and the role).
-5. **Confirm the link** as the AgentKit user who owns the connections:
-   `POST /api/v1/ema/links/confirm` with the code.
+5. **Confirm the link** as the AgentKit user who owns the connections: review it with
+   `POST /api/v1/ema/links/preview`, then `POST /api/v1/ema/links/confirm` with the code.
 6. **Configure the client** with the gateway's MCP URL, the client ID and secret, and EMA for the
    IdP tenant. Sign in at the IdP, call a tool, and confirm the audit shows `ema.token.issue` and a
    `gateway.tool.invoke` row with the `enterprise` column set.
@@ -244,13 +288,25 @@ interoperability.
 - Enterprise access to the account, contributor and Build with AK modules, and to `mcp:manage`.
 - An organization adding upstream servers for its people: the user connects upstreams, the
   organization only narrows.
+- Artifacts (`artifact_*` tools, the Files upload tool, `/api/v1/artifacts`) for an enterprise
+  principal.
+
+## Accepted limits
+
+- Any `EMA_ADMIN_SUBJECTS` admin can trust any https issuer without proving control of it, and the
+  first registration of an issuer and tenant pair takes it on the instance (`issuer_taken`). The
+  admin list is operator-configured; each link still needs its person's confirmation and consent,
+  which is the per-user gate.
+- Entitlement changes outside the database (an admin leaving `EMA_ADMIN_SUBJECTS`, a hook changing
+  its answer) leave live tokens working for up to 300 s.
 
 ## Consequences
 
-- One migration (`0014_enterprise_authorization`) with six tables and an audit column; the tables
-  exist on every instance but stay empty with the mode off.
+- One migration (`0014_enterprise_authorization`) with seven tables (organizations, issuers,
+  clients, policies, links with their consent, grants, and ID-JAG replay records) and an audit
+  column; the tables exist on every instance but stay empty with the mode off.
 - A token endpoint reachable without a gateway token. It reads nothing before cheap syntax checks,
-  writes nothing for an untrusted issuer except the per-network rate limit counter, and answers
+  writes nothing for an unknown client ID except the per-network rate limit counter, and answers
   every validation failure identically.
 - Each enterprise request costs one extra indexed query for the grant lookup, compared with an
   offline JWT check, plus a policy lookup each time the gateway context is loaded for it.

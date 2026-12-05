@@ -140,6 +140,7 @@ export const API_ERROR_CODES = [
     'issuer_taken',
     'unknown_role',
     'invalid_link_code',
+    'consent_mismatch',
     // Server side.
     'renewal_busy',
     'import_failed',
@@ -609,6 +610,7 @@ export const EmaClientView = z.object({
   orgId: z.string(),
   clientId: z.string().describe('The client ID the ID-JAG `client_id` claim and the token request must name'),
   createdAt: timestamp(),
+  updatedAt: timestamp().describe('When the client was registered; a grant issued before it does not work'),
 });
 export const EmaPolicyView = z.object({
   id: z.string(),
@@ -622,6 +624,15 @@ export const EmaPolicyView = z.object({
   createdAt: timestamp(),
   updatedAt: timestamp(),
 });
+export const EmaConsent = z
+  .object({
+    scopes: emaScopes(),
+    servers: z.array(z.string()),
+    profile: z.string().nullable(),
+  })
+  .describe(
+    "What the person consented to: the role's policy when they confirmed or last consented. A grant gets at most the intersection of this and the role's current policy; a role that now names another profile exposes nothing until the person consents again",
+  );
 export const EmaLinkView = z.object({
   id: z.string(),
   orgId: z.string(),
@@ -634,6 +645,7 @@ export const EmaLinkView = z.object({
   createdAt: timestamp(),
   updatedAt: timestamp(),
   confirmedAt: timestamp().nullable(),
+  consent: EmaConsent.nullable().describe('Null while pending'),
 });
 export const EmaGrantView = z.object({
   id: z.string(),
@@ -669,7 +681,27 @@ export const EmaClientCreated = z.object({
 export const EmaPolicyEnvelope = z.object({ policy: EmaPolicyView });
 export const EmaPolicyUpdate = z.object({ policy: EmaPolicyView, revoked: revoked() });
 export const EmaLinkList = z.object({ items: z.array(EmaLinkView), nextOffset: nextOffset() });
-export const EmaOwnLinks = z.object({ items: z.array(EmaLinkView) });
+/** What a person is asked to consent to for a link. */
+export const EmaConsentOffer = z
+  .object({
+    organization: z.object({ id: z.string(), name: z.string() }),
+    role: z.string(),
+    scopes: emaScopes(),
+    servers: z.array(z.string()).describe('HTTPS origins of upstream MCP servers the role may reach'),
+    profile: z.string().nullable().describe('Your exposure profile the role uses, or null for your default'),
+  })
+  .describe("The organization, the link's role and that role's current policy");
+export const EmaOwnLinks = z.object({
+  items: z.array(
+    EmaLinkView.extend({
+      offered: EmaConsentOffer.nullable().describe(
+        "What the link's role offers now (null when the role has no policy); when it differs from consent, POST /ema/links/{linkId}/consent to accept it",
+      ),
+    }),
+  ),
+});
+export const EmaLinkPreview = z.object({ consent: EmaConsentOffer });
+export const EmaLinkConsented = z.object({ link: EmaLinkView, consent: EmaConsentOffer });
 export const EmaLinkEnvelope = z.object({ link: EmaLinkView });
 export const EmaLinkCreated = z.object({
   link: EmaLinkView,
@@ -708,10 +740,10 @@ export const EmaTokenError = z
       'invalid_scope',
       'invalid_target',
       'unsupported_grant_type',
-      'access_denied',
       'temporarily_unavailable',
-      'rate_limited',
     ]),
     error_description: z.string(),
   })
-  .describe('RFC 6749 section 5.2 token error; the description never says which check failed');
+  .describe(
+    'RFC 6749 section 5.2 token error; the description never says which check failed. Rate limiting answers HTTP 429 with Retry-After and invalid_request',
+  );
