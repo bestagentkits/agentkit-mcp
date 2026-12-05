@@ -229,17 +229,28 @@ export async function invokeTool(
         'Repeat the exact call without requestState to request a new approval.',
       );
     }
+    // The approval binds the tool definition it was requested for; once that changed it can never
+    // be consumed, so asking the person again would loop.
+    if (state.fingerprint !== tuple.fingerprint) {
+      await auditConsume(state.approvalId, 'tool_changed');
+      return toolError(
+        'approval_invalid',
+        'The tool changed after this approval was requested, so the approval cannot be used',
+        'Repeat the exact call without requestState to request a new approval for the current tool.',
+      );
+    }
     if (approvalAnswer(request) === 'decline') {
       await auditConsume(state.approvalId, 'declined');
       return toolError(
         'approval_declined',
-        `The approval request was declined or cancelled in the client; approval ${state.approvalId} stays pending`,
-        `A person can still decide it at ${approvalPageUrl(ctx, state.approvalId)}; then repeat the exact call with that approvalId.`,
+        `The approval request was declined or cancelled in the client, so approval ${state.approvalId} was not used`,
+        `If nobody has decided it yet, a person can still decide it at ${approvalPageUrl(ctx, state.approvalId)}; ` +
+          'after an approval, repeat the exact call with that approvalId.',
       );
     }
     approvalId = state.approvalId;
     // The person may still be on the page: wait a little for the decision before asking again.
-    const status = await awaitDecision(ctx, owner, approvalId);
+    const status = await awaitDecision(ctx, owner, approvalId, request.mcpReq.signal);
     if (status === 'pending') {
       await audit({
         outcome: 'approval_required',
@@ -290,7 +301,7 @@ export async function invokeTool(
         'Ask a human to decide or let pending approvals expire, then repeat the call.',
       );
     }
-    const argsSealed = await sealApprovalArguments(ctx, owner, input.arguments);
+    const argsSealed = await sealApprovalArguments(ctx, owner, input.arguments, digest);
     const requested = await ctx.approvals.requestApproval({
       ...tuple,
       owner,

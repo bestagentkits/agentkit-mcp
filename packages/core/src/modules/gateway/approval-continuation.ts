@@ -1,8 +1,8 @@
 import { type CallToolResult, inputRequired, inputResponse, type ServerContext } from '@modelcontextprotocol/server';
 import { principalDigest } from '../../artifacts/artifact-intents.js';
 import { artifactPrincipal } from '../../artifacts/artifact-service.js';
+import { redactPayload } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
-import { argsDigest } from '../../policy/approvals.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import type { GatewayContext } from './context.js';
@@ -24,6 +24,8 @@ export const APPROVAL_INPUT_KEY = 'approval';
 export const APPROVAL_WAIT_MS = 15_000;
 /** How often that wait reads the approval again. */
 export const APPROVAL_POLL_MS = 1_000;
+/** Longest gap between those reads. */
+export const APPROVAL_MAX_POLL_MS = 4_000;
 
 /** Largest argument object (canonical JSON, UTF-8) kept for the approval page; larger ones show only the digest. */
 export const MAX_APPROVAL_ARGUMENT_BYTES = 16 * 1024;
@@ -143,41 +145,78 @@ export async function approvalInputRequired(
 }
 
 /**
- * Wait for a pending approval to be decided, up to {@link APPROVAL_WAIT_MS}. Returns the status it
- * last read; `pending` when the wait ran out.
+ * Wait for a pending approval to be decided, up to {@link APPROVAL_WAIT_MS}. Reads back off from
+ * {@link APPROVAL_POLL_MS} to {@link APPROVAL_MAX_POLL_MS} (at most 6 reads over the default wait),
+ * and the wait ends early when the caller cancels. Returns the status it last read; `pending` when
+ * the wait ran out or was cancelled.
  */
 export async function awaitDecision(
   ctx: GatewayContext,
   owner: string,
   approvalId: string,
+  signal?: AbortSignal,
   options: { waitMs?: number; pollMs?: number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<string | null> {
   const waitMs = options.waitMs ?? ctx.approvalWaitMs ?? APPROVAL_WAIT_MS;
-  const pollMs = options.pollMs ?? APPROVAL_POLL_MS;
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = options.sleep ?? ctx.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let delay = options.pollMs ?? APPROVAL_POLL_MS;
   let waited = 0;
   for (;;) {
     const approval = await ctx.approvals.get(owner, approvalId);
     if (!approval) return null;
-    if (approval.status !== 'pending' || waited >= waitMs) return approval.status;
-    await sleep(pollMs);
-    waited += pollMs;
+    if (approval.status !== 'pending' || waited >= waitMs || signal?.aborted) return approval.status;
+    const step = Math.min(delay, waitMs - waited);
+    await sleepUnlessAborted(sleep, step, signal);
+    waited += step;
+    delay = Math.min(delay * 2, APPROVAL_MAX_POLL_MS);
   }
 }
 
-/** The call's arguments sealed under the owner for the approval page, or undefined when too large. */
+/** Sleeps `ms`, or less when `signal` aborts first. */
+function sleepUnlessAborted(sleep: (ms: number) => Promise<void>, ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return sleep(ms);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const done = () => {
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    signal.addEventListener('abort', done, { once: true });
+    sleep(ms).then(done, (error: unknown) => {
+      signal.removeEventListener('abort', done);
+      reject(error);
+    });
+  });
+}
+
+/** What the sealed argument blob holds: the arguments as the page shows them and the call's digest. */
+interface SealedArguments {
+  argsDigest: string;
+  arguments: Record<string, unknown>;
+}
+
+/**
+ * The call's arguments sealed under the owner for the approval page, or undefined when too large.
+ * Values under credential-like keys and token-shaped strings are redacted first (the same rule as
+ * recorded audit payloads), so the page never shows a secret the agent passed; the sealed digest
+ * still binds the blob to the exact call.
+ */
 export async function sealApprovalArguments(
   ctx: GatewayContext,
   owner: string,
   args: Record<string, unknown>,
+  digest: string,
 ): Promise<string | undefined> {
   if (new TextEncoder().encode(canonicalJson(args)).byteLength > MAX_APPROVAL_ARGUMENT_BYTES) return undefined;
-  return JSON.stringify(await ctx.vault.sealData(args, { owner, connectionId: ARGS_BINDING }, ARGS_PURPOSE));
+  // JSON round trip: the redacted copy has null-prototype objects.
+  const shown = JSON.parse(JSON.stringify(redactPayload(args))) as Record<string, unknown>;
+  const blob: SealedArguments = { argsDigest: digest, arguments: shown };
+  return JSON.stringify(await ctx.vault.sealData(blob, { owner, connectionId: ARGS_BINDING }, ARGS_PURPOSE));
 }
 
 /**
- * The sealed arguments when they open under this owner and still match the approval's digest, so
- * the page never shows arguments other than the ones the approval is bound to; null otherwise.
+ * The sealed arguments when they open under this owner and were sealed for the approval's digest,
+ * so the page never shows arguments other than the ones the approval is bound to; null otherwise.
  */
 export async function openApprovalArguments(
   ctx: GatewayContext,
@@ -191,8 +230,8 @@ export async function openApprovalArguments(
       { owner, connectionId: ARGS_BINDING },
       ARGS_PURPOSE,
     );
-    if (!isRecord(opened) || (await argsDigest(opened)) !== digest) return null;
-    return opened;
+    if (!isRecord(opened) || opened.argsDigest !== digest || !isRecord(opened.arguments)) return null;
+    return opened.arguments;
   } catch {
     return null;
   }

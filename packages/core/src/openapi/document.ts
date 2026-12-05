@@ -516,7 +516,7 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'approvals',
     summary: 'Read one approval with what it decides: the connection, the tool and, while pending, the arguments',
     description:
-      'The approval page reads this before a person decides. Arguments are kept sealed with the deployment data key and cleared once the approval is denied or consumed.',
+      'The approval page reads this before a person decides. Arguments are kept sealed with the deployment data key, with credential-like values redacted, and cleared once the approval is decided or consumed. Only a person acting directly sees them, and each such read is audited.',
     access: 'manage',
     ok: { 200: 'ApprovalDetailEnvelope' },
     errors: { 404: ['not_found'] },

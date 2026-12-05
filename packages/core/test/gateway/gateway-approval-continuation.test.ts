@@ -1,4 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import {
+  APPROVAL_MAX_POLL_MS,
+  APPROVAL_POLL_MS,
+  APPROVAL_WAIT_MS,
+  awaitDecision,
+} from '../../src/modules/gateway/approval-continuation.js';
+import type { GatewayContext } from '../../src/modules/gateway/context.js';
 import { RESOURCE, rpc } from '../helpers.js';
 import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
 
@@ -123,9 +130,31 @@ describe('approval continuation: website fallback', () => {
     expect(stranger.status).toBe(404);
     expect((await h.api('GET', '/approvals/nope', h.manager)).status).toBe(404);
 
-    // A decided-then-consumed approval no longer carries its arguments.
+    // A delegated actor of the same owner may read the approval, not the arguments it cannot decide on.
+    const delegated = await h.issuer.sign({ sub: 'user-1', client_id: 'console', scope: MANAGE, act: { sub: 'bot' } });
+    const asDelegate = await h.api('GET', `/approvals/${approvalId}`, delegated);
+    expect(asDelegate.status).toBe(200);
+    expect(asDelegate.json.approval).toMatchObject({ id: approvalId, arguments: null });
+    // Only the read that returned arguments is audited.
+    const reads = await auditRows(h, 'gateway.approval.read_arguments');
+    expect(reads.map((r) => [r.outcome, r.target])).toEqual([['success', approvalId]]);
+
+    // A decided approval no longer carries its arguments.
     await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
     expect((await h.api('GET', `/approvals/${approvalId}`, h.manager)).json.approval.arguments).toBeNull();
+  });
+
+  it('redacts credential-like values before keeping the arguments, and still runs the exact call', async () => {
+    const h = await setup();
+    const args = { text: 'go', password: 'hunter2-secret', nested: { apiKey: 'k-123456' } };
+    const first = await modernCall(h, h.agent, call(args));
+    const approvalId = new URL(first.result.inputRequests.approval.params.url).pathname.split('/').at(-1) as string;
+    const shown = (await h.api('GET', `/approvals/${approvalId}`, h.manager)).json.approval.arguments;
+    expect(shown).toEqual({ text: 'go', password: '[redacted]', nested: { apiKey: '[redacted]' } });
+    await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
+    const done = await modernCall(h, h.agent, retry(first.result.requestState, args));
+    expect(done.result.content).toEqual([{ type: 'text', text: 'tool failed' }]);
+    expect(await upstreamCalls(h)).toBe(1);
   });
 
   it('keeps no arguments too large for the page, and never shows ones that fail the digest', async () => {
@@ -141,15 +170,34 @@ describe('approval continuation: website fallback', () => {
     expect((await h.api('GET', `/approvals/${approvalId}`, h.manager)).json.approval.arguments).toBeNull();
   });
 
-  it('clears the arguments of a denied approval', async () => {
+  const sealedOf = async (h: Harness, id: string) =>
+    (
+      await h.db
+        .prepare('SELECT args_sealed FROM approvals WHERE id = ?')
+        .bind(id)
+        .first<{ args_sealed: string | null }>()
+    )?.args_sealed ?? null;
+
+  it.each(['approved', 'denied'] as const)('clears the arguments once the approval is %s', async (decision) => {
     const h = await setup();
     const { approvalId } = await held(h);
-    await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'denied' });
-    const row = await h.db
-      .prepare('SELECT args_sealed FROM approvals WHERE id = ?')
-      .bind(approvalId)
-      .first<{ args_sealed: string | null }>();
-    expect(row?.args_sealed).toBeNull();
+    expect(await sealedOf(h, approvalId)).not.toBeNull();
+    await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision });
+    expect(await sealedOf(h, approvalId)).toBeNull();
+  });
+
+  it('clears the arguments of approvals that expired undecided on the next request, and keeps pending ones', async () => {
+    const h = await setup();
+    const expired = await held(h);
+    await h.db
+      .prepare('UPDATE approvals SET expires_at = ? WHERE id = ?')
+      .bind(Date.now() - 1, expired.approvalId)
+      .run();
+    expect(await sealedOf(h, expired.approvalId)).not.toBeNull();
+    const live = (await modernCall(h, h.agent, call({ text: 'later' }))).result.inputRequests.approval.params.url;
+    const liveId = new URL(live).pathname.split('/').at(-1) as string;
+    expect(await sealedOf(h, expired.approvalId)).toBeNull();
+    expect(await sealedOf(h, liveId)).not.toBeNull();
   });
 });
 
@@ -219,6 +267,24 @@ describe('approval continuation: in-band (URL elicitation)', () => {
     expect((await auditRows(h, 'gateway.approval.consume')).at(-1)?.detail.reason).toBe('denied');
   });
 
+  it('refuses at once a state whose tool changed while the approval was pending', async () => {
+    const h = await setup();
+    const { approvalId, requestState } = await held(h);
+    await h.db
+      .prepare(
+        "UPDATE catalog_tools SET fingerprint = 'sha256:changed', approved_fingerprint = CASE WHEN approved_fingerprint IS NULL THEN NULL ELSE 'sha256:changed' END WHERE name = 'fails'",
+      )
+      .run();
+    const answer = await modernCall(h, h.agent, retry(requestState));
+    expect(errorCode(answer)).toBe('approval_invalid');
+    expect(payload(answer.result).error.message).toContain('tool changed');
+    expect((await auditRows(h, 'gateway.approval.consume')).at(-1)).toMatchObject({
+      target: approvalId,
+      detail: { reason: 'tool_changed' },
+    });
+    expect(await upstreamCalls(h)).toBe(0);
+  });
+
   it('leaves the approval pending when the person declines in the client', async () => {
     const h = await setup();
     const { approvalId, requestState } = await held(h);
@@ -245,7 +311,7 @@ describe('approval continuation: in-band (URL elicitation)', () => {
       fingerprint: tool.fingerprint,
     });
     expect(errorCode(await modernCall(h, h.agent, retry(requestState)))).toBe('approval_invalid');
-    expect((await auditRows(h, 'gateway.approval.consume')).at(-1)?.detail.reason).toBe('mismatch');
+    expect((await auditRows(h, 'gateway.approval.consume')).at(-1)?.detail.reason).toBe('tool_changed');
     expect(await upstreamCalls(h)).toBe(0);
   });
 
@@ -253,5 +319,58 @@ describe('approval continuation: in-band (URL elicitation)', () => {
     const h = await setup();
     const form = await modernCall(h, h.agent, call(), { elicitation: { form: {} } });
     expect(payload(form.result)).toMatchObject({ status: 'approval_required' });
+  });
+});
+
+describe('approval continuation: waiting for a decision', () => {
+  /** A context whose approval stays pending for `pendingReads` reads, recording every sleep. */
+  function waitContext(pendingReads: number) {
+    let reads = 0;
+    const sleeps: number[] = [];
+    const ctx = {
+      approvals: {
+        get: async () => ({ status: ++reads > pendingReads ? 'approved' : 'pending' }),
+      },
+      sleep: async (ms: number) => {
+        sleeps.push(ms);
+      },
+    } as unknown as GatewayContext;
+    return { ctx, sleeps, reads: () => reads };
+  }
+
+  it('backs off between reads and gives up after the default wait', async () => {
+    const { ctx, sleeps, reads } = waitContext(Number.POSITIVE_INFINITY);
+    expect(await awaitDecision(ctx, 'user-1', 'id')).toBe('pending');
+    expect(sleeps[0]).toBe(APPROVAL_POLL_MS);
+    expect(Math.max(...sleeps)).toBe(APPROVAL_MAX_POLL_MS);
+    expect(sleeps.reduce((a, b) => a + b, 0)).toBe(APPROVAL_WAIT_MS);
+    expect(sleeps).toEqual([1000, 2000, 4000, 4000, 4000]);
+    expect(reads()).toBe(6);
+  });
+
+  it('returns the decision as soon as a read sees it', async () => {
+    const { ctx, sleeps } = waitContext(2);
+    expect(await awaitDecision(ctx, 'user-1', 'id')).toBe('approved');
+    expect(sleeps).toEqual([1000, 2000]);
+  });
+
+  it('stops waiting when the caller cancels', async () => {
+    const controller = new AbortController();
+    let reads = 0;
+    const ctx = {
+      approvals: {
+        get: async () => {
+          reads++;
+          return { status: 'pending' };
+        },
+      },
+      // The first sleep never ends on its own; the abort ends it.
+      sleep: () => {
+        controller.abort();
+        return new Promise<void>(() => {});
+      },
+    } as unknown as GatewayContext;
+    expect(await awaitDecision(ctx, 'user-1', 'id', controller.signal)).toBe('pending');
+    expect(reads).toBe(2);
   });
 });

@@ -173,11 +173,19 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
             expiresAt: at + ttlMs,
           })
         : undefined;
-      let extensionResults: unknown[] = [];
+      // Every new request also clears the sealed arguments of approvals (any owner's) that expired
+      // undecided, in the same batch, so no held call's arguments outlive its approval by more than
+      // the time to the deployment's next approval request. It costs the scheduled run nothing.
+      const clearExpired = db
+        .prepare(
+          `UPDATE approvals SET args_sealed = NULL WHERE rowid IN
+             (SELECT rowid FROM approvals WHERE args_sealed IS NOT NULL AND expires_at <= ? LIMIT ?)`,
+        )
+        .bind(at, EXPIRED_ARGUMENTS_CLEAR_BATCH);
+      const extension = also?.statements ?? [];
       // The extension's statements follow the insert in the batch.
-      if (also && also.statements.length > 0)
-        extensionResults = (await db.batch([insert, ...also.statements])).slice(1);
-      else await insert.run();
+      const results = await db.batch([insert, ...extension, clearExpired]);
+      const extensionResults = results.slice(1, 1 + extension.length);
       const row = await db
         .prepare(
           `SELECT id FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?
@@ -198,12 +206,11 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       const at = now();
       const row = await db
         .prepare(
-          `UPDATE approvals SET status = ?, decided_by_client_id = ?, decided_at = ?,
-             args_sealed = CASE WHEN ? = 'denied' THEN NULL ELSE args_sealed END
+          `UPDATE approvals SET status = ?, decided_by_client_id = ?, decided_at = ?, args_sealed = NULL
            WHERE id = ? AND owner = ? AND status = 'pending' AND expires_at > ? AND requester_client_id <> ?
            RETURNING *`,
         )
-        .bind(decision, decider.clientId, at, decision, id, decider.subject, at, decider.clientId)
+        .bind(decision, decider.clientId, at, id, decider.subject, at, decider.clientId)
         .first<ApprovalRow>();
       if (row) return { ok: true, approval: toApproval(row, at) };
       return { ok: false, reason: await failure(decider.subject, id, 'pending') };
@@ -260,6 +267,12 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
 }
 
 export type ApprovalService = ReturnType<typeof createApprovalService>;
+
+/**
+ * Most expired approvals whose sealed arguments one new approval request clears. Any decision and
+ * any consume clear them at once; this clears the ones that expired undecided.
+ */
+export const EXPIRED_ARGUMENTS_CLEAR_BATCH = 100;
 
 const TUPLE_MATCH =
   'owner = ? AND requester_client_id = ? AND connection_id = ? AND tool_name = ? AND fingerprint = ? AND args_digest = ?';

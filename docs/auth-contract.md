@@ -467,6 +467,8 @@ AgentKit authorization server serves that page for the hosted gateway: the perso
 with their own browser session, and the page reads `GET /approvals/{id}` and decides through
 `POST /approvals/{id}/decision` with a short-lived `mcp:manage` token of its own client, which no
 agent holds. The separation of duties above therefore holds for every decision made on the page.
+That no agent holds the page's client is enforced by the authorization server's client
+configuration, not by this gateway: it is the residual risk of separation of duties described above.
 
 - **Every host** gets `approvalUrl` next to `approvalId` in the `approval_required` answer, and can
   repeat the exact call with `approvalId` once a person approved it, as before.
@@ -477,16 +479,23 @@ agent holds. The separation of duties above therefore holds for every decision m
   and grant) and the approval's expiry. On the retry the gateway opens the state, checks each of
   those against the retried call and consumes the approval with the same single-use check an
   `approvalId` retry uses, which also refuses a tool whose fingerprint changed after the decision.
-  A still-pending approval is awaited for up to 15 seconds and then asked for again with a fresh
-  state; a denied one answers `approval_denied`; a `decline` or `cancel` answer returns
-  `approval_declined` and leaves the approval pending for the page or the `ak` CLI. A state that does
+  A tool whose fingerprint already differs from the state's answers `approval_invalid` at once
+  instead of asking again for an approval that could never be used. A still-pending approval is
+  awaited for up to 15 seconds (reads back off from 1 to 4 seconds, and the wait ends when the
+  caller cancels) and then asked for again with a fresh state; a denied one answers
+  `approval_denied`; a `decline` or `cancel` answer returns `approval_declined` without using the
+  approval, which the page or the `ak` CLI can still decide while it is pending. A state that does
   not open, has expired or does not match the call answers `approval_invalid`. Every refusal is
-  audited as `gateway.approval.consume` with its reason (`invalid_state`, `declined`, `denied`,
-  `mismatch`, ...).
+  audited as `gateway.approval.consume` with its reason (`invalid_state`, `tool_changed`,
+  `declined`, `denied`, `mismatch`, ...).
 - **Arguments for the page.** The held call's arguments are stored sealed with the approval while
-  it waits (at most 16 KB of canonical JSON; a larger call shows only its digest), returned by
-  `GET /approvals/{id}` only after they match the approval's digest, and cleared once the approval
-  is denied or consumed.
+  it waits (at most 16 KB of canonical JSON; a larger call shows only its digest), with values
+  under credential-like keys and token-shaped strings redacted by the same rule as recorded audit
+  payloads. The sealed blob carries the approval's argument digest, and `GET /approvals/{id}`
+  returns the arguments only when that digest matches, only to a person acting directly (the
+  principals that may decide), and audits each such read as `gateway.approval.read_arguments`.
+  They are cleared by any decision and by the consume, and each new approval request also clears
+  those of up to 100 approvals that expired undecided, in the same batch as its insert.
 
 The 2025-11-25 `-32042` URL elicitation error is not used: its retry carries no approval id.
 
@@ -715,12 +724,12 @@ neither a catalogued resource nor an expansion of a catalogued template); `-3260
 most 8,192 characters, completion values 1,024); `-32003` with `data.error = "insufficient_scope"`
 where no challenge answered; and `-32010` with `data.error` set to the code the tool envelope uses
 (`policy_denied`, `approval_unavailable` for a service principal's call that needs approval,
-`approval_invalid`, `approval_denied` and `approval_declined` for an approval retry,
 `rate_limited` with `retryAfter`, `too_large`, `budget_exceeded`, `auth_required`, `renewal_busy` with `retryable` and `retryAfterSeconds`, `gateway_unavailable`,
 `internal_error`, ...) plus `remediation` where one applies. Federated reads, gets and completions
 count against the `mcp_call_tool` limit.
 
-A direct tool call answers with the same envelope and codes, and counts against the same limit
+A direct tool call answers with the same envelope and codes, plus `approval_invalid`,
+`approval_denied` and `approval_declined` for an approval retry, which only `tools/call` has, and counts against the same limit
 before any lookup, so an alias that does not name an exposable tool of the caller's effective
 profile answers `tool_not_found` and still counts. Any exposable tool of that profile resolves,
 not only the ones its mode lists. An alias two tools share answers `tool_not_found` naming

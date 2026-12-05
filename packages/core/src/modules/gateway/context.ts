@@ -180,6 +180,8 @@ export interface GatewayContext {
   now: () => number;
   /** Longest wait on an in-band approval retry (see {@link GatewayModuleOptions.approvalWaitMs}). */
   approvalWaitMs?: number;
+  /** Waits between reads of a pending approval (see {@link GatewayModuleOptions.sleep}). */
+  sleep?: (ms: number) => Promise<void>;
   /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
   clientAddress(request: Request): string | undefined;
   /** Enterprise-Managed Authorization, present only with `EMA_ENABLED` on. */
@@ -347,6 +349,7 @@ async function build(
     artifacts,
     now,
     ...(options.approvalWaitMs !== undefined ? { approvalWaitMs: options.approvalWaitMs } : {}),
+    ...(options.sleep ? { sleep: options.sleep } : {}),
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
     enterprise: config.ema
       ? enterpriseRuntime(db, now, config.ema.adminSubjects, destinationPolicy, options)
