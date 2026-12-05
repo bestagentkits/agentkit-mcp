@@ -1,6 +1,12 @@
+import type { ServerContext } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
+import type { Principal } from '../../src/auth/verifier.js';
+import { parseConfig } from '../../src/config.js';
+import { BuildWithAkApiError, createApiClient } from '../../src/modules/build-with-ak/api-client.js';
+import { type BuildWithAkContext, withDelegation } from '../../src/modules/build-with-ak/delegation.js';
+import { ISSUER, RESOURCE } from '../helpers.js';
 import { BOTH, createHarness, payload, READ, WRITE } from './build-with-ak-harness.js';
-import { API_BASE, AUDIENCE } from './fake-build-with-ak.js';
+import { API_BASE, AUDIENCE, STORAGE_ORIGIN } from './fake-build-with-ak.js';
 
 /**
  * Compatibility with the standalone Build with AK MCP (build-with-ak-toolkits): the legacy error
@@ -43,6 +49,26 @@ describe('build_with_ak compatibility: legacy error codes', () => {
     expect(payload(result).error).not.toHaveProperty('legacyCode');
   });
 
+  it.each([
+    [409, 'STALE_REVISION'],
+    [400, undefined],
+  ])(
+    'drops an API code outside the safe pattern on HTTP %i and falls back to the status mapping',
+    async (status, legacyCode) => {
+      const h = await createHarness();
+      const client = await h.mcp(await h.token(READ));
+      const unsafe = 'QUOTA EXCEEDED <script>';
+      h.fake.state.nextApiResponse = () => Response.json({ error: 'Refused', code: unsafe }, { status });
+      const result = await client.callTool({ name: 'build_with_ak_get_listing', arguments: {} });
+      const error = payload(result).error;
+      expect(error).toMatchObject({ status });
+      expect(error).not.toHaveProperty('apiCode');
+      if (legacyCode === undefined) expect(error).not.toHaveProperty('legacyCode');
+      else expect(error.legacyCode).toBe(legacyCode);
+      expect(JSON.stringify(result)).not.toContain(unsafe);
+    },
+  );
+
   it('keeps the standalone code for an unknown template', async () => {
     const h = await createHarness();
     const client = await h.mcp(await h.token(READ));
@@ -76,6 +102,49 @@ describe('build_with_ak compatibility: legacy error codes', () => {
     expect(h.fake.state.apiRequests.filter((r) => r.path === '/media/finalize')).toHaveLength(0);
   });
 
+  it('keeps the standalone code for a storage PUT that fails before any answer', async () => {
+    const h = await createHarness({
+      wrapFetch: (inner) => async (input, init) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.startsWith(`${STORAGE_ORIGIN}/`)) throw new TypeError('fetch failed');
+        return inner(input, init);
+      },
+    });
+    const client = await h.mcp(await h.token(WRITE));
+    const result = await client.callTool({
+      name: 'build_with_ak_upload_media_payload',
+      arguments: { filename: 'logo.png', kind: 'logo', mimeType: 'image/png', base64Content: png(64) },
+    });
+    expect(payload(result).error).toMatchObject({ code: 'upload_failed', legacyCode: 'R2_UPLOAD_FAILED' });
+    // The presigned query never reaches the caller.
+    expect(JSON.stringify(result)).not.toContain('presigned-signature-value');
+    expect(h.fake.state.apiRequests.filter((r) => r.path === '/media/finalize')).toHaveLength(0);
+  });
+
+  it('keeps the standalone codes on a remote resource read', async () => {
+    const h = await createHarness();
+    const client = await h.mcp(await h.token(READ));
+    const read = async (body: Record<string, unknown>, status: number) => {
+      h.fake.state.nextApiResponse = () => Response.json(body, { status });
+      try {
+        await client.readResource({ uri: 'build-with-ak://remote/listing' });
+      } catch (error) {
+        return (error as { data?: unknown }).data;
+      }
+      throw new Error('the read did not fail');
+    };
+    expect(await read({ error: 'Conflict' }, 409)).toMatchObject({
+      error: 'conflict',
+      legacyCode: 'STALE_REVISION',
+      status: 409,
+    });
+    expect(await read({ error: 'Invalid or expired access token' }, 401)).toMatchObject({
+      error: 'auth_required',
+      legacyCode: 'AUTH_FAILED',
+      status: 401,
+    });
+  });
+
   it('keeps the standalone code for an unreachable API', async () => {
     const h = await createHarness({
       wrapFetch: (inner) => async (input, init) => {
@@ -91,6 +160,90 @@ describe('build_with_ak compatibility: legacy error codes', () => {
       legacyCode: 'NETWORK_ERROR',
       retryable: true,
     });
+  });
+});
+
+describe('build_with_ak compatibility: legacy codes for timeouts and cancellations', () => {
+  /** A fetch that never answers until its signal aborts. */
+  const hanging: typeof fetch = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) reject(signal.reason);
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  const request = { method: 'GET', path: '/listing' } as const;
+  const failure = async (promise: Promise<unknown>) => {
+    const error = await promise.then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(BuildWithAkApiError);
+    return error as BuildWithAkApiError;
+  };
+
+  it('maps an API request that times out to TIMEOUT', async () => {
+    const api = createApiClient({ baseUrl: API_BASE, fetch: hanging, timeoutMs: 20 });
+    const error = await failure(api.call(request, { token: 'dlg', secrets: ['dlg'] }));
+    expect(error.code).toBe('timeout');
+    expect(error.extra).toMatchObject({ legacyCode: 'TIMEOUT', retryable: true });
+  });
+
+  it('maps a cancelled API request to TIMEOUT', async () => {
+    const api = createApiClient({ baseUrl: API_BASE, fetch: hanging, timeoutMs: 60_000 });
+    const controller = new AbortController();
+    const pending = failure(api.call(request, { token: 'dlg', secrets: ['dlg'], signal: controller.signal }));
+    controller.abort();
+    const error = await pending;
+    expect(error.code).toBe('cancelled');
+    expect(error.extra).toMatchObject({ legacyCode: 'TIMEOUT' });
+  });
+
+  it('maps a cancelled storage PUT to TIMEOUT', async () => {
+    const controller = new AbortController();
+    const config = parseConfig(
+      {
+        MCP_RESOURCE_URL: RESOURCE,
+        OAUTH_ISSUER: ISSUER,
+        AUTH_MODE: 'required',
+        DEPLOY_ENV: 'test',
+        BUILD_WITH_AK_AUDIENCE: AUDIENCE,
+      },
+      { version: '0.0.0-test' },
+    );
+    const ctx: BuildWithAkContext = {
+      config,
+      audit: { record: async () => undefined },
+      exchanger: {
+        configured: true,
+        exchange: async () => ({ accessToken: 'dlg', scopes: [WRITE], expiresAt: Number.MAX_SAFE_INTEGER }),
+      },
+      api: { call: async () => null },
+      uploadFetch: (input, init) => {
+        controller.abort();
+        return hanging(input, init);
+      },
+      now: Date.now,
+    };
+    const principal: Principal = {
+      subject: 'user-1',
+      clientId: 'client-1',
+      scopes: [WRITE],
+      expiresAt: 0,
+      kind: 'user',
+    };
+    // Justified cast: withDelegation reads only the verified bearer token and the request's abort
+    // signal from the SDK's request context, which has no public constructor.
+    const serverContext = {
+      http: { authInfo: { token: 'subject-token' } },
+      mcpReq: { signal: controller.signal },
+    } as unknown as ServerContext;
+    const error = await failure(
+      withDelegation(ctx, principal, serverContext, { action: 'test', target: 'upload' }, WRITE, (session) =>
+        session.upload(`${STORAGE_ORIGIN}/staging/key-1`, new Uint8Array(4), 'image/png'),
+      ),
+    );
+    expect(error.code).toBe('cancelled');
+    expect(error.extra).toMatchObject({ legacyCode: 'TIMEOUT' });
   });
 });
 

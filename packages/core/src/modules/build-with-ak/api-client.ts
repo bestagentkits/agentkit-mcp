@@ -163,6 +163,10 @@ function responseError(status: number, envelope: unknown, headers: Headers, secr
   const text = raw ? scrubUpstreamText(raw, secrets) : '';
   const message = text ? `Build with AK answered HTTP ${status}: ${text}` : `Build with AK answered HTTP ${status}`;
   const extra: BuildWithAkErrorExtra = { status };
+  // Only a code matching this pattern is passed on, so an arbitrary upstream string is never echoed.
+  // A code that fails it is dropped: `legacyCode` then falls back to the status mapping (409 gives
+  // `STALE_REVISION`, other unmapped statuses none), where the standalone server passes the raw code
+  // through. Every code the API sends today matches.
   if (typeof body.code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(body.code)) extra.apiCode = body.code;
   const details = boundedDetails(body.details, secrets);
   if (details !== undefined) extra.details = details;

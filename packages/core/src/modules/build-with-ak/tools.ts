@@ -169,6 +169,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
 async function uploadPayload(session: DelegatedSession, input: z.infer<typeof uploadPayloadInputSchema>) {
   const bytes = decodeBase64(input.base64Content);
   if (!bytes) throw apiError('invalid_arguments', 'base64Content is not valid base64');
+  // Defensive only: the schema's `maxLength` (MAX_PAYLOAD_BASE64_CHARS) refuses longer base64 text
+  // first, as an MCP input validation error without a `legacyCode`, and text within it never
+  // decodes past MAX_PAYLOAD_BYTES. A client never sees this `PAYLOAD_TOO_LARGE`; it guards the limit
+  // should the schema and the constant ever drift apart.
   if (bytes.byteLength > MAX_PAYLOAD_BYTES)
     throw apiError('too_large', `Payload exceeds ${MAX_PAYLOAD_BYTES} bytes.`, { legacyCode: 'PAYLOAD_TOO_LARGE' });
   const intent = await session.call({

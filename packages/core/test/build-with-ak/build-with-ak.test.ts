@@ -360,8 +360,30 @@ describe('build_with_ak module: media', () => {
       },
     });
     expect(result.isError).toBe(true);
+    // The schema refuses it: an MCP input validation error in plain text, with no gateway error
+    // envelope and no legacyCode, so the defensive PAYLOAD_TOO_LARGE branch is never reached.
+    const text = (result.content as { type: string; text: string }[])[0]?.text ?? '';
+    expect(text).toMatch(/^Input validation error: .*base64Content/);
+    expect(JSON.stringify(result)).not.toContain('legacyCode');
+    expect(JSON.stringify(result)).not.toContain('PAYLOAD_TOO_LARGE');
     expect(h.fake.state.counts.token).toBe(0);
     expect(h.fake.state.apiRequests).toHaveLength(0);
+  });
+
+  it('uploads base64 text of exactly the schema limit, which decodes to at most the payload limit', async () => {
+    const h = await createHarness();
+    const client = await h.mcp(await h.token(WRITE));
+    const result = await client.callTool({
+      name: 'build_with_ak_upload_media_payload',
+      arguments: {
+        filename: 'cover.png',
+        kind: 'cover',
+        mimeType: 'image/png',
+        base64Content: 'A'.repeat(MAX_PAYLOAD_BASE64_CHARS),
+      },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(h.fake.state.storagePuts[0]?.bytes).toBe(MAX_PAYLOAD_BYTES);
   });
 
   it.each(['.', '..'])('refuses the dot-segment block id %j before any request', async (blockId) => {
