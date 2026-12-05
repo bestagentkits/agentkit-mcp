@@ -836,8 +836,10 @@ The data directory is created owner-only (`0700`) and the database with its `-wa
 is owner-only (`0600`); an existing database file is tightened on start.
 
 To have the AgentKit authorization server issue tokens for a self-hosted instance, register its
-`/mcp` URL in your AgentKit account and set `GATEWAY_VERIFICATION_TOKENS` to the token the
-registration shows; the instance then serves the proof itself
+`/mcp` URL in your AgentKit account (`POST /api/account/oauth/gateway-instances` on the
+authorization server) and set `GATEWAY_VERIFICATION_TOKENS` to the `verificationToken` it answers;
+the instance then serves the proof itself, and a reverse proxy in front of it must forward
+`/.well-known/agentkit-mcp-gateway`. Keep the token configured while the registration should last
 ([auth contract](docs/auth-contract.md#self-hosted-registration-proof)).
 
 A personal instance should set `GATEWAY_OWNER_SUBJECT` to its owner's AgentKit user id, and keep

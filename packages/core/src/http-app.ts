@@ -460,11 +460,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   app.get(new URL(resourceMetadataUrl).pathname, metadata);
   app.get('/.well-known/oauth-protected-resource', metadata);
   // A self-hosted gateway's registration proof. The tokens are public, so the route needs no auth;
-  // `no-store` makes a removed token stop verifying at once.
+  // `no-store`: the authorization server's next check sees exactly the tokens configured now.
   app.get(GATEWAY_PROOF_PATH, (c) => {
     if (!config.gatewayVerificationTokens) return c.notFound();
     c.header('Cache-Control', 'no-store');
-    c.header('X-Content-Type-Options', 'nosniff');
     return c.text(proofBody(config.gatewayVerificationTokens));
   });
   if (config.ema) {

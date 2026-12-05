@@ -35,6 +35,9 @@ describe('gateway HTTP surface', () => {
     expect(await proof.text()).toBe(
       'akgw_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nakgw_B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9\n',
     );
+    // The Host check still applies to the public proof.
+    const { app } = await createTestApp({ GATEWAY_VERIFICATION_TOKENS: `akgw_${'a'.repeat(43)}` });
+    expect((await app.fetch(new Request('https://evil.test/.well-known/agentkit-mcp-gateway'))).status).toBe(403);
   });
 
   it('answers unknown routes with a JSON 404', async () => {

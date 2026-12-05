@@ -311,7 +311,7 @@ describe('parseConfig GATEWAY_VERIFICATION_TOKENS', () => {
         message = (error as Error).message;
       }
       expect(message).toBe(
-        'GATEWAY_VERIFICATION_TOKENS must list akgw_ tokens exactly as the registration page shows them',
+        'GATEWAY_VERIFICATION_TOKENS must list akgw_ tokens exactly as the registration API returned them',
       );
       expect(message).not.toContain(value);
     }

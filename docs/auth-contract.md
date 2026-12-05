@@ -96,15 +96,21 @@ AgentKit user id, starts with a warning.
 
 The AgentKit authorization server issues tokens for a self-hosted instance's audience only after the
 operator registers the instance's resource URL in their account and proves control of its origin
-(registration lives on the authorization server). The proof is the registration's `akgw_` token on a
+(registration lives on the authorization server). The registration API (`POST /api/account/oauth/gateway-instances` on the authorization server,
+signed in as the operator) answers a `verificationToken`; the proof is that `akgw_` token on a
 line of its own at `https://<host>/.well-known/agentkit-mcp-gateway`, as `text/plain`, at most
 4096 bytes. Set `GATEWAY_VERIFICATION_TOKENS` (comma or whitespace separated) and the gateway serves
-that file itself, without authentication and with `Cache-Control: no-store`, so removing a token
-stops it verifying at once. Unset, the path answers 404. The tokens are public by design: they show
+that file itself, without authentication and with `Cache-Control: no-store`, so the authorization
+server's next check sees exactly the tokens configured now. Unset, the path answers 404. The tokens are public by design: they show
 that the operator controls the origin, and grant nothing. A malformed token or a file larger than
 the authorization server reads is refused at startup without echoing the value. A verified
 registration lets only the registering account authorize, with `skills:*` and `mcp:*` scopes only,
-and never allows token exchange, so the owner pin above stays the gateway's own check.
+and never allows token exchange. Keep the token served for as long as the registration should
+last: the authorization server re-checks the proof when its last success is older than 7 days, and
+a proof found missing at two checks between 24 hours and 7 days apart releases the URL, which any
+other account may then verify. A reverse proxy in front of the gateway must forward
+`/.well-known/agentkit-mcp-gateway`. Set the owner pin above as well, so the gateway refuses another
+account's tokens even if its registration is ever lost.
 
 To find your user id, call `server_info` with your own token while the instance is unpinned:
 `principal.subject` is your token's `sub`. Decoding the `sub` claim of your AgentKit access token

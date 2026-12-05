@@ -64,6 +64,20 @@ describe('worker entry', () => {
     warn.mockRestore();
   });
 
+  it('serves a changed registration proof without a redeploy', async () => {
+    const url = 'https://staging.mcp.agentkit.best/.well-known/agentkit-mcp-gateway';
+    expect((await worker.fetch(new Request(url), env)).status).toBe(404);
+    const first = `akgw_${'a'.repeat(43)}`;
+    const second = `akgw_${'b'.repeat(43)}`;
+    expect(await (await worker.fetch(new Request(url), { ...env, GATEWAY_VERIFICATION_TOKENS: first })).text()).toBe(
+      `${first}\n`,
+    );
+    // Only this key changed: the cached app is rebuilt with the new tokens.
+    expect(await (await worker.fetch(new Request(url), { ...env, GATEWAY_VERIFICATION_TOKENS: second })).text()).toBe(
+      `${second}\n`,
+    );
+  });
+
   it('logs a warning, without the value, for an owner pin that is not a lowercase UUID', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const res = await worker.fetch(new Request('https://staging.mcp.agentkit.best/healthz'), {

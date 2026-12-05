@@ -589,7 +589,7 @@ function parseVerificationTokens(raw: string | undefined): string[] | undefined 
   if (tokens.length === 0) return undefined;
   if (!tokens.every((token) => VERIFICATION_TOKEN.test(token))) {
     // Never echo the value: name the expected shape instead.
-    throw new Error('GATEWAY_VERIFICATION_TOKENS must list akgw_ tokens exactly as the registration page shows them');
+    throw new Error('GATEWAY_VERIFICATION_TOKENS must list akgw_ tokens exactly as the registration API returned them');
   }
   if (new TextEncoder().encode(proofBody(tokens)).length > GATEWAY_PROOF_MAX_BYTES) {
     throw new Error(`GATEWAY_VERIFICATION_TOKENS must fit in ${GATEWAY_PROOF_MAX_BYTES} bytes, one token per line`);
