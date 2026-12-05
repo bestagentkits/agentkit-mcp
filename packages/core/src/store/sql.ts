@@ -460,6 +460,50 @@ export const MIGRATIONS: readonly Migration[] = [
       ...revisionTriggers(),
     ],
   },
+  {
+    // Artifacts: files the gateway stores for a principal (uploaded, or pulled from an allowlisted
+    // transfer host). The bytes live in object storage under `storage_key`, a random key the gateway
+    // generated, never the id or the digest; this row is their only index. An upload claims a fresh
+    // key before writing, so concurrent uploads under one intent never write the same object. `owner`, `client_id` and
+    // `grant_id` bind the artifact to the principal that created it. The filename and a pulled
+    // artifact's source URL are sealed with the keyring (`sealed_meta`), so a database read alone
+    // does not reveal them. A deleted row stays until the scheduled GC has removed its bytes.
+    // Every statement is idempotent.
+    id: '0013_artifacts',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        grant_id TEXT,
+        connection_id TEXT,
+        storage_key TEXT UNIQUE,
+        mime_type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        sha256 TEXT,
+        origin TEXT NOT NULL,
+        status TEXT NOT NULL,
+        quarantine_reason TEXT,
+        sealed_meta TEXT NOT NULL,
+        ttl_ms INTEGER NOT NULL,
+        uploaded_at INTEGER,
+        finalized_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS artifacts_owner_created ON artifacts (owner, created_at)',
+      'CREATE INDEX IF NOT EXISTS artifacts_expires_at ON artifacts (expires_at)',
+      // Purging an idle service tenant deletes its row last in one batch. Its artifact rows point
+      // at stored bytes, so they are marked deleted and expired instead of removed: the scheduled
+      // artifact GC deletes the bytes, then the rows. As a trigger it costs the purge no query.
+      `CREATE TRIGGER IF NOT EXISTS artifacts_service_tenant_purge AFTER DELETE ON service_tenants
+        BEGIN
+          UPDATE artifacts SET status = 'deleted', expires_at = 0
+            WHERE owner = OLD.subject AND status <> 'deleted';
+        END`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
