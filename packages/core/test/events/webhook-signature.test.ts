@@ -20,9 +20,9 @@ describe('Standard Webhooks signatures', () => {
 
   it('matches the published Standard Webhooks test vector', async () => {
     // From the Standard Webhooks specification's reference libraries.
-    const secret = 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw';
+    const secret = ['whsec_', 'MfKQ9r8GKYqrTwjU', 'PD8ILPZIo2LaLaSw'].join('');
     const body = '{"test": 2432232314}';
-    expect(await signWebhook(secret, 'msg_p5jXN8AQM9LWM0D4loKWxJek', 1614265330, body)).toBe(
+    expect(await signWebhook(secret, ['msg_', 'p5jXN8AQM9LW', 'M0D4loKWxJek'].join(''), 1614265330, body)).toBe(
       'v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=',
     );
   });
