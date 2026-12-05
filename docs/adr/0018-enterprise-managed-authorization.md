@@ -1,0 +1,220 @@
+# ADR 0018: Enterprise-Managed Authorization and organizational access
+
+Status: proposed. Records a decision already implemented; the owner accepts or revises it.
+Verification: built and tested only against fake identity providers in this repository. No real
+enterprise IdP or MCP client has completed the flow against this gateway (see
+[Verification status](#verification-status)).
+
+## Context
+
+An organization wants its people to reach this gateway from an MCP client it manages (for example
+Claude for Enterprise) without each person approving an OAuth consent screen, and wants to decide
+centrally who may reach what, and to cut that access off at once when someone changes role or
+leaves. The MCP answer is the Enterprise-Managed Authorization extension:
+
+- **Extension:** `io.modelcontextprotocol/enterprise-managed-authorization`, stable, protocol
+  revision 2026-07-28 ([specification](https://github.com/modelcontextprotocol/ext-auth/blob/main/specification/stable/enterprise-managed-authorization/2026-07-28/enterprise-managed-authorization.mdx),
+  [overview](https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization)).
+- **Grant:** the Identity Assertion JWT Authorization Grant (ID-JAG). The extension cites
+  draft-ietf-oauth-identity-assertion-authz-grant-04; this implementation follows the latest
+  revision, [draft -06](https://www.ietf.org/archive/id/draft-ietf-oauth-identity-assertion-authz-grant-06.html)
+  (31 October 2026), whose processing rules (section 4.4.1) are a superset of -04's.
+- **Flow:** the client signs the person in at the enterprise IdP, exchanges the ID token there
+  (RFC 8693, `requested_token_type=urn:ietf:params:oauth:token-type:id-jag`, `audience` = the MCP
+  authorization server's issuer, `resource` = the MCP resource) for an ID-JAG, then presents the
+  ID-JAG to the MCP server's authorization server as an RFC 7523 JWT bearer grant
+  (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion`, client authentication)
+  and gets an access token for the MCP resource. Discovery is the authorization server metadata's
+  `authorization_grant_profiles_supported` containing `urn:ietf:params:oauth:grant-profile:id-jag`.
+
+Everything else this gateway does is authorized by AgentKit tokens: RFC 9068 JWTs from the
+AgentKit authorization server (`OAUTH_ISSUER`) that the gateway only verifies. The AgentKit
+authorization server does not accept ID-JAGs, and an enterprise IdP cannot mint AgentKit tokens.
+
+Ecosystem status on 4 December 2026, from the extension's implementation table, the official client
+matrix and vendor announcements: Claude is the first generally available client (24 August 2026,
+without dynamic client registration under EMA), VS Code 1.123 has a preview, and the client matrix
+lists no other entry. IdPs that issue ID-JAGs include Okta (Cross App Access), PingFederate 13.1,
+Descope, Athenz, Janssen 2.2.0 (draft -04, behind a flag) and ThunderID 1.0; Auth0, Scalekit and
+WorkOS are in early access, and Keycloak 26.7.0 is experimental on draft -01.
+
+## Two different trust relationships
+
+The gateway already has a consent model, and EMA must not blur it:
+
+- **Ordinary per-upstream consent** (unchanged): a person connects an upstream MCP server and, for
+  an OAuth upstream, authorizes the gateway at that upstream's own authorization server
+  ([ADR 0002](0002-upstream-auth-sealing.md)). That grant is between the person and that one
+  upstream; the gateway stores it sealed and uses it only for that person's calls.
+- **A supported enterprise trust relationship** (new): an organization's admin registers, on this
+  gateway, which IdP issuer it trusts, which clients it runs, which roles exist and what each role
+  may reach. That relationship authorizes _access to the gateway on behalf of a linked AgentKit
+  user_. It never creates, widens or replaces a per-upstream consent: an enterprise principal can
+  only use connections and credentials the linked user already set up, narrowed further by the
+  role's policy, and the gateway never forwards the enterprise token anywhere.
+
+So EMA is an additional way to obtain a gateway access token, not an additional source of upstream
+authority.
+
+## Decision
+
+1. **Off by default; validated at startup.** `EMA_ENABLED=true` turns the mode on and needs the
+   gateway module, a non-disabled `AUTH_MODE` and `EMA_ADMIN_SUBJECTS` (1 to 20 AgentKit user
+   ids). `EMA_ISSUER` (default `<MCP_RESOURCE_URL origin>/ema`) must be on the resource's origin and
+   differ from `OAUTH_ISSUER`. `EMA_ISSUER` or `EMA_ADMIN_SUBJECTS` without `EMA_ENABLED` fail at
+   startup. With the mode off nothing changes: no route, metadata, capability, extension or token
+   path exists, and a bearer shaped like an EMA token is verified as a JWT and fails. Community,
+   single-user (`GATEWAY_OWNER_SUBJECT`) and AgentKit SSO behavior is identical in both modes for
+   every AgentKit token.
+2. **The gateway is a minimal EMA authorization server of its own.** It serves RFC 8414 metadata at
+   `/.well-known/oauth-authorization-server/ema` (issuer, `token_endpoint`,
+   `grant_types_supported: [jwt-bearer]`, `authorization_grant_profiles_supported: [id-jag]`,
+   `client_secret_basic` and `client_secret_post`, no authorization endpoint, no list of trusted
+   issuers, as draft section 9.7 requires) and the token endpoint `POST /api/v1/ema/token`. The
+   protected resource metadata lists the EMA issuer _after_ the AgentKit issuer, so hosts that use
+   the first authorization server keep signing in with AgentKit.
+3. **Confidential clients only.** An organization registers each client ID it runs; the gateway
+   mints a 256-bit secret, shows it once and stores its SHA-256 hash. Public clients, Client ID
+   Metadata Documents, DPoP and mTLS are not supported, and an ID-JAG carrying `cnf` is refused
+   rather than accepted unbound. A request that authenticates no client gets `invalid_client`.
+4. **Strict ID-JAG validation** ([`id-jag.ts`](../../packages/core/src/enterprise/id-jag.ts)):
+   JOSE `typ` `oauth-id-jag+jwt`; an algorithm from the issuer's configured list (RS256, ES256,
+   PS256; default RS256 and ES256); signature against the issuer's JWKS; `iss` exactly the trusted
+   issuer; `aud` exactly the organization's audience (a string or a one-element array); `sub`,
+   `client_id`, `jti`, `iat` and `exp` present; not expired, not issued in the future, lifetime at
+   most 600 s, 5 s of clock skew; a multi-tenant issuer's `tenant` exactly the configured one;
+   `client_id` exactly the authenticated client; every `resource` exactly `MCP_RESOURCE_URL`; and
+   `jti` used once per issuer (enforced by a unique index for longer than any accepted lifetime).
+   Every refusal answers one fixed `invalid_grant` description, so a caller never learns which
+   check failed; the reason is audited.
+5. **Issuer confusion and cross-organization grants are impossible by construction.** An issuer
+   and tenant pair is trusted by at most one organization on the instance (`issuer_taken`), so an
+   ID-JAG routes to exactly one organization before its signature is checked against that
+   organization's keys only. The client must be registered by that same organization, the link
+   must be under that same issuer, and the organization's audience is this instance's EMA issuer
+   (a configuration copied from another instance is refused). Admins act only on organizations
+   they created.
+6. **JWKS are fetched safely.** Through the gateway's SSRF-safe fetch
+   ([ADR 0003](0003-ssrf-safe-upstream-egress.md)) with redirects refused, a 5 s budget, at most
+   64 KiB and 20 keys, and any private or symmetric key in the set refused. Key sets are cached per
+   runtime for 10 minutes; an unknown key id triggers one refetch at most every 30 s, which picks up
+   an IdP's routine rotation without letting forged key ids force a fetch per request. An
+   unreachable key set answers `503 temporarily_unavailable`, never `invalid_grant`.
+7. **Linking is explicit and confirmed by the person.** An admin declares a pending link (issuer,
+   enterprise `sub`, role) and receives a one-time code, valid 24 hours and stored hashed. The
+   AgentKit user redeems it at `POST /api/v1/ema/links/confirm` while signed in as themselves (a
+   `user` principal; delegated, service and enterprise principals are refused). Email addresses
+   are never used to link. The user lists their links and unlinks at any time.
+8. **A new `enterprise` principal kind.** An EMA access token resolves to a principal whose subject
+   is the linked AgentKit user, so it acts only on that user's rows and EMA never overrides
+   ownership. Its scopes are the role's scopes, narrowed by the ID-JAG's `scope` and the token
+   request's `scope`, and always to `skills:read`, `mcp:discover` and `mcp:invoke`: never
+   `mcp:manage`, so an organization can use the gateway under the controls the user set but never
+   change them. It reaches only modules that opt in with `enterprisePrincipals` (the gateway);
+   account, contributor and Build with AK need a delegated AgentKit token exchange, which an EMA
+   token cannot take part in. It cannot decide approvals, and it shares the linked user's rate
+   limits.
+9. **Policies narrow, per role.** A role's policy names its scopes, the HTTPS origins of upstream
+   servers it may reach (matched against the origin of each of the user's connections) and
+   optionally which of the user's exposure profiles to use. For an enterprise principal the gateway
+   context hides every other connection from listing, lookup by id or name, diagnosis and refresh,
+   and the effective profile's connections are narrowed to the approved ones, so discovery, direct
+   tools, `mcp_call_tool` and federated content reach nothing else
+   ([`ema-scope.ts`](../../packages/core/src/enterprise/ema-scope.ts)). A named profile the user
+   deleted exposes nothing. The user's policies, approvals, quarantine and limits apply unchanged.
+10. **Opaque, short, revocable tokens; no passthrough.** An access token is `akema_` plus 256
+    random bits, valid 300 s, with no refresh token (the client presents a new ID-JAG). Only its
+    SHA-256 hash is stored, next to the grant, and every request looks the grant up in one indexed
+    query that also requires the link, issuer and policy to be unchanged since the grant was issued.
+    Upstreams are reached with the linked user's own stored credentials; the EMA token is never
+    forwarded.
+11. **Lifecycle, each step audited.** Revocation happens first, then the change that caused it, so
+    a failure in between leaves access revoked: admin revoke of one grant, membership change (a
+    link's role), policy change or deletion, link deletion and user unlink, issuer removal, issuer
+    key rotation (with an optional new JWKS URL; the cache is dropped), client removal and
+    organization deletion. Audit rows carry `org:<id>/link:<id>/grant:<id>` in a new
+    `audit_events.enterprise` column; token endpoint refusals for a trusted issuer are audited under
+    the organization's admin once per reason and minute, and assertions from untrusted issuers are
+    not audited at all, so unauthenticated callers cannot fill the audit table. Grant rows are
+    kept 24 hours past expiry for the admin's grant list.
+12. **EMA complements entitlement.** The token endpoint issues nothing until a deployment-supplied
+    `GatewayModuleOptions.enterprise.checkEntitlement(agentkitSubject)` answers true for the linked
+    user. Without that hook (the default on both adapters today) every ID-JAG is refused with
+    `access_denied`; a hook that throws answers `503`. With `GATEWAY_OWNER_SUBJECT` set, a link
+    bound to anyone else gets no grant and its tokens are refused.
+13. **Coexistence with service principals** ([ADR 0011](0011-service-principals-and-machine-identity.md)).
+    The two are disjoint: a service principal works in its own client tenant and holds no link; an
+    enterprise principal works in its linked person's tenant and is never a service. The token
+    verifier dispatches on the `akema_` prefix, so neither path can produce the other's principal.
+14. **Advertised as unverified.** With the mode on, the capability registry lists the extension
+    with `verified: false` and `auth.enterpriseManaged.verified: false`, and the MCP server declares
+    the extension in its capabilities. Limits: 10 organizations per admin; 5 issuers, 20 clients,
+    50 policies and 1000 links per organization; 50 servers per policy; 60 token requests per
+    minute per client network (`ema_token` bucket).
+
+## Verification status
+
+A real proof of concept is not possible from this repository: it needs an enterprise IdP tenant
+that issues ID-JAGs, an MCP client with EMA enabled for that tenant, and a deployed gateway whose
+deployment wires an entitlement check. The tests in
+[`gateway-ema.test.ts`](../../packages/core/test/gateway/gateway-ema.test.ts) drive the whole flow
+against fake IdPs whose keys are generated per test: two organizations and users, expired and
+replayed assertions, revoked grants, issuer and audience mismatch, forged signatures, wrong scope,
+missing entitlement, membership and policy changes, key rotation, cross-organization attempts and
+the mode off. They prove this implementation matches the specification as read; they do not prove
+interoperability.
+
+### Owner steps to run a real proof of concept
+
+1. **Wire entitlement.** In the deployment that builds the gateway module, pass
+   `createGatewayModule({ enterprise: { checkEntitlement } })`, where `checkEntitlement` answers
+   whether an AgentKit user id holds the entitlement the hosted service requires (for example a
+   call to the AgentKit account service). Without it every request is refused.
+2. **Enable on staging only.** Set `EMA_ENABLED=true` and `EMA_ADMIN_SUBJECTS=<your AgentKit user
+   id>` on the staging Worker (leave `EMA_ISSUER` unset to use `https://<staging host>/ema`), deploy,
+   and check `GET /.well-known/oauth-authorization-server/ema` and `GET /api/v1/capabilities`.
+3. **Set up the IdP.** In an IdP that issues ID-JAGs (for example an Okta developer tenant with
+   Cross App Access), register this gateway as the resource application whose authorization server
+   issuer is the `EMA_ISSUER` value and whose resource is `MCP_RESOURCE_URL`, and register the MCP
+   client as the requesting application. Note the IdP's issuer, JWKS URL, tenant (if multi-tenant)
+   and signing algorithm.
+4. **Set up the organization** with an AgentKit token holding `mcp:manage` (not `mcp:invoke`):
+   `POST /api/v1/ema/orgs`, then `POST .../issuers` (issuer, JWKS URL, tenant, algorithms),
+   `POST .../clients` (the client ID the IdP puts in `client_id`; keep the returned secret),
+   `POST .../policies` (a role with `mcp:discover` and `mcp:invoke` and the origins of upstreams
+   you have connected), and `POST .../links` (the IdP `sub` of your test person and the role).
+5. **Confirm the link** as the AgentKit user who owns the connections:
+   `POST /api/v1/ema/links/confirm` with the code.
+6. **Configure the client** with the gateway's MCP URL, the client ID and secret, and EMA for the
+   IdP tenant. Sign in at the IdP, call a tool, and confirm the audit shows `ema.token.issue` and a
+   `gateway.tool.invoke` row with the `enterprise` column set.
+7. **Exercise revocation**: change the link's role, delete the policy, rotate the issuer and
+   unlink, checking each time that the client's next request is refused and a new ID-JAG reflects
+   the change.
+8. **Record the result** (IdP, client, versions, what worked and any deviation) in this ADR and
+   flip `verified` in [`capabilities.ts`](../../packages/core/src/capabilities.ts) only for the
+   combinations proven.
+
+## Not supported
+
+- Public clients, Client ID Metadata Documents, dynamic client registration and sender-constrained
+  tokens (DPoP, mTLS, `cnf`).
+- Refresh tokens: the draft advises against them; the client presents a new ID-JAG.
+- `authorization_details`, `act`, `aud_tenant`, `aud_sub` and email-based identity: ignored, and
+  never used for linking.
+- Enterprise access to the account, contributor and Build with AK modules, and to `mcp:manage`.
+- An organization adding upstream servers for its people: the user connects upstreams, the
+  organization only narrows.
+
+## Consequences
+
+- One migration (`0014_enterprise_authorization`) with six tables and an audit column; the tables
+  exist on every instance but stay empty with the mode off.
+- A token endpoint reachable without a gateway token. It reads nothing before cheap syntax checks,
+  writes nothing for an untrusted issuer except the per-network rate limit counter, and answers
+  every validation failure identically.
+- Each enterprise request costs one extra indexed query for the grant lookup, compared with an
+  offline JWT check, plus a policy lookup each time the gateway context is loaded for it.
+- Change notifications (`subscriptions/listen`) for an enterprise principal still follow the
+  linked user's whole catalog revision; they announce that something changed, never what, and the
+  lists they prompt are narrowed.
