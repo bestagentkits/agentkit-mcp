@@ -134,16 +134,15 @@ export function registerTasksExtension(server: McpServer, access: TaskAccess): v
  * Serve the extension's three methods without advertising it, each refusing with the same -32021 a
  * non-declaring client gets: the answer a 2025-11-25 request has always received while the extension
  * is on, although that era is never told of the extension (it is not defined before 2026-07-28).
+ * Every method, `tasks/update` included, checks only the task handle: the 2025 era does not carry
+ * `inputResponses` through to the handler, and a refusal reads nothing else.
  */
 export function registerTasksRefusal(server: McpServer): void {
-  for (const method of ['tasks/get', 'tasks/cancel'] as const) {
+  for (const method of ['tasks/get', 'tasks/update', 'tasks/cancel'] as const) {
     server.server.setRequestHandler(method, { params: TaskIdParams }, async () => {
       throw missingCapability();
     });
   }
-  server.server.setRequestHandler('tasks/update', { params: UpdateParams }, async () => {
-    throw missingCapability();
-  });
 }
 
 /**

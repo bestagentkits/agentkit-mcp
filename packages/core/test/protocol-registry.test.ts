@@ -165,11 +165,11 @@ describe('extension registry', () => {
       protocolVersions: ['2026-07-28'],
       condition: expect.stringContaining('MCP_TASKS_ENABLED'),
     });
-    // A 2025-11-25 request is not told of the extension, yet its methods keep the -32021 refusal.
-    // (tasks/update validates its params with the same schema as on 2026-07-28 first; the legacy
-    // path drops inputResponses, so it answers -32602 there, as it always has.)
-    for (const method of ['tasks/get', 'tasks/cancel']) {
-      const refused = await message(await gateway.fetchApp(MCP_URL, rpc(method, { taskId: 't-1' })));
+    // A 2025-11-25 request is not told of the extension, yet every one of its methods keeps the
+    // -32021 refusal, tasks/update included with the inputResponses it carries on 2026-07-28.
+    const params = { taskId: 't-1', inputResponses: { k: { action: 'accept' } } };
+    for (const method of ['tasks/get', 'tasks/update', 'tasks/cancel']) {
+      const refused = await message(await gateway.fetchApp(MCP_URL, rpc(method, params)));
       expect(refused.result, method).toBeUndefined();
       expect(refused.error).toEqual({
         code: -32021,
