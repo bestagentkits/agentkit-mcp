@@ -14,6 +14,7 @@ import {
   sqlAuditSink,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
+import { keepAliveInRequest, type WaitUntil, withRequestContext } from './request-context.js';
 
 /** Worker bindings. String vars come from wrangler.jsonc; secrets from `wrangler secret`. */
 export interface Env {
@@ -82,11 +83,6 @@ export interface Env {
 
 const VERSION = '0.0.0-development';
 
-/** The part of the Workers execution context this adapter uses. */
-interface WaitUntil {
-  waitUntil(promise: Promise<unknown>): void;
-}
-
 /** What Hono expects as an execution context; only `waitUntil` is ever called. */
 type ExecutionContextLike = Parameters<App['fetch']>[2];
 
@@ -98,13 +94,14 @@ type ExecutionContextLike = Parameters<App['fetch']>[2];
 let liveContext: WaitUntil | undefined;
 
 /**
- * The gateway module of requests: an event a request commits is delivered right away under that
- * request's `waitUntil` (the most recent live context, as for SkillX refreshes). Without a live
+ * The gateway module of requests: an event a request commits is delivered right away under the
+ * `waitUntil` of that same request (its async context), never of another request that happens to
+ * be live, so a concurrent request ending first cannot cut the attempt short. Without a request
  * context the attempt still runs, and the cron recovers it if the isolate stops first. Cron runs use
  * the plain module: their own delivery step, after the refresh, sends the events the run commits
  * within the run's Workers Free budget.
  */
-const workerGatewayModule = createGatewayModule({ background: (work) => liveContext?.waitUntil(work) });
+const workerGatewayModule = createGatewayModule({ background: keepAliveInRequest });
 const workerModules = DEFAULT_MODULES.map((module) =>
   module.id === workerGatewayModule.id ? workerGatewayModule : module,
 );
@@ -260,7 +257,10 @@ export default {
         { status: 503, headers: { 'Retry-After': '5' } },
       );
     }
-    // The execution context lets the app hand trace exports to waitUntil, after the response.
-    return ctx ? app.fetch(request, {}, ctx as ExecutionContextLike) : app.fetch(request);
+    // The execution context lets the app hand trace exports to waitUntil, after the response; the
+    // request context lets work the request commits find this request's waitUntil.
+    return withRequestContext(ctx, () =>
+      ctx ? app.fetch(request, {}, ctx as ExecutionContextLike) : app.fetch(request),
+    );
   },
 };

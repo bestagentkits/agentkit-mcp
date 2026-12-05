@@ -72,7 +72,9 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
    event and fanned it out to at least one subscription (a guard that did not hold, an event already
    recorded or a type nobody subscribed to starts nothing and costs no query), the deliveries of the
    new event are attempted right away (`deliverEvents`), kept alive past the response by the
-   runtime: `ctx.waitUntil` on Workers, the in-flight tracker on Node. A Worker cron run has no such
+   runtime: on Workers the `ctx.waitUntil` of the committing request itself (found through its
+   async context, so a concurrent request that ends first cannot cut the attempt short), the
+   in-flight tracker on Node. A Worker cron run has no such
    hook: it delivers what its own refresh committed in its delivery step (item 8), inside its budget.
    The attempt uses the same claim and lease, access recheck, SSRF guard, signature and outcome
    rules as the cron, and is bounded to 2 deliveries (the per-owner bound). An attempt that fails in
