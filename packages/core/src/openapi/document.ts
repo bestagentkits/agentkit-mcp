@@ -1,4 +1,12 @@
 import * as z from 'zod/v4';
+import { DOWNLOAD_INTENT_TTL_MS, INTENT_HEADER, UPLOAD_INTENT_TTL_MS } from '../artifacts/artifact-intents.js';
+import {
+  DEFAULT_ARTIFACT_TTL_S,
+  MAX_ARTIFACT_BYTES_PER_OWNER,
+  MAX_ARTIFACT_TTL_S,
+  MAX_ARTIFACTS_PER_OWNER,
+  MIN_ARTIFACT_TTL_S,
+} from '../artifacts/artifact-service.js';
 import { SCOPES } from '../auth/scopes.js';
 import { CapabilitiesDocument } from '../capabilities.js';
 import { MAX_CATALOG_ITEMS_PER_LIST } from '../catalog/catalog-items.js';
@@ -10,6 +18,7 @@ import {
 } from '../modules/gateway/limits.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
 import { APPROVAL_STATUSES, DECISION_FAILURES, DecisionBody, PolicyBody } from '../modules/gateway/rest-approvals.js';
+import { NewArtifactBody, PullArtifactBody } from '../modules/gateway/rest-artifacts.js';
 import {
   CATALOG_ITEM_FAILURES,
   PromptApprovalBody,
@@ -30,8 +39,8 @@ import * as S from './schemas.js';
  * `test/openapi.test.ts` fails when the committed file is stale or a route is undocumented.
  */
 
-type Method = 'get' | 'post' | 'patch' | 'delete';
-type Access = 'manage' | 'public';
+type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
+type Access = 'manage' | 'public' | 'intent';
 
 interface Operation {
   method: Method;
@@ -43,10 +52,10 @@ interface Operation {
   description?: string;
   access: Access;
   query?: readonly string[];
-  /** Name of the request body component. */
+  /** Name of the request body component, or `binary` for raw bytes. */
   body?: string;
-  /** Success responses: status to component name, `null` for no body, or `html` for a page. */
-  ok: Record<number, string | null | 'html'>;
+  /** Success responses: status to component name, `null` for no body, `html` for a page, `binary` for raw bytes. */
+  ok: Record<number, string | null | 'html' | 'binary'>;
   /** Operation-specific error codes by status, on top of the shared gate errors. */
   errors?: Record<number, readonly string[]>;
   /** Rate limit buckets the operation is charged against, besides `api_mutation` for changes. */
@@ -76,6 +85,12 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   NewProfileRequest: NewProfileBody,
   ProfilePatchRequest: ProfilePatch,
   NewJobRequest: NewJobBody,
+  NewArtifactRequest: NewArtifactBody.safeExtend({
+    ttlSeconds: NewArtifactBody.shape.ttlSeconds.unwrap().min(MIN_ARTIFACT_TTL_S).max(MAX_ARTIFACT_TTL_S).optional(),
+  }),
+  PullArtifactRequest: PullArtifactBody.safeExtend({
+    ttlSeconds: PullArtifactBody.shape.ttlSeconds.unwrap().min(MIN_ARTIFACT_TTL_S).max(MAX_ARTIFACT_TTL_S).optional(),
+  }),
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -119,6 +134,14 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   JobView: S.JobView,
   JobList: S.JobList,
   JobEnvelope: S.JobEnvelope,
+  ArtifactView: S.ArtifactView,
+  TransferTarget: S.TransferTarget,
+  ArtifactUsage: S.ArtifactUsage,
+  ArtifactList: S.ArtifactList,
+  ArtifactEnvelope: S.ArtifactEnvelope,
+  ArtifactUploadResult: S.ArtifactUploadResult,
+  ArtifactFinalizeResult: S.ArtifactFinalizeResult,
+  ArtifactDownloadResult: S.ArtifactDownloadResult,
   ClientMetadataDocument: S.ClientMetadataDocument,
   CapabilitiesDocument,
 };
@@ -498,6 +521,133 @@ const OPERATIONS: readonly Operation[] = [
   },
   {
     method: 'get',
+    path: '/artifacts',
+    operationId: 'listArtifacts',
+    tag: 'artifacts',
+    summary: "List the caller's live artifacts, newest first, with quota usage",
+    description:
+      'Every artifact of the token subject, whichever client created it. Every artifact operation answers 404 `artifacts_unavailable` while ARTIFACTS_ENABLED is off or no storage is bound.',
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'ArtifactList' },
+    errors: { 404: ['artifacts_unavailable'] },
+  },
+  {
+    method: 'post',
+    path: '/artifacts',
+    operationId: 'createArtifactUpload',
+    tag: 'artifacts',
+    summary: 'Reserve an artifact and get its upload target',
+    description: `PUT the exact bytes to the target within ${UPLOAD_INTENT_TTL_MS / 60_000} minutes, then finalize; an upload never finalized expires. At most ${MAX_ARTIFACTS_PER_OWNER} artifacts and ${MAX_ARTIFACT_BYTES_PER_OWNER / (1024 * 1024)} MiB per owner; the size limit is ARTIFACTS_MAX_BYTES. Retention after finalize defaults to ${DEFAULT_ARTIFACT_TTL_S / 3600} hours.`,
+    access: 'manage',
+    body: 'NewArtifactRequest',
+    ok: { 201: 'ArtifactUploadResult' },
+    errors: { 404: ['artifacts_unavailable'], 409: ['artifact_quota_exceeded'], 413: ['artifact_too_large'] },
+  },
+  {
+    method: 'post',
+    path: '/artifacts/pull',
+    operationId: 'pullArtifact',
+    tag: 'artifacts',
+    summary: 'Fetch an https URL on an allowed transfer host into a new artifact',
+    description:
+      'Only hosts in ARTIFACTS_TRANSFER_HOSTS, on public addresses, without credentials or redirects, up to ARTIFACTS_MAX_BYTES. Only the source host is kept in the metadata.',
+    access: 'manage',
+    body: 'PullArtifactRequest',
+    ok: { 201: 'ArtifactEnvelope' },
+    errors: {
+      403: ['transfer_host_not_allowed'],
+      404: ['artifacts_unavailable'],
+      409: ['artifact_quota_exceeded'],
+      413: ['artifact_too_large'],
+      422: ['artifact_refused'],
+      502: ['transfer_failed'],
+    },
+  },
+  {
+    method: 'get',
+    path: '/artifacts/{id}',
+    operationId: 'getArtifact',
+    tag: 'artifacts',
+    summary: "Read one artifact's metadata",
+    access: 'manage',
+    ok: { 200: 'ArtifactEnvelope' },
+    errors: { 404: ['artifacts_unavailable', 'not_found'] },
+  },
+  {
+    method: 'delete',
+    path: '/artifacts/{id}',
+    operationId: 'deleteArtifact',
+    tag: 'artifacts',
+    summary: 'Delete an artifact; it stops serving at once and its bytes are removed',
+    access: 'manage',
+    ok: { 204: null },
+    errors: { 404: ['artifacts_unavailable', 'not_found', 'artifact_not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/artifacts/{id}/finalize',
+    operationId: 'finalizeArtifact',
+    tag: 'artifacts',
+    summary: 'Verify an uploaded artifact (size, SHA-256, content) and settle it as ready or quarantined',
+    description:
+      'Idempotent: a repeated call answers the settled artifact with `alreadyFinalized: true`. Executables are refused and removed; archives, active markup and type mismatches are quarantined and never served.',
+    access: 'manage',
+    ok: { 200: 'ArtifactFinalizeResult' },
+    errors: {
+      404: ['artifacts_unavailable', 'not_found', 'artifact_not_found'],
+      409: ['artifact_not_uploaded'],
+      422: ['artifact_integrity_failed', 'artifact_refused'],
+    },
+  },
+  {
+    method: 'post',
+    path: '/artifacts/{id}/download',
+    operationId: 'createArtifactDownload',
+    tag: 'artifacts',
+    summary: 'Issue a short-lived download target for a ready artifact',
+    description: `The target is valid for ${DOWNLOAD_INTENT_TTL_MS / 60_000} minutes and authorizes whoever holds it; the artifact is re-checked on every download.`,
+    access: 'manage',
+    ok: { 200: 'ArtifactDownloadResult' },
+    errors: { 404: ['artifacts_unavailable', 'not_found'], 409: ['artifact_not_ready'] },
+  },
+  {
+    method: 'put',
+    path: '/artifact-transfers/{id}',
+    operationId: 'uploadArtifactBytes',
+    tag: 'artifact-transfers',
+    summary: 'Upload the bytes of a pending artifact (authorized by its upload intent)',
+    description: `No bearer token: the \`${INTENT_HEADER}\` header from the upload target authorizes this one artifact. The body must have exactly the declared size and digest; executables are refused. A failed upload may be retried with the same intent; a successful one uses it up.`,
+    access: 'intent',
+    body: 'binary',
+    ok: { 200: 'ArtifactEnvelope' },
+    errors: {
+      401: ['invalid_intent'],
+      404: ['artifacts_unavailable', 'artifact_not_found'],
+      409: ['artifact_upload_used'],
+      413: ['artifact_too_large'],
+      422: ['artifact_size_mismatch', 'artifact_digest_mismatch', 'artifact_refused'],
+      503: ['storage_unavailable', 'gateway_unavailable'],
+    },
+  },
+  {
+    method: 'get',
+    path: '/artifact-transfers/{id}',
+    operationId: 'downloadArtifactBytes',
+    tag: 'artifact-transfers',
+    summary: 'Download the bytes of a ready artifact (authorized by its download intent)',
+    description: `No bearer token: the \`${INTENT_HEADER}\` header from the download target authorizes this one artifact until it expires. Served as an attachment with \`Content-Security-Policy: default-src 'none'; sandbox\`, \`X-Content-Type-Options: nosniff\` and, when known, \`ETag\` and \`Repr-Digest\`.`,
+    access: 'intent',
+    ok: { 200: 'binary' },
+    errors: {
+      401: ['invalid_intent'],
+      404: ['artifacts_unavailable', 'artifact_not_found'],
+      409: ['artifact_not_ready'],
+      503: ['storage_unavailable', 'gateway_unavailable'],
+    },
+  },
+  {
+    method: 'get',
     path: '/profiles',
     operationId: 'listProfiles',
     tag: 'profiles',
@@ -615,6 +765,26 @@ const QUERY_PARAMETERS: Record<string, object> = {
   },
 };
 
+const INTENT_PARAMETER = {
+  name: INTENT_HEADER,
+  in: 'header',
+  required: true,
+  description: 'Transfer intent from an upload or download target; never put it in a URL or log',
+  schema: { type: 'string', maxLength: 2048 },
+};
+
+function requestBody(body: string) {
+  if (body === 'binary') {
+    return {
+      required: true,
+      content: {
+        'application/octet-stream': { schema: { type: 'string', contentMediaType: 'application/octet-stream' } },
+      },
+    };
+  }
+  return { required: true, content: { 'application/json': { schema: ref(body) } } };
+}
+
 const STATUS_TEXT: Record<number, string> = {
   200: 'OK',
   201: 'Created',
@@ -640,7 +810,7 @@ const isMutation = (op: Operation) => op.method !== 'get';
 
 /** The shared gate's errors, plus the operation's own, by status. */
 function errorTable(op: Operation): Record<number, string[]> {
-  if (op.access === 'public') return merge(op.errors ?? {});
+  if (op.access !== 'manage') return merge(op.errors ?? {});
   const shared: Record<number, string[]> = {
     401: ['invalid_token'],
     403: [
@@ -677,17 +847,19 @@ function sharedResponse(status: number, codes: readonly string[]): object | unde
 
 function errorResponse(op: Operation | undefined, status: number, codes: readonly string[]) {
   const sorted = [...codes].sort();
+  // The transfer routes take no bearer token: their 401 is the envelope alone, without a challenge.
+  const bearer = op?.access !== 'intent';
   const schemas: object[] = [ref('ErrorEnvelope')];
-  if (status === 401 || (status === 503 && codes.includes('temporarily_unavailable')))
+  if ((status === 401 && bearer) || (status === 503 && codes.includes('temporarily_unavailable')))
     schemas.push(ref('OAuthErrorBody'));
   if (codes.some((code) => ['forbidden_origin', 'forbidden_host', 'storage_unavailable'].includes(code))) {
     schemas.push(ref('GatewayErrorBody'));
   }
   if (op?.operationId === 'applyImport' && status === 503) schemas.push(ref('ImportFailed'));
   return {
-    description: `${STATUS_TEXT[status] ?? 'Error'}: ${sorted.map((code) => `\`${code}\``).join(', ')}`,
+    description: `${!bearer && status === 401 ? 'Missing or invalid transfer intent' : (STATUS_TEXT[status] ?? 'Error')}: ${sorted.map((code) => `\`${code}\``).join(', ')}`,
     ...(status === 429 || status === 503 ? { headers: RETRY_AFTER } : {}),
-    ...(status === 401 || status === 403
+    ...((status === 401 || status === 403) && bearer
       ? {
           headers: {
             'WWW-Authenticate': {
@@ -716,7 +888,14 @@ function operationObject(op: Operation) {
   for (const [status, body] of Object.entries(op.ok)) {
     const code = Number(status);
     if (body === null) responses[status] = { description: STATUS_TEXT[code] ?? 'OK' };
-    else if (body === 'html') {
+    else if (body === 'binary') {
+      responses[status] = {
+        description: 'The artifact bytes, as an attachment',
+        content: {
+          'application/octet-stream': { schema: { type: 'string', contentMediaType: 'application/octet-stream' } },
+        },
+      };
+    } else if (body === 'html') {
       responses[status] = {
         description: 'HTML page (status 200, 400, 429 or 503 with Retry-After)',
         content: { 'text/html': { schema: { type: 'string' } } },
@@ -730,7 +909,11 @@ function operationObject(op: Operation) {
   for (const [status, codes] of Object.entries(errorTable(op)).sort(([a], [b]) => Number(a) - Number(b))) {
     responses[status] = sharedResponse(Number(status), codes) ?? errorResponse(op, Number(status), codes);
   }
-  const parameters = [...pathParameters(op.path), ...(op.query ?? []).map((name) => QUERY_PARAMETERS[name])];
+  const parameters = [
+    ...pathParameters(op.path),
+    ...(op.query ?? []).map((name) => QUERY_PARAMETERS[name]),
+    ...(op.access === 'intent' ? [INTENT_PARAMETER] : []),
+  ];
   const manage = op.access === 'manage';
   return {
     operationId: op.operationId,
@@ -739,7 +922,7 @@ function operationObject(op: Operation) {
     ...(op.description ? { description: op.description } : {}),
     security: manage ? [{ bearerAuth: [SCOPES.mcpManage] }] : [],
     ...(parameters.length > 0 ? { parameters } : {}),
-    ...(op.body ? { requestBody: { required: true, content: { 'application/json': { schema: ref(op.body) } } } } : {}),
+    ...(op.body ? { requestBody: requestBody(op.body) } : {}),
     responses,
     ...(manage ? { 'x-required-scopes': [SCOPES.mcpManage] } : {}),
     ...(manage && isMutation(op) ? { 'x-forbidden-scopes': [SCOPES.mcpInvoke] } : {}),
@@ -784,7 +967,7 @@ export function buildOpenApiDocument() {
       version: '1.0.0',
       description: [
         'The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.',
-        `Every operation tagged other than \`capabilities\` and \`oauth-public\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Every operation tagged other than \`capabilities\`, \`oauth-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, message}\`; \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -812,6 +995,12 @@ export function buildOpenApiDocument() {
       { name: 'policies', description: "The owner's allow, deny and approve rules" },
       { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },
       { name: 'jobs', description: 'Durable background jobs (also served as MCP tasks)' },
+      { name: 'artifacts', description: 'Files uploaded or pulled into short-lived artifact storage' },
+      {
+        name: 'artifact-transfers',
+        description:
+          'Artifact byte transfers, authorized by a short-lived Artifact-Intent header instead of a bearer token',
+      },
       { name: 'oauth-public', description: 'Unauthenticated OAuth routes for browsers and authorization servers' },
     ],
     paths,
