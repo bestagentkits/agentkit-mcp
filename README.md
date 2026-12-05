@@ -797,7 +797,8 @@ are refused, so the remaining rows can only be removed from the database directl
 With `MODULES=gateway`, upstream requests pass the same SSRF checks as on Workers, and Node also pins
 each connection: a connect-time DNS lookup refuses any address outside that policy, so a hostname
 cannot pass the DNS check with a public address and then connect to a private, link-local or cloud
-metadata one. SkillX registry requests are pinned the same way; the token key-set and DNS-over-HTTPS
+metadata one. SkillX registry requests and MCP Events webhooks are pinned the same way, always
+refusing private addresses even with `UPSTREAM_ALLOW_PRIVATE_NETWORKS=true`; the token key-set and DNS-over-HTTPS
 requests, whose targets the operator sets, are not. Network egress rules that deny RFC 1918,
 link-local and metadata ranges are still good defense in depth for the container. Expired audit events and rate limit counters are purged at
 start and every 15 minutes; a failed run is logged by error name and retried on the next tick.

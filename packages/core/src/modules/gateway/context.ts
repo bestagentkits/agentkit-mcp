@@ -35,6 +35,13 @@ export interface GatewayModuleOptions {
   /** Underlying fetch wrapped by the SSRF guard (tests inject an in-process upstream). */
   fetch?: typeof fetch;
   /**
+   * Underlying fetch behind the SSRF guard for MCP Events webhook requests; defaults to `fetch`.
+   * Webhook destinations are public only, whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says, so a
+   * runtime that pins connections passes one that refuses private addresses at connect time
+   * instead of its upstream fetch, which honours the private-network opt-in.
+   */
+  eventsFetch?: typeof fetch;
+  /**
    * DNS check for upstream destinations: every resolved address must be public. Defaults to the
    * DoH resolver, so a public name pointing at a private or metadata address is refused in every
    * runtime. Tests inject a stub.
@@ -183,7 +190,7 @@ async function build(
         policy: destinationPolicy,
         now,
         source: new URL(config.resourceUrl).origin,
-        ...(options.fetch ? { fetch: options.fetch } : {}),
+        ...((options.eventsFetch ?? options.fetch) ? { fetch: options.eventsFetch ?? options.fetch } : {}),
         ...(options.sleep ? { sleep: options.sleep } : {}),
       })
     : undefined;

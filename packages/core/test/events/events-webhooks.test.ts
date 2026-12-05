@@ -65,7 +65,10 @@ function createReceiver() {
  * `background: true` gives the request-serving module a runtime hook, as the Worker and Node adapters
  * do, so committed events are delivered right away; `settle()` waits for those attempts.
  */
-async function setup(extraEnv: Record<string, string> = ENV, options: { background?: boolean } = {}) {
+async function setup(
+  extraEnv: Record<string, string> = ENV,
+  options: { background?: boolean; separateEventsFetch?: boolean } = {},
+) {
   const clock = { now: T0 };
   const now = () => clock.now;
   const receiver = createReceiver();
@@ -73,7 +76,11 @@ async function setup(extraEnv: Record<string, string> = ENV, options: { backgrou
   let upstreamFetch: typeof fetch | undefined;
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.hostname.endsWith('.example.com')) return receiver.handle(input, init);
+    if (url.hostname.endsWith('.example.com')) {
+      // With a separate webhook fetch, the upstream one must never carry a webhook request.
+      if (options.separateEventsFetch) throw new TypeError('webhook request on the upstream fetch');
+      return receiver.handle(input, init);
+    }
     if (upstreamState.down) throw new TypeError('connection refused');
     return (upstreamFetch as typeof fetch)(input, init);
   }) as typeof fetch;
@@ -83,7 +90,13 @@ async function setup(extraEnv: Record<string, string> = ENV, options: { backgrou
     sleeps.push(ms);
     clock.now += ms;
   };
-  const moduleOptions = { fetch: fetchImpl, resolver: stubResolver, now, sleep };
+  const moduleOptions = {
+    fetch: fetchImpl,
+    ...(options.separateEventsFetch ? { eventsFetch: receiver.handle as typeof fetch } : {}),
+    resolver: stubResolver,
+    now,
+    sleep,
+  };
   const inFlight: Promise<unknown>[] = [];
   // Immediate delivery attempts handed to the runtime hook, and every statement the app prepared.
   const kicks = { count: 0 };
@@ -306,6 +319,15 @@ describe('MCP Events: subscriptions', () => {
     expect(redactWebhookUrl('https://hooks.example.com/?k=v')).toBe('https://hooks.example.com/REDACTED');
     expect(redactWebhookUrl('https://hooks.example.com/')).toBe('https://hooks.example.com/');
     expect(redactWebhookUrl('not a url')).toBe('REDACTED');
+  });
+
+  it('sends verification and deliveries through the webhook fetch, never the upstream one', async () => {
+    const s = await setup(ENV, { background: true, separateEventsFetch: true });
+    await s.subscribe();
+    await s.requestApproval();
+    await s.settle();
+    expect((await s.deliveryRows())[0]).toMatchObject({ status: 'delivered', attempts: 1 });
+    expect(s.receiver.deliveries()).toHaveLength(1);
   });
 
   it('requires a person without mcp:invoke and caps subscriptions per owner', async () => {

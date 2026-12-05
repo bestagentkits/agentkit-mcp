@@ -92,10 +92,14 @@ export async function createNodeGateway(
     { allowPrivateNetworks: config.upstreamAllowPrivateNetworks },
     lookupOption(options),
   );
+  // MCP Events webhooks get their own pinned connections that always refuse private addresses:
+  // webhook destinations are public only, so the upstream private-network opt-in must not reach them.
+  const webhookEgress = createPinnedFetch({}, lookupOption(options));
   // A committed event's deliveries are attempted right after the commit; the process outlives the
   // request, and the tracker (when given) lets shutdown wait for the attempt.
   const gatewayModule = createGatewayModule({
     fetch: egress.fetch,
+    eventsFetch: webhookEgress.fetch,
     clientAddress: clientAddressOf,
     background: options.trackWork ?? (() => undefined),
   });
@@ -105,6 +109,7 @@ export async function createNodeGateway(
   const close = () => {
     db.close();
     egress.close().catch(() => undefined);
+    webhookEgress.close().catch(() => undefined);
     registryEgress.close().catch(() => undefined);
   };
   try {

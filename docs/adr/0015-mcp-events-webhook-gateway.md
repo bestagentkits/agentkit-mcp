@@ -153,7 +153,9 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
     gateway's own host, and public addresses only, whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says.
     The URL is checked when stored and again on every request through the SSRF-safe fetch
     ([ADR 0003](0003-ssrf-safe-upstream-egress.md)) with redirects refused, so a DNS change to a
-    private address after creation is refused at delivery. A request times out after 5 seconds.
+    private address after creation is refused at delivery. On Node the connection itself is pinned
+    by a webhook-only egress that refuses private addresses at connect time, independent of the
+    upstream egress and its private-network opt-in. A request times out after 5 seconds.
 13. **Verification challenge.** A new subscription is `pending_verification` and receives nothing.
     `POST .../{id}/verify` sends the signed control envelope `{"type":"verification","challenge"}`
     and activates the subscription only when the endpoint answers `2xx` with `{"challenge"}` echoed.
@@ -217,7 +219,9 @@ writes to the gateway's store or posts to a future ingestion endpoint, must prov
   offers no way to pin the connection to the checked address, so a resolver that answers publicly
   to the check and privately to the platform's own lookup moments later is not caught there; the
   same limitation applies to upstream egress ([ADR 0003](0003-ssrf-safe-upstream-egress.md)). The
-  Node adapter closes it: its egress pins every socket to an address the same policy allowed.
+  Node adapter closes it: webhook requests use their own pinned egress, separate from the upstream
+  one, whose connect-time lookup refuses every private, loopback, link-local and metadata address
+  whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says, so each socket connects only to a public address.
   Accepted because a Worker runs on Cloudflare's network rather than beside the operator's internal
   services, and the check still refuses every stable private answer.
 - **Turning the flag off** stops routes, producers and delivery; existing rows stay inert and are
