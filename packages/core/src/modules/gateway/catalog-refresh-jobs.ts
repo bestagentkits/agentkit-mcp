@@ -12,13 +12,7 @@ import {
   type JobOrigin,
   type JobPrincipal,
 } from '../../tasks/job-store.js';
-import {
-  clientDeclaresTasks,
-  createTaskResult,
-  registerTasksExtension,
-  runInBackground,
-  type TaskAccess,
-} from '../../tasks/mcp-tasks.js';
+import { clientDeclaresTasks, createTaskResult, runInBackground, type TaskAccess } from '../../tasks/mcp-tasks.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
@@ -322,7 +316,7 @@ export async function pollJob(
  * job acted on still exists; anything else reads as not found. A poll that finds a job abandoned by
  * a stopped runtime starts recovery in the background, or settles it when it was being cancelled.
  */
-function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGraceMs: number): TaskAccess {
+export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGraceMs: number): TaskAccess {
   async function lookup(taskId: string, ctx: ServerContext) {
     const authInfo = ctx.http?.authInfo;
     const principal = principalOf(authInfo);
@@ -368,17 +362,16 @@ export function startJob(
 }
 
 /**
- * `mcp_refresh_catalog` and the Tasks extension's methods, registered when `MCP_TASKS_ENABLED` is on.
- * A client that declared the extension on the request gets a task (`resultType: "task"`) at once and
- * polls `tasks/get`; any other client gets the refresh synchronously, under the same deadline.
+ * `mcp_refresh_catalog`, registered when `MCP_TASKS_ENABLED` is on. The Tasks extension's methods are
+ * attached through the extension registry with {@link gatewayTaskAccess}. A client that declared the
+ * extension on the request gets a task (`resultType: "task"`) at once and polls `tasks/get`; any
+ * other client gets the refresh synchronously, under the same deadline.
  */
 export function registerRefreshTask(
   server: McpServer,
   principal: Principal | undefined,
   load: () => Promise<GatewayContext>,
-  options: { startGraceMs: number },
 ): void {
-  registerTasksExtension(server, gatewayTaskAccess(load, options.startGraceMs));
   if (!hasScope(principal, SCOPES.mcpDiscover)) return;
   const owner = principal.subject;
   server.registerTool(

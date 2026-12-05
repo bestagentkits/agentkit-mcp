@@ -20,6 +20,7 @@ import {
   CALL_MAX_REDIRECTS,
   CALL_MAX_REQUESTS,
   describeFailure,
+  eraTracking,
   isRenewalBusy,
   RENEWAL_BUSY_RETRY_AFTER_S,
   recordFailure,
@@ -267,6 +268,7 @@ export async function invokeTool(
       if (isToolCallRequest(init?.body)) callAnswered = true;
     },
   });
+  const era = eraTracking(budget);
   let upstream: UpstreamTarget | undefined;
   let listChanged = false;
   const span = startUpstreamSpan(trace, {
@@ -285,6 +287,7 @@ export async function invokeTool(
         maxResultBytes: ctx.config.upstreamMaxResultBytes,
         // The allowance never refills, so a refused resume would leave the call waiting out its deadline.
         resumeFailureIsFinal: (error) => budget.caused(error),
+        ...era.options,
         // Also an unsure one: a call ended early fails closed (a read can be retried), while a call
         // left waiting holds the agent for the whole deadline. Only a refused resume that certainly
         // reconnects the standalone stream, which the call never reads, lets the call go on.
@@ -354,6 +357,8 @@ export async function invokeTool(
     }
     if (unknown) return unknownOutcome(failure, tool.risk === 'read');
     return toolError(failure.code, failure.message);
+  } finally {
+    await era.store(ctx, connection);
   }
 }
 

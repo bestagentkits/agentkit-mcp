@@ -152,7 +152,18 @@ describe('MCP Tasks: catalog refresh as a task', () => {
     const discover = await modern(h.fetchApp, h.agent, 'server/discover', {});
     expect(discover.body.result.capabilities.extensions).toHaveProperty([TASKS_ID]);
     const registry = await (await h.fetchApp('https://gw.test/api/v1/capabilities')).json();
-    expect(registry.extensions).toContainEqual({ id: TASKS_ID, enabled: true, compatibilityTools: [] });
+    expect(registry.extensions).toContainEqual(
+      expect.objectContaining({
+        id: TASKS_ID,
+        enabled: true,
+        compatibilityTools: [],
+        protocolVersions: ['2026-07-28'],
+      }),
+    );
+    // The extension is not defined on the 2025 era, so a legacy client is never told of it.
+    const legacy = await h.mcp(h.agent);
+    expect(legacy.getServerCapabilities()?.extensions ?? {}).not.toHaveProperty([TASKS_ID]);
+    await legacy.close();
 
     const created = await h.call(h.agent, { server: 'upstream' });
     expect(created.status).toBe(200);
@@ -203,7 +214,10 @@ describe('MCP Tasks: catalog refresh as a task', () => {
     const discover = await modern(h.fetchApp, h.agent, 'server/discover', {});
     expect(discover.body.result.capabilities.extensions ?? {}).not.toHaveProperty([TASKS_ID]);
     const registry = await (await h.fetchApp('https://gw.test/api/v1/capabilities')).json();
-    expect(registry.extensions.map((extension: Json) => extension.id)).not.toContain(TASKS_ID);
+    // The registry still lists it, as known and not served on this instance.
+    expect(registry.extensions).toContainEqual(
+      expect.objectContaining({ id: TASKS_ID, enabled: false, protocolVersions: [] }),
+    );
     const listed = await modern(h.fetchApp, h.agent, 'tools/list', {});
     expect(listed.body.result.tools.map((tool: Json) => tool.name)).not.toContain(TOOL);
     expect((await h.get(h.agent, 'anything')).body.error.code).toBe(-32601);

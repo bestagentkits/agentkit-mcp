@@ -21,8 +21,14 @@ import {
   MAX_HYBRID_LIMIT,
 } from './modules/gateway/profile-store.js';
 import type { GatewayModule, ModuleServices } from './modules/module.js';
-import { TASKS_EXTENSION_ID } from './tasks/mcp-tasks.js';
-import { DIAGNOSTICS_TOOL_NAMES, SUPPORTED_PROTOCOL_VERSIONS } from './tools/diagnostics-tools.js';
+import { PROTOCOL_ERAS, SUPPORTED_PROTOCOL_VERSIONS, UPSTREAM_PROTOCOL_VERSIONS } from './protocol/eras.js';
+import {
+  EXTENSION_REGISTRY,
+  type ExtensionAdapter,
+  nativeVersions,
+  type ServedFeatures,
+} from './protocol/extensions.js';
+import { DIAGNOSTICS_TOOL_NAMES } from './tools/diagnostics-tools.js';
 import { SKILL_COMPAT_TOOL_NAMES } from './tools/skill-compat-tools.js';
 
 /**
@@ -34,8 +40,8 @@ import { SKILL_COMPAT_TOOL_NAMES } from './tools/skill-compat-tools.js';
  * here, so the registry cannot drift from what `tools/list` serves.
  */
 
-/** The Skills over MCP extension identifier. */
-export const SKILLS_EXTENSION_ID = 'io.modelcontextprotocol/skills';
+/** The Skills over MCP extension identifier; owned by the extension registry. */
+export { SKILLS_EXTENSION_ID } from './protocol/extensions.js';
 
 const GATEWAY_MODULE_ID = 'gateway';
 
@@ -68,13 +74,30 @@ export const CapabilitiesDocument = z
       endpoint: z.string().describe('The MCP endpoint (the OAuth resource)'),
       sessions: z.literal('stateless').describe('No Mcp-Session-Id; the 2025 initialize era is served statelessly'),
     }),
-    extensions: z.array(
-      z.object({
-        id: z.string(),
-        enabled: z.boolean(),
-        compatibilityTools: z.array(z.string()).describe('Tools offering the same capability to hosts without it'),
-      }),
-    ),
+    extensions: z
+      .array(
+        z.object({
+          id: z.string(),
+          enabled: z
+            .boolean()
+            .describe('Served natively in at least one protocol version; false entries are known and not served'),
+          compatibilityTools: z.array(z.string()).describe('Tools offering the same capability to hosts without it'),
+          stage: z.enum(['experimental', 'beta', 'stable']).describe("The extension's own lifecycle stage"),
+          negotiation: z
+            .enum(['capabilities', 'authorization'])
+            .describe('Negotiated in capabilities.extensions, or in OAuth authorization metadata (never advertised)'),
+          protocolVersions: z.array(z.string()).describe('MCP revisions in which it is served natively'),
+          degradesTo: z.string().describe('What a host without it gets (or every host, when it is not served)'),
+          upstream: z
+            .enum(['pass-through', 'translated', 'not-forwarded'])
+            .describe("How an upstream's support for it is treated"),
+          condition: z
+            .string()
+            .optional()
+            .describe('When an optional extension is served on an instance; absent for one that is always served'),
+        }),
+      )
+      .describe('Every extension the registry knows; only enabled ones appear in capabilities.extensions'),
     modules: z.array(
       z.object({
         id: z.string(),
@@ -114,6 +137,11 @@ export const CapabilitiesDocument = z
         toolApprovalRequired: z
           .boolean()
           .describe('Newly discovered upstream tools, resources and prompts stay quarantined until approved'),
+        protocolVersions: z
+          .array(z.string())
+          .describe(
+            'MCP revisions the gateway can negotiate with upstreams, era by era in the order it tries the eras (newest first within an era); a connection that last negotiated a modern revision starts in that era',
+          ),
         maxResultBytes: z.number().int(),
         exposure: z
           .object({
@@ -319,6 +347,30 @@ function contributionOf(module: GatewayModule, services: ModuleServices): Module
   }
 }
 
+type ExtensionRecord = Capabilities['extensions'][number];
+
+/** One registry entry as the capability document shows it. */
+function extensionView(entry: ExtensionAdapter, features: ServedFeatures): ExtensionRecord {
+  const versions = nativeVersions(entry, features);
+  const upstream = new Set(PROTOCOL_ERAS.map((spec) => entry.upstream[spec.era].mode));
+  return {
+    id: entry.id,
+    enabled: versions.length > 0,
+    compatibilityTools: [...entry.fallback.tools],
+    stage: entry.stage,
+    negotiation: entry.negotiation,
+    protocolVersions: versions,
+    degradesTo: entry.fallback.description,
+    // The registry may treat eras differently; the document shows the least forwarding one.
+    upstream: upstream.has('not-forwarded')
+      ? 'not-forwarded'
+      : upstream.has('translated')
+        ? 'translated'
+        : 'pass-through',
+    ...(entry.requires ? { condition: entry.requires.condition } : {}),
+  };
+}
+
 /** Shown in place of a module's tools when its probe failed. */
 export const PROBE_FAILED_STATUS = 'its tools could not be listed';
 
@@ -343,11 +395,10 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       endpoint: config.resourceUrl,
       sessions: 'stateless',
     },
-    extensions: [
-      { id: SKILLS_EXTENSION_ID, enabled: true, compatibilityTools: [...SKILL_COMPAT_TOOL_NAMES] },
-      // Served with the gateway when enabled; a client without it gets the same tools synchronously.
-      ...(gateway && config.mcpTasksEnabled ? [{ id: TASKS_EXTENSION_ID, enabled: true, compatibilityTools: [] }] : []),
-    ],
+    // Tasks are served with the gateway module (which needs a database) when MCP_TASKS_ENABLED is on.
+    extensions: EXTENSION_REGISTRY.map((entry) =>
+      extensionView(entry, { tasks: gateway !== undefined && config.mcpTasksEnabled }),
+    ),
     modules: [
       {
         id: 'skills',
@@ -386,6 +437,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       ? {
           oauth: true,
           toolApprovalRequired: config.upstreamRequireToolApproval,
+          protocolVersions: [...UPSTREAM_PROTOCOL_VERSIONS],
           maxResultBytes: config.upstreamMaxResultBytes,
           exposure: {
             modes: [...EXPOSURE_MODES],

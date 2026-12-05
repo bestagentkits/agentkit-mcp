@@ -145,6 +145,21 @@ export {
 export { DEFAULT_MODULES } from './modules/registry.js';
 export * from './net/index.js';
 export * from './policy/index.js';
+export { type BridgeRule, type BridgeTreatment, PROTOCOL_BRIDGE } from './protocol/bridge.js';
+export {
+  eraOfVersion,
+  PROTOCOL_ERAS,
+  type ProtocolEra,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  upstreamEraOrder,
+} from './protocol/eras.js';
+export {
+  attachExtensions,
+  EXTENSION_REGISTRY,
+  type ExtensionAdapter,
+  nativeExtensionIds,
+  registryProblems,
+} from './protocol/extensions.js';
 export { BUILTIN_SKILL_FILES } from './skills/builtin-skills.js';
 export {
   type CompositeSkillProviderOptions,

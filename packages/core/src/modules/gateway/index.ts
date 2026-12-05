@@ -7,6 +7,7 @@ import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import {
   gatewayJobRunner,
+  gatewayTaskAccess,
   JOB_MAINTENANCE_COST,
   JOB_RECOVERY_COST,
   registerRefreshTask,
@@ -368,9 +369,12 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerDiagnoseTool(server, principal, context);
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
-      if (services.config.mcpTasksEnabled) {
-        registerRefreshTask(server, principal, context, { startGraceMs: JOB_START_GRACE_MS });
-      }
+      if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
+    },
+    extensionDeps(services, principal) {
+      // The Tasks extension rides on the gateway's durable jobs; the registry attaches it for this access.
+      if (!services.config.mcpTasksEnabled) return {};
+      return { tasks: gatewayTaskAccess(callerContext(services, principal), JOB_START_GRACE_MS) };
     },
     dynamicTools(services, principal) {
       // A direct tool both reveals catalog metadata and invokes, so it needs both scopes.

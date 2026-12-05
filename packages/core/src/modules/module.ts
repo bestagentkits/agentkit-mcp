@@ -16,6 +16,7 @@ import type { AuditSink } from '../audit/audit.js';
 import type { Scope } from '../auth/scopes.js';
 import type { Principal } from '../auth/verifier.js';
 import type { GatewayConfig } from '../config.js';
+import type { ModuleExtensionDeps } from '../protocol/extensions.js';
 import type { SqlDatabase } from '../store/sql.js';
 
 /** Shared services a module receives. `db` is present only when the runtime binds a database. */
@@ -162,6 +163,12 @@ export interface GatewayModule {
    * including for anonymous callers.
    */
   scopeChallenge?(context: ScopeChallengeContext): ScopeChallenge | undefined;
+  /**
+   * What this module gives the extension registry's adapters for one request's server (see
+   * `attachExtensions`); an optional extension is served only when its dependency is present. Must
+   * not do I/O itself.
+   */
+  extensionDeps?(services: ModuleServices, principal: Principal | undefined): ModuleExtensionDeps;
   /**
    * Mount HTTP routes (REST management API) under the gateway app, at paths that start with
    * MODULE_ROUTE_PREFIX. The database schema is ready before those routes run; if it cannot be

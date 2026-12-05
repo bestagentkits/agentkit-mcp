@@ -93,7 +93,9 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
 8. **Opt-in advertisement.** `MCP_TASKS_ENABLED` (default off; staging turns it on) gates the extension capability, the
    `tasks/*` handlers and the `mcp_refresh_catalog` tool. A client that declares the extension on
    the request gets a task; any other client, including every 2025-era client, gets the same
-   refresh synchronously. The job store and `/api/v1/jobs` run whenever the gateway does.
+   refresh synchronously. The job store and `/api/v1/jobs` run whenever the gateway does. The
+   extension is attached through the extension registry
+   ([ADR 0016](0016-extension-registry-and-protocol-era-bridge.md)), on the 2026 era only.
 9. **Refreshes from MCP have their own rate limit.** `mcp_refresh_catalog` spends a per-owner
    `catalog_refresh` bucket (10 a minute, 300 a UTC day) before it answers in either mode, and the
    first refusal per window is audited. It never spends `api_mutation`: an agent token holds
