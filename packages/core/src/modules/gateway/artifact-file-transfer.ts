@@ -1,7 +1,7 @@
 import type { CallToolResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { principalDigest } from '../../artifacts/artifact-intents.js';
+import { FINALIZE_WINDOW_MS, principalDigest } from '../../artifacts/artifact-intents.js';
 import { ArtifactError, artifactPrincipal, validFilename } from '../../artifacts/artifact-service.js';
 import { findArtifactForPrincipal } from '../../artifacts/artifact-store.js';
 import { ARTIFACT_MIME_TYPES, type ArtifactMimeType } from '../../artifacts/content-inspection.js';
@@ -293,7 +293,9 @@ function uploadHandler(principal: Principal, load: () => Promise<GatewayContext>
         argsDigest: digest,
         artifactId: created.artifact.id,
         principal: await principalDigest(binding),
-        exp: Date.parse(created.upload.expiresAt),
+        // Valid as long as the artifact can be: the upload's deadline, plus the finalize window an
+        // upload that completes by then keeps. The row's own expiry still decides every retry.
+        exp: Date.parse(created.upload.expiresAt) + FINALIZE_WINDOW_MS,
       });
       // Justified cast: an `upload_required` result is the extension's, not a `CallToolResult`;
       // the SDK passes a `resultType` other than "complete" through on tools/call.

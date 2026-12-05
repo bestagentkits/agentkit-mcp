@@ -15,12 +15,12 @@ afterEach(() => {
   for (const fixture of fixtures.splice(0)) fixture.cleanup();
 });
 
-async function setup(env: Record<string, string> = {}) {
+async function setup(env: Record<string, string> = {}, clock?: { now: number }) {
   const fixture = r2Fixture();
   fixtures.push(fixture);
   const h = await createGatewayHarness(
     { ARTIFACTS_ENABLED: 'true', ...env },
-    { rateLimits: { api_mutation: [], tool_call: [] } },
+    { rateLimits: { api_mutation: [], tool_call: [] }, ...(clock ? { now: () => clock.now } : {}) },
     { artifactStorage: fixture.storage },
   );
   const agent = await h.token(AGENT, 'user-1', 'client-1', { grant_id: 'grant-1' });
@@ -393,6 +393,25 @@ describe('draft MCP File Transfer extension', () => {
     });
     const served = await h.fetchApp(download.url, { headers: download.headers });
     expect(await served.text()).toBe('hello from an agent\n');
+  });
+
+  it('finalizes on a retry after an upload that completed near the end of its target', async () => {
+    const clock = { now: Date.now() };
+    const { h, agent } = await setup(ENV, clock);
+    const args = { file: { id: 'f1', name: 'notes.txt', mimeType: 'text/plain', size: TEXT.byteLength } };
+    const first = await modern(h, agent, 'tools/call', { name: 'artifact_upload', arguments: args }, UPLOADS);
+    const [target] = first.result.uploads;
+    clock.now = Date.parse(target.expiresAt) - 1000;
+    expect(await putBytes(h, target, TEXT)).toBe(200);
+    clock.now += 5 * 60 * 1000;
+    const retry = await modern(
+      h,
+      agent,
+      'tools/call',
+      { name: 'artifact_upload', arguments: args, requestState: first.result.requestState },
+      UPLOADS,
+    );
+    expect(payload(retry.result).artifact).toMatchObject({ status: 'ready' });
   });
 
   it('answers -32021 to a client that did not declare upload, and a tool error to a file it cannot accept', async () => {

@@ -283,20 +283,25 @@ export async function releaseUpload(db: SqlDatabase, id: string, storageKey: str
     .run();
 }
 
-/** Record the bytes written under the claimed key. False when the row moved on (deleted or expired). */
+/**
+ * Record the bytes written under the claimed key, and keep the reservation until at least
+ * `reserveUntil` so the upload can still be finalized. False when the row moved on (deleted or
+ * expired).
+ */
 export async function markUploaded(
   db: SqlDatabase,
   id: string,
   storageKey: string,
   received: { size: number; sha256: string },
   now: number,
+  reserveUntil: number,
 ): Promise<boolean> {
   const result = await db
     .prepare(
-      `UPDATE artifacts SET uploaded_at = ?, size = ?, sha256 = ?, updated_at = ?
+      `UPDATE artifacts SET uploaded_at = ?, size = ?, sha256 = ?, updated_at = ?, expires_at = MAX(expires_at, ?)
        WHERE id = ? AND storage_key = ? AND status = 'pending' AND uploaded_at IS NULL AND expires_at > ?`,
     )
-    .bind(now, received.size, received.sha256, now, id, storageKey, now)
+    .bind(now, received.size, received.sha256, now, reserveUntil, id, storageKey, now)
     .run();
   return result.meta.changes === 1;
 }

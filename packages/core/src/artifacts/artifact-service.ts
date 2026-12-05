@@ -7,6 +7,7 @@ import type { CredentialVault } from '../upstream/credential-vault.js';
 import {
   type ArtifactIntent,
   DOWNLOAD_INTENT_TTL_MS,
+  FINALIZE_WINDOW_MS,
   INTENT_HEADER,
   intentNonce,
   openIntent,
@@ -427,7 +428,17 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       console.error('artifact write failed', error instanceof Error ? error.name : 'unknown');
       throw new ArtifactError('storage_unavailable', 'The artifact could not be stored; retry the upload');
     }
-    if (!(await markUploaded(db, record.id, key, { size: bytes.byteLength, sha256 }, now()))) {
+    const uploadedAt = now();
+    if (
+      !(await markUploaded(
+        db,
+        record.id,
+        key,
+        { size: bytes.byteLength, sha256 },
+        uploadedAt,
+        uploadedAt + FINALIZE_WINDOW_MS,
+      ))
+    ) {
       // Deleted or expired while the bytes were written: they belong to no row, so remove them now.
       await storage.delete([key]).catch(() => undefined);
       throw new ArtifactError('artifact_upload_used', 'The artifact is no longer waiting for an upload');

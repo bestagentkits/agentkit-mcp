@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { UPLOAD_INTENT_TTL_MS } from '../../src/artifacts/artifact-intents.js';
+import { FINALIZE_WINDOW_MS, UPLOAD_INTENT_TTL_MS } from '../../src/artifacts/artifact-intents.js';
 import { MAX_ARTIFACT_BYTES_PER_OWNER, sha256Hex } from '../../src/artifacts/artifact-service.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
@@ -227,6 +227,25 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
     const target = (await t.h.api('POST', `/artifacts/${id}/download`, t.manage)).json.download;
     t.clock.now += 5 * 60 * 1000 + 1;
     expect((await t.download(target)).status).toBe(401);
+  });
+
+  it('keeps an upload that completes near the end of its intent open for finalize', async () => {
+    const t = await setup();
+    const created = await t.create(t.manage, TEXT);
+    const id = created.json.artifact.id as string;
+    t.clock.now += UPLOAD_INTENT_TTL_MS - 1000;
+    expect((await t.put(created.json.upload, TEXT)).status).toBe(200);
+    // Past the original reservation, inside the finalize window the upload opened.
+    t.clock.now += 5 * 60 * 1000;
+    const finalized = await t.h.api('POST', `/artifacts/${id}/finalize`, t.manage);
+    expect(finalized.status).toBe(200);
+    expect(finalized.json.artifact.status).toBe('ready');
+
+    // An upload never finalized still expires once that window has passed.
+    const abandoned = await t.uploaded(TEXT);
+    expect(abandoned.sent.status).toBe(200);
+    t.clock.now += FINALIZE_WINDOW_MS + 1;
+    expect((await t.h.api('POST', `/artifacts/${abandoned.id}/finalize`, t.manage)).status).toBe(404);
   });
 
   describe('content inspection', () => {

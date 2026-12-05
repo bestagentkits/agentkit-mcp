@@ -69,7 +69,9 @@ targets and a `requestState`), and how a result offers download targets
    bearer token, send no cookies, allow any origin (CORS `*`, since only the header authorizes) and
    answer `Cache-Control: private, no-store`. An upload intent is single-use: the upload claims a
    fresh storage key on the row with a conditional update, and a failed write releases the claim,
-   so the same intent may retry an interrupted upload until one succeeds. A download intent is
+   so the same intent may retry an interrupted upload until one succeeds. A completed upload keeps
+   its reservation for at least 15 more minutes, so an upload that finishes near the end of its
+   intent can still be finalized. A download intent is
    tightly bounded rather than single-use (a browser or resumable client may need several GETs), and
    each GET re-checks that the artifact is still `ready`, bound to the intent's principal and
    unexpired, so a delete stops serving at once.
@@ -175,6 +177,7 @@ targets and a `requestState`), and how a result offers download targets
 | Bytes per owner           | 256 MiB                                           | `artifact-service.ts`       |
 | Retention after finalize  | 24 h default, 5 min to 7 days                     | `artifact-service.ts`       |
 | Upload intent             | 15 min, single successful use                     | `artifact-intents.ts`       |
+| Finalize window           | at least 15 min after the upload completes        | `artifact-intents.ts`       |
 | Download intent           | 5 min, repeatable, re-checked per GET             | `artifact-intents.ts`       |
 | Pull                      | 30 s, no redirects, allowlisted hosts             | `artifact-service.ts`       |
 | Inline upload (extension) | 256 KiB decoded                                   | `artifact-file-transfer.ts` |

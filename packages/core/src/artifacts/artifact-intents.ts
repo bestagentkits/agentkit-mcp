@@ -58,6 +58,11 @@ export function intentNonce(): string {
 export const INTENT_HEADER = 'Artifact-Intent';
 /** Lifetime of an upload intent, and of the pending artifact it creates. */
 export const UPLOAD_INTENT_TTL_MS = 15 * 60 * 1000;
+/**
+ * How long an uploaded, not yet finalized artifact stays reserved after its upload completes, at
+ * least: an upload that finishes near the end of its intent can still be finalized.
+ */
+export const FINALIZE_WINDOW_MS = 15 * 60 * 1000;
 /** Lifetime of a download intent; it may be used for several GETs within it. */
 export const DOWNLOAD_INTENT_TTL_MS = 5 * 60 * 1000;
 /** Longest token accepted, checked before any decoding. */
