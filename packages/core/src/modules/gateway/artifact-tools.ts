@@ -268,7 +268,8 @@ export async function readArtifactResource(
   uri: string,
 ): Promise<ReadResourceResult | null> {
   const id = artifactIdOfUri(uri);
-  if (!id || !gateway.config.artifactsEnabled || !gateway.artifacts) return null;
+  // Enterprise principals are refused on artifacts, so their reads stop here, before any lookup.
+  if (!id || principal.kind === 'enterprise' || !gateway.config.artifactsEnabled || !gateway.artifacts) return null;
   const record = await findArtifactForPrincipal(gateway.db, artifactPrincipal(principal), id, gateway.now());
   if (!record) return null;
   const view = await gateway.artifacts.view(record);

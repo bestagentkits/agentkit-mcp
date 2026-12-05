@@ -1,4 +1,4 @@
-import type { SqlDatabase, SqlStatement } from '../store/sql.js';
+import { batchChanges, type SqlDatabase, type SqlStatement } from '../store/sql.js';
 import {
   type ConsentedPolicy,
   consentedPolicy,
@@ -872,11 +872,28 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
      * within its organization), with its stored secret hash, for authenticating a token request
      * before anything else is looked up.
      */
+    /**
+     * The client a presented ID and secret hash name. Secrets are random values the gateway generated,
+     * so the hash names at most one client; matching it in the query means another organization
+     * registering the same client ID can never crowd the right client out of a candidate list.
+     */
+    async findClient(clientId: string, secretHash: string): Promise<ClientCandidate | null> {
+      const row = await db
+        .prepare(
+          `SELECT c.org_id, c.secret_hash, o.owner FROM ema_clients c JOIN ema_orgs o ON o.id = c.org_id
+           WHERE c.client_id = ? AND c.secret_hash = ?`,
+        )
+        .bind(clientId, secretHash)
+        .first<{ org_id: string; secret_hash: string; owner: string }>();
+      return row ? { orgId: row.org_id, owner: row.owner, secretHash: row.secret_hash } : null;
+    },
+
+    /** Up to a bounded number of clients registered under a client ID, oldest first, to audit a refusal. */
     async findClients(clientId: string): Promise<ClientCandidate[]> {
       const { results } = await db
         .prepare(
           `SELECT c.org_id, c.secret_hash, o.owner FROM ema_clients c JOIN ema_orgs o ON o.id = c.org_id
-           WHERE c.client_id = ? LIMIT ?`,
+           WHERE c.client_id = ? ORDER BY c.created_at, c.id LIMIT ?`,
         )
         .bind(clientId, MAX_CLIENT_CANDIDATES)
         .all<{ org_id: string; secret_hash: string; owner: string }>();
@@ -930,14 +947,17 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
      * Record a grant for an accepted ID-JAG, consuming its identifier: `replay` (issuer identifier,
      * tenant, jti) is recorded in `ema_jti_replay` in the same batch, so a replayed ID-JAG is refused
      * (`replayed`) even after its issuer or organization was removed and added again. Replay records
-     * and grants whose retention ended are purged in the same batch, bounded.
+     * and grants whose retention ended are purged in the same batch, bounded. The grant row is written
+     * only while every row it depends on is still unchanged since strictly before its `issued_at`
+     * (`changed` otherwise), the same test `findLiveGrant` applies, so a change racing the issuance
+     * is caught in the database itself, whatever the clocks of the instances involved.
      */
     async insertGrant(
       grant: Omit<EmaGrant, 'revokedAt' | 'revokedReason'> & { jti: string; tokenHash: string; replay: ReplayKey },
-    ): Promise<'ok' | 'replayed'> {
+    ): Promise<'ok' | 'replayed' | 'changed'> {
       const at = now();
       try {
-        await db.batch([
+        const results = await db.batch([
           db
             .prepare(
               `DELETE FROM ema_grants WHERE id IN (SELECT id FROM ema_grants WHERE org_id = ? AND expires_at < ? LIMIT 50)`,
@@ -955,7 +975,16 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
             .prepare(
               `INSERT INTO ema_grants (id, org_id, link_id, issuer_id, agentkit_subject, client_id, scopes, jti, token_hash,
                  issued_at, expires_at, revoked_at, revoked_reason)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+               SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL
+               WHERE EXISTS (
+                 SELECT 1 FROM ema_links l
+                 JOIN ema_issuers i ON i.id = ?4 AND i.org_id = l.org_id AND i.updated_at < ?10
+                 JOIN ema_clients c ON c.org_id = l.org_id AND c.client_id = ?6 AND c.updated_at < ?10
+                 JOIN ema_policies p ON p.org_id = l.org_id AND p.role = l.role AND p.updated_at < ?10
+                 JOIN ema_orgs o ON o.id = l.org_id AND o.disabled_at IS NULL AND o.updated_at < ?10
+                 WHERE l.id = ?3 AND l.org_id = ?2 AND l.status = 'active' AND l.agentkit_subject = ?5
+                   AND l.updated_at < ?10
+               )`,
             )
             .bind(
               grant.id,
@@ -971,7 +1000,7 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
               grant.expiresAt,
             ),
         ]);
-        return 'ok';
+        return batchChanges(results.at(-1)) === 0 ? 'changed' : 'ok';
       } catch (error) {
         if (unique(error)) return 'replayed';
         throw error;

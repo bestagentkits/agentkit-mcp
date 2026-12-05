@@ -112,6 +112,7 @@ type RefusalKind = keyof typeof REFUSALS;
 type RefusalReason =
   | IdJagFailure
   | 'replayed'
+  | 'changed_during_issuance'
   | 'wrong_client_secret'
   | 'not_linked'
   | 'no_policy'
@@ -288,16 +289,14 @@ export function registerEmaTokenRoute(
       // unchanged since strictly before it when the resource server looks the grant up.
       const issuedAt = gateway.now();
 
-      // Client authentication comes first. A client ID is unique only within its organization, so
-      // the presented secret is compared, in constant time, with every client registered under it.
+      // Client authentication comes first. A client ID is unique only within its organization, so the
+      // client is looked up by its ID and the hash of the presented secret together, then the hash is
+      // compared again in constant time.
       const presented = await hashSecret(credentials.secret);
-      const candidates = await enterprise.store.findClients(credentials.clientId);
-      let client: (typeof candidates)[number] | undefined;
-      for (const candidate of candidates) {
-        if (sameHash(candidate.secretHash, presented) && client === undefined) client = candidate;
-      }
+      const found = await enterprise.store.findClient(credentials.clientId, presented);
+      const client = found && sameHash(found.secretHash, presented) ? found : undefined;
       if (!client) {
-        for (const candidate of candidates) {
+        for (const candidate of await enterprise.store.findClients(credentials.clientId)) {
           await auditRefusal(gateway, candidate, 'wrong_client_secret', credentials.clientId);
         }
         return tokenError(c, 'invalid_client', { basic: credentials.basic });
@@ -390,6 +389,7 @@ export function registerEmaTokenRoute(
         },
       });
       if (inserted === 'replayed') return refuse('replayed', issuerId);
+      if (inserted === 'changed') return refuse('changed_during_issuance', issuerId);
 
       const principal: Principal = {
         subject: link.agentkitSubject,

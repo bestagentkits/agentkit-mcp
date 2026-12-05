@@ -29,6 +29,17 @@ const OTHER_URL = 'https://other.test/mcp';
 type Alg = 'RS256' | 'ES256' | 'PS256';
 
 /** A fake enterprise IdP: an issuer with a published key set it can rotate, minting ID-JAGs. */
+
+/** A consent echo that matches no policy, for requests refused before consent is compared. */
+const NO_CONSENT = { scopes: [], servers: [], profile: null };
+
+/** Preview a link code as the person would, then confirm it echoing exactly what the preview showed. */
+async function confirmLink(h: Awaited<ReturnType<typeof createGatewayHarness>>, token: string, code: string) {
+  const preview = await h.api('POST', '/ema/links/preview', token, { code });
+  const { organization: _organization, role: _role, ...consent } = preview.json.consent ?? NO_CONSENT;
+  return h.api('POST', '/ema/links/confirm', token, { code, consent });
+}
+
 async function createIdp(issuer: string, alg: Alg) {
   let generation = 0;
   let current: { kid: string; privateKey: CryptoKey; jwk: JWK };
@@ -198,9 +209,7 @@ async function setUpOrg(
   });
   expect(link.status).toBe(201);
   expect(link.json.link.status).toBe('pending');
-  const confirmed = await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, options.user, 'console'), {
-    code: link.json.linkCode,
-  });
+  const confirmed = await confirmLink(h, await h.token(MANAGE, options.user, 'console'), link.json.linkCode);
   expect(confirmed.status).toBe(200);
   expect(confirmed.json.link).toMatchObject({ status: 'active', agentkitSubject: options.user });
   // The person consented to exactly what the role offered when they confirmed.
@@ -815,12 +824,13 @@ describe('enterprise-managed authorization: lifecycle', () => {
     const token = after.json.access_token as string;
     // The person never consented to the new role's server: it is not reached until they do.
     expect(await serverNames(h, token)).toEqual([]);
-    const consented = await h.api(
-      'POST',
-      `/ema/links/${org.linkId}/consent`,
-      await h.token(MANAGE, 'user-1', 'console'),
-      {},
-    );
+    const person = await h.token(MANAGE, 'user-1', 'console');
+    // Consenting again without echoing what the role offers now is refused.
+    expect((await h.api('POST', `/ema/links/${org.linkId}/consent`, person, {})).status).toBe(400);
+    const listed = await h.api('GET', '/ema/links', person);
+    const offeredNow = listed.json.items.find((item: { id: string }) => item.id === org.linkId).offered;
+    const { organization: _organization, role: _role, ...echo } = offeredNow;
+    const consented = await h.api('POST', `/ema/links/${org.linkId}/consent`, person, { consent: echo });
     expect(consented.status).toBe(200);
     expect(consented.json.consent).toMatchObject({ role: 'viewer', servers: ['https://other.test'] });
     // Consenting widens what the live token reaches; it needs no new token.
@@ -918,14 +928,23 @@ describe('enterprise-managed authorization: lifecycle', () => {
       principal_type: 'delegated',
       act: { sub: 'agent' },
     });
-    const refused = await h.api('POST', '/ema/links/confirm', delegated, { code });
+    const refused = await h.api('POST', '/ema/links/confirm', delegated, { code, consent: NO_CONSENT });
     expect([403, 401]).toContain(refused.status);
     expect(
-      (await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, 'user-1'), { code: 'akemalc_wrong' })).json
-        .error,
+      (
+        await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, 'user-1'), {
+          code: 'akemalc_wrong',
+          consent: NO_CONSENT,
+        })
+      ).json.error,
     ).toBe('invalid_link_code');
-    expect((await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, 'user-1'), { code })).status).toBe(200);
-    const again = await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, 'user-2'), { code });
+    // Confirming without echoing what the preview showed is refused: nothing is agreed to unseen.
+    expect((await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, 'user-1'), { code })).status).toBe(400);
+    expect((await confirmLink(h, await h.token(MANAGE, 'user-1'), code)).status).toBe(200);
+    const again = await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, 'user-2'), {
+      code,
+      consent: NO_CONSENT,
+    });
     expect(again.json.error).toBe('invalid_link_code');
     expect(await countRows(h, "SELECT COUNT(*) AS n FROM ema_links WHERE agentkit_subject = 'user-1'")).toBe(1);
     // Codes and secrets are stored only as hashes.
@@ -1126,22 +1145,31 @@ describe('enterprise-managed authorization: changes racing an issuance', () => {
     return { t, org, admin, policyId, race };
   }
 
-  it('refuses at first use a token issued while its policy was narrowed', async () => {
+  /** The token endpoint refuses a grant whose organization changed while it was being decided. */
+  async function refusedMidIssuance(t: EmaHarness, org: Awaited<ReturnType<typeof setUpOrg>>) {
+    const raced = await exchange(t, await t.idps.a.sign('alice', org.client.id), org.client);
+    expect(raced.status).toBe(400);
+    expect(raced.json.error).toBe('invalid_grant');
+    expect(raced.json.access_token).toBeUndefined();
+    expect(await denials(t.h)).toContain('changed_during_issuance');
+    expect(await countRows(t.h, 'SELECT COUNT(*) AS n FROM ema_grants WHERE revoked_at IS NULL')).toBe(0);
+  }
+
+  it('issues no token while its policy is being narrowed', async () => {
     const { t, org, admin, policyId, race } = await racing('entitlement');
     race.change = async () => {
       const patched = await t.h.api('PATCH', `/ema/orgs/${org.orgId}/policies/${policyId}`, admin, { servers: [] });
       // The grant does not exist yet, so the revocation statement misses it.
       expect(patched.json.revoked).toBe(0);
     };
-    const raced = await accessToken(t, t.idps.a, org, 'alice');
+    await refusedMidIssuance(t, org);
     expect(race.change).toBeUndefined();
-    expect(await resourceStatus(t.h, raced)).toBe(401);
     // A token requested after the change works, under the narrowed policy.
     const fresh = await accessToken(t, t.idps.a, org, 'alice');
     expect(await resourceStatus(t.h, fresh)).not.toBe(401);
   });
 
-  it('refuses at first use a token issued while its link moved to another role', async () => {
+  it('issues no token with the old role while its link moves to another role', async () => {
     const { t, org, admin, race } = await racing('entitlement');
     expect(
       (
@@ -1156,41 +1184,81 @@ describe('enterprise-managed authorization: changes racing an issuance', () => {
       const moved = await t.h.api('PATCH', `/ema/orgs/${org.orgId}/links/${org.linkId}`, admin, { role: 'viewer' });
       expect(moved.json.revoked).toBe(0);
     };
-    const raced = await exchange(t, await t.idps.a.sign('alice', org.client.id), org.client);
-    // Issued with the old role's scopes, and refused before it can use them.
-    expect(raced.json.scope).toBe(AGENT);
-    expect(await resourceStatus(t.h, raced.json.access_token as string)).toBe(401);
+    await refusedMidIssuance(t, org);
+    expect(race.change).toBeUndefined();
   });
 
-  it('refuses at first use a token minted while its issuer was rotated', async () => {
+  it('issues no token while its issuer is being rotated', async () => {
     const { t, org, admin, race } = await racing('jwks');
     race.change = async () => {
       const rotated = await t.h.api('POST', `/ema/orgs/${org.orgId}/issuers/${org.issuerId}/rotate`, admin, {});
       expect(rotated.json.revoked).toBe(0);
     };
-    const raced = await accessToken(t, t.idps.a, org, 'alice');
+    await refusedMidIssuance(t, org);
     expect(race.change).toBeUndefined();
-    expect(await resourceStatus(t.h, raced)).toBe(401);
   });
 
-  it("stops a removed client's tokens at once, including one issued while it was removed", async () => {
+  it("stops a removed client's tokens at once, and issues none while it is being removed", async () => {
     const { t, org, admin, race } = await racing('entitlement');
     const live = await accessToken(t, t.idps.a, org, 'alice');
     race.change = async () => {
       const removed = await t.h.api('DELETE', `/ema/orgs/${org.orgId}/clients/${org.rowId}`, admin);
       expect(removed.json).toEqual({ removed: true, revoked: 1 });
     };
-    const raced = await accessToken(t, t.idps.a, org, 'alice');
+    await refusedMidIssuance(t, org);
     expect(race.change).toBeUndefined();
     expect(await resourceStatus(t.h, live)).toBe(401);
-    expect(await resourceStatus(t.h, raced)).toBe(401);
-    // Registering the same client ID again does not revive the old grants.
+    // Registering the same client ID again does not revive the old grant.
     const again = await t.h.api('POST', `/ema/orgs/${org.orgId}/clients`, admin, { clientId: org.client.id });
     expect(again.status).toBe(201);
-    expect(await resourceStatus(t.h, raced)).toBe(401);
+    expect(await resourceStatus(t.h, live)).toBe(401);
     const renewed = { id: org.client.id, secret: again.json.clientSecret as string };
     const fresh = await accessToken(t, t.idps.a, { ...org, client: renewed }, 'alice');
     expect(await resourceStatus(t.h, fresh)).not.toBe(401);
+  });
+
+  it('refuses at first use a token whose policy changed after it was issued, even if no revocation ran', async () => {
+    const { t, org } = await racing('entitlement');
+    const token = await accessToken(t, t.idps.a, org, 'alice');
+    expect(await resourceStatus(t.h, token)).not.toBe(401);
+    // A change the revocation statements did not reach still invalidates the grant by its timestamp.
+    await t.h.db.prepare('UPDATE ema_policies SET updated_at = updated_at + 3600000').run();
+    expect(await resourceStatus(t.h, token)).toBe(401);
+  });
+});
+
+describe('enterprise-managed authorization: client lookup', () => {
+  it('authenticates a client by its secret however many older organizations reuse its client ID', async () => {
+    const t = await emaHarness();
+    // The first request applies the schema.
+    expect((await t.h.api('GET', '/ema/orgs', await t.h.token(MANAGE, 'admin-b', 'console'))).status).toBe(200);
+    // More older organizations than one lookup returns, each with its own secret for the same client ID.
+    for (let i = 0; i < 25; i += 1) {
+      await t.h.db
+        .prepare(
+          "INSERT INTO ema_orgs (id, owner, name, audience, created_at, updated_at) VALUES (?, ?, 'crowd', ?, 0, 0)",
+        )
+        .bind(`crowd-${i}`, `owner-${i}`, `https://crowd-${i}.test`)
+        .run();
+      await t.h.db
+        .prepare(
+          "INSERT INTO ema_clients (id, org_id, client_id, secret_hash, created_at, updated_at) VALUES (?, ?, 'shared-agent', ?, 0, 0)",
+        )
+        .bind(`crowd-client-${i}`, `crowd-${i}`, `hash-${i}`)
+        .run();
+    }
+    const org = await setUpOrg(t, t.idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'shared-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    const token = await accessToken(t, t.idps.a, org, 'alice');
+    expect(await resourceStatus(t.h, token)).not.toBe(401);
+    // A wrong secret is still refused.
+    const wrong = await exchange(t, await t.idps.a.sign('alice', org.client.id), { ...org.client, secret: 'nope' });
+    expect(wrong.status).toBe(401);
   });
 });
 
@@ -1286,9 +1354,11 @@ describe('enterprise-managed authorization: consent', () => {
 
     // Only the linked person, signed in as themselves, consents again.
     const alice = narrow.json.access_token as string;
-    expect((await h.api('POST', `/ema/links/${org.linkId}/consent`, alice, {})).status).toBe(403);
+    expect((await h.api('POST', `/ema/links/${org.linkId}/consent`, alice, { consent: NO_CONSENT })).status).toBe(403);
     const stranger = await h.token(MANAGE, 'user-2', 'console');
-    expect((await h.api('POST', `/ema/links/${org.linkId}/consent`, stranger, {})).status).toBe(404);
+    expect((await h.api('POST', `/ema/links/${org.linkId}/consent`, stranger, { consent: NO_CONSENT })).status).toBe(
+      404,
+    );
     const mismatch = await h.api('POST', `/ema/links/${org.linkId}/consent`, user, {
       consent: { scopes: ['mcp:discover', 'mcp:invoke'], servers: ['https://upstream.test'], profile: null },
     });
@@ -1461,7 +1531,7 @@ describe('enterprise-managed authorization: token endpoint hardening', () => {
       role: 'engineer',
     });
     const user = await h.token(MANAGE, 'user-1', 'console');
-    expect((await h.api('POST', '/ema/links/confirm', user, { code: link.json.linkCode })).status).toBe(200);
+    expect((await confirmLink(h, user, link.json.linkCode)).status).toBe(200);
 
     const replayed = await exchange(t, assertion, org.client);
     expect(replayed.json.error).toBe('invalid_grant');

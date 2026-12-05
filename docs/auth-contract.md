@@ -268,8 +268,9 @@ after `OAUTH_ISSUER` in the protected resource metadata's `authorization_servers
   (a client the organization registered; a request authenticating no client is `invalid_client`),
   optional `scope` (narrows further) and `resource` (exactly `MCP_RESOURCE_URL`). A repeated
   parameter is `invalid_request`.
-- **Client first:** the client ID and secret are checked (in constant time) before the assertion is
-  read, so a caller without valid credentials always gets `invalid_client` and cannot learn which
+- **Client first:** the client is looked up by its ID and the hash of its secret (then compared in
+  constant time), so any number of organizations may register the same client ID, before the
+  assertion is read, so a caller without valid credentials always gets `invalid_client` and cannot learn which
   IdPs or tenants the instance trusts. The assertion's issuer and tenant must then be a pair the
   authenticated client's own organization trusts, else `invalid_grant`.
 - **ID-JAG rules** (draft-ietf-oauth-identity-assertion-authz-grant-06 section 4.4.1): JOSE `typ`
@@ -301,13 +302,14 @@ after `OAUTH_ISSUER` in the protected resource metadata's `authorization_servers
 them, signed in with AgentKit as themselves. `POST /api/v1/ema/links/preview` with the code shows
 what confirming would consent to (organization, role, scopes, servers, profile) without confirming;
 `POST /api/v1/ema/links/confirm` records the role's policy at that moment as the link's consent and
-answers it. Sending `consent` as the preview showed it confirms only that exact policy
-(`409 consent_mismatch` when it changed meanwhile). A grant, and every request it makes, gets at most
+answers it. The request must send `consent` as the preview showed it (scopes, servers, profile;
+`400 invalid_request` without it), so it confirms only that exact policy (`409 consent_mismatch`
+when it changed meanwhile). A grant, and every request it makes, gets at most
 the role's current policy intersected with that consent: an organization widening the role later
 grants nothing more, and a role that now names another profile exposes nothing, until the person
 consents again with `POST /api/v1/ema/links/{id}/consent` (only the linked user, with
-`mcp:manage`; `GET /api/v1/ema/links` shows each link's consent next to what its role `offered`
-now). Narrowing needs no consent.
+`mcp:manage`, sending `consent` as its `offered` showed it; `GET /api/v1/ema/links` shows each
+link's consent next to what its role `offered` now). Narrowing needs no consent.
 
 The resulting principal has kind `enterprise`, `subject` the linked AgentKit user, `clientId` the
 organization's client and the grant's scopes, and carries the organization, link and grant ids. It:
@@ -330,8 +332,10 @@ organization's client and the grant's scopes, and carries the organization, link
 Revocation is immediate: each request looks the grant up and requires it unexpired and unrevoked,
 its link active, its issuer still trusted, its client still registered, its policy present and its
 organization enabled, each of those rows unchanged since strictly before the grant's issue time. The
-token endpoint takes that time before its first read, so an admin change that lands while a token
-request is running (after its revocation statement) still ends the grant it issues. Admin revoke, a
+token endpoint takes that time before its first read and stores the grant only if its link, issuer,
+client, policy and organization are still unchanged since before that time; an admin change that
+lands while a token request is running refuses it (`invalid_grant`, audited as
+`changed_during_issuance`), and the per-request check ends any grant a change reached later. Admin revoke, a
 role change, a policy change or deletion, unlinking (by the admin or the user), issuer removal or
 key rotation, client removal (a client ID registered again does not revive old grants), and
 organization disabling or deletion each revoke the affected grants and are audited (`ema.*` actions;

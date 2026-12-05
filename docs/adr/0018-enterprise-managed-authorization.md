@@ -118,13 +118,14 @@ authority.
    (`POST /api/v1/ema/links/preview`: organization name, role, scopes, servers and profile; a POST
    so the code never appears in a URL) and redeems it at `POST /api/v1/ema/links/confirm`, which
    records the role's policy at that moment on the link (`consented_scopes`, `consented_servers`,
-   `consented_profile`) and answers it. A client that sends `consent` as the preview showed it
-   confirms only that exact policy (`409 consent_mismatch` when the organization changed it in
-   between). Every grant and every request it makes gets the role's _current_ policy intersected
+   `consented_profile`) and answers it. The request must echo `consent` as the preview showed it,
+   so it confirms only that exact policy (`409 consent_mismatch` when the organization changed it
+   in between). Every grant and every request it makes gets the role's _current_ policy intersected
    with that consent, so an organization widening a role later never grants more than the person
    agreed to; a role that now names another profile exposes nothing, since a profile change cannot
    be told apart from a widening. The person accepts a widening with
-   `POST /api/v1/ema/links/{id}/consent` (only the linked user, with `mcp:manage`); `GET
+   `POST /api/v1/ema/links/{id}/consent` (only the linked user, with `mcp:manage`, echoing the
+   policy it accepts); `GET
    /api/v1/ema/links` shows each link's consent next to what its role offers now. Narrowing needs
    no consent. Email addresses are never used to link. The user lists their links and unlinks at
    any time.
@@ -179,7 +180,10 @@ authority.
     grants), organization disable (`PATCH /api/v1/ema/orgs/{id}` with `{"disabled": true}`) and
     organization deletion. A disabled organization's grants are also refused by the per-request
     lookup, which requires the organization enabled and unchanged since the grant was issued, so
-    re-enabling never revives a grant; clients present a new ID-JAG. Audit rows carry
+    re-enabling never revives a grant; clients present a new ID-JAG. The token endpoint stores a
+    grant only if those rows are unchanged since before it began deciding, so a change that races
+    an issuance refuses the request (`changed_during_issuance`) rather than leaving a grant to be
+    refused at its first use. Audit rows carry
     `org:<id>/link:<id>/grant:<id>` in a new `audit_events.enterprise` column; token endpoint
     refusals for a registered client ID are audited under its organization's admin once per reason
     and minute, and requests naming a client ID no organization registered are not audited at all,

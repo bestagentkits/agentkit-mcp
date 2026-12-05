@@ -1116,7 +1116,7 @@ const EMA_OPERATIONS: readonly Operation[] = [
     summary:
       'Confirm a link with its one-time code, binding the enterprise identity to the caller and recording consent',
     description:
-      "Only with EMA_ENABLED. Needs a user principal (signed in with AgentKit as themselves). Records the role's current policy as what the person consented to; a grant never gets more than that, even after the organization widens the role. Send `consent` as the preview showed it to confirm only that exact policy (`consent_mismatch` when it changed meanwhile).",
+      "Only with EMA_ENABLED. Needs a user principal (signed in with AgentKit as themselves). Records the role's current policy as what the person consented to; a grant never gets more than that, even after the organization widens the role. Requires `consent` exactly as the preview showed it, so it confirms only that policy (`consent_mismatch` when it changed meanwhile).",
     access: 'manage',
     body: 'ConfirmEmaLinkRequest',
     ok: { 200: 'EmaLinkConsented' },
@@ -1129,7 +1129,7 @@ const EMA_OPERATIONS: readonly Operation[] = [
     tag: 'enterprise',
     summary: "Consent again to what a link's role offers now",
     description:
-      "Only with EMA_ENABLED. Needs a user principal bound to the link (an enterprise principal is refused). Records the role's current policy (the link list's `offered`) as consented, so a widening the organization made applies to the next grant. Narrowing needs no consent. Send `consent` as `offered` showed it to accept only that exact policy (`consent_mismatch` when it changed meanwhile).",
+      "Only with EMA_ENABLED. Needs a user principal bound to the link (an enterprise principal is refused). Records the role's current policy (the link list's `offered`) as consented, so a widening the organization made applies to the next grant. Narrowing needs no consent. Requires `consent` exactly as `offered` showed it, so it accepts only that policy (`consent_mismatch` when it changed meanwhile).",
     access: 'manage',
     body: 'ConsentEmaLinkRequest',
     ok: { 200: 'EmaLinkConsented' },

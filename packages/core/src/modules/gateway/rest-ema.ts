@@ -141,9 +141,9 @@ export const EmaConsentBody = z
 
 export const PreviewEmaLinkBody = z.object({ code: LinkCode }).strict();
 
-export const ConfirmEmaLinkBody = z.object({ code: LinkCode, consent: EmaConsentBody.optional() }).strict();
+export const ConfirmEmaLinkBody = z.object({ code: LinkCode, consent: EmaConsentBody }).strict();
 
-export const ConsentEmaLinkBody = z.object({ consent: EmaConsentBody.optional() }).strict();
+export const ConsentEmaLinkBody = z.object({ consent: EmaConsentBody }).strict();
 
 const unique = (items: readonly string[]) => [...new Set(items)];
 
@@ -587,7 +587,7 @@ export function registerEmaRoutes(api: Hono<ApiEnv>, ema: EmaConfig): void {
     const codeHash = await hashSecret(body.code);
     const offer = await enterprise.store.previewLink(codeHash);
     if (!offer) return invalidCode(c);
-    if (body.consent && !sameConsent(body.consent, offer)) return consentMismatch(c);
+    if (!sameConsent(body.consent, offer)) return consentMismatch(c);
     const link = await enterprise.store.confirmLink(codeHash, owner(c), offer);
     if (!link) {
       // The code was redeemed meanwhile, or the policy changed after it was read.
@@ -615,7 +615,7 @@ export function registerEmaRoutes(api: Hono<ApiEnv>, ema: EmaConfig): void {
     const linkId = c.req.param('linkId');
     const offer = await enterprise.store.consentOffer(owner(c), linkId);
     if (!offer) return apiError(c, 404, 'not_found', 'No such active link, or its role has no policy');
-    if (body.consent && !sameConsent(body.consent, offer)) return consentMismatch(c);
+    if (!sameConsent(body.consent, offer)) return consentMismatch(c);
     const link = await enterprise.store.consentOwn(owner(c), offer);
     if (!link) return consentMismatch(c);
     await audit(c, 'ema.link.consent', `org:${link.orgId}`, {
