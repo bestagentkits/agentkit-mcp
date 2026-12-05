@@ -219,3 +219,31 @@ export async function countRows(h: Harness, sql: string, ...values: string[]): P
       .first<{ n: number }>()
   )?.n;
 }
+
+/**
+ * An upstream that numbers each stream's events from 1, as the spec allows: the SDK's standalone
+ * stream GET gets event `1` and stays open until the request ends. `sent()` resolves once such an
+ * event was queued after the last `reset()`, so a test can answer another request on its own stream
+ * with event `1` only after the standalone stream's.
+ */
+export function standaloneEventOne() {
+  let queued = () => {};
+  let sent = Promise.resolve();
+  const reset = () => {
+    sent = new Promise<void>((resolve) => {
+      queued = resolve;
+    });
+  };
+  const answer = (request: Request): Response =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('id: 1\ndata: \n\n'));
+          queued();
+          request.signal.addEventListener('abort', () => controller.error(request.signal.reason), { once: true });
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  return { answer, reset, sent: () => sent };
+}
