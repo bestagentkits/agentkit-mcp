@@ -238,9 +238,11 @@ migration gates and a rollback plan, decided by the owner.
 
 ## Remaining evidence: staging end-to-end
 
-No contract on this page has been exercised against staging. Steps 1 and 2 below are done: staging
-runs the module with the gateway's confidential client. What remains needs what this repository
-cannot hold, signed-in staging accounts, so an owner finishes it with steps 3 to 5:
+No contract on this page has been exercised against staging. Step 2 below is done: staging runs the
+module, and its Worker holds the gateway client secret. Step 1 is configured on the authorization
+server's side, but no live token exchange has proved it yet; the first signed-in call in step 3 does.
+What remains needs signed-in staging accounts, which this repository cannot hold, so an owner
+finishes it with steps 3 to 5:
 
 1. Registering the gateway's confidential client on the staging authorization server with the token
    exchange grant, allowed to exchange for the staging Build with AK audience, and issuing
