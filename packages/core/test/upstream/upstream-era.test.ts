@@ -258,14 +258,17 @@ describe('upstream protocol era selection', () => {
   });
 
   it('classifies a failure after a fallback session opened as it is, never as a version mismatch', async () => {
-    // A stored modern era whose discovery is refused naming only an older legacy revision.
-    const { target } = setup({ era: 'legacy', modernRefusal: ['2025-06-18'] }, MODERN);
-    const echoed = await callTool(target, { name: 'echo', arguments: { text: 'ok' } });
-    expect(echoed.content).toEqual([{ type: 'text', text: 'ok' }]);
-    const timedOut = await failure(callTool(target, { name: 'hang' }, { timeoutMs: 800 }));
-    expect(timedOut.code).toBe('timeout');
-    // The call was sent, so a write that timed out may have run.
-    expect(isOutcomeUnknown(timedOut)).toBe(true);
+    // A stored modern era whose discovery is refused naming an older legacy revision, or only a
+    // revision nobody speaks: the legacy handshake still opens a session, so the refusal is past.
+    for (const offered of [['2025-06-18'], ['2099-01-01']]) {
+      const { target } = setup({ era: 'legacy', modernRefusal: offered }, MODERN);
+      const echoed = await callTool(target, { name: 'echo', arguments: { text: 'ok' } });
+      expect(echoed.content).toEqual([{ type: 'text', text: 'ok' }]);
+      const timedOut = await failure(callTool(target, { name: 'hang' }, { timeoutMs: 800 }));
+      expect(timedOut.code).toBe('timeout');
+      // The call was sent, so a write that timed out may have run.
+      expect(isOutcomeUnknown(timedOut)).toBe(true);
+    }
 
     const upstream = createFakeUpstream({ requiredKey: API_KEY, era: 'legacy', modernRefusal: ['2025-06-18'] });
     const deniedCall = async (input: string | URL | Request, init?: RequestInit) => {
