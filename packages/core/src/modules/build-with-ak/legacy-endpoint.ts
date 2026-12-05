@@ -40,7 +40,11 @@ function parse(value: string): URL | undefined {
 export function isLegacyBuildWithAkUrl(config: GatewayConfig, url: string): boolean {
   const target = parse(url);
   if (!target) return false;
-  if (LEGACY_BUILD_WITH_AK_HOSTS.includes(target.hostname)) return true;
+  // Exact match on a normalized host: lowercased (the URL parser does so only for special schemes)
+  // and without one trailing dot, which the parser keeps, so the fully qualified spelling
+  // `bwak.agentkit.best.` matches too.
+  const host = target.hostname.toLowerCase().replace(/\.$/, '');
+  if (LEGACY_BUILD_WITH_AK_HOSTS.includes(host)) return true;
   const base = config.buildWithAkApiUrl ? parse(config.buildWithAkApiUrl) : undefined;
   if (!base) return false;
   const prefix = base.pathname.replace(/\/+$/, '');

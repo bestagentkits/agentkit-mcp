@@ -43,6 +43,33 @@ describe('legacy Build with AK endpoint detection', () => {
     expect(isLegacyBuildWithAkUrl(c, 'not a url')).toBe(false);
   });
 
+  it('matches the standalone host case-insensitively and with a trailing dot', () => {
+    const c = config(SERVING);
+    expect(isLegacyBuildWithAkUrl(c, 'https://bwak.agentkit.best./mcp')).toBe(true);
+    expect(isLegacyBuildWithAkUrl(c, 'https://BWAK.Agentkit.Best./mcp')).toBe(true);
+    expect(isLegacyBuildWithAkUrl(c, 'https://bwak.agentkit.best../mcp')).toBe(false);
+    expect(isLegacyBuildWithAkUrl(c, 'https://xbwak.agentkit.best/mcp')).toBe(false);
+  });
+
+  it('matches the API path only on the API origin', () => {
+    const c = config(SERVING);
+    expect(isLegacyBuildWithAkUrl(c, 'https://other.example/api/build-with-ak/mcp')).toBe(false);
+    expect(isLegacyBuildWithAkUrl(c, 'https://other.example/api/build-with-ak')).toBe(false);
+    expect(isLegacyBuildWithAkUrl(c, `${ISSUER}:8443/api/build-with-ak/mcp`)).toBe(false);
+    expect(isLegacyBuildWithAkUrl(c, `${ISSUER.replace('https:', 'http:')}/api/build-with-ak/mcp`)).toBe(false);
+    expect(isLegacyBuildWithAkUrl(c, `${ISSUER}/api/build-with-ak`)).toBe(true);
+  });
+
+  it('matches no path on the API origin when the API base URL is a bare origin', () => {
+    const c = config({ ...SERVING, BUILD_WITH_AK_API_URL: `${ISSUER}/` });
+    expect(c.buildWithAkApiUrl).toBe(ISSUER);
+    expect(isLegacyBuildWithAkUrl(c, `${ISSUER}/mcp`)).toBe(false);
+    expect(isLegacyBuildWithAkUrl(c, `${ISSUER}/api/build-with-ak/mcp`)).toBe(false);
+    expect(isLegacyBuildWithAkUrl(c, ISSUER)).toBe(false);
+    // The standalone host still matches.
+    expect(isLegacyBuildWithAkUrl(c, LEGACY_URL)).toBe(true);
+  });
+
   it('warns only while the module is enabled and configured', () => {
     expect(duplicateBuildWithAkWarning(config(SERVING), LEGACY_URL, 'c1')).toContain('DELETE /api/v1/connections/c1');
     expect(duplicateBuildWithAkWarning(config({ MODULES: 'gateway' }), LEGACY_URL)).toBeUndefined();
