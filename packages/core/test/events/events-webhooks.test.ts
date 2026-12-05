@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
-import { eventStatements, MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION } from '../../src/events/outbox.js';
+import {
+  eventStatements,
+  MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION,
+  toolSchemaChangedEvent,
+} from '../../src/events/outbox.js';
 import { IMMEDIATE_RETRY_DELAY_MS, MAX_DELIVERY_ATTEMPTS, RETRY_BASE_MS } from '../../src/events/webhook-delivery.js';
 import { verifyWebhook } from '../../src/events/webhook-signature.js';
 import { createGatewayModule } from '../../src/modules/gateway/index.js';
@@ -694,6 +698,41 @@ describe('MCP Events: delivery', () => {
     const [delivery] = s.receiver.deliveries();
     expect(JSON.parse(delivery?.body ?? '{}')).toMatchObject({ name: 'mcp.tool.schema_changed' });
     expect(delivery?.headers['x-mcp-subscription-id']).toBe(sub.id);
+  });
+});
+
+describe('MCP Events: mcp.tool.schema_changed identity', () => {
+  it('records each change of a definition that flips back and forth (A, B, A, B)', async () => {
+    const s = await setup();
+    const original = s.tools.current;
+    const flipped = original.map((tool) =>
+      tool.name === 'echo' ? { ...tool, description: 'Echo text back, louder' } : tool,
+    );
+    for (const tools of [flipped, original, flipped, flipped]) {
+      s.clock.now += 1_000;
+      s.tools.current = tools;
+      expect((await s.api('POST', `/connections/${s.connectionId}/refresh`, s.manager)).status).toBe(200);
+    }
+    // Three changes (A to B, B to A, A to B again); the last refresh changed nothing.
+    const events = await s.outboxRows();
+    expect(events).toHaveLength(3);
+    expect(new Set(events.map((event) => event.id)).size).toBe(3);
+  });
+
+  it('derives the same id for a retried write of the same change, and a new one per revision', async () => {
+    const s = await setup();
+    const change = { name: 'echo', previousFingerprint: 'fp-a', fingerprint: 'fp-b', previousRevision: 1 };
+    const first = await toolSchemaChangedEvent(s.db, 'user-1', s.connectionId, [change], T0);
+    const retried = await toolSchemaChangedEvent(s.db, 'user-1', s.connectionId, [change], T0 + 5_000);
+    const later = await toolSchemaChangedEvent(
+      s.db,
+      'user-1',
+      s.connectionId,
+      [{ ...change, previousRevision: 3 }],
+      T0,
+    );
+    expect(retried?.eventId).toBe(first?.eventId);
+    expect(later?.eventId).not.toBe(first?.eventId);
   });
 });
 

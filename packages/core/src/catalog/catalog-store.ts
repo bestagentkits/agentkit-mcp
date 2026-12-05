@@ -64,6 +64,15 @@ const UPSERT_ASSIGNMENTS = `title = excluded.title, description = excluded.descr
 
 const json = (value: unknown) => (value === undefined || value === null ? null : JSON.stringify(value));
 
+/** One existing tool a refresh redefined: its fingerprint before and after, and its revision before. */
+export interface SchemaChange {
+  name: string;
+  previousFingerprint: string;
+  fingerprint: string;
+  /** The tool's `revision` before this change; the refresh's batch raises it by one. */
+  previousRevision: number;
+}
+
 /**
  * Per-owner cache of upstream tool metadata in `catalog_tools`. Every query filters on `owner`. A
  * refresh replaces one connection's rows atomically: new tools are added, a changed fingerprint
@@ -84,7 +93,7 @@ export interface CatalogOptions {
   onSchemaChanged?: (
     owner: string,
     connectionId: string,
-    changes: { name: string; previousFingerprint: string; fingerprint: string }[],
+    changes: SchemaChange[],
     at: number,
   ) => Promise<BatchExtension | null>;
 }
@@ -117,7 +126,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       const seen = new Set<string>();
       const statements: SqlStatement[] = [];
       const summary: RefreshSummary = { total: 0, added: 0, changed: 0, quarantined: 0, removed: 0, skipped: 0 };
-      const changes: { name: string; previousFingerprint: string; fingerprint: string }[] = [];
+      const changes: SchemaChange[] = [];
 
       for (const tool of tools) {
         if (typeof tool?.name !== 'string' || !TOOL_NAME.test(tool.name) || seen.has(tool.name)) {
@@ -163,7 +172,12 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         }
         if (previous.fingerprint !== fingerprint) {
           summary.changed += 1;
-          changes.push({ name: tool.name, previousFingerprint: previous.fingerprint, fingerprint });
+          changes.push({
+            name: tool.name,
+            previousFingerprint: previous.fingerprint,
+            fingerprint,
+            previousRevision: previous.revision,
+          });
         }
         statements.push(
           db

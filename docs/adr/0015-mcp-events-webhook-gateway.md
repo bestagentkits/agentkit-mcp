@@ -65,7 +65,9 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
    guard (`status = 'connected'`) reads the state the transaction starts from.
 6. **Dedupe.** The event id is derived from the type, owner and fact (`evt_` + SHA-256 prefix), and
    deliveries are unique per (event, subscription), so the same fact committed twice, or two racing
-   refreshes observing the same change, deliver once.
+   refreshes observing the same change, deliver once. A schema change's fact includes each tool's
+   catalog revision before the change, so a definition that changes back and forth (A, B, A, B)
+   records every change, not only the first of each pair.
 7. **Immediate delivery after the commit.** Once a request's batch commits, the deliveries of the
    new event are attempted right away (`deliverEvents`), kept alive past the response by the
    runtime: `ctx.waitUntil` on Workers, the in-flight tracker on Node. A Worker cron run has no such

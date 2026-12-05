@@ -127,13 +127,17 @@ export interface ToolSchemaChange {
   name: string;
   previousFingerprint: string;
   fingerprint: string;
+  /** The tool's catalog `revision` before the change. */
+  previousRevision: number;
 }
 
 /**
  * One `mcp.tool.schema_changed` for the tools a catalog refresh redefined, for the end of that
  * refresh's batch. The guard checks the committed state: the connection still exists and its first
- * named tool now holds the new fingerprint. The id covers every (name, old, new) triple, so a
- * racing refresh that observed the same change records the same event.
+ * named tool now holds the new fingerprint. The id covers every (name, revision before, old, new)
+ * tuple: a racing refresh that observed the same change (from the same revision) records the same
+ * event, while a definition that changes back and forth (A, B, A, B) is a new change each time,
+ * because every change raises the tool's revision.
  */
 export async function toolSchemaChangedEvent(
   db: SqlDatabase,
@@ -150,7 +154,9 @@ export async function toolSchemaChangedEvent(
       'mcp.tool.schema_changed',
       owner,
       connectionId,
-      ...sorted.map((change) => `${change.name}:${change.previousFingerprint}:${change.fingerprint}`),
+      ...sorted.map(
+        (change) => `${change.name}:${change.previousRevision}:${change.previousFingerprint}:${change.fingerprint}`,
+      ),
     ),
     owner,
     type: 'mcp.tool.schema_changed',
