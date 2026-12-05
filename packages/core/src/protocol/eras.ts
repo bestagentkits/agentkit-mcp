@@ -5,6 +5,8 @@
  * tests, not a search for literals. The decisions are in ADR 0016.
  */
 
+import { SUPPORTED_PROTOCOL_VERSIONS as SDK_LEGACY_VERSIONS } from '@modelcontextprotocol/client';
+
 /**
  * `modern`: revisions that carry version, identity and client capabilities in every request's
  * `_meta` (2026-07-28 and later). `legacy`: revisions that open with an `initialize` handshake
@@ -55,6 +57,26 @@ export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = PROTOCOL_ERAS.flat
 
 /** The revision the upstream client pins when it speaks the modern era. */
 export const UPSTREAM_MODERN_VERSION: string = eraSpec('modern').versions[0] ?? '';
+
+/**
+ * The revisions the upstream client can negotiate in each era, newest first. The modern era is
+ * pinned to {@link UPSTREAM_MODERN_VERSION}; the legacy handshake offers the SDK client's latest
+ * revision and accepts any revision the SDK supports in the `initialize` answer, so an upstream on
+ * an older legacy revision is still spoken to. This is what an upstream can use, which is wider than
+ * {@link SUPPORTED_PROTOCOL_VERSIONS}, the revisions served downstream.
+ */
+export const UPSTREAM_ERA_VERSIONS: Readonly<Record<ProtocolEra, readonly string[]>> = {
+  modern: [UPSTREAM_MODERN_VERSION],
+  legacy: [...SDK_LEGACY_VERSIONS],
+};
+
+/**
+ * Every revision the upstream client can negotiate, era by era in the order the eras are tried with
+ * an upstream that has no stored era, newest first within an era.
+ */
+export const UPSTREAM_PROTOCOL_VERSIONS: readonly string[] = upstreamEraOrder(null).flatMap(
+  (era) => UPSTREAM_ERA_VERSIONS[era],
+);
 
 /** The era of a revision the gateway serves, or undefined for any other string. */
 export function eraOfVersion(version: string | null | undefined): ProtocolEra | undefined {

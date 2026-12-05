@@ -1,3 +1,4 @@
+import { SUPPORTED_PROTOCOL_VERSIONS as SDK_CLIENT_VERSIONS } from '@modelcontextprotocol/client';
 import { McpServer } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
 import { CapabilitiesDocument } from '../src/capabilities.js';
@@ -5,7 +6,9 @@ import {
   eraOfVersion,
   PROTOCOL_ERAS,
   SUPPORTED_PROTOCOL_VERSIONS,
+  UPSTREAM_ERA_VERSIONS,
   UPSTREAM_MODERN_VERSION,
+  UPSTREAM_PROTOCOL_VERSIONS,
   upstreamEraOrder,
 } from '../src/protocol/eras.js';
 import {
@@ -85,6 +88,10 @@ describe('protocol eras', () => {
     expect(SUPPORTED_PROTOCOL_VERSIONS).toEqual(PROTOCOL_ERAS.flatMap((spec) => spec.versions));
     expect(SUPPORTED_PROTOCOL_VERSIONS).toEqual(['2026-07-28', '2025-11-25']);
     expect(UPSTREAM_MODERN_VERSION).toBe('2026-07-28');
+    // Upstreams may use any revision the SDK client negotiates, wider than the served list.
+    expect(UPSTREAM_ERA_VERSIONS).toEqual({ modern: ['2026-07-28'], legacy: [...SDK_CLIENT_VERSIONS] });
+    expect(UPSTREAM_PROTOCOL_VERSIONS).toEqual([...SDK_CLIENT_VERSIONS, '2026-07-28']);
+    expect(UPSTREAM_PROTOCOL_VERSIONS).toContain('2025-06-18');
     expect(eraOfVersion('2026-07-28')).toBe('modern');
     expect(eraOfVersion('2025-11-25')).toBe('legacy');
     expect(eraOfVersion('2025-06-18')).toBeUndefined();

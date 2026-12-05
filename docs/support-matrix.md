@@ -84,7 +84,7 @@ tests:
 | Rule                           | Treatment  | What happens                                                                                                             |
 | ------------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `upstream-era-selection`       | Translated | Legacy first; pinned 2026-07-28 when stored or when the handshake gets a JSON-RPC refusal; one fallback, era then stored |
-| `upstream-version-unsupported` | Refused    | `protocol_error` naming the revisions the upstream offered and the ones the gateway speaks                               |
+| `upstream-version-unsupported` | Refused    | Before a session opens: `protocol_error` naming the revisions offered and the ones the gateway can negotiate upstream    |
 | `tool-definitions`             | Translated | Rebuilt: scrubbed text, no `x-mcp-header`, output schema, icons, `execution` or upstream `_meta`                         |
 | `tool-results`                 | Translated | Projected per client era; reserved `_meta` of the upstream hop dropped, vendor `_meta` kept                              |
 | `request-meta`                 | Dropped    | The client's `_meta` and capabilities are not forwarded; the gateway declares none upstream                              |

@@ -50,6 +50,11 @@ export interface FakeUpstreamOptions {
    * or a plain-text HTTP 400 (`plain`).
    */
   initializeRefusal?: 'unnamed' | 'not-found' | 'rpc-error' | 'server-error' | 'plain';
+  /**
+   * How a `legacy` upstream refuses a 2026 request, when not with a 400 without a modern error: with
+   * -32022 naming these revisions.
+   */
+  modernRefusal?: string[];
   /** Extensions advertised in the upstream's capabilities. */
   extensions?: ServerCapabilities['extensions'];
   /** Every tools/call `_meta` the upstream received, in order. */
@@ -345,6 +350,13 @@ export function createFakeUpstream(options: FakeUpstreamOptions = {}) {
       });
     }
     if (era === 'legacy' && seen.version?.startsWith('2026')) {
+      if (options.modernRefusal) {
+        return refusal({
+          code: -32022,
+          message: 'Unsupported protocol version',
+          data: { supported: options.modernRefusal, requested: seen.version },
+        });
+      }
       return refusal({ code: -32000, message: 'Bad Request: Server not initialized' });
     }
     if (options.requiredKey !== undefined && request.headers.get(API_KEY_HEADER) !== options.requiredKey) {

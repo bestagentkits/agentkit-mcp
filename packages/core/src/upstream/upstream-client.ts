@@ -23,8 +23,8 @@ import * as z from 'zod/v4';
 import { DEFAULT_UPSTREAM_MAX_RESULT_BYTES } from '../config.js';
 import {
   type ProtocolEra,
-  SUPPORTED_PROTOCOL_VERSIONS,
   UPSTREAM_MODERN_VERSION,
+  UPSTREAM_PROTOCOL_VERSIONS,
   upstreamEraOrder,
 } from '../protocol/eras.js';
 import { credentialSecrets, type UpstreamCredential } from './credential.js';
@@ -395,16 +395,20 @@ function eraMismatch(attempt: Attempt, error: unknown): boolean {
   return attempt.era === 'modern' && SdkError.isInstance(error) && error.code === SdkErrorCode.EraNegotiationFailed;
 }
 
-/** The failure for an upstream whose refusals named no revision the gateway speaks, else undefined. */
+/**
+ * The failure for an upstream that opened no session and whose refusals named no revision the
+ * upstream client can negotiate ({@link UPSTREAM_PROTOCOL_VERSIONS}), else undefined. Only consulted
+ * before a session opens: a later failure is the operation's own and is classified as it is.
+ */
 function noSharedVersion(attempts: readonly Attempt[]): UpstreamError | undefined {
   const named = attempts.flatMap((attempt) => (attempt.refusal?.supported ? [attempt.refusal.supported] : []));
-  if (named.length === 0 || named.some((list) => list.some((v) => SUPPORTED_PROTOCOL_VERSIONS.includes(v)))) {
+  if (named.length === 0 || named.some((list) => list.some((v) => UPSTREAM_PROTOCOL_VERSIONS.includes(v)))) {
     return undefined;
   }
   const offered = [...new Set(named.flat())];
   return new UpstreamError(
     'protocol_error',
-    `The upstream server supports MCP protocol versions ${offered.length > 0 ? offered.join(', ') : 'none'}; the gateway speaks ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}. ` +
+    `The upstream server supports MCP protocol versions ${offered.length > 0 ? offered.join(', ') : 'none'}, and the gateway can negotiate only ${UPSTREAM_PROTOCOL_VERSIONS.join(', ')} with upstream servers. ` +
       'Ask the server operator to enable one of these versions.',
     UNSUPPORTED_PROTOCOL_VERSION,
   );
@@ -521,6 +525,8 @@ async function withUpstream<T>(
   const headers = { ...(target.credential.type === 'none' ? {} : (target.credential.headers ?? {})) };
   const onToolListChanged = options.onToolListChanged;
   const opened: Client[] = [];
+  /** Set once a session opened, in either era; failures after it are never era failures. */
+  let sessionOpened = false;
   let toolCall = false;
   const remainingMs = () => Math.max(1, timeoutMs - (Date.now() - startedAt));
   /** Open one session in `era`; every client opened is closed when the operation ends. */
@@ -563,6 +569,7 @@ async function withUpstream<T>(
     } finally {
       connecting = false;
     }
+    sessionOpened = true;
     const session: UpstreamSession = {
       negotiatedVersion: client.getNegotiatedProtocolVersion() ?? null,
       serverInfo: client.getServerVersion() ?? null,
@@ -580,7 +587,7 @@ async function withUpstream<T>(
       if (toolCall) noteToolCallFailure(capped);
       throw capped;
     }
-    const unsupported = noSharedVersion(attempts);
+    const unsupported = sessionOpened ? undefined : noSharedVersion(attempts);
     if (unsupported) {
       failureSources.set(unsupported, error);
       throw unsupported;

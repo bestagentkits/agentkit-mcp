@@ -50,7 +50,7 @@ export const PROTOCOL_BRIDGE: readonly BridgeRule[] = [
     clientEras: ALL,
     upstreamEras: ALL,
     description:
-      'An upstream that supports only revisions the gateway does not speak fails the operation with protocol_error naming the revisions it offered and the ones the gateway speaks.',
+      'An upstream that opens no session and whose -32022 refusals name only revisions the upstream client cannot negotiate (the pinned modern revision and every legacy revision the SDK client accepts) fails the operation with protocol_error naming the revisions it offered and the ones the gateway can negotiate. A failure after a session opened is reported as it is.',
     evidence: [UPSTREAM_ERA_TEST],
   },
   {

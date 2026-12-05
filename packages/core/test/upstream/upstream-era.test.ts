@@ -2,7 +2,7 @@ import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
 import { CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS, requestBudget } from '../../src/modules/gateway/upstream-ops.js';
-import { SUPPORTED_PROTOCOL_VERSIONS } from '../../src/protocol/eras.js';
+import { UPSTREAM_PROTOCOL_VERSIONS } from '../../src/protocol/eras.js';
 import {
   callTool,
   listAllTools,
@@ -12,6 +12,7 @@ import {
   type UpstreamTarget,
 } from '../../src/upstream/index.js';
 import { isReservedMetaKey } from '../../src/upstream/upstream-client.js';
+import { isOutcomeUnknown } from '../../src/upstream/upstream-error.js';
 import {
   API_KEY,
   API_KEY_HEADER,
@@ -232,10 +233,77 @@ describe('upstream protocol era selection', () => {
     expect(error.code).toBe('protocol_error');
     expect(error.status).toBe(-32022);
     expect(error.message).toContain('2099-01-01');
-    expect(error.message).toContain(SUPPORTED_PROTOCOL_VERSIONS.join(', '));
+    expect(error.message).toContain(UPSTREAM_PROTOCOL_VERSIONS.join(', '));
     // Only short revision tokens from the untrusted refusal reach the message.
     expect(error.message).not.toContain('xxxxxxxxxx');
     expect(error.message).not.toContain('<script>');
+  });
+
+  it('negotiates an older legacy revision the SDK client still speaks', async () => {
+    const upstream = createFakeUpstream({ requiredKey: API_KEY, era: 'legacy' });
+    // A 2025-06-18 server answers the handshake with its own revision.
+    const older = async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await upstream.fetch(input, init);
+      const text = await response.text();
+      const headers = new Headers(response.headers);
+      headers.delete('content-length');
+      return new Response(text.replace(`"protocolVersion":"${LEGACY}"`, '"protocolVersion":"2025-06-18"'), {
+        status: response.status,
+        headers,
+      });
+    };
+    const result = await testConnection({ url: UPSTREAM_URL, credential: apiKey, fetch: older });
+    expect(result.negotiatedVersion).toBe('2025-06-18');
+    expect(UPSTREAM_PROTOCOL_VERSIONS).toContain('2025-06-18');
+  });
+
+  it('classifies a failure after a fallback session opened as it is, never as a version mismatch', async () => {
+    // A stored modern era whose discovery is refused naming only an older legacy revision.
+    const { target } = setup({ era: 'legacy', modernRefusal: ['2025-06-18'] }, MODERN);
+    const echoed = await callTool(target, { name: 'echo', arguments: { text: 'ok' } });
+    expect(echoed.content).toEqual([{ type: 'text', text: 'ok' }]);
+    const timedOut = await failure(callTool(target, { name: 'hang' }, { timeoutMs: 800 }));
+    expect(timedOut.code).toBe('timeout');
+    // The call was sent, so a write that timed out may have run.
+    expect(isOutcomeUnknown(timedOut)).toBe(true);
+
+    const upstream = createFakeUpstream({ requiredKey: API_KEY, era: 'legacy', modernRefusal: ['2025-06-18'] });
+    const deniedCall = async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const body = request.method === 'POST' ? await request.clone().text() : '';
+      if (body.includes('"tools/call"')) {
+        return new Response('denied', { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="upstream"' } });
+      }
+      return upstream.fetch(request);
+    };
+    const denied = await failure(
+      callTool(
+        { url: UPSTREAM_URL, credential: apiKey, fetch: deniedCall, protocolVersion: MODERN },
+        { name: 'echo', arguments: { text: 'x' } },
+      ),
+    );
+    expect(denied.code).toBe('auth_required');
+  });
+
+  it('does not call a refusal naming only older legacy revisions a missing shared version', async () => {
+    // The legacy handshake refused naming a revision the SDK client still speaks.
+    const { target } = setup({ era: { only: ['2025-06-18'] } });
+    const refused = await failure(testConnection(target));
+    expect(refused.message).not.toContain('supports MCP protocol versions');
+    expect(refused.status).not.toBe(-32022);
+
+    // A stored modern era refused the same way, then a legacy handshake that fails on its own.
+    const upstream = createFakeUpstream({ requiredKey: API_KEY, era: 'legacy', modernRefusal: ['2025-06-18'] });
+    const brokenHandshake = async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.headers.get('mcp-protocol-version') === null) return new Response('down', { status: 503 });
+      return upstream.fetch(request);
+    };
+    const failed = await failure(
+      testConnection({ url: UPSTREAM_URL, credential: apiKey, fetch: brokenHandshake, protocolVersion: MODERN }),
+    );
+    expect(failed.message).not.toContain('supports MCP protocol versions');
+    expect(failed.code).not.toBe('protocol_error');
   });
 
   it('reads at most 16 KiB of a refusal body, cutting a chunk that crosses the limit', async () => {
