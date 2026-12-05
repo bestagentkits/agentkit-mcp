@@ -314,30 +314,27 @@ interface Refusal {
   supported?: readonly string[];
 }
 
-/** The first `maxBytes` of a response body copy, decoded; the original body is left untouched. */
+/**
+ * The first `maxBytes` of a response body copy, decoded; the original body is left untouched. At
+ * most `maxBytes` are ever copied: a chunk crossing the limit is cut there and the copy cancelled.
+ */
 async function readPrefix(response: Response, maxBytes: number): Promise<string> {
   const reader = response.clone().body?.getReader();
   if (!reader) return '';
-  const chunks: Uint8Array[] = [];
+  const bytes = new Uint8Array(maxBytes);
   let size = 0;
   try {
     while (size < maxBytes) {
       const { done, value } = await reader.read();
       if (done) break;
-      chunks.push(value);
-      size += value.byteLength;
+      const part = value.subarray(0, maxBytes - size);
+      bytes.set(part, size);
+      size += part.byteLength;
     }
   } finally {
     reader.cancel().catch(() => undefined);
   }
-  const bytes = new Uint8Array(Math.min(size, maxBytes));
-  let offset = 0;
-  for (const chunk of chunks) {
-    const part = chunk.subarray(0, bytes.length - offset);
-    bytes.set(part, offset);
-    offset += part.length;
-  }
-  return new TextDecoder().decode(bytes);
+  return new TextDecoder().decode(bytes.subarray(0, size));
 }
 
 /**

@@ -238,6 +238,43 @@ describe('upstream protocol era selection', () => {
     expect(error.message).not.toContain('<script>');
   });
 
+  it('reads at most 16 KiB of a refusal body, cutting a chunk that crosses the limit', async () => {
+    const limit = 16 * 1024;
+    /** A valid -32022 refusal naming an unknown revision, padded to `size` bytes. */
+    const refusalBody = (size: number) => {
+      const head =
+        '{"jsonrpc":"2.0","id":null,"error":{"code":-32022,"message":"Unsupported","data":{"supported":["2099-01-01"]}},"pad":"';
+      const tail = '"}';
+      return head + 'x'.repeat(size - head.length - tail.length) + tail;
+    };
+    const answering = (body: string, chunkSize: number) => async () => {
+      const bytes = new TextEncoder().encode(body);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+            controller.enqueue(bytes.subarray(offset, offset + chunkSize));
+          }
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 400, headers: { 'content-type': 'application/json' } });
+    };
+    for (const chunkSize of [1 << 20, 1000]) {
+      // Within the limit the refusal is read and its revisions named.
+      const within = await failure(
+        testConnection({ url: UPSTREAM_URL, credential: apiKey, fetch: answering(refusalBody(limit), chunkSize) }),
+      );
+      expect(within.code, `${chunkSize}`).toBe('protocol_error');
+      expect(within.message).toContain('2099-01-01');
+      // One byte past it the copy is cut, the JSON never completes, and nothing past it is parsed.
+      const past = await failure(
+        testConnection({ url: UPSTREAM_URL, credential: apiKey, fetch: answering(refusalBody(limit + 1), chunkSize) }),
+      );
+      expect(past.message, `${chunkSize}`).not.toContain('2099-01-01');
+      expect(past.status).not.toBe(-32022);
+    }
+  });
+
   it('does not treat an authentication refusal as an era mismatch', async () => {
     const upstream = createFakeUpstream({ requiredKey: 'another-key', era: 'modern' });
     const target: UpstreamTarget = { url: UPSTREAM_URL, credential: apiKey, fetch: upstream.fetch };

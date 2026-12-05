@@ -85,9 +85,10 @@ retries a 2026 call refused with `-32020` for a missing `Mcp-Param-*` header.
      (401, 403), server errors (5xx), a refusal without a JSON-RPC error body, transport failures and
      timeouts are never treated as era mismatches. When both eras are refused, the first refusal is
      reported.
-   - The refusal body is read from a bounded copy (16 KiB), and only short revision tokens are kept.
-     An upstream that shares no revision fails with `protocol_error` naming what it offered and
-     what the gateway speaks.
+   - The refusal body is read from a bounded copy: at most 16 KiB is copied, a chunk crossing the
+     limit is cut and the copy cancelled, and only short revision tokens are kept. An upstream that
+     shares no revision fails with `protocol_error` naming what it offered and what the gateway
+     speaks.
    - **A stale stored era never refuses a call that would otherwise fit the call allowance.**
      - When the refused request was the attempt's only request and the upstream answered it
        directly, without a redirect, a tool call, resource read, prompt or completion raises its
