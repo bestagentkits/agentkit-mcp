@@ -225,7 +225,9 @@ describe('principal rules', () => {
   it('lets only a person acting directly decide approvals', () => {
     const base = { subject: 's', clientId: 'c', scopes: ['mcp:manage'], expiresAt: 0 };
     expect(canDecideApprovals({ ...base, kind: 'user' })).toBe(true);
-    for (const kind of ['service', 'delegated', 'system'] as const) {
+    // An enterprise principal is an organization's client acting for its linked user, not the
+    // person: it neither decides approvals nor manages webhook subscriptions.
+    for (const kind of ['service', 'delegated', 'enterprise', 'system'] as const) {
       expect(canDecideApprovals({ ...base, kind })).toBe(false);
     }
   });

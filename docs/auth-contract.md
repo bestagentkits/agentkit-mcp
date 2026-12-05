@@ -24,8 +24,9 @@ code disagree, the code is current and this document is a bug.
 
 ## Roles
 
-The gateway is an OAuth 2.0 **resource server**. It never issues tokens and never forwards an
-inbound token to another resource ([ADR 0001](adr/0001-portable-stateless-gateway.md)). The AgentKit
+The gateway is an OAuth 2.0 **resource server**. It issues no tokens (except, with `EMA_ENABLED`,
+its own short-lived EMA access tokens, below) and never forwards an inbound token to another
+resource ([ADR 0001](adr/0001-portable-stateless-gateway.md)). The AgentKit
 authorization server (`OAUTH_ISSUER`) owns sign-in, consent, scope grants and revocation.
 
 With `AGENTKIT_MCP_GATEWAY_CLIENT_ID` and `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET` set, the gateway is
@@ -34,6 +35,13 @@ exchange on behalf of the caller ([Build with AK token exchange](#build-with-ak-
 [ADR 0009](adr/0009-first-party-build-with-ak-module-and-token-exchange.md)). The inbound token then
 goes to exactly one place besides this gateway: the issuer's own token endpoint, as the subject
 token.
+
+With `EMA_ENABLED=true` the gateway is also a minimal authorization server of its own, for
+Enterprise-Managed Authorization only: it accepts an ID-JAG from an organization's trusted IdP and
+issues a short-lived opaque access token for this resource
+([enterprise principals](#enterprise-principals-enterprise-managed-authorization),
+[ADR 0018](adr/0018-enterprise-managed-authorization.md)). It never issues AgentKit tokens, and its
+tokens are accepted only by this instance and never forwarded.
 
 ## Token acceptance rules
 
@@ -54,6 +62,11 @@ A bearer token is accepted only when all of these hold
 
 Failures answer `401` with a `WWW-Authenticate` challenge naming the RFC 9728 metadata URL. An
 unreachable JWKS answers `503` with `Retry-After`, so hosts retry instead of re-running sign-in.
+
+With `EMA_ENABLED=true`, a bearer of the exact shape `akema_` plus 43 base64url characters is not a
+JWT: it is looked up by its SHA-256 hash and accepted only while its grant is live (see
+[enterprise principals](#enterprise-principals-enterprise-managed-authorization)). With the mode
+off, such a value goes through the JWT rules above and fails like any malformed token.
 
 ### Owner pin
 
@@ -114,11 +127,12 @@ The verified token yields the principal ([`principal.ts`](../packages/core/src/a
 caller-supplied user id. `clientId` is what separation of duties compares. `server_info` reports
 `principal.kind` and the effective scopes.
 
-| Kind        | Recognized by                                                                                                 | `subject`             | Effective scopes                                                         |
-| ----------- | ------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------ |
-| `user`      | Any other valid token: a person acting through the OAuth client named by `client_id`                          | The user id           | The token's scopes                                                       |
-| `delegated` | A well-formed RFC 8693 `act` claim (`{sub, act?}`, at most four levels); `actors` is the chain, nearest first | The user id           | The token's scopes                                                       |
-| `service`   | `principal_type: service`, or a token whose `sub` equals its `client_id`                                      | The service client ID | Token scopes ∩ `skills:read`, `mcp:discover`, `mcp:invoke`, `mcp:manage` |
+| Kind         | Recognized by                                                                                                 | `subject`                   | Effective scopes                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------ |
+| `user`       | Any other valid token: a person acting through the OAuth client named by `client_id`                          | The user id                 | The token's scopes                                                       |
+| `delegated`  | A well-formed RFC 8693 `act` claim (`{sub, act?}`, at most four levels); `actors` is the chain, nearest first | The user id                 | The token's scopes                                                       |
+| `service`    | `principal_type: service`, or a token whose `sub` equals its `client_id`                                      | The service client ID       | Token scopes ∩ `skills:read`, `mcp:discover`, `mcp:invoke`, `mcp:manage` |
+| `enterprise` | An EMA access token (`EMA_ENABLED`) whose grant is live                                                       | The linked AgentKit user id | Grant scopes ∩ `skills:read`, `mcp:discover`, `mcp:invoke`               |
 
 A fourth kind, `system`, marks the gateway itself (catalog scheduler, upstream OAuth callback) in
 audit events; no token produces it.
@@ -241,6 +255,98 @@ Every audit event records `subject`, `client_id` and, since migration `0008_audi
 A service principal's events therefore name its client ID in both `subject` and `client_id`. No
 token, client secret or assertion is ever recorded.
 
+#### Enterprise principals (Enterprise-Managed Authorization)
+
+Off unless `EMA_ENABLED=true` ([ADR 0018](adr/0018-enterprise-managed-authorization.md); not yet
+verified with a real IdP or client). The gateway then serves RFC 8414 metadata at
+`/.well-known/oauth-authorization-server/<EMA_ISSUER path>` (default `/ema`), lists `EMA_ISSUER`
+after `OAUTH_ISSUER` in the protected resource metadata's `authorization_servers`, and accepts
+`POST /api/v1/ema/token`:
+
+- **Request:** `application/x-www-form-urlencoded`, `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
+  `assertion` = an ID-JAG, client authentication by `client_secret_basic` or `client_secret_post`
+  (a client the organization registered; a request authenticating no client is `invalid_client`),
+  optional `scope` (narrows further) and `resource` (exactly `MCP_RESOURCE_URL`). A repeated
+  parameter is `invalid_request`.
+- **Client first:** the client is looked up by its ID and the hash of its secret (then compared in
+  constant time), so any number of organizations may register the same client ID, before the
+  assertion is read, so a caller without valid credentials always gets `invalid_client` and cannot learn which
+  IdPs or tenants the instance trusts. The assertion's issuer and tenant must then be a pair the
+  authenticated client's own organization trusts, else `invalid_grant`.
+- **ID-JAG rules** (draft-ietf-oauth-identity-assertion-authz-grant-06 section 4.4.1): JOSE `typ`
+  `oauth-id-jag+jwt` (also `application/oauth-id-jag+jwt`, case-insensitively, per RFC 7515
+  section 4.1.9); an algorithm the issuer is configured for (RS256, ES256, PS256); signature
+  against that issuer's JWKS; `iss` and (for a multi-tenant issuer) `tenant` exactly a pair the
+  client's organization trusts; `aud` exactly `EMA_ISSUER` (a string or one-element array); `sub`,
+  `client_id`, `jti`, `iat`, `exp` present; lifetime at most 600 s, `iat` and `nbf` not in the
+  future and 5 s of skew; `client_id` exactly the authenticated client; every `resource` exactly
+  `MCP_RESOURCE_URL`; no `cnf`; `jti` not seen before for that issuer identifier and tenant (the
+  replay record outlives the assertion and survives removing and re-adding the issuer or its
+  organization).
+- **Then:** `sub` must have an active link in that organization under that issuer, the link's role a
+  policy, the granted scopes (role ∩ the person's consent ∩ ID-JAG `scope` ∩ request `scope` ∩ the
+  enterprise scopes) must be non-empty, the organization must not be disabled, the entitlement
+  decision must answer true (by default the organization registry: the organization was registered
+  by an admin still in `EMA_ADMIN_SUBJECTS`; a deployment's `checkEntitlement` hook replaces it),
+  and with `GATEWAY_OWNER_SUBJECT` set the linked user must be the owner.
+- **Answer:** `{access_token, token_type: "Bearer", expires_in: 300, scope}` with
+  `Cache-Control: no-store`; no refresh token. Errors use only the RFC 6749 section 5.2 codes, as
+  `{error, error_description}` bodies with one fixed description per code: `invalid_request`,
+  `unsupported_grant_type`, `invalid_client` (401), `invalid_grant` (every assertion failure, a
+  replay, and a valid identity that is not authorized: not linked, no policy, organization
+  disabled, no entitlement, owner pin), `invalid_scope`, `invalid_target`, `temporarily_unavailable`
+  (503: storage, IdP keys or the entitlement check unreachable), and for rate limiting (60 a minute
+  per client network) HTTP 429 with `Retry-After` and `invalid_request`.
+
+**Consent.** A person links an enterprise identity by confirming the one-time code the admin gave
+them, signed in with AgentKit as themselves. `POST /api/v1/ema/links/preview` with the code shows
+what confirming would consent to (organization, role, scopes, servers, profile) without confirming;
+`POST /api/v1/ema/links/confirm` records the role's policy at that moment as the link's consent and
+answers it. The request must send `consent` as the preview showed it (scopes, servers, profile;
+`400 invalid_request` without it), so it confirms only that exact policy (`409 consent_mismatch`
+when it changed meanwhile). A grant, and every request it makes, gets at most
+the role's current policy intersected with that consent: an organization widening the role later
+grants nothing more, and a role that now names another profile exposes nothing, until the person
+consents again with `POST /api/v1/ema/links/{id}/consent` (only the linked user, with
+`mcp:manage`, sending `consent` as its `offered` showed it; `GET /api/v1/ema/links` shows each
+link's consent next to what its role `offered` now). Narrowing needs no consent.
+
+The resulting principal has kind `enterprise`, `subject` the linked AgentKit user, `clientId` the
+organization's client and the grant's scopes, and carries the organization, link and grant ids. It:
+
+- acts only on the linked user's rows, never another's, and shares that user's rate limits;
+- reaches only modules that opt in (`enterprisePrincipals`: the gateway), never `account`,
+  `contributor` or `build_with_ak`, and never holds `mcp:manage`, so the management API answers
+  `403 insufficient_scope`;
+- sees only the user's connections whose origin the role's policy (narrowed to the consent) lists,
+  through the role's named exposure profile (or the user's default), narrowed to those connections,
+  for listing, discovery, direct tools, `mcp_call_tool`, diagnosis, refresh and federated content;
+- gets no artifact tools (`artifact_*`, the Files upload tool) and no artifact routes: artifacts use
+  the linked user's storage and budget and fetch URLs, which a role policy cannot narrow, so the
+  capability document marks those tools `enterprisePrincipals: false`;
+- binds its catalog refresh jobs (and anything else bound to a token's grant) to its link
+  (`ema-link:<linkId>`), not the per-token grant, so they survive the client's next token;
+- cannot decide approvals; the user's policies, approvals and quarantine apply unchanged;
+- reaches upstreams with the user's stored credentials; the EMA token is never forwarded.
+
+Revocation is immediate: each request looks the grant up and requires it unexpired and unrevoked,
+its link active, its issuer still trusted, its client still registered, its policy present and its
+organization enabled, each of those rows unchanged since strictly before the grant's issue time. The
+token endpoint takes that time before its first read and stores the grant only if its link, issuer,
+client, policy and organization still carry exactly the change times it read (and are older than the
+issue time), so an admin change that lands while a token request is running refuses it, whatever the
+clock of the instance that made it (`invalid_grant`, audited as `changed_during_issuance`). The
+refused request has already used up the assertion's `jti`, so the client presents a fresh ID-JAG
+rather than retrying the same one. If an admin instance's clock runs ahead of the token instance's, a
+row it just changed refuses grants for the length of that skew (failing closed). The per-request check ends any grant a change reached later. Admin revoke, a
+role change, a policy change or deletion, unlinking (by the admin or the user), issuer removal or
+key rotation, client removal (a client ID registered again does not revive old grants), and
+organization disabling or deletion each revoke the affected grants and are audited (`ema.*` actions;
+the `enterprise` audit column holds `org:<id>/link:<id>/grant:<id>` for every request an enterprise
+principal makes). Two changes outside the database are not revocations: removing an admin from
+`EMA_ADMIN_SUBJECTS` (with the default entitlement) and a deployment's entitlement hook changing its
+answer stop new grants, while live tokens keep working until they expire, at most 300 s.
+
 ## Auth modes
 
 `AUTH_MODE` applies to `/mcp` only ([`config.ts`](../packages/core/src/config.ts)):
@@ -324,6 +430,7 @@ Read routes (GET) work with any `mcp:manage` token. Change routes (POST, PATCH, 
 | Tools                  | [`rest-tools.ts`](../packages/core/src/modules/gateway/rest-tools.ts): list, enable or disable, approve a reviewed fingerprint                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Resources and prompts  | [`rest-catalog-items.ts`](../packages/core/src/modules/gateway/rest-catalog-items.ts): `GET /resources` (resources and templates) and `GET /prompts`, paged, optional `connectionId`; `POST /resources/approve` and `POST /prompts/approve` approve a reviewed fingerprint (`404 not_found`, `409 fingerprint_mismatch`)                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Approvals and policies | [`rest-approvals.ts`](../packages/core/src/modules/gateway/rest-approvals.ts): list and decide approvals; list, create and delete policies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Enterprise (EMA)       | [`rest-ema.ts`](../packages/core/src/modules/gateway/rest-ema.ts), only with `EMA_ENABLED`: `/ema/orgs` and below (organizations, which `PATCH` disables or re-enables, issuers with `rotate`, clients, policies, links, grants with `revoke`) for a `user` principal named in `EMA_ADMIN_SUBJECTS`, on organizations it created (else `403 principal_not_allowed` or `404`); `POST /ema/links/preview`, `POST /ema/links/confirm`, `GET /ema/links`, `POST /ema/links/{id}/consent` and `DELETE /ema/links/{id}` for any `user` principal, on links bound to itself                                                                                                                                                                                     |
 | Exposure profiles      | [`rest-profiles.ts`](../packages/core/src/modules/gateway/rest-profiles.ts): `GET /profiles` (with the `effective` profile, the built-in hybrid default while none is stored), `POST /profiles`, `GET`, `PATCH` and `DELETE /profiles/{id}`; `isDefault: true` moves the owner's single default; deleting the default or demoting it with `isDefault: false` returns the owner to the built-in default, which reaches every connection, so removing a restrictive default widens reach                                                                                                                                                                                                                                                                   |
 | MCP Events (flagged)   | [`rest-events.ts`](../packages/core/src/modules/gateway/rest-events.ts), mounted only with `MCP_EVENTS_ENABLED`: `GET /events/types`, webhook subscriptions (`POST` answers the signing secret once; creating, verifying and deleting need a person's own token, never a service or delegated token), `POST /events/subscriptions/{id}/verify`, `DELETE`, and redacted `GET /events/subscriptions/{id}/deliveries`; see [ADR 0015](adr/0015-mcp-events-webhook-gateway.md)                                                                                                                                                                                                                                                                               |
 
@@ -332,6 +439,11 @@ principal or delegated actor), and the deciding client must differ from the requ
 ([`approvals.ts`](../packages/core/src/policy/approvals.ts)).
 
 ### Public routes
+
+With `EMA_ENABLED=true`, the EMA authorization server metadata and `POST /api/v1/ema/token`
+([`rest-ema-token.ts`](../packages/core/src/modules/gateway/rest-ema-token.ts)) need no gateway
+token: the token endpoint authenticates the organization's client and the ID-JAG itself (see
+[enterprise principals](#enterprise-principals-enterprise-managed-authorization)).
 
 `/`, `/healthz` and the protected resource metadata need no token. They expose the version,
 deployment label, resource URL, issuer and advertised scopes, none of which are secrets.
@@ -478,6 +590,10 @@ with these differences ([ADR 0010](adr/0010-first-party-account-and-contributor-
 | 404    | `not_found`                                                                                                               | `jobs/{id}`: no such job for this owner, or the connection it acted on was deleted                                                                                                                                                                                                                                                                                                                             |
 | 409    | `connection_disabled`                                                                                                     | `POST /jobs`: the connection is disabled; enable it first                                                                                                                                                                                                                                                                                                                                                      |
 | 409    | `idempotency_conflict`                                                                                                    | `POST /jobs`: this token's subject, client and grant already used the `idempotencyKey` for a different request                                                                                                                                                                                                                                                                                                 |
+| 409    | `issuer_taken`                                                                                                            | `ema/orgs/{id}/issuers`: another organization on this instance already trusts this issuer and tenant                                                                                                                                                                                                                                                                                                           |
+| 409    | `unknown_role`                                                                                                            | `ema/orgs/{id}/links`: the organization has no policy for the role; create it first                                                                                                                                                                                                                                                                                                                            |
+| 400    | `invalid_link_code`                                                                                                       | `ema/links/preview`, `ema/links/confirm`: the code is unknown, expired or already used                                                                                                                                                                                                                                                                                                                         |
+| 409    | `consent_mismatch`                                                                                                        | `ema/links/confirm`, `ema/links/{id}/consent`: the role's policy is not the `consent` sent (it changed); preview or list again and consent to what it offers now                                                                                                                                                                                                                                               |
 | 409    | `job_finished`                                                                                                            | `jobs/{id}/cancel`: the job already ended `completed` or `failed`                                                                                                                                                                                                                                                                                                                                              |
 | 410    | `job_expired`                                                                                                             | `jobs/{id}`: the job passed its TTL; its result is no longer kept                                                                                                                                                                                                                                                                                                                                              |
 | 404    | `artifacts_unavailable`                                                                                                   | `artifacts`: `ARTIFACTS_ENABLED` is off or no storage is bound (also on the transfer routes)                                                                                                                                                                                                                                                                                                                   |
@@ -596,5 +712,9 @@ version 0.
 7. **Revocation timing.** Tokens are verified locally until `exp`, and the gateway relies on short
    lifetimes: at most 60 seconds for service tokens (enforced here), and the issuer's lifetime for
    this resource for a person's token. Introspection is not used.
-8. **Approval continuation.** Binding a human approval into the MCP request flow (instead of a
+8. **Enterprise-Managed Authorization verification.** Implemented behind `EMA_ENABLED`
+   ([ADR 0018](adr/0018-enterprise-managed-authorization.md)) and tested only against fake IdPs.
+   Still open: a real IdP and client proof of concept (owner steps in the ADR), and public
+   clients, Client ID Metadata Documents and sender-constrained tokens.
+9. **Approval continuation.** Binding a human approval into the MCP request flow (instead of a
    separate management client) is not implemented.

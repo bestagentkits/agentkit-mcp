@@ -3,6 +3,7 @@ import { OAuthError, OAuthErrorCode } from '@modelcontextprotocol/server';
 import { createRemoteJWKSet, errors, type JWTPayload, type JWTVerifyGetKey, jwtVerify } from 'jose';
 import type { GatewayConfig } from '../config.js';
 import {
+  type EnterpriseGrantRef,
   effectiveScopes,
   isTokenPrincipalKind,
   type Principal,
@@ -192,6 +193,12 @@ export function createTokenVerifier(config: GatewayConfig, keySet?: JWTVerifyGet
   };
 }
 
+function enterpriseRefOf(value: unknown): EnterpriseGrantRef | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { orgId, linkId, grantId } = value as { orgId?: unknown; linkId?: unknown; grantId?: unknown };
+  return nonEmpty(orgId) && nonEmpty(linkId) && nonEmpty(grantId) ? { orgId, linkId, grantId } : undefined;
+}
+
 function serviceOwnerOf(value: unknown): ServiceOwner | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { type, id } = value as { type?: unknown; id?: unknown };
@@ -223,6 +230,7 @@ export function principalOf(authInfo: AuthInfo | undefined): Principal | undefin
     grantId?: string;
     actors?: unknown;
     serviceOwner?: unknown;
+    enterprise?: unknown;
   };
   const kind = tokenPrincipalKind(authInfo);
   const principal: Principal = {
@@ -239,5 +247,11 @@ export function principalOf(authInfo: AuthInfo | undefined): Principal | undefin
   }
   const owner = kind === 'service' ? serviceOwnerOf(extra.serviceOwner) : undefined;
   if (owner) principal.serviceOwner = owner;
+  if (kind === 'enterprise') {
+    // An enterprise principal without its grant reference cannot be audited or narrowed: refused.
+    const ref = enterpriseRefOf(extra.enterprise);
+    if (!ref) throw invalidToken();
+    principal.enterprise = ref;
+  }
   return principal;
 }

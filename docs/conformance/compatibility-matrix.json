@@ -124,8 +124,8 @@
         "stage": "stable",
         "negotiation": "authorization",
         "downstream": {
-          "modern": "unsupported",
-          "legacy": "unsupported"
+          "modern": "native",
+          "legacy": "native"
         },
         "upstream": {
           "modern": "not-forwarded",
@@ -133,7 +133,8 @@
         },
         "fallback": "none",
         "compatibilityTools": [],
-        "condition": null
+        "condition": "EMA_ENABLED is on (which needs the gateway module and its database)",
+        "verified": false
       }
     ],
     "bridge": [

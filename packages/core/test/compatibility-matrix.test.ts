@@ -48,6 +48,8 @@ function registrySection() {
       fallback: entry.fallback.kind,
       compatibilityTools: [...entry.fallback.tools],
       condition: entry.requires?.condition ?? null,
+      // Present only on an extension not yet verified end to end with a real client and identity provider.
+      ...(entry.verified === false ? { verified: false } : {}),
     })),
     bridge: PROTOCOL_BRIDGE.map(({ id, treatment, clientEras, upstreamEras, evidence }) => ({
       id,

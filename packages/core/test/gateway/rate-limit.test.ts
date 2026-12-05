@@ -396,6 +396,7 @@ describe('rate limiter: rule validation', () => {
       catalog_refresh: DEFAULT_RATE_LIMITS.catalog_refresh,
       oauth_start: DEFAULT_RATE_LIMITS.oauth_start,
       oauth_callback: DEFAULT_RATE_LIMITS.oauth_callback,
+      ema_token: DEFAULT_RATE_LIMITS.ema_token,
       listen: DEFAULT_RATE_LIMITS.listen,
       artifact_transfer: DEFAULT_RATE_LIMITS.artifact_transfer,
     });

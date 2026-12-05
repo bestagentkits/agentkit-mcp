@@ -143,6 +143,23 @@ export interface GatewayConfig {
    * deployment.
    */
   ownerSubject?: string;
+  /**
+   * Enterprise-Managed Authorization (`EMA_ENABLED`, `EMA_ISSUER`, `EMA_ADMIN_SUBJECTS`). Absent, the
+   * default, means the mode is off: no extension is advertised, no EMA route is mounted and no EMA
+   * access token is accepted, so community, single-user and AgentKit SSO behavior is unchanged.
+   */
+  ema?: EmaConfig;
+}
+
+/** Enterprise-Managed Authorization settings; see docs/adr/0018-enterprise-managed-authorization.md. */
+export interface EmaConfig {
+  /**
+   * Issuer identifier of the gateway's EMA authorization server: the exact `aud` an ID-JAG must
+   * carry. Same origin as `MCP_RESOURCE_URL`; defaults to `<origin>/ema`.
+   */
+  issuer: string;
+  /** AgentKit subjects allowed to manage organizations through the management API. */
+  adminSubjects: string[];
 }
 
 export interface OtlpConfig {
@@ -293,7 +310,53 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (otlp) config.otlp = otlp;
   const gatewayClient = parseGatewayClient(env);
   if (gatewayClient) config.gatewayClient = gatewayClient;
+  const ema = parseEma(env, config);
+  if (ema) config.ema = ema;
   return config;
+}
+
+/** An AgentKit subject in `EMA_ADMIN_SUBJECTS`: one id without whitespace, control characters or commas. */
+const EMA_ADMIN_SUBJECT = /^[^\s\p{Cc},]{1,128}$/u;
+/** Most `EMA_ADMIN_SUBJECTS` entries. */
+export const MAX_EMA_ADMIN_SUBJECTS = 20;
+
+/**
+ * Enterprise-Managed Authorization: off unless `EMA_ENABLED` is true, and then it needs the gateway
+ * module (which owns storage, policy and audit), real token checks and at least one admin subject.
+ * Settings given while the mode is off are refused, so a half-configured instance fails at startup.
+ * Errors name settings and entry positions, never values.
+ */
+function parseEma(env: Record<string, string | undefined>, config: GatewayConfig): EmaConfig | undefined {
+  const enabled = parseBoolean(env, 'EMA_ENABLED');
+  const rawIssuer = env.EMA_ISSUER?.trim();
+  const admins = [...new Set(csv(env.EMA_ADMIN_SUBJECTS))];
+  if (!enabled) {
+    if (rawIssuer) throw new Error('EMA_ISSUER is set but EMA_ENABLED is not true');
+    if (admins.length > 0) throw new Error('EMA_ADMIN_SUBJECTS is set but EMA_ENABLED is not true');
+    return undefined;
+  }
+  if (!config.enabledModules.includes('gateway')) {
+    throw new Error('EMA_ENABLED=true needs the gateway module: add gateway to MODULES');
+  }
+  if (config.authMode === 'disabled') throw new Error('EMA_ENABLED=true cannot be combined with AUTH_MODE=disabled');
+  if (admins.length === 0) {
+    throw new Error('EMA_ENABLED=true needs EMA_ADMIN_SUBJECTS: the AgentKit user ids allowed to manage organizations');
+  }
+  if (admins.length > MAX_EMA_ADMIN_SUBJECTS) {
+    throw new Error(`EMA_ADMIN_SUBJECTS allows at most ${MAX_EMA_ADMIN_SUBJECTS} entries`);
+  }
+  for (const [position, subject] of admins.entries()) {
+    if (!EMA_ADMIN_SUBJECT.test(subject)) {
+      throw new Error(`EMA_ADMIN_SUBJECTS entry ${position + 1} must be one subject id without whitespace`);
+    }
+  }
+  const origin = new URL(config.resourceUrl).origin;
+  const issuer = rawIssuer ? requireUrl({ EMA_ISSUER: rawIssuer }, 'EMA_ISSUER') : `${origin}/ema`;
+  if (new URL(issuer).origin !== origin) {
+    throw new Error('EMA_ISSUER must be on the same origin as MCP_RESOURCE_URL, which serves its token endpoint');
+  }
+  if (issuer === config.issuer) throw new Error('EMA_ISSUER must differ from OAUTH_ISSUER');
+  return { issuer, adminSubjects: admins };
 }
 
 /**

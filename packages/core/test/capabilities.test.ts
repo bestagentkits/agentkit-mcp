@@ -54,6 +54,7 @@ describe('capability registry', () => {
       protectedResourceMetadata: 'https://gw.test/.well-known/oauth-protected-resource/mcp',
       scopesSupported: ['skills:read'],
       ownerPinned: false,
+      enterpriseManaged: null,
     });
     expect(parsed.protocol).toEqual({
       versions: [...SUPPORTED_PROTOCOL_VERSIONS],
@@ -88,11 +89,36 @@ describe('capability registry', () => {
         enabled: true,
         status: 'native Skills over MCP plus compatibility tools',
         servicePrincipals: true,
+        enterprisePrincipals: true,
       },
-      { id: 'gateway', enabled: false, status: 'not enabled on this instance', servicePrincipals: true },
-      { id: 'build_with_ak', enabled: false, status: 'not enabled on this instance', servicePrincipals: false },
-      { id: 'account', enabled: false, status: 'not enabled on this instance', servicePrincipals: false },
-      { id: 'contributor', enabled: false, status: 'not enabled on this instance', servicePrincipals: false },
+      {
+        id: 'gateway',
+        enabled: false,
+        status: 'not enabled on this instance',
+        servicePrincipals: true,
+        enterprisePrincipals: true,
+      },
+      {
+        id: 'build_with_ak',
+        enabled: false,
+        status: 'not enabled on this instance',
+        servicePrincipals: false,
+        enterprisePrincipals: false,
+      },
+      {
+        id: 'account',
+        enabled: false,
+        status: 'not enabled on this instance',
+        servicePrincipals: false,
+        enterprisePrincipals: false,
+      },
+      {
+        id: 'contributor',
+        enabled: false,
+        status: 'not enabled on this instance',
+        servicePrincipals: false,
+        enterprisePrincipals: false,
+      },
     ]);
     expect(parsed.tools.map((tool) => tool.name)).not.toContain('mcp_call_tool');
     expect(parsed.upstream).toBeNull();
@@ -264,6 +290,7 @@ describe('capability registry', () => {
       enabled: false,
       status: 'unavailable: needs a database binding',
       servicePrincipals: true,
+      enterprisePrincipals: true,
     });
     expect(parsed.upstream).toBeNull();
   });
@@ -412,12 +439,14 @@ describe('capability registry', () => {
           enabled: true,
           status: 'throwing module; its tools could not be listed',
           servicePrincipals: false,
+          enterprisePrincipals: false,
         },
         {
           id: 'asynchronous',
           enabled: true,
           status: 'asynchronous module; its tools could not be listed',
           servicePrincipals: false,
+          enterprisePrincipals: false,
         },
       ]);
       expect(parsed.tools.filter((tool) => tool.module !== 'skills')).toEqual([]);

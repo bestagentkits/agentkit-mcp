@@ -1,6 +1,7 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
+import { enterpriseScopedContext } from '../../enterprise/ema-scope.js';
 import {
   DEFAULT_DELIVERIES_PER_RUN,
   EVENT_DELIVERY_COST,
@@ -64,7 +65,13 @@ import {
   touchServiceTenant,
 } from './service-tenants.js';
 
-export { destinationPolicyFor, type GatewayContext, type GatewayModuleOptions } from './context.js';
+export {
+  type CheckEntitlement,
+  destinationPolicyFor,
+  type EntitlementRequest,
+  type GatewayContext,
+  type GatewayModuleOptions,
+} from './context.js';
 export { MAX_ALIAS_LENGTH, toolAlias } from './exposure.js';
 export {
   API_MUTATIONS_PER_DAY,
@@ -490,11 +497,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
   const auditRetentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
   const load = contextLoader(options);
   const rateLimitRules = resolveRateLimitRules(options.rateLimits);
-  /** The gateway context for one caller; loading it records a service principal as seen. */
+  /**
+   * The gateway context for one caller; loading it records a service principal as seen, and narrows
+   * an enterprise principal to what its organization's policy approves.
+   */
   const callerContext = (services: ModuleServices, principal: Principal | undefined) => async () => {
     const context = await load(services);
-    if (principal) await touchServiceTenant(context.db, principal, context.now());
-    return context;
+    if (!principal) return context;
+    await touchServiceTenant(context.db, principal, context.now());
+    return enterpriseScopedContext(context, principal);
   };
   const module: GatewayModuleWithMaintenance = {
     id: 'gateway',
@@ -503,6 +514,11 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     // A service principal works in its own tenant (its client ID), never its owner's rows, and the
     // invocation path refuses it human approval; see invokeTool and the approval service.
     servicePrincipals: true,
+    // An enterprise principal acts on its linked user's rows, narrowed to its organization's policy
+    // (see enterpriseScopedContext); it never holds mcp:manage, never decides approvals and gets no
+    // artifact tools (the capability document marks those tools `enterprisePrincipals: false`).
+    enterprisePrincipals: true,
+    enterpriseEntitlement: options.enterprise?.checkEntitlement ? 'deployment-hook' : 'organization-registry',
     available(services) {
       if (!services.db) return { ok: false, reason: 'needs a database binding' };
       if (!services.config.dataEncryptionKeys) return { ok: false, reason: 'needs DATA_ENCRYPTION_KEYS' };
@@ -517,7 +533,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
-      if (artifactsServed(services)) {
+      // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
+      // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.
+      if (artifactsServed(services) && principal?.kind !== 'enterprise') {
         registerArtifactTools(server, principal, context);
         // The registry advertises the Files extension (see extensionDeps); only its tool lives here.
         if (services.config.fileTransferEnabled) {
@@ -532,7 +550,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         ...(services.config.mcpTasksEnabled
           ? { tasks: gatewayTaskAccess(callerContext(services, principal), JOB_START_GRACE_MS) }
           : {}),
-        ...(artifactsServed(services) && services.config.fileTransferEnabled
+        ...(artifactsServed(services) && services.config.fileTransferEnabled && principal?.kind !== 'enterprise'
           ? { files: { maxBytes: services.config.artifactsMaxBytes } }
           : {}),
       };

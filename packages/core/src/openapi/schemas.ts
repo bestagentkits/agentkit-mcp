@@ -136,6 +136,11 @@ export const API_ERROR_CODES = [
     // Artifacts.
     'artifacts_unavailable',
     ...ARTIFACT_CODES,
+    // Enterprise-Managed Authorization.
+    'issuer_taken',
+    'unknown_role',
+    'invalid_link_code',
+    'consent_mismatch',
     // Server side.
     'renewal_busy',
     'import_failed',
@@ -572,3 +577,173 @@ export const ArtifactDownloadResult = z.object({ download: TransferTarget });
 export const ClientMetadataDocument = objectRecord().describe(
   'OAuth client ID metadata document of this gateway (its client_id is this URL)',
 );
+
+// Enterprise-Managed Authorization (EMA_ENABLED).
+
+const emaScopes = () =>
+  z.array(z.string()).describe('Enterprise principal scopes: skills:read, mcp:discover, mcp:invoke');
+
+export const EmaOrgView = z.object({
+  id: z.string(),
+  name: z.string(),
+  audience: z
+    .string()
+    .describe("The exact `aud` every ID-JAG for this organization carries: this gateway's EMA issuer"),
+  disabledAt: timestamp()
+    .nullable()
+    .describe('When an admin disabled the organization; while set it is not entitled and none of its grants work'),
+  createdAt: timestamp(),
+  updatedAt: timestamp(),
+});
+export const EmaIssuerView = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  issuer: z.string().describe('The IdP issuer identifier (`iss`) trusted for this organization'),
+  tenant: z.string().describe('The `tenant` claim a multi-tenant issuer must carry; empty for a single-tenant issuer'),
+  jwksUrl: z.string(),
+  algorithms: z.array(z.enum(['RS256', 'ES256', 'PS256'])),
+  createdAt: timestamp(),
+  updatedAt: timestamp().describe('Last change or key rotation; grants issued before it no longer work'),
+});
+export const EmaClientView = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  clientId: z.string().describe('The client ID the ID-JAG `client_id` claim and the token request must name'),
+  createdAt: timestamp(),
+  updatedAt: timestamp().describe('When the client was registered; a grant issued before it does not work'),
+});
+export const EmaPolicyView = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  role: z.string(),
+  scopes: emaScopes(),
+  servers: z
+    .array(z.string())
+    .describe("HTTPS origins of upstream MCP servers the role may reach through the linked user's connections"),
+  profile: z.string().nullable().describe("The linked user's exposure profile to use, or null for their default"),
+  createdAt: timestamp(),
+  updatedAt: timestamp(),
+});
+export const EmaConsent = z
+  .object({
+    scopes: emaScopes(),
+    servers: z.array(z.string()),
+    profile: z.string().nullable(),
+  })
+  .describe(
+    "What the person consented to: the role's policy when they confirmed or last consented. A grant gets at most the intersection of this and the role's current policy; a role that now names another profile exposes nothing until the person consents again",
+  );
+export const EmaLinkView = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  issuerId: z.string(),
+  enterpriseSubject: z.string().describe('The `sub` the IdP puts in ID-JAGs for this person'),
+  role: z.string(),
+  agentkitSubject: z.string().nullable().describe('The AgentKit user who confirmed the link; null while pending'),
+  status: z.enum(['pending', 'active']),
+  codeExpiresAt: timestamp().nullable(),
+  createdAt: timestamp(),
+  updatedAt: timestamp(),
+  confirmedAt: timestamp().nullable(),
+  consent: EmaConsent.nullable().describe('Null while pending'),
+});
+export const EmaGrantView = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  linkId: z.string(),
+  issuerId: z.string(),
+  agentkitSubject: z.string(),
+  clientId: z.string(),
+  scopes: emaScopes(),
+  issuedAt: timestamp(),
+  expiresAt: timestamp(),
+  revokedAt: timestamp().nullable(),
+  revokedReason: z.string().nullable(),
+});
+const revoked = () => z.number().int().describe('Live grants this change revoked');
+export const EmaOrgList = z.object({ items: z.array(EmaOrgView), nextOffset: nextOffset() });
+export const EmaOrgEnvelope = z.object({ org: EmaOrgView });
+export const EmaOrgDetail = z.object({
+  org: EmaOrgView,
+  issuers: z.array(EmaIssuerView),
+  clients: z.array(EmaClientView),
+  policies: z.array(EmaPolicyView),
+});
+export const EmaOrgUpdated = z.object({ org: EmaOrgView, revoked: revoked() });
+export const EmaOrgDeleted = z.object({ deleted: z.literal(true), revoked: revoked() });
+export const EmaRemoved = z.object({ removed: z.literal(true), revoked: revoked() });
+export const EmaIssuerEnvelope = z.object({ issuer: EmaIssuerView });
+export const EmaIssuerRotation = z.object({ issuer: EmaIssuerView, revoked: revoked() });
+export const EmaClientCreated = z.object({
+  client: EmaClientView,
+  clientSecret: z.string().describe('Shown once; only its hash is stored'),
+});
+export const EmaPolicyEnvelope = z.object({ policy: EmaPolicyView });
+export const EmaPolicyUpdate = z.object({ policy: EmaPolicyView, revoked: revoked() });
+export const EmaLinkList = z.object({ items: z.array(EmaLinkView), nextOffset: nextOffset() });
+/** What a person is asked to consent to for a link. */
+export const EmaConsentOffer = z
+  .object({
+    organization: z.object({ id: z.string(), name: z.string() }),
+    role: z.string(),
+    scopes: emaScopes(),
+    servers: z.array(z.string()).describe('HTTPS origins of upstream MCP servers the role may reach'),
+    profile: z.string().nullable().describe('Your exposure profile the role uses, or null for your default'),
+  })
+  .describe("The organization, the link's role and that role's current policy");
+export const EmaOwnLinks = z.object({
+  items: z.array(
+    EmaLinkView.extend({
+      offered: EmaConsentOffer.nullable().describe(
+        "What the link's role offers now (null when the role has no policy); when it differs from consent, POST /ema/links/{linkId}/consent to accept it",
+      ),
+    }),
+  ),
+});
+export const EmaLinkPreview = z.object({ consent: EmaConsentOffer });
+export const EmaLinkConsented = z.object({ link: EmaLinkView, consent: EmaConsentOffer });
+export const EmaLinkEnvelope = z.object({ link: EmaLinkView });
+export const EmaLinkCreated = z.object({
+  link: EmaLinkView,
+  linkCode: z.string().describe('One-time code for the person to confirm while signed in with AgentKit; shown once'),
+  linkCodeExpiresAt: timestamp(),
+});
+export const EmaLinkUpdate = z.object({ link: EmaLinkView, revoked: revoked() });
+export const EmaGrantList = z.object({ items: z.array(EmaGrantView), nextOffset: nextOffset() });
+export const EmaGrantRevoked = z.object({ revoked: z.literal(true) });
+
+/** The EMA token request, `application/x-www-form-urlencoded` (RFC 7523 section 2.1 with an ID-JAG). */
+export const EmaTokenRequest = z
+  .object({
+    grant_type: z.literal('urn:ietf:params:oauth:grant-type:jwt-bearer'),
+    assertion: z
+      .string()
+      .describe('The ID-JAG (JOSE `typ` `oauth-id-jag+jwt`) the enterprise IdP issued for this gateway'),
+    client_id: z.string().optional().describe('With client_secret_post; with HTTP Basic it must match when sent'),
+    client_secret: z.string().optional().describe('With client_secret_post only'),
+    scope: z.string().optional().describe('Narrows the granted scopes further'),
+    resource: z.string().optional().describe('When sent, exactly MCP_RESOURCE_URL'),
+  })
+  .strict();
+export const EmaTokenResponse = z.object({
+  access_token: z.string().describe('Opaque `akema_` access token for MCP_RESOURCE_URL; never forwarded upstream'),
+  token_type: z.literal('Bearer'),
+  expires_in: z.number().int(),
+  scope: z.string(),
+});
+export const EmaTokenError = z
+  .object({
+    error: z.enum([
+      'invalid_request',
+      'invalid_client',
+      'invalid_grant',
+      'invalid_scope',
+      'invalid_target',
+      'unsupported_grant_type',
+      'temporarily_unavailable',
+    ]),
+    error_description: z.string(),
+  })
+  .describe(
+    'RFC 6749 section 5.2 token error; the description never says which check failed. Rate limiting answers HTTP 429 with Retry-After and invalid_request',
+  );

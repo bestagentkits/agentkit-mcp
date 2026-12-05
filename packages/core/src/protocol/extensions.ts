@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { Principal } from '../auth/verifier.js';
+import { EMA_EXTENSION_ID } from '../enterprise/ema-model.js';
 import {
   FILE_TRANSFER_COMPAT_TOOL_NAMES,
   FILES_EXTENSION_ID,
@@ -88,15 +89,20 @@ export interface ServedFeatures {
    * `ARTIFACTS_ENABLED` and `MCP_FILE_TRANSFER_ENABLED`.
    */
   files: boolean;
+  /** Enterprise-Managed Authorization: `EMA_ENABLED` is on (which needs the gateway module). */
+  ema: boolean;
 }
 
 /** No optional feature served: the registry's always-on extensions only. */
-export const NO_OPTIONAL_FEATURES: ServedFeatures = { tasks: false, files: false };
-const ALL_FEATURES: ServedFeatures = { tasks: true, files: true };
+export const NO_OPTIONAL_FEATURES: ServedFeatures = { tasks: false, files: false, ema: false };
+const ALL_FEATURES: ServedFeatures = { tasks: true, files: true, ema: true };
 
-/** The features the adapters' dependencies provide. */
+/**
+ * The features the adapters' dependencies provide. An authorization extension never attaches to an
+ * MCP server nor lands in `capabilities.extensions`, so whether one is served does not matter here.
+ */
 export function featuresOf(deps: ModuleExtensionDeps): ServedFeatures {
-  return { tasks: deps.tasks !== undefined, files: deps.files !== undefined };
+  return { tasks: deps.tasks !== undefined, files: deps.files !== undefined, ema: false };
 }
 
 export interface ExtensionAdapter {
@@ -119,6 +125,12 @@ export interface ExtensionAdapter {
    * era on this instance and its fallback applies; `condition` says when it is on.
    */
   requires?: { feature: keyof ServedFeatures; condition: string };
+  /**
+   * False while a served extension has not been verified end to end with a real client and identity
+   * provider; the capability document shows it. Absent once verified (or for an extension that
+   * needs no external party).
+   */
+  verified?: false;
   /**
    * Wires the extension into one per-request server. Required for a `capabilities` extension served
    * natively in some era; it must advertise exactly its own identifier, which
@@ -294,22 +306,27 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     },
   },
   {
-    id: 'io.modelcontextprotocol/enterprise-managed-authorization',
+    id: EMA_EXTENSION_ID,
     title: 'Enterprise-Managed Authorization',
     stage: 'stable',
     revision: null,
     spec: 'https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization',
     negotiation: 'authorization',
     downstream: both({
-      mode: 'unsupported',
-      note: 'The authorization server does not accept ID-JAG grants for this resource',
+      mode: 'native',
+      note: "The gateway's own EMA authorization server, listed in the protected resource metadata's authorization_servers with its RFC 8414 metadata, exchanges an organization's ID-JAG (RFC 7523 JWT bearer grant) at POST /api/v1/ema/token for a gateway access token (ADR 0018); nothing is advertised in capabilities",
     }),
-    upstream: NOT_FORWARDED_UPSTREAM,
+    upstream: both({
+      mode: 'not-forwarded',
+      note: 'An EMA access token never leaves the gateway; upstream connections authorize with their stored credential',
+    }),
     fallback: {
       kind: 'none',
       tools: [],
       description: 'A caller signs in interactively with OAuth, or uses the client credentials grant',
     },
+    requires: { feature: 'ema', condition: 'EMA_ENABLED is on (which needs the gateway module and its database)' },
+    verified: false,
   },
 ];
 

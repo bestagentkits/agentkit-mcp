@@ -2,6 +2,7 @@ import { SUPPORTED_PROTOCOL_VERSIONS as SDK_CLIENT_VERSIONS } from '@modelcontex
 import { McpServer } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
 import { CapabilitiesDocument } from '../src/capabilities.js';
+import { EMA_EXTENSION_ID } from '../src/enterprise/ema-model.js';
 import {
   eraOfVersion,
   PROTOCOL_ERAS,
@@ -161,7 +162,9 @@ describe('extension registry', () => {
   it('serves the optional Tasks extension on the 2026 era only, when the instance turns it on', async () => {
     const gateway = await createGatewayHarness({ AUTH_MODE: 'optional', MCP_TASKS_ENABLED: 'true' });
     const seen = await advertised(gateway.fetchApp);
-    expect(seen.modern).toEqual([...nativeExtensionIds('modern', EXTENSION_REGISTRY, { tasks: true, files: false })]);
+    expect(seen.modern).toEqual([
+      ...nativeExtensionIds('modern', EXTENSION_REGISTRY, { tasks: true, files: false, ema: false }),
+    ]);
     expect(seen.modern).toEqual([SKILLS_EXTENSION_ID, TASKS_EXTENSION_ID]);
     expect(seen.legacy).toEqual([SKILLS_EXTENSION_ID]);
     const document = CapabilitiesDocument.parse(
@@ -191,6 +194,42 @@ describe('extension registry', () => {
       await (await skillsOnly.fetchApp('https://gw.test/api/v1/capabilities')).json(),
     );
     expect(plain.extensions.find((item) => item.id === TASKS_EXTENSION_ID)).toMatchObject({ enabled: false });
+  });
+
+  it('serves Enterprise-Managed Authorization only in authorization metadata, never in capabilities', async () => {
+    expect(
+      nativeExtensionIds(undefined, EXTENSION_REGISTRY, { tasks: true, files: true, ema: true }).has(EMA_EXTENSION_ID),
+    ).toBe(false);
+    const gateway = await createGatewayHarness({
+      AUTH_MODE: 'optional',
+      EMA_ENABLED: 'true',
+      EMA_ADMIN_SUBJECTS: 'admin-a',
+    });
+    const seen = await advertised(gateway.fetchApp);
+    expect(seen.modern).toEqual([SKILLS_EXTENSION_ID]);
+    expect(seen.legacy).toEqual([SKILLS_EXTENSION_ID]);
+    const document = CapabilitiesDocument.parse(
+      await (await gateway.fetchApp('https://gw.test/api/v1/capabilities')).json(),
+    );
+    expect(document.extensions.find((item) => item.id === EMA_EXTENSION_ID)).toMatchObject({
+      enabled: true,
+      negotiation: 'authorization',
+      protocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
+      condition: expect.stringContaining('EMA_ENABLED'),
+      verified: false,
+    });
+    expect(document.auth.authorizationServers).toHaveLength(2);
+    // Without the mode the registry still lists it, as not served and not yet verified.
+    const off = CapabilitiesDocument.parse(
+      await (
+        await (await createGatewayHarness({ AUTH_MODE: 'optional' })).fetchApp('https://gw.test/api/v1/capabilities')
+      ).json(),
+    );
+    expect(off.extensions.find((item) => item.id === EMA_EXTENSION_ID)).toMatchObject({
+      enabled: false,
+      protocolVersions: [],
+      verified: false,
+    });
   });
 
   it('refuses an extension advertised outside the adapters, such as by a module', () => {

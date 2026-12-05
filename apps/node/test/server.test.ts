@@ -510,6 +510,30 @@ describe('SkillX packages on Node', () => {
   });
 });
 
+describe('Node enterprise-managed authorization', () => {
+  it('serves the token endpoint with the organization registry as the entitlement, with nothing else configured', async () => {
+    const server = await start({
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: KEYRING,
+      EMA_ENABLED: 'true',
+      EMA_ADMIN_SUBJECTS: 'admin-a',
+    });
+    const capabilities = await (await fetch(`${server.url}/api/v1/capabilities`)).json();
+    expect(capabilities.modules.find((module: { id: string }) => module.id === 'gateway').enabled).toBe(true);
+    expect(capabilities.auth.enterpriseManaged).toMatchObject({
+      entitlement: 'organization-registry',
+      verified: false,
+    });
+    const token = await fetch(`${server.url}/api/v1/ema/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'grant_type=client_credentials',
+    });
+    expect(token.status).toBe(400);
+    expect((await token.json()).error).toBe('unsupported_grant_type');
+  });
+});
+
 describe('scheduled gateway maintenance', () => {
   it('offers the purge and the scheduled run only when the gateway module is enabled and available', async () => {
     const plain = await createNodeGateway(BASE_ENV);

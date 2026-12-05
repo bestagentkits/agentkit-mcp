@@ -62,9 +62,12 @@ retries a 2026 call refused with `-32020` for a missing `Mcp-Param-*` header.
      does not carry its `inputResponses` through. The draft Files extension is another optional
      example: native on 2026-07-28 while the gateway serves artifacts with `MCP_FILE_TRANSFER_ENABLED`
      on ([ADR 0017](0017-artifact-gateway.md)).
-   - Extensions the gateway does not implement (Apps, Events, enterprise-managed authorization) are
-     listed as not served. Client credentials is listed as accepted at the authorization layer and
-     never appears in MCP capabilities.
+   - Extensions the gateway does not implement (Apps, Events) are listed as not served. Client
+     credentials is listed as accepted at the authorization layer and never appears in MCP
+     capabilities. Enterprise-managed authorization was listed as not served here; it is now an
+     optional authorization extension served while `EMA_ENABLED` is on, marked `verified: false`,
+     and likewise never in MCP capabilities
+     ([ADR 0018](0018-enterprise-managed-authorization.md)).
    - A new adapter is a registry entry and its tests; core identity and lifecycle code does not
      change.
 3. **The capability document derives from the registry.** This is an additive change to the public

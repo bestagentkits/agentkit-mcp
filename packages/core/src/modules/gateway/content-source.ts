@@ -325,7 +325,7 @@ export function gatewayContentSource(
         if (uri.startsWith(FIRST_PARTY_URI_PREFIX)) {
           const result = artifactIdOfUri(uri)
             ? await readArtifactResource(ctx, caller, uri)
-            : await readFirstParty(ctx, caller.subject, uri);
+            : await readFirstParty(ctx, caller.subject, uri, caller);
           if (!result) {
             // A probe for a first-party resource the caller does not have is limited and audited like a federated one.
             await auditProbe(ctx, caller, 'gateway.resource.read', 'gateway', 'resource_not_found');

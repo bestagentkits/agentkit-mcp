@@ -6,10 +6,13 @@ import {
   MAX_ARTIFACT_TTL_S,
   MAX_ARTIFACTS_PER_OWNER,
 } from './artifacts/artifact-service.js';
+import { ENTERPRISE_PRINCIPAL_SCOPES } from './auth/principal.js';
 import { SCOPES } from './auth/scopes.js';
 import type { Principal } from './auth/verifier.js';
 import { MAX_CATALOG_ITEMS_PER_LIST } from './catalog/catalog-items.js';
 import type { GatewayConfig } from './config.js';
+import { EMA_TOKEN_PATH, emaAuthorizationServerMetadataPath } from './enterprise/ema-metadata.js';
+import { EMA_SPEC_REVISION, ID_JAG_DRAFT } from './enterprise/ema-model.js';
 import { LISTEN_MAX_POLLS, LISTEN_POLL_INTERVAL_MS, MAX_LISTEN_STREAMS_PER_OWNER } from './listen.js';
 import type { ModuleState } from './mcp-server.js';
 import {
@@ -64,6 +67,12 @@ const ToolRef = z.object({
       'Scopes an authenticated caller needs to use the tool (all of them; with scopesAnyOf, those every set shares)',
     ),
   scopesAnyOf: ScopeSets.optional(),
+  enterprisePrincipals: z
+    .literal(false)
+    .optional()
+    .describe(
+      'Present and false when an enterprise principal does not get this tool although its module serves enterprise principals',
+    ),
 });
 
 export const CapabilitiesDocument = z
@@ -101,6 +110,12 @@ export const CapabilitiesDocument = z
             .string()
             .optional()
             .describe('When an optional extension is served on an instance; absent for one that is always served'),
+          verified: z
+            .literal(false)
+            .optional()
+            .describe(
+              'Present and false while the extension has not been verified end to end with a real client and identity provider',
+            ),
         }),
       )
       .describe('Every extension the registry knows; only enabled ones appear in capabilities.extensions'),
@@ -113,6 +128,11 @@ export const CapabilitiesDocument = z
           .boolean()
           .describe(
             'A service principal (OAuth client credentials) may use this module; otherwise it is hidden from one',
+          ),
+        enterprisePrincipals: z
+          .boolean()
+          .describe(
+            'An enterprise principal (an Enterprise-Managed Authorization access token) may use this module; otherwise it is hidden from one',
           ),
       }),
     ),
@@ -136,6 +156,26 @@ export const CapabilitiesDocument = z
       ownerPinned: z
         .boolean()
         .describe('Only tokens of one configured owner are accepted (GATEWAY_OWNER_SUBJECT); the owner is never shown'),
+      enterpriseManaged: z
+        .object({
+          issuer: z.string().describe("The gateway's own EMA authorization server issuer identifier"),
+          metadata: z.string().describe('Its RFC 8414 authorization server metadata URL'),
+          tokenEndpoint: z
+            .string()
+            .describe('Where an ID-JAG is exchanged for an access token (RFC 7523 JWT bearer grant)'),
+          specRevision: z.string().describe('The MCP extension revision implemented'),
+          idJagDraft: z.string().describe('The ID-JAG draft revision the validation follows'),
+          entitlement: z
+            .enum(['organization-registry', 'deployment-hook'])
+            .describe(
+              'What entitles a grant: the organization registry (an organization a current EMA admin registered and has not disabled), or a hook the deployment supplies',
+            ),
+          verified: z
+            .literal(false)
+            .describe('Not yet verified end to end with a real enterprise identity provider or MCP client'),
+        })
+        .nullable()
+        .describe('Enterprise-Managed Authorization (EMA_ENABLED), or null when off; never lists a trusted issuer'),
     }),
     upstream: z
       .object({
@@ -257,12 +297,15 @@ interface ScopeRequirement {
 const MAX_PROBED_SCOPES = 8;
 
 /** A synthetic principal holding exactly `scopes`, used only to ask a module what it would register. */
-const probePrincipal = (scopes: readonly string[]): Principal => ({
+const probePrincipal = (scopes: readonly string[], kind: 'user' | 'enterprise' = 'user'): Principal => ({
   subject: 'capability-probe',
   clientId: 'capability-probe',
   scopes: [...scopes],
   expiresAt: 0,
-  kind: 'user',
+  kind,
+  ...(kind === 'enterprise'
+    ? { enterprise: { orgId: 'capability-probe', linkId: 'capability-probe', grantId: 'capability-probe' } }
+    : {}),
 });
 
 /** Every subset of `scopes`, smallest first, each in declaration order. */
@@ -300,7 +343,12 @@ function scopeRequirement(
  * Names of the tools `module` registers for a caller holding `scopes`. The module contract makes
  * registration synchronous and free of I/O; one that returns a promise breaks it and is refused.
  */
-function registeredTools(module: GatewayModule, services: ModuleServices, scopes: readonly string[]): Set<string> {
+function registeredTools(
+  module: GatewayModule,
+  services: ModuleServices,
+  scopes: readonly string[],
+  kind: 'user' | 'enterprise' = 'user',
+): Set<string> {
   const server = new McpServer({ name: 'capability-probe', version: '0' });
   const names = new Set<string>();
   const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
@@ -308,7 +356,7 @@ function registeredTools(module: GatewayModule, services: ModuleServices, scopes
     if (typeof args[0] === 'string') names.add(args[0]);
     return register(...args);
   }) as typeof server.registerTool;
-  const result: unknown = module.registerTools?.(server, services, probePrincipal(scopes));
+  const result: unknown = module.registerTools?.(server, services, probePrincipal(scopes, kind));
   if (result instanceof Promise) {
     result.catch(() => undefined);
     throw new TypeError('registerTools returned a promise; it must register synchronously');
@@ -319,16 +367,28 @@ function registeredTools(module: GatewayModule, services: ModuleServices, scopes
 /**
  * The static tools an enabled module registers, each with the scopes it needs: the module is asked
  * what it registers for a caller holding each subset of the scopes it enforces, and a tool needs the
- * smallest subsets that list it. Throws when the module's registration fails.
+ * smallest subsets that list it. For a module that serves enterprise principals, it is also asked as
+ * an enterprise principal holding every scope one may hold, and a tool missing then is marked
+ * `enterprisePrincipals: false`. Throws when the module's registration fails.
  */
 export function moduleTools(module: GatewayModule, services: ModuleServices): ToolRecord[] {
   const subsets = scopeSubsets(module.scopes);
   const listed = new Map(subsets.map((subset) => [subset.join(' '), registeredTools(module, services, subset)]));
   const toolsFor = (held: readonly string[]) => listed.get(held.join(' ')) ?? new Set<string>();
+  const enterprise =
+    module.enterprisePrincipals === true
+      ? registeredTools(
+          module,
+          services,
+          module.scopes.filter((scope) => ENTERPRISE_PRINCIPAL_SCOPES.includes(scope)),
+          'enterprise',
+        )
+      : null;
   return [...toolsFor(module.scopes)].map((name) => ({
     name,
     module: module.id,
     ...scopeRequirement(subsets, (held) => toolsFor(held).has(name)),
+    ...(enterprise && !enterprise.has(name) ? { enterprisePrincipals: false as const } : {}),
   }));
 }
 
@@ -390,6 +450,7 @@ function extensionView(entry: ExtensionAdapter, features: ServedFeatures): Exten
         ? 'translated'
         : 'pass-through',
     ...(entry.requires ? { condition: entry.requires.condition } : {}),
+    ...(entry.verified === false ? { verified: false as const } : {}),
   };
 }
 
@@ -419,11 +480,13 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       sessions: 'stateless',
     },
     // Tasks are served with the gateway module (which needs a database) when MCP_TASKS_ENABLED is on;
-    // the draft Files extension when artifacts are served and MCP_FILE_TRANSFER_ENABLED is on.
+    // the draft Files extension when artifacts are served and MCP_FILE_TRANSFER_ENABLED is on;
+    // Enterprise-Managed Authorization with EMA_ENABLED, which configuration refuses without the gateway.
     extensions: EXTENSION_REGISTRY.map((entry) =>
       extensionView(entry, {
         tasks: gateway !== undefined && config.mcpTasksEnabled,
         files: artifactsOn && config.fileTransferEnabled,
+        ema: gateway !== undefined && config.ema !== undefined,
       }),
     ),
     modules: [
@@ -432,6 +495,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
         enabled: true,
         status: 'native Skills over MCP plus compatibility tools',
         servicePrincipals: true,
+        enterprisePrincipals: true,
       },
       ...modules.map((state) => ({
         id: state.module.id,
@@ -439,6 +503,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
         status:
           state.enabled && !contributions.get(state.module) ? `${state.status}; ${PROBE_FAILED_STATUS}` : state.status,
         servicePrincipals: state.module.servicePrincipals === true,
+        enterprisePrincipals: state.module.enterprisePrincipals === true,
       })),
     ],
     tools: [
@@ -455,10 +520,21 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
     auth: {
       mode: config.authMode,
       resource: config.resourceUrl,
-      authorizationServers: [config.issuer],
+      authorizationServers: config.ema ? [config.issuer, config.ema.issuer] : [config.issuer],
       protectedResourceMetadata: inputs.protectedResourceMetadata,
       scopesSupported: [...inputs.scopes],
       ownerPinned: config.ownerSubject !== undefined,
+      enterpriseManaged: config.ema
+        ? {
+            issuer: config.ema.issuer,
+            metadata: `${new URL(config.resourceUrl).origin}${emaAuthorizationServerMetadataPath(config.ema)}`,
+            tokenEndpoint: `${new URL(config.resourceUrl).origin}${EMA_TOKEN_PATH}`,
+            specRevision: EMA_SPEC_REVISION,
+            idJagDraft: ID_JAG_DRAFT,
+            entitlement: gateway?.enterpriseEntitlement ?? 'organization-registry',
+            verified: false,
+          }
+        : null,
     },
     upstream: gateway
       ? {

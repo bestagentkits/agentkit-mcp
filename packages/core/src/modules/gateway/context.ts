@@ -2,6 +2,8 @@ import { type ArtifactService, createArtifactService, transferPrincipal } from '
 import { type AuditSink, redactPayload, withoutPayloads } from '../../audit/audit.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { type GatewayConfig, isLoopback } from '../../config.js';
+import { createEmaStore, type EmaStore } from '../../enterprise/ema-store.js';
+import { createJwksCache, type JwksCache } from '../../enterprise/id-jag.js';
 import {
   approvalRequiredEvent,
   createEventsService,
@@ -94,12 +96,50 @@ export interface GatewayModuleOptions {
    */
   clientAddress?: (request: Request) => string | undefined;
   /**
+   * Enterprise-Managed Authorization hooks, used only when `EMA_ENABLED` is on. `checkEntitlement`
+   * answers whether an enterprise identity linked to an AgentKit user may get a grant. Without it the
+   * organization registry is the entitlement ({@link organizationRegistryEntitlement}): an
+   * organization an `EMA_ADMIN_SUBJECTS` admin registered and has not disabled or deleted is
+   * entitled. A supplied hook replaces that default; a disabled organization is refused either way.
+   */
+  enterprise?: EnterpriseOptions;
+  /**
    * Keeps work alive after the response that started it: on Workers the request's `ctx.waitUntil`,
    * on Node the adapter's in-flight tracker. With `MCP_EVENTS_ENABLED`, the deliveries of an event
    * a request commits are attempted right away through it; without it they wait for the scheduled
    * run, which also retries and recovers every delivery either way.
    */
   background?: (work: Promise<unknown>) => void;
+}
+
+/** What an entitlement decision is about, besides the linked AgentKit user. */
+export interface EntitlementRequest {
+  /** The organization whose trusted IdP issued the ID-JAG. */
+  organizationId: string;
+}
+
+/** True when the grant is entitled; false refuses with `access_denied`; a throw answers 503 and refuses. */
+export type CheckEntitlement = (agentkitSubject: string, request: EntitlementRequest) => Promise<boolean>;
+
+export interface EnterpriseOptions {
+  checkEntitlement?: CheckEntitlement;
+}
+
+/** What the gateway's EMA token endpoint and admin API need beyond the shared context. */
+export interface EnterpriseRuntime {
+  store: EmaStore;
+  keys: JwksCache;
+  checkEntitlement: CheckEntitlement;
+}
+
+/**
+ * The default entitlement: the organization registry itself. Registering an organization is
+ * restricted to `EMA_ADMIN_SUBJECTS` and audited, and the extension leaves entitlement to the
+ * resource server, so an organization that a current admin registered and has not disabled or
+ * deleted is entitled. Read fresh on every token request.
+ */
+export function organizationRegistryEntitlement(store: EmaStore, adminSubjects: readonly string[]): CheckEntitlement {
+  return (_agentkitSubject, request) => store.organizationEntitled(request.organizationId, adminSubjects);
 }
 
 /** The default {@link GatewayModuleOptions.clientAddress}: Cloudflare's connecting address. */
@@ -138,6 +178,8 @@ export interface GatewayContext {
   now: () => number;
   /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
   clientAddress(request: Request): string | undefined;
+  /** Enterprise-Managed Authorization, present only with `EMA_ENABLED` on. */
+  enterprise: EnterpriseRuntime | undefined;
   /** MCP Events webhook delivery; present only with `MCP_EVENTS_ENABLED`. */
   events?: EventsService;
 }
@@ -301,7 +343,33 @@ async function build(
     artifacts,
     now,
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
+    enterprise: config.ema
+      ? enterpriseRuntime(db, now, config.ema.adminSubjects, destinationPolicy, options)
+      : undefined,
     ...(events ? { events } : {}),
+  };
+}
+
+function enterpriseRuntime(
+  db: SqlDatabase,
+  now: () => number,
+  adminSubjects: readonly string[],
+  destinationPolicy: DestinationPolicy,
+  options: GatewayModuleOptions,
+): EnterpriseRuntime {
+  const store = createEmaStore(db, now);
+  return {
+    store,
+    // IdP key sets are public; no credential header, and no redirect is followed.
+    keys: createJwksCache(
+      createSafeFetch({
+        ...destinationPolicy,
+        maxRedirects: 0,
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      }),
+      now,
+    ),
+    checkEntitlement: options.enterprise?.checkEntitlement ?? organizationRegistryEntitlement(store, adminSubjects),
   };
 }
 

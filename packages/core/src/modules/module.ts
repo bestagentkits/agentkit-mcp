@@ -140,6 +140,19 @@ export interface GatewayModule {
    * account, contributions or listings) never opts in.
    */
   servicePrincipals?: boolean;
+  /**
+   * Whether an enterprise principal (an Enterprise-Managed Authorization access token) may use this
+   * module. Off unless a module opts in, with the same effect as `servicePrincipals`. A module that
+   * reaches a first-party API through a delegated AgentKit token exchange never opts in: an EMA
+   * access token is not an AgentKit token and cannot be exchanged.
+   */
+  enterprisePrincipals?: boolean;
+  /**
+   * For the module that serves Enterprise-Managed Authorization: where its entitlement decision
+   * comes from (the organization registry by default, or a deployment's hook). Shown in the
+   * capability registry while `EMA_ENABLED` is on.
+   */
+  enterpriseEntitlement?: 'organization-registry' | 'deployment-hook';
   /** Whether the module can run here, e.g. it needs a database. A reason is shown when not. */
   available(services: ModuleServices): { ok: true } | { ok: false; reason: string };
   /**
@@ -185,10 +198,13 @@ export interface GatewayModule {
 
 /**
  * Whether `module` serves `principal`. Anonymous callers and people are decided by the module's own
- * scope rules; a service principal only reaches modules that opt in with `servicePrincipals`.
+ * scope rules; a service principal only reaches modules that opt in with `servicePrincipals`, and an
+ * enterprise principal only those that opt in with `enterprisePrincipals`.
  */
 export function moduleServes(module: GatewayModule, principal: Principal | undefined): boolean {
-  return principal?.kind !== 'service' || module.servicePrincipals === true;
+  if (principal?.kind === 'service') return module.servicePrincipals === true;
+  if (principal?.kind === 'enterprise') return module.enterprisePrincipals === true;
+  return true;
 }
 
 /** Path prefix every module route lives under; the storage guard covers exactly these paths. */

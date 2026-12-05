@@ -9,6 +9,8 @@ import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerArtifactRoutes, registerArtifactTransferRoutes } from './rest-artifacts.js';
 import { registerCatalogItemRoutes } from './rest-catalog-items.js';
 import { registerConnectionRoutes } from './rest-connections.js';
+import { registerEmaRoutes } from './rest-ema.js';
+import { registerEmaTokenRoute } from './rest-ema-token.js';
 import { registerEventRoutes } from './rest-events.js';
 import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
@@ -84,6 +86,7 @@ export function registerGatewayRoutes(
   registerProfileRoutes(api);
   registerJobRoutes(api);
   registerArtifactRoutes(api);
+  if (services.config.ema) registerEmaRoutes(api, services.config.ema);
   // MCP Events stay unmounted (404) unless the operator turns them on.
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
@@ -98,5 +101,7 @@ export function registerGatewayRoutes(
   // The artifact transfer routes are authorized by their intent header alone, so they are mounted
   // ahead of the authenticated sub-app too.
   registerArtifactTransferRoutes(app, services, load);
+  // The EMA token endpoint authenticates the organization's client and the ID-JAG itself.
+  if (services.config.ema) registerEmaTokenRoute(app, services, load);
   app.route('/api/v1', api);
 }
