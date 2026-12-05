@@ -78,4 +78,46 @@ describe('worker scheduled handler', () => {
     expect(JSON.stringify(error.mock.calls)).toContain('SCHEDULED_RUN_BUDGET');
     expect(JSON.stringify(error.mock.calls)).not.toContain('enterprise');
   });
+
+  it('collects expired artifacts from the R2 binding and reports artifacts in the registry', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const objects = new Map<string, Uint8Array>();
+    const bucket: NonNullable<Env['ARTIFACTS']> = {
+      put: async (key, value) => {
+        objects.set(key, new Uint8Array(value));
+      },
+      get: async () => null,
+      delete: async (keys) => {
+        for (const key of Array.isArray(keys) ? keys : [keys]) objects.delete(key);
+      },
+    };
+    const db = openNodeSqlite();
+    const env: Env = { ...baseEnv, DB: db, ARTIFACTS: bucket, ARTIFACTS_ENABLED: 'true' };
+    await worker.scheduled(EVENT, env);
+    const key = 'a'.repeat(64);
+    objects.set(key, new Uint8Array([1]));
+    await db
+      .prepare(
+        `INSERT INTO artifacts (id, owner, client_id, storage_key, mime_type, size, origin, status, sealed_meta,
+           ttl_ms, created_at, updated_at, expires_at)
+         VALUES ('x', 'user-1', 'client-1', ?, 'text/plain', 1, 'upload', 'ready', '{}', 1, 0, 0, 1)`,
+      )
+      .bind(key)
+      .run();
+    await worker.scheduled(EVENT, env);
+    expect(objects.size).toBe(0);
+    expect(await db.prepare('SELECT id FROM artifacts').all()).toMatchObject({ results: [] });
+
+    const registry = await (
+      await worker.fetch(new Request('https://staging.mcp.agentkit.best/api/v1/capabilities'), env)
+    ).json();
+    expect(registry.artifacts).toMatchObject({ enabled: true, storage: 'r2' });
+    const unbound = await (
+      await worker.fetch(new Request('https://staging.mcp.agentkit.best/api/v1/capabilities'), {
+        ...env,
+        ARTIFACTS: undefined,
+      })
+    ).json();
+    expect(unbound.artifacts).toMatchObject({ enabled: false });
+  });
 });

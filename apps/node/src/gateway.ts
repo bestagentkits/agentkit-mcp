@@ -17,6 +17,7 @@ import {
   UNBOUNDED_RUN_BUDGET,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
+import { createFsArtifactStorage } from '@agentkit-mcp/core/fs-storage';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { clientAddressOf } from './client-address.js';
 import { parseNodeOptions, withoutEmptyValues } from './options.js';
@@ -70,7 +71,9 @@ export async function createNodeGateway(
 ): Promise<NodeGateway> {
   const vars = withKeyringFile(withoutEmptyValues(env));
   const config = parseConfig(vars, { version: VERSION });
-  const { databasePath } = parseNodeOptions(vars);
+  const { databasePath, artifactsDir } = parseNodeOptions(vars);
+  // Created (owner-only) before the database opens, so a bad ARTIFACTS_DIR fails startup cleanly.
+  const artifactStorage = artifactsDir ? await createFsArtifactStorage(artifactsDir) : undefined;
   // SkillX registry requests get the same connect-time address check as upstreams, always without
   // the private-network opt-in: the registry is a public service. A long-lived process keeps
   // background refreshes alive on its own, so no onRefresh is needed.
@@ -99,10 +102,17 @@ export async function createNodeGateway(
       skills,
       db,
       modules,
+      ...(artifactStorage ? { artifactStorage } : {}),
       ...(options.trackWork ? { trackWork: options.trackWork } : {}),
     });
     const gatewayOn = config.enabledModules.includes(gatewayModule.id) && Boolean(config.dataEncryptionKeys);
-    const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate: noRequestAuth };
+    const services: ModuleServices = {
+      config,
+      db,
+      audit: sqlAuditSink(db),
+      authenticate: noRequestAuth,
+      ...(artifactStorage ? { artifactStorage } : {}),
+    };
     return {
       app,
       config,
