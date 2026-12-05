@@ -71,7 +71,11 @@ extension, as a client that does not declare it is on 2026-07-28. The draft File
 is served while `ARTIFACTS_ENABLED` and `MCP_FILE_TRANSFER_ENABLED` are on and the gateway has an
 artifact store ([ADR 0017](adr/0017-artifact-gateway.md)). It builds on the 2026-07-28 per-request
 client capabilities, so the 2025-11-25 era never advertises it, and there `artifact_upload` answers
-`-32021` to a call that needs an upload target; the compatibility tools serve every era.
+`-32021` to a call that needs an upload target; the compatibility tools serve every era. It serves
+one file per call with `url` targets, stores empty files inline, and answers the draft's error
+classes (tool results with `isError: true` for files it cannot accept and bytes that have not
+arrived, `-32602` only for a bad `requestState`); several files per call and `form` targets are not
+served.
 
 A client that declares an extension the gateway does not serve is served as if it had not, and the
 methods of such an extension answer `-32601`. Malformed extension metadata is refused: `400` with

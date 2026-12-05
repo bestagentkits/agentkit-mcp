@@ -25,13 +25,21 @@ import { budgetScope } from './service-tenants.js';
  * - the server advertises `{upload: {}, maxInlineBytes}` under `capabilities.extensions` (the extension
  *   registry attaches that advertisement, see `registerFileTransferExtension`);
  * - `artifact_upload` takes a `FileInput` argument whose schema carries the `x-mcp-file` annotation;
- * - a FileInput with inline `data` (up to `maxInlineBytes`) is stored at once;
+ * - a FileInput with inline `data` (up to `maxInlineBytes`) is stored at once, and so is a file of
+ *   `size` 0 without `data` (or with empty `data`): an empty file never gets an upload target;
  * - without `data`, a client that declared `upload` gets `resultType: "upload_required"` with one
  *   upload target (the transfer URL and its `Artifact-Intent` header, `credentials: "omit"`) and a
  *   sealed `requestState`; its retry with that state finalizes the artifact. A client that did not
  *   declare `upload` gets -32021.
+ * - errors follow the draft's table: a file the tool cannot accept (type, size, name, digest, or
+ *   inline data that is oversized, undecodable or fails its size or digest check) and bytes that
+ *   have not arrived or fail a check are tool results with `isError: true`; only a `requestState`
+ *   that fails verification or does not match the call is JSON-RPC -32602.
  * - `artifact_get` adds `_meta["io.modelcontextprotocol/files"].downloads` only for a client that
  *   declared `download`.
+ *
+ * One file per call, `url` targets only: the draft's several files per call and `form` targets are
+ * not served (no tool needs them).
  */
 
 const STATE_PURPOSE = 'artifact.upload_state';
@@ -39,6 +47,8 @@ const STATE_BINDING = 'artifact-upload';
 const TOOL = 'artifact_upload';
 
 const Base64Url = /^[A-Za-z0-9_-]+$/;
+/** Longest inline `data` string that can decode to at most `MAX_INLINE_BYTES`. */
+const MAX_INLINE_DATA_LENGTH = Math.ceil((MAX_INLINE_BYTES * 4) / 3) + 4;
 
 /** The extension's `FileInput`. */
 export const FileInput = z
@@ -51,11 +61,9 @@ export const FileInput = z
       .object({ algorithm: z.literal('sha-256'), value: z.string().regex(Base64Url) })
       .optional()
       .describe('SHA-256 of the bytes, base64url without padding'),
-    data: z
-      .string()
-      .max(Math.ceil((MAX_INLINE_BYTES * 4) / 3) + 4)
-      .optional()
-      .describe('Inline base64 bytes'),
+    // Not length-capped or non-null here: oversized or null inline data is the draft's tool error,
+    // checked by the handler, not a schema failure.
+    data: z.string().nullable().optional().describe('Inline base64 bytes; omitted for an empty file'),
   })
   .describe('A file, sent inline or uploaded to the target the server answers with');
 
@@ -71,6 +79,7 @@ function base64UrlToHex(value: string): string | null {
 }
 
 function decodeBase64(value: string): Uint8Array | null {
+  if (value.length > MAX_INLINE_DATA_LENGTH) return null;
   try {
     const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
     return Uint8Array.from(binary, (char) => char.charCodeAt(0));
@@ -139,9 +148,9 @@ type ToolsCallHandler = (
  * `artifact_upload`, the extension's file-taking tool. Needs `mcp:invoke`; spends the owner's
  * `tool_call` budget on the first round only.
  *
- * The extension answers malformed files and a bad `requestState` with -32602 and a missing client
- * capability with -32021, JSON-RPC errors the SDK's registered-tool path would turn into tool
- * errors. So the tool is registered for listing (its schema carries `x-mcp-file`) and its calls are
+ * The extension answers a bad `requestState` (and arguments that do not match the schema) with
+ * -32602 and a missing client capability with -32021, JSON-RPC errors the SDK's registered-tool path
+ * would turn into tool errors. So the tool is registered for listing (its schema carries `x-mcp-file`) and its calls are
  * served by a wrapper around the SDK's `tools/call` handler, which lets those errors through and
  * hands every other tool to the SDK.
  */
@@ -212,21 +221,27 @@ function uploadHandler(principal: Principal, load: () => Promise<GatewayContext>
           throw invalidParams('Invalid or expired requestState');
         }
         const record = await findArtifactForPrincipal(gateway.db, binding, state.artifactId, gateway.now());
-        if (!record) throw invalidParams('The upload expired; call the tool again');
-        if (record.uploadedAt === null) throw invalidParams(`File "${input.file.id}" was not uploaded`);
+        // From here the state is ours: bytes that did not arrive or fail a check are tool errors.
+        if (!record) throw new ArtifactError('artifact_not_found', 'The upload expired; call the tool again');
+        if (record.uploadedAt === null) {
+          throw new ArtifactError('artifact_not_uploaded', `File "${input.file.id}" was not uploaded`);
+        }
         const settled = await artifacts.finalize(principal, record);
         return artifactResult(settled.artifact, { alreadyFinalized: settled.alreadyFinalized });
       }
       const { file: given } = input;
       if (!(ARTIFACT_MIME_TYPES as readonly string[]).includes(given.mimeType)) {
-        throw invalidParams(`File "${given.id}" has a type this tool does not accept`);
+        throw new ArtifactError('invalid_request', `File "${given.id}" has a type this tool does not accept`);
       }
-      if (given.size > maxBytes) throw invalidParams(`File "${given.id}" exceeds ${maxBytes} bytes`);
+      if (given.size > maxBytes)
+        throw new ArtifactError('artifact_too_large', `File "${given.id}" exceeds ${maxBytes} bytes`);
       const name = given.name ?? 'upload';
-      if (!validFilename(name)) throw invalidParams(`File "${given.id}" has an invalid name`);
+      if (!validFilename(name)) throw new ArtifactError('invalid_request', `File "${given.id}" has an invalid name`);
       const sha256 = given.digest ? base64UrlToHex(given.digest.value) : undefined;
-      if (sha256 === null) throw invalidParams(`File "${given.id}" has an invalid digest`);
-      if (given.data === undefined && !clientFileCapabilities(ctx).upload) {
+      if (sha256 === null) throw new ArtifactError('invalid_request', `File "${given.id}" has an invalid digest`);
+      // An empty file has no bytes to transfer: it is stored at once, never sent out of band.
+      const empty = given.size === 0 && (given.data === undefined || given.data === '');
+      if (given.data === undefined && !empty && !clientFileCapabilities(ctx).upload) {
         throw new ProtocolError(
           ProtocolErrorCode.MissingRequiredClientCapability,
           'Missing required client capability',
@@ -235,9 +250,15 @@ function uploadHandler(principal: Principal, load: () => Promise<GatewayContext>
           },
         );
       }
-      const bytes = given.data === undefined ? undefined : decodeBase64(given.data);
+      const bytes = empty
+        ? new Uint8Array(0)
+        : given.data === undefined
+          ? undefined
+          : given.data === null
+            ? null
+            : decodeBase64(given.data);
       if (bytes === null || (bytes && bytes.byteLength > MAX_INLINE_BYTES)) {
-        throw invalidParams(`File "${given.id}" has invalid or oversized inline data`);
+        throw new ArtifactError('invalid_request', `File "${given.id}" has invalid or oversized inline data`);
       }
       const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
       if (!limited.ok) {

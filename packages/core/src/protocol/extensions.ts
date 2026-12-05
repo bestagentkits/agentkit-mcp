@@ -212,7 +212,7 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     downstream: {
       modern: {
         mode: 'native',
-        note: 'Advertised by server/discover with upload and maxInlineBytes; artifact_upload takes an x-mcp-file FileInput, inline or through an upload_required round, and artifact_get adds download targets for a client that declared download (ADR 0017)',
+        note: "Advertised by server/discover with upload and maxInlineBytes; artifact_upload takes one x-mcp-file FileInput, inline (an empty file always inline) or through an upload_required round with one url target, answering the draft's errors (-32021, isError results, -32602 for requestState only), and artifact_get adds download targets for a client that declared download; several files per call and form targets are not served (ADR 0017)",
       },
       legacy: {
         mode: 'unsupported',

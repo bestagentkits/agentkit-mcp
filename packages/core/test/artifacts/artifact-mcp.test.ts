@@ -277,7 +277,8 @@ describe('draft MCP File Transfer extension', () => {
     expect(target.url).not.toContain('?');
     const requestState = first.result.requestState as string;
 
-    // A retry before the upload, with other arguments, or with a tampered state is refused.
+    // A retry before the upload is a tool error (the bytes have not arrived); one with other
+    // arguments or a tampered state is refused with -32602.
     const early = await modern(
       h,
       agent,
@@ -285,7 +286,8 @@ describe('draft MCP File Transfer extension', () => {
       { name: 'artifact_upload', arguments: args, requestState },
       UPLOADS,
     );
-    expect(early.error.code).toBe(ProtocolErrorCode.InvalidParams);
+    expect(early.result.isError).toBe(true);
+    expect(payload(early.result).error.code).toBe('artifact_not_uploaded');
     const otherArgs = { file: { ...args.file, name: 'other.txt' } };
     const swapped = await modern(
       h,
@@ -345,7 +347,7 @@ describe('draft MCP File Transfer extension', () => {
     expect(await served.text()).toBe('hello from an agent\n');
   });
 
-  it('answers -32021 to a client that did not declare upload, and -32602 to a malformed file', async () => {
+  it('answers -32021 to a client that did not declare upload, and a tool error to a file it cannot accept', async () => {
     const { h, agent } = await setup(ENV);
     const args = { file: { id: 'f1', name: 'notes.txt', mimeType: 'text/plain', size: TEXT.byteLength } };
     const missing = await modern(h, agent, 'tools/call', { name: 'artifact_upload', arguments: args });
@@ -355,17 +357,37 @@ describe('draft MCP File Transfer extension', () => {
     const future = { extensions: { [FILES_EXTENSION_ID]: { revision: '2099-01-01', upload: {} } } };
     const unknown = await modern(h, agent, 'tools/call', { name: 'artifact_upload', arguments: args }, future);
     expect(unknown.error.code).toBe(-32021);
-    for (const file of [
-      { ...args.file, mimeType: 'text/html' },
-      { ...args.file, name: '../etc/passwd' },
-      { ...args.file, size: 64 * 1024 * 1024 },
-      { ...args.file, digest: { algorithm: 'sha-256', value: 'short' } },
-      { id: 'f1' },
-    ]) {
+    for (const [file, code] of [
+      [{ ...args.file, mimeType: 'text/html' }, 'invalid_request'],
+      [{ ...args.file, name: '../etc/passwd' }, 'invalid_request'],
+      [{ ...args.file, size: 64 * 1024 * 1024 }, 'artifact_too_large'],
+      [{ ...args.file, digest: { algorithm: 'sha-256', value: 'short' } }, 'invalid_request'],
+      // Inline data that cannot be decoded, is null, or is over maxInlineBytes.
+      [{ ...args.file, data: '%%%' }, 'invalid_request'],
+      [{ ...args.file, data: null }, 'invalid_request'],
+      [{ ...args.file, size: 300 * 1024, data: 'A'.repeat(400 * 1024) }, 'invalid_request'],
+      // Inline data that fails its size or digest check.
+      [{ ...args.file, data: base64(TEXT.slice(1)) }, 'artifact_size_mismatch'],
+      [
+        { ...args.file, data: base64(TEXT), digest: { algorithm: 'sha-256', value: base64Url('00'.repeat(32)) } },
+        'artifact_digest_mismatch',
+      ],
+    ] as const) {
       const bad = await modern(h, agent, 'tools/call', { name: 'artifact_upload', arguments: { file } }, UPLOADS);
-      expect(bad.error.code).toBe(ProtocolErrorCode.InvalidParams);
-      expect(JSON.stringify(bad.error)).not.toContain('passwd');
+      expect(bad.error).toBeUndefined();
+      expect(bad.result.isError).toBe(true);
+      expect(payload(bad.result).error.code).toBe(code);
+      expect(JSON.stringify(bad.result)).not.toContain('passwd');
     }
+    // Arguments that do not match the tool's schema at all stay a JSON-RPC error.
+    const malformed = await modern(
+      h,
+      agent,
+      'tools/call',
+      { name: 'artifact_upload', arguments: { file: { id: 'f1' } } },
+      UPLOADS,
+    );
+    expect(malformed.error.code).toBe(ProtocolErrorCode.InvalidParams);
     const executable = await modern(h, agent, 'tools/call', {
       name: 'artifact_upload',
       arguments: {
@@ -379,6 +401,52 @@ describe('draft MCP File Transfer extension', () => {
     });
     expect(executable.result.isError).toBe(true);
     expect(payload(executable.result).error.code).toBe('artifact_refused');
+  });
+
+  it('stores an empty file at once, never sending it out of band, whatever the client declared', async () => {
+    const { h, agent } = await setup(ENV);
+    const emptyDigest = base64Url(await sha256Hex(new Uint8Array(0)));
+    for (const [file, capabilities] of [
+      [{ id: 'f1', name: 'empty.txt', mimeType: 'text/plain', size: 0 }, {}],
+      [{ id: 'f1', name: 'empty.txt', mimeType: 'text/plain', size: 0 }, UPLOADS],
+      [{ id: 'f1', name: 'empty.txt', mimeType: 'text/plain', size: 0, data: '' }, {}],
+      [
+        {
+          id: 'f1',
+          name: 'empty.txt',
+          mimeType: 'text/plain',
+          size: 0,
+          digest: { algorithm: 'sha-256', value: emptyDigest },
+        },
+        {},
+      ],
+    ] as const) {
+      const answer = await modern(
+        h,
+        agent,
+        'tools/call',
+        { name: 'artifact_upload', arguments: { file } },
+        capabilities,
+      );
+      expect(answer.error).toBeUndefined();
+      expect(answer.result.resultType ?? 'complete').toBe('complete');
+      expect(answer.result.isError).toBeFalsy();
+      expect(payload(answer.result).artifact).toMatchObject({ status: 'ready', size: 0, uploaded: true });
+    }
+    // An empty file is still checked against a digest it declares.
+    const wrong = await modern(h, agent, 'tools/call', {
+      name: 'artifact_upload',
+      arguments: {
+        file: {
+          id: 'f1',
+          mimeType: 'text/plain',
+          size: 0,
+          digest: { algorithm: 'sha-256', value: base64Url('00'.repeat(32)) },
+        },
+      },
+    });
+    expect(wrong.result.isError).toBe(true);
+    expect(payload(wrong.result).error.code).toBe('artifact_digest_mismatch');
   });
 
   it('releases the reservation of inline bytes that fail their checks at once', async () => {

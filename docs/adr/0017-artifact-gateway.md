@@ -132,12 +132,20 @@ targets and a `requestState`), and how a result offers download targets
     ([`artifact-file-transfer.ts`](../../packages/core/src/modules/gateway/artifact-file-transfer.ts)).
     The server advertises `{upload: {}, maxInlineBytes}` (256 KiB, or `ARTIFACTS_MAX_BYTES` if
     smaller) and serves `artifact_upload`, whose `file` argument is a `FileInput` carrying
-    `x-mcp-file` (`accept`, `maxSize`). Inline `data` is stored and finalized at once. Without
-    `data`, a client that declared `upload` on the request gets `upload_required` with one upload
-    target (`credentials: "omit"`, the intent header) and a sealed `requestState` binding the
-    argument digest, artifact, client, grant and expiry; the retry with that state finalizes. A
-    client that did not declare `upload`, or names an unknown draft `revision`, gets `-32021`; a
-    malformed file or a bad, stolen or mismatched `requestState` gets `-32602`. `artifact_get` adds
+    `x-mcp-file` (`accept`, `maxSize`). Inline `data` is stored and finalized at once, and so is a
+    file of `size` 0 without `data` (or with empty `data`): as the draft requires, an empty file
+    never gets an upload target, whatever the client declared. Without `data`, a client that
+    declared `upload` on the request gets `upload_required` with one upload target
+    (`credentials: "omit"`, the intent header) and a sealed `requestState` binding the argument
+    digest, artifact, principal and expiry; the retry with that state finalizes. Errors follow the
+    draft's table: a client that did not declare `upload` for a non-empty file without `data`, or
+    names an unknown draft `revision`, gets `-32021`; a file the tool cannot accept (type, size,
+    name, digest, inline data that is oversized, null, undecodable or fails its size or digest
+    check) and a retry whose bytes have not arrived, expired or fail a check get a tool result with
+    `isError: true`, without running the tool; only a `requestState` that fails verification or
+    does not match the tool, arguments or principal gets `-32602` (arguments that do not match the
+    tool's schema at all also get `-32602`). Failed inline bytes release their reservation at once.
+    Several files in one call and `form` targets are not served. `artifact_get` adds
     the extension's download target to `_meta` for a client that declared `download`. The SDK turns
     errors thrown by registered tools into tool results, so the extension's JSON-RPC errors are
     served by a wrapper around the SDK's `tools/call` handler, the same seam dynamic tools use.
