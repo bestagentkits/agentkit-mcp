@@ -92,6 +92,26 @@ unpinned, which is how the hosted multi-tenant deployment runs. A value with whi
 characters inside is refused at startup; a value that is not a lowercase UUID, the shape of an
 AgentKit user id, starts with a warning.
 
+### Self-hosted registration proof
+
+The AgentKit authorization server issues tokens for a self-hosted instance's audience only after the
+operator registers the instance's resource URL in their account and proves control of its origin
+(registration lives on the authorization server). The registration API (`POST /api/account/oauth/gateway-instances` on the authorization server,
+signed in as the operator) answers a `verificationToken`; the proof is that `akgw_` token on a
+line of its own at `https://<host>/.well-known/agentkit-mcp-gateway`, as `text/plain`, at most
+4096 bytes. Set `GATEWAY_VERIFICATION_TOKENS` (comma or whitespace separated) and the gateway serves
+that file itself, without authentication and with `Cache-Control: no-store`, so the authorization
+server's next check sees exactly the tokens configured now. Unset, the path answers 404. The tokens are public by design: they show
+that the operator controls the origin, and grant nothing. A malformed token or a file larger than
+the authorization server reads is refused at startup without echoing the value. A verified
+registration lets only the registering account authorize, with `skills:*` and `mcp:*` scopes only,
+and never allows token exchange. Keep the token served for as long as the registration should
+last: the authorization server re-checks the proof when its last success is older than 7 days, and
+a proof found missing at two checks between 24 hours and 7 days apart releases the URL, which any
+other account may then verify. A reverse proxy in front of the gateway must forward
+`/.well-known/agentkit-mcp-gateway`. Set the owner pin above as well, so the gateway refuses another
+account's tokens even if its registration is ever lost.
+
 To find your user id, call `server_info` with your own token while the instance is unpinned:
 `principal.subject` is your token's `sub`. Decoding the `sub` claim of your AgentKit access token
 gives the same value.
@@ -684,7 +704,7 @@ version 0.
 
 1. **Final scope names.** `build-with-ak:read`, `build-with-ak:write`, the eight `account:*` scopes
    and `contributor:read` and `contributor:write` are implemented with the names the Account and
-   Contributor APIs enforce. The rest of the proposed matrix (`skills:install`, `skills:toggle`) is
+   Contributor APIs enforce, and the authorization server shows its own consent copy for each. The rest of the proposed matrix (`skills:install`, `skills:toggle`) is
    not implemented. Names stay provisional until the authorization server issues them.
 2. **Splitting high-risk scopes.** Candidates: split `mcp:invoke` by tool risk class (read versus
    write or destructive); split `mcp:manage` so changing connections and deciding approvals need
@@ -699,10 +719,11 @@ version 0.
    gateway as the delegated actor; until then the module stays off. The `account` and `contributor`
    modules need the same for the Account and Contributor API audiences
    ([Account and Contributor token exchange](#account-and-contributor-token-exchange)).
-5. **Self-hosted instance registration.** Verified resource registration and de-registration at
-   the authorization server. Not implemented. Until then, `GATEWAY_OWNER_SUBJECT`
-   ([owner pin](#owner-pin)) keeps a personal instance from accepting another account's tokens
-   for its audience.
+5. **Self-hosted instance registration.** The authorization server registers and verifies
+   self-hosted resource URLs, and the gateway serves the proof
+   ([self-hosted registration proof](#self-hosted-registration-proof)). Still open: token exchange
+   for a self-hosted audience, which the authorization server refuses, so the `build_with_ak`,
+   `account` and `contributor` modules work only on the hosted gateway.
 6. **Client credentials and service principals.** The gateway accepts the AgentKit authorization
    server's client credentials tokens ([service principals](#service-principals-oauth-client-credentials),
    [ADR 0011](adr/0011-service-principals-and-machine-identity.md)). Still open: private-key JWT

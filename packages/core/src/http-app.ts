@@ -20,7 +20,7 @@ import {
   tokenPrincipalKind,
 } from './auth/verifier.js';
 import { describeCapabilities } from './capabilities.js';
-import type { GatewayConfig } from './config.js';
+import { GATEWAY_PROOF_PATH, type GatewayConfig, proofBody } from './config.js';
 import { emaAuthorizationServerMetadata, emaAuthorizationServerMetadataPath } from './enterprise/ema-metadata.js';
 import { createEmaTokenVerifier, isEmaAccessToken } from './enterprise/ema-tokens.js';
 import {
@@ -459,6 +459,13 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   };
   app.get(new URL(resourceMetadataUrl).pathname, metadata);
   app.get('/.well-known/oauth-protected-resource', metadata);
+  // A self-hosted gateway's registration proof. The tokens are public, so the route needs no auth;
+  // `no-store`: the authorization server's next check sees exactly the tokens configured now.
+  app.get(GATEWAY_PROOF_PATH, (c) => {
+    if (!config.gatewayVerificationTokens) return c.notFound();
+    c.header('Cache-Control', 'no-store');
+    return c.text(proofBody(config.gatewayVerificationTokens));
+  });
   if (config.ema) {
     const emaMetadata = emaAuthorizationServerMetadata(config, config.ema);
     app.get(emaAuthorizationServerMetadataPath(config.ema), (c) => {

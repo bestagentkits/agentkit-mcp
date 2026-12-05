@@ -19,6 +19,27 @@ describe('gateway HTTP surface', () => {
     expect(res.status).toBe(403);
   });
 
+  it('serves a self-hosted registration proof only when tokens are configured', async () => {
+    const off = await createTestApp();
+    expect((await off.fetchApp('https://gw.test/.well-known/agentkit-mcp-gateway')).status).toBe(404);
+
+    const { fetchApp } = await createTestApp({
+      GATEWAY_VERIFICATION_TOKENS:
+        'akgw_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, akgw_B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9',
+    });
+    // The authorization server fetches it without credentials, even on a required-auth instance.
+    const proof = await fetchApp('https://gw.test/.well-known/agentkit-mcp-gateway');
+    expect(proof.status).toBe(200);
+    expect(proof.headers.get('content-type')).toMatch(/^text\/plain/);
+    expect(proof.headers.get('cache-control')).toBe('no-store');
+    expect(await proof.text()).toBe(
+      'akgw_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nakgw_B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9\n',
+    );
+    // The Host check still applies to the public proof.
+    const { app } = await createTestApp({ GATEWAY_VERIFICATION_TOKENS: `akgw_${'a'.repeat(43)}` });
+    expect((await app.fetch(new Request('https://evil.test/.well-known/agentkit-mcp-gateway'))).status).toBe(403);
+  });
+
   it('answers unknown routes with a JSON 404', async () => {
     const { fetchApp } = await createTestApp();
     const res = await fetchApp('https://gw.test/nope');

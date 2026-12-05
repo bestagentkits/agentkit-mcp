@@ -99,6 +99,8 @@ export interface Env {
   CONTRIBUTOR_API_AUDIENCE?: string;
   /** Pins a self-hosted instance to one owner: tokens of any other subject are refused. Unset on the hosted service. */
   GATEWAY_OWNER_SUBJECT?: string;
+  /** The `akgw_` tokens a self-hosted gateway's registration issued, served at `/.well-known/agentkit-mcp-gateway`. */
+  GATEWAY_VERIFICATION_TOKENS?: string;
   /** `true` turns on the MCP Events webhook gateway (needs `MODULES=gateway`); off when unset. */
   MCP_EVENTS_ENABLED?: string;
   DEPLOY_ENV?: string;
@@ -182,6 +184,7 @@ function appFor(env: Env): Promise<App> {
     env.CONTRIBUTOR_API_URL,
     env.CONTRIBUTOR_API_AUDIENCE,
     env.GATEWAY_OWNER_SUBJECT,
+    env.GATEWAY_VERIFICATION_TOKENS,
     env.MCP_EVENTS_ENABLED,
     env.APP_VERSION,
   ]);
