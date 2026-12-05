@@ -120,8 +120,10 @@ export function effectiveScopes(kind: PrincipalKind, tokenScopes: readonly strin
 }
 
 /**
- * Whether the principal may decide a human approval. Only a person acting directly does: a service
- * principal has no human behind it, and a delegated actor is by definition not the person.
+ * Whether the principal may decide a human approval, or choose, prove or remove where the person's
+ * MCP Events are sent. Only a person acting directly does: a service principal has no human behind
+ * it, a delegated actor is by definition not the person, and an enterprise principal is an
+ * organization's client acting for its linked user under the organization's policy, not the user.
  */
 export function canDecideApprovals(principal: Principal): boolean {
   return principal.kind === 'user';

@@ -597,6 +597,52 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     expect(rest.json.error).toBe('insufficient_scope');
   });
 
+  it('never manages webhook subscriptions, while the events its calls cause belong to the linked user', async () => {
+    const t = await emaHarness({ env: { MCP_EVENTS_ENABLED: 'true' } });
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const alice = await accessToken(t, idps.a, org, 'alice');
+    // An enterprise principal is an organization's client acting for the user, not the person
+    // acting directly: it never holds mcp:manage, so it cannot list, create, verify or delete where
+    // the user's events go, even when the webhook routes are mounted.
+    const attempts = [
+      await h.api('GET', '/events/subscriptions', alice),
+      await h.api('POST', '/events/subscriptions', alice, {
+        url: 'https://hooks.example.com/agentkit',
+        types: ['approval.required'],
+      }),
+      await h.api('POST', '/events/subscriptions/sub-1/verify', alice),
+      await h.api('DELETE', '/events/subscriptions/sub-1', alice),
+    ];
+    expect(attempts.map((res) => [res.status, res.json.error])).toEqual(
+      Array.from({ length: 4 }, () => [403, 'insufficient_scope']),
+    );
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM event_subscriptions')).toBe(0);
+    // A risky call it makes waits for the linked user's approval, and the event that announces the
+    // approval is the user's, delivered only to subscriptions the user made.
+    const agent = await h.mcp(alice);
+    const call = payload(
+      await agent.callTool({
+        name: 'mcp_call_tool',
+        arguments: { server: 'upstream', tool: 'fails', arguments: { text: 'hello' } },
+      }),
+    );
+    expect(call.status).toBe('approval_required');
+    const events = await h.db
+      .prepare('SELECT owner, type, subject FROM event_outbox')
+      .all<{ owner: string; type: string; subject: string }>();
+    expect(events.results).toEqual([
+      { owner: 'user-1', type: 'approval.required', subject: `approvals/${call.approvalId}` },
+    ]);
+  });
+
   it('entitles, by default, an organization a current EMA admin registered', async () => {
     const t = await emaHarness();
     const { h, idps } = t;

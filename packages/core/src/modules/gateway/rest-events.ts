@@ -43,8 +43,10 @@ export const EVENT_ROUTE_FAILURES = {
 /**
  * Refuses a principal that is not a person acting directly ({@link canDecideApprovals}: the same
  * rule as deciding an approval). A service principal (client credentials) has no person behind it,
- * and a delegated actor is by definition not the person, so neither may choose, prove or remove
- * where that person's events are sent. Null when the principal may proceed.
+ * a delegated actor is by definition not the person, and an enterprise principal is an
+ * organization's client acting for its linked user (it also never holds `mcp:manage`), so none of
+ * them may choose, prove or remove where that person's events are sent. Null when the principal
+ * may proceed.
  */
 async function refuseNonPerson(c: ApiContext, action: string, target?: string): Promise<Response | null> {
   const { principal } = c.var;
@@ -52,7 +54,7 @@ async function refuseNonPerson(c: ApiContext, action: string, target?: string): 
   return refuseServicePrincipal(
     c,
     action,
-    'Webhook subscriptions are created, verified and deleted by a person: use a management client signed in as a user, not a service principal or a delegated token',
+    'Webhook subscriptions are created, verified and deleted by a person: use a management client signed in as a user, not a service principal, a delegated token or an enterprise token',
     { ...(target !== undefined ? { target } : {}), detail: { kind: principal.kind } },
   );
 }

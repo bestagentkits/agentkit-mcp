@@ -114,6 +114,15 @@ authority.
    account, contributor and Build with AK need a delegated AgentKit token exchange, which an EMA
    token cannot take part in. It cannot decide approvals, and it shares the linked user's rate
    limits.
+   It is not a person acting directly for MCP Events either
+   ([ADR 0015](0015-mcp-events-webhook-gateway.md)): an organization's client acting for the
+   linked user under the organization's policy must not choose, prove or remove where that user's
+   events are sent, any more than it decides the approvals those events announce. It never holds
+   `mcp:manage`, so every webhook subscription route answers `403 insufficient_scope`, and
+   `canDecideApprovals`, which the subscription routes also check, admits only `user`, so the kind
+   gate refuses it as well should its scopes ever widen. Events its calls cause (an approval it
+   waits for, a disconnect or schema change during its call) are the linked user's events and go
+   only to subscriptions that user made.
 9. **Policies narrow, per role.** A role's policy names its scopes, the HTTPS origins of upstream
    servers it may reach (matched against the origin of each of the user's connections) and
    optionally which of the user's exposure profiles to use. For an enterprise principal the gateway
