@@ -127,7 +127,9 @@ targets and a `requestState`), and how a result offers download targets
     GC only delays freeing storage. The run that upgrades a database to this migration applies it
     (5 statements) before any step and charges them to the same budget, so the steps, the GC
     included, fit in what is left; a budget test checks that such a run spends and declares exactly
-    those statements more than the same run on a migrated database.
+    those statements more than the same run on a migrated database. A run on a new database, whose
+    migrations take more than a Free run's 45 statements, defers every step, the purge and the GC
+    included, and makes no query beyond the migration batches; a budget test measures it.
 11. **Purged service tenants.** A trigger on `service_tenants` marks the purged tenant's artifacts
     deleted and expired, so the GC removes their bytes before their rows. The artifact table is not
     added to the purge's per-table row deletes: deleting the rows would orphan the bytes, and one

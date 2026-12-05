@@ -14,6 +14,7 @@ import {
   createGatewayModule,
   SCHEDULED_PURGE_AUDIT_ROUNDS,
   SCHEDULED_PURGE_COUNTER_ROUNDS,
+  SCHEMA_CHECK_QUERIES,
   scheduledPurgeCost,
 } from '../../src/modules/gateway/index.js';
 import { type RunCost, UNBOUNDED_RUN_BUDGET, WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
@@ -596,7 +597,7 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
       t.clock.now = Math.ceil(t.clock.now / hour) * hour + hour + 5 * 60 * 1000;
       const purge = scheduledPurgeCost(SCHEDULED_PURGE_AUDIT_ROUNDS, SCHEDULED_PURGE_COUNTER_ROUNDS);
       const first = await runGc(t, {
-        queries: purge.queries + ARTIFACT_GC_COST.queries,
+        queries: SCHEMA_CHECK_QUERIES + purge.queries + ARTIFACT_GC_COST.queries,
         fetches: purge.fetches + ARTIFACT_GC_COST.fetches,
       });
       expect(first.artifactsCollected).toBe(1);

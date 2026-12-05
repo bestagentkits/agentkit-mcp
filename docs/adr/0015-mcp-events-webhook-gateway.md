@@ -99,19 +99,20 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 
    **Run budget.** The events steps join the shared scheduled run budget of
    [ADR 0014](0014-durable-jobs-and-mcp-tasks.md)
-   ([`run-budget.ts`](../../packages/core/src/modules/gateway/run-budget.ts)): `SCHEDULED_RUN_BUDGET`
-   picks 45 D1 queries and 50 fetches (`free`, the default) or 900 and 900 (`paid`); Node runs
-   unbounded. The run charges, in order: the purge (always), the idle tenant step, the refresh,
-   job upkeep, one resumed job, events retention, event delivery, then the artifact GC when
-   storage is bound (first instead in each UTC hour's first quarter). Each declares the worst case
-   of a unit of its work and starts it only while the budget still covers it; whatever it cannot
-   cover stays due or pending, unclaimed, and is named in the run's `deferred` list
-   (`event_retention`, `event_delivery` for these two). Declared costs, each batched statement
-   counted as a query (the catalog writes as one, as the refresh budget does):
+   ([`run-budget.ts`](../../packages/core/src/modules/gateway/run-budget.ts)):
+   `SCHEDULED_RUN_BUDGET` picks 45 D1 queries and 50 fetches (`free`, the default) or 900 and 900
+   (`paid`); Node runs unbounded. The run charges, in order: the schema check (its statements,
+   migrations included), the purge, the idle tenant step, the refresh, job upkeep, one resumed job,
+   events retention, event delivery, then the artifact GC when storage is bound (first instead in
+   each UTC hour's first quarter). Each declares the worst case of a unit of its work and starts it
+   only while the budget still covers it; whatever it cannot cover stays due or pending, unclaimed,
+   and is named in the run's `deferred` list (`event_retention`, `event_delivery` for these two).
+   Declared costs, each batched statement counted as a query (the catalog writes as one, as the
+   refresh budget does):
 
    | Unit                                                           | D1 queries | Fetches |
    | -------------------------------------------------------------- | ---------- | ------- |
-   | Purge and schema checks (always)                               | 7          | 0       |
+   | Schema checks (2, plus any migration statements), then purge   | 2, then 5  | 0       |
    | Tenant selection, then the work on one idle tenant             | 1, then 17 | 0, 12   |
    | Refresh's own statements, then one connection (19, events on)  | 3, then 17 | 0, 24   |
    | Job upkeep batch, then one resumed job (23, events on)         | 3, then 21 | 0, 24   |

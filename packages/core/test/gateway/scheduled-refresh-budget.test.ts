@@ -48,7 +48,7 @@ import { BUDGET_EXCEEDED } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
+import { ensureSchema, ensureSchemaCounted, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import { JOB_LEASE_MS } from '../../src/tasks/job-runner.js';
 import { claimJob, createJob } from '../../src/tasks/job-store.js';
 import { OAUTH_LEASE_WAITS } from '../../src/upstream/connection-store.js';
@@ -1495,6 +1495,86 @@ describe('scheduled run budget with a pending migration', () => {
 
     expect(result.failed).toEqual([]);
     expectWithinFreeLimits(counter, fetches, result);
+  });
+
+  it('defers every step, the purge included, when migrating a new database uses up a free run', async () => {
+    // Every step is enabled: MCP Events on and artifact storage bound.
+    const config = parseConfig(
+      {
+        MCP_RESOURCE_URL: 'https://gw.test/mcp',
+        OAUTH_ISSUER: 'https://as.test',
+        MODULES: 'gateway',
+        DATA_ENCRYPTION_KEYS: KEYRING,
+        MCP_EVENTS_ENABLED: 'true',
+      },
+      { version: '0.0.0-test' },
+    );
+    const bucket = memoryR2Bucket();
+    const fetches = { upstream: 0, doh: 0 };
+    const options: GatewayModuleOptions = {
+      now: () => NOW,
+      fetch: async () => {
+        fetches.upstream += 1;
+        return new Response(null, { status: 500 });
+      },
+      resolver: createDohResolver({
+        fetch: async (input) => {
+          fetches.doh += 1;
+          return dohAnswer(new URL(String(input)));
+        },
+      }),
+    };
+    const raw = openNodeSqlite();
+    const run = async () => {
+      const { db, counter } = countingDatabase(raw);
+      const result = await createGatewayModule(options).runScheduled(
+        {
+          config,
+          db,
+          audit: sqlAuditSink(db),
+          authenticate: async () => new Response(null, { status: 401 }),
+          artifactStorage: createR2ArtifactStorage(bucket.bucket),
+        },
+        { now: NOW },
+      );
+      return { result, counter, fetched: fetches.upstream + fetches.doh + bucket.calls.delete };
+    };
+    // The statements migrating a new database takes, measured on another one.
+    const migration = await ensureSchemaCounted(openNodeSqlite());
+    expect(migration).toBeGreaterThan(WORKERS_FREE_RUN_BUDGET.queries);
+
+    const first = await run();
+    expect(first.result.failed).toEqual([]);
+    expect(first.result.purge).toBeNull();
+    // At the top of the hour the artifact GC comes first among the gateway steps.
+    expect(first.result.deferred).toEqual([
+      'purge',
+      'artifact_gc',
+      'service_tenants',
+      'refresh',
+      'job_maintenance',
+      'job_recovery',
+      'event_retention',
+      'event_delivery',
+    ]);
+    expect(first.result.budgetRemaining).toEqual({ queries: 0, fetches: WORKERS_FREE_RUN_BUDGET.fetches });
+    // Nothing beyond the migration itself: no purge or step statement, no fetch.
+    expect(queries(first.counter)).toBe(migration);
+    expect(first.counter.statements.some((sql) => sql.startsWith('DELETE FROM'))).toBe(false);
+    expect(first.fetched).toBe(0);
+    // One D1 call per migration batch, within the per-invocation limit.
+    expect(first.counter.calls).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries);
+
+    // The next run finds the schema migrated and purges first, within the Free limits it declares.
+    const second = await run();
+    expect(second.result.failed).toEqual([]);
+    expect(second.result.deferred).not.toContain('purge');
+    expect(second.result.purge).not.toBeNull();
+    expect(queries(second.counter)).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries);
+    expect(queries(second.counter)).toBeLessThanOrEqual(
+      WORKERS_FREE_RUN_BUDGET.queries - second.result.budgetRemaining.queries,
+    );
+    expect(second.fetched).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.fetches - second.result.budgetRemaining.fetches);
   });
 
   it('runs no step when the schema cannot be migrated', async () => {

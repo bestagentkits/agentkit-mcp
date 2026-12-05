@@ -197,17 +197,19 @@ export type DeferredStep =
   | 'job_recovery'
   | 'event_retention'
   | 'event_delivery'
-  | 'artifact_gc';
+  | 'artifact_gc'
+  | 'purge';
 
 /** Queries the schema check makes on a migrated database; a pending migration adds its statements. */
-const SCHEMA_CHECK_QUERIES = 2;
+export const SCHEMA_CHECK_QUERIES = 2;
 
 /**
- * What the purge costs at most: the 2 schema checks of a run, then 2 statements per audit round and
- * one per counter round. Charged whatever the budget, since retention never waits for the rest.
+ * What the purge costs at most: 2 statements per audit round and one per counter round. It is the
+ * run's first step and starts only when that worst case fits what the schema check left, so a run
+ * whose migrations used up the budget defers it to the next run instead of overspending.
  */
 export function scheduledPurgeCost(auditRounds: number, counterRounds: number): RunCost {
-  return { queries: SCHEMA_CHECK_QUERIES + 2 * auditRounds + counterRounds, fetches: 0 };
+  return { queries: 2 * auditRounds + counterRounds, fetches: 0 };
 }
 
 /** Most purge rounds of either kind one scheduled run accepts. */
@@ -282,7 +284,8 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * in that order: each unit of work starts only when its worst case still fits, at least one
    * connection is refreshed when one fits, and work that does not fit stays pending for the next run
    * (`deferred`). The purge is bounded to the Workers Free rounds unless `options` sets more, and
-   * always runs. A failing step never skips the others;
+   * runs first whenever its worst case fits after the schema check (a run that applied migrations
+   * may defer it). A failing step never skips the others;
    * out-of-range purge-round options throw before either runs, while an out-of-range refresh option
    * fails only the refresh step.
    */
@@ -583,12 +586,12 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       const { db } = services;
       if (!db) return result;
       const now = runOptions.now ?? (options.now ?? Date.now)();
-      // Pending migrations run before any step, so the statements they take come out of this run's
-      // budget before the steps size their work; the 2 schema checks of a migrated database are
-      // already part of the purge cost. A run whose schema cannot be brought up does nothing else.
+      // The schema check runs before any step, so the statements it takes come out of this run's
+      // budget before the steps size their work: its 2 checks whatever a cached handle skipped, and
+      // every migration statement on a new or upgrading database. A run whose schema cannot be
+      // brought up does nothing else.
       try {
-        const schemaQueries = await ensureSchemaCounted(db);
-        budget.charge({ queries: Math.max(0, schemaQueries - SCHEMA_CHECK_QUERIES), fetches: 0 });
+        budget.charge({ queries: Math.max(SCHEMA_CHECK_QUERIES, await ensureSchemaCounted(db)), fetches: 0 });
       } catch (error) {
         console.error('scheduled schema migration failed', error instanceof Error ? error.name : 'unknown');
         result.failed.push('schema');
@@ -596,18 +599,24 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         return result;
       }
       // Purge first, bounded to a few statements, so retention never depends on the refresh
-      // fitting the invocation's budget; a backlog continues on the next run.
-      budget.charge(scheduledPurgeCost(auditRounds, counterRounds));
-      try {
-        result.purge = await purgeExpiredGatewayData(db, {
-          now,
-          auditRetentionDays,
-          auditRounds,
-          counterRounds,
-        });
-      } catch (error) {
-        console.error('scheduled gateway purge failed', error instanceof Error ? error.name : 'unknown');
-        result.failed.push('purge');
+      // fitting the invocation's budget; a backlog continues on the next run. Only a run whose
+      // migrations left too little for it defers it.
+      const purgeCost = scheduledPurgeCost(auditRounds, counterRounds);
+      if (budget.canAfford(purgeCost)) {
+        budget.charge(purgeCost);
+        try {
+          result.purge = await purgeExpiredGatewayData(db, {
+            now,
+            auditRetentionDays,
+            auditRounds,
+            counterRounds,
+          });
+        } catch (error) {
+          console.error('scheduled gateway purge failed', error instanceof Error ? error.name : 'unknown');
+          result.failed.push('purge');
+        }
+      } else {
+        result.deferred.push('purge');
       }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
         await runGatewaySteps(
