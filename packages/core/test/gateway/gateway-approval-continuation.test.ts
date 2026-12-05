@@ -413,6 +413,12 @@ describe('approval continuation: what the page may show', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
+  it('keeps counts and cursors named like tokens, and hides access tokens', () => {
+    expect(
+      redactApprovalArguments({ max_tokens: 100, tokenizer: 'bpe', access_token: 'x', token: 'y' }, []).arguments,
+    ).toEqual({ max_tokens: 100, tokenizer: 'bpe', access_token: '[redacted]', token: '[redacted]' });
+  });
+
   it('marks nothing redacted when nothing was hidden', () => {
     expect(redactApprovalArguments({ text: 'go', count: 2 }, [])).toEqual({
       arguments: { text: 'go', count: 2 },

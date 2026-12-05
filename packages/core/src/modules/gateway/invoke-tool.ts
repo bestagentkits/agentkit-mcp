@@ -254,7 +254,7 @@ export async function invokeTool(
     const status = await awaitDecision(ctx, owner, approvalId, request.mcpReq.signal);
     // A caller that cancelled while waiting is gone: no audit row and no fresh state for it.
     if (request.mcpReq.signal.aborted) {
-      return toolError('request_cancelled', 'The request was cancelled while waiting for the decision');
+      return toolError('cancelled', 'The request was cancelled while waiting for the decision');
     }
     if (status === 'pending') {
       await audit({

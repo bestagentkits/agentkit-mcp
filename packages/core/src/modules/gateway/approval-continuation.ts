@@ -225,7 +225,7 @@ export interface ApprovalArguments {
  * names that denote a credential.
  */
 const CREDENTIAL_KEY =
-  /token|secret|passw(or)?d|^pwd$|passphrase|cookie|credential|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|bearer|jwt|^authorization$|connection[-_ ]?string|^dsn$/i;
+  /token$|[-_]token[-_]|secret|passw(or)?d|^pwd$|passphrase|cookie|credential|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|bearer|jwt|^authorization$|connection[-_ ]?string|^dsn$/i;
 const REDACTED_VALUE = '[redacted]';
 
 /**
@@ -247,7 +247,8 @@ export function redactApprovalArguments(args: Record<string, unknown>, secrets: 
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(node)) {
       const safeKey = walk(key) as string;
-      if (CREDENTIAL_KEY.test(key)) redacted = true;
+      // A key that scrubs to one already present would overwrite it; say that something was hidden.
+      if (CREDENTIAL_KEY.test(key) || Object.hasOwn(out, safeKey)) redacted = true;
       // defineProperty keeps a key such as `__proto__` an ordinary entry.
       Object.defineProperty(out, safeKey, {
         value: CREDENTIAL_KEY.test(key) ? REDACTED_VALUE : walk(value),
