@@ -181,7 +181,7 @@ authority.
     organization deletion. A disabled organization's grants are also refused by the per-request
     lookup, which requires the organization enabled and unchanged since the grant was issued, so
     re-enabling never revives a grant; clients present a new ID-JAG. The token endpoint stores a
-    grant only if those rows are unchanged since before it began deciding, so a change that races
+    grant only if those rows still carry the change times it read, so a change that races
     an issuance refuses the request (`changed_during_issuance`) rather than leaving a grant to be
     refused at its first use. Audit rows carry
     `org:<id>/link:<id>/grant:<id>` in a new `audit_events.enterprise` column; token endpoint

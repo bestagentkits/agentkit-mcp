@@ -380,6 +380,13 @@ export function registerEmaTokenRoute(
         expiresAt: issuedAt + EMA_ACCESS_TOKEN_TTL_SECONDS * 1000,
         jti: verified.jti,
         tokenHash: await hashSecret(token),
+        observed: {
+          link: link.updatedAt,
+          issuer: trusted.issuer.updatedAt,
+          client: authenticated.updatedAt,
+          policy: identity.policy.updatedAt,
+          org: trusted.org.updatedAt,
+        },
         replay: {
           issuer: trusted.issuer.issuer,
           tenant: trusted.issuer.tenant,

@@ -1217,6 +1217,16 @@ describe('enterprise-managed authorization: changes racing an issuance', () => {
     expect(await resourceStatus(t.h, fresh)).not.toBe(401);
   });
 
+  it('issues no token when a racing change was stamped by an instance whose clock runs behind', async () => {
+    const { t, org, race } = await racing('entitlement');
+    race.change = async () => {
+      // The change carries an older timestamp than the one read, as a lagging clock would write.
+      await t.h.db.prepare("UPDATE ema_policies SET servers = '[]', updated_at = updated_at - 1").run();
+    };
+    await refusedMidIssuance(t, org);
+    expect(race.change).toBeUndefined();
+  });
+
   it('refuses at first use a token whose policy changed after it was issued, even if no revocation ran', async () => {
     const { t, org } = await racing('entitlement');
     const token = await accessToken(t, t.idps.a, org, 'alice');

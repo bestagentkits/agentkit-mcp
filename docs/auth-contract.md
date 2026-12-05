@@ -333,9 +333,11 @@ Revocation is immediate: each request looks the grant up and requires it unexpir
 its link active, its issuer still trusted, its client still registered, its policy present and its
 organization enabled, each of those rows unchanged since strictly before the grant's issue time. The
 token endpoint takes that time before its first read and stores the grant only if its link, issuer,
-client, policy and organization are still unchanged since before that time; an admin change that
-lands while a token request is running refuses it (`invalid_grant`, audited as
-`changed_during_issuance`), and the per-request check ends any grant a change reached later. Admin revoke, a
+client, policy and organization still carry exactly the change times it read (and are older than the
+issue time), so an admin change that lands while a token request is running refuses it, whatever the
+clock of the instance that made it (`invalid_grant`, audited as `changed_during_issuance`). The
+refused request has already used up the assertion's `jti`, so the client presents a fresh ID-JAG
+rather than retrying the same one. The per-request check ends any grant a change reached later. Admin revoke, a
 role change, a policy change or deletion, unlinking (by the admin or the user), issuer removal or
 key rotation, client removal (a client ID registered again does not revive old grants), and
 organization disabling or deletion each revoke the affected grants and are audited (`ema.*` actions;

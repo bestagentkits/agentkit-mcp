@@ -203,11 +203,22 @@ export interface LinkedIdentity {
 }
 
 /** A registered client sharing a presented client ID, for authenticating a token request. */
+/** The `updated_at` of each row a token request read before deciding. */
+export interface ObservedRows {
+  link: number;
+  issuer: number;
+  client: number;
+  policy: number;
+  org: number;
+}
+
 export interface ClientCandidate {
   orgId: string;
   /** The admin who owns the client's organization; refusals for it are audited under this subject. */
   owner: string;
   secretHash: string;
+  /** When the client row last changed, as read. */
+  updatedAt: number;
 }
 
 /**
@@ -880,24 +891,31 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
     async findClient(clientId: string, secretHash: string): Promise<ClientCandidate | null> {
       const row = await db
         .prepare(
-          `SELECT c.org_id, c.secret_hash, o.owner FROM ema_clients c JOIN ema_orgs o ON o.id = c.org_id
+          `SELECT c.org_id, c.secret_hash, c.updated_at, o.owner FROM ema_clients c JOIN ema_orgs o ON o.id = c.org_id
            WHERE c.client_id = ? AND c.secret_hash = ?`,
         )
         .bind(clientId, secretHash)
-        .first<{ org_id: string; secret_hash: string; owner: string }>();
-      return row ? { orgId: row.org_id, owner: row.owner, secretHash: row.secret_hash } : null;
+        .first<{ org_id: string; secret_hash: string; updated_at: number; owner: string }>();
+      return row
+        ? { orgId: row.org_id, owner: row.owner, secretHash: row.secret_hash, updatedAt: row.updated_at }
+        : null;
     },
 
     /** Up to a bounded number of clients registered under a client ID, oldest first, to audit a refusal. */
     async findClients(clientId: string): Promise<ClientCandidate[]> {
       const { results } = await db
         .prepare(
-          `SELECT c.org_id, c.secret_hash, o.owner FROM ema_clients c JOIN ema_orgs o ON o.id = c.org_id
+          `SELECT c.org_id, c.secret_hash, c.updated_at, o.owner FROM ema_clients c JOIN ema_orgs o ON o.id = c.org_id
            WHERE c.client_id = ? ORDER BY c.created_at, c.id LIMIT ?`,
         )
         .bind(clientId, MAX_CLIENT_CANDIDATES)
-        .all<{ org_id: string; secret_hash: string; owner: string }>();
-      return results.map((row) => ({ orgId: row.org_id, owner: row.owner, secretHash: row.secret_hash }));
+        .all<{ org_id: string; secret_hash: string; updated_at: number; owner: string }>();
+      return results.map((row) => ({
+        orgId: row.org_id,
+        owner: row.owner,
+        secretHash: row.secret_hash,
+        updatedAt: row.updated_at,
+      }));
     },
 
     /** The active link of an enterprise subject under one issuer, with its role's policy. */
@@ -953,7 +971,13 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
      * is caught in the database itself, whatever the clocks of the instances involved.
      */
     async insertGrant(
-      grant: Omit<EmaGrant, 'revokedAt' | 'revokedReason'> & { jti: string; tokenHash: string; replay: ReplayKey },
+      grant: Omit<EmaGrant, 'revokedAt' | 'revokedReason'> & {
+        jti: string;
+        tokenHash: string;
+        replay: ReplayKey;
+        /** Each row's `updated_at` as the token endpoint read it; the grant is stored only if all are unchanged. */
+        observed: ObservedRows;
+      },
     ): Promise<'ok' | 'replayed' | 'changed'> {
       const at = now();
       try {
@@ -971,19 +995,22 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
           db
             .prepare('INSERT INTO ema_jti_replay (issuer, tenant, jti, expires_at) VALUES (?, ?, ?, ?)')
             .bind(grant.replay.issuer, grant.replay.tenant, grant.replay.jti, grant.replay.expiresAt),
+          // Each row must be exactly as it was read (so a change racing the issuance refuses it, whatever
+          // the clocks of the instances that wrote it) and older than the issue time (which the resource
+          // server checks on every request).
           db
             .prepare(
               `INSERT INTO ema_grants (id, org_id, link_id, issuer_id, agentkit_subject, client_id, scopes, jti, token_hash,
                  issued_at, expires_at, revoked_at, revoked_reason)
-               SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL
+               SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL
                WHERE EXISTS (
                  SELECT 1 FROM ema_links l
-                 JOIN ema_issuers i ON i.id = ?4 AND i.org_id = l.org_id AND i.updated_at < ?10
-                 JOIN ema_clients c ON c.org_id = l.org_id AND c.client_id = ?6 AND c.updated_at < ?10
-                 JOIN ema_policies p ON p.org_id = l.org_id AND p.role = l.role AND p.updated_at < ?10
-                 JOIN ema_orgs o ON o.id = l.org_id AND o.disabled_at IS NULL AND o.updated_at < ?10
-                 WHERE l.id = ?3 AND l.org_id = ?2 AND l.status = 'active' AND l.agentkit_subject = ?5
-                   AND l.updated_at < ?10
+                 JOIN ema_issuers i ON i.id = ? AND i.org_id = l.org_id AND i.updated_at = ? AND i.updated_at < ?
+                 JOIN ema_clients c ON c.org_id = l.org_id AND c.client_id = ? AND c.updated_at = ? AND c.updated_at < ?
+                 JOIN ema_policies p ON p.org_id = l.org_id AND p.role = l.role AND p.updated_at = ? AND p.updated_at < ?
+                 JOIN ema_orgs o ON o.id = l.org_id AND o.disabled_at IS NULL AND o.updated_at = ? AND o.updated_at < ?
+                 WHERE l.id = ? AND l.org_id = ? AND l.status = 'active' AND l.agentkit_subject = ?
+                   AND l.updated_at = ? AND l.updated_at < ?
                )`,
             )
             .bind(
@@ -998,6 +1025,21 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
               grant.tokenHash,
               grant.issuedAt,
               grant.expiresAt,
+              grant.issuerId,
+              grant.observed.issuer,
+              grant.issuedAt,
+              grant.clientId,
+              grant.observed.client,
+              grant.issuedAt,
+              grant.observed.policy,
+              grant.issuedAt,
+              grant.observed.org,
+              grant.issuedAt,
+              grant.linkId,
+              grant.orgId,
+              grant.agentkitSubject,
+              grant.observed.link,
+              grant.issuedAt,
             ),
         ]);
         return batchChanges(results.at(-1)) === 0 ? 'changed' : 'ok';
