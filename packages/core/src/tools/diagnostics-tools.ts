@@ -30,7 +30,7 @@ const ServerInfoOutput = z.object({
     .object({
       subject: z.string(),
       clientId: z.string(),
-      kind: z.enum(['user', 'delegated', 'service']),
+      kind: z.enum(['user', 'delegated', 'service', 'enterprise']),
       scopes: z.array(z.string()),
     })
     .nullable()

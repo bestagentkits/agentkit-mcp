@@ -8,10 +8,21 @@ import { SCOPES } from './scopes.js';
  * - `service`: a machine principal authenticated with OAuth client credentials (RFC 6749 section
  *   4.4). Its `subject` is its own client ID, never a person, and it inherits nothing from the
  *   account or team that owns it;
+ * - `enterprise`: a person whose enterprise identity provider vouched for them through
+ *   Enterprise-Managed Authorization (an ID-JAG exchanged at this gateway). Its `subject` is the
+ *   AgentKit user the enterprise identity was explicitly linked to, so it acts only on that user's
+ *   own rows, narrowed by the organization's policy;
  * - `system`: the gateway itself acting on stored rows (the catalog scheduler, an upstream OAuth
  *   callback). Never produced from a token.
  */
-export type PrincipalKind = 'user' | 'delegated' | 'service' | 'system';
+export type PrincipalKind = 'user' | 'delegated' | 'service' | 'enterprise' | 'system';
+
+/** Which organization, account link and grant an `enterprise` principal's access token came from. */
+export interface EnterpriseGrantRef {
+  orgId: string;
+  linkId: string;
+  grantId: string;
+}
 
 /** The account or team a service client belongs to, as its token names it. */
 export interface ServiceOwner {
@@ -39,6 +50,13 @@ export interface Principal {
    * service clients under one shared budget (see {@link budgetOwner}).
    */
   serviceOwner?: ServiceOwner;
+  /** Only on `enterprise`: the organization, link and grant behind the token. */
+  enterprise?: EnterpriseGrantRef;
+}
+
+/** An enterprise grant as audited: `org:<orgId>/link:<linkId>/grant:<grantId>`. */
+export function enterpriseLabel(ref: EnterpriseGrantRef): string {
+  return `org:${ref.orgId}/link:${ref.linkId}/grant:${ref.grantId}`;
 }
 
 /** A service owner as stored and audited: `user:<id>` or `team:<id>`. */
@@ -80,11 +98,24 @@ export const SERVICE_PRINCIPAL_SCOPES: readonly string[] = [
   SCOPES.mcpManage,
 ];
 
-/** Effective rights: the token's scopes, narrowed to {@link SERVICE_PRINCIPAL_SCOPES} for a service principal. */
+/**
+ * The scopes an enterprise principal may exercise: reading skills, discovering and invoking the
+ * linked user's governed upstream tools. Never `mcp:manage`: an organization's grant can use the
+ * gateway under the controls the user set, but only the user, signed in with AgentKit, changes them.
+ * Account, contributor and Build with AK scopes need a delegated AgentKit token exchange, which an
+ * EMA access token cannot take part in.
+ */
+export const ENTERPRISE_PRINCIPAL_SCOPES: readonly string[] = [SCOPES.skillsRead, SCOPES.mcpDiscover, SCOPES.mcpInvoke];
+
+/**
+ * Effective rights: the token's scopes, narrowed to {@link SERVICE_PRINCIPAL_SCOPES} for a service
+ * principal and {@link ENTERPRISE_PRINCIPAL_SCOPES} for an enterprise principal.
+ */
 export function effectiveScopes(kind: PrincipalKind, tokenScopes: readonly string[]): string[] {
   const unique = [...new Set(tokenScopes)];
   if (kind === 'user' || kind === 'delegated') return unique;
   if (kind === 'service') return unique.filter((scope) => SERVICE_PRINCIPAL_SCOPES.includes(scope));
+  if (kind === 'enterprise') return unique.filter((scope) => ENTERPRISE_PRINCIPAL_SCOPES.includes(scope));
   return [];
 }
 
@@ -98,5 +129,5 @@ export function canDecideApprovals(principal: Principal): boolean {
 
 /** Whether `value` names a principal kind a verifier may report (never `system`). */
 export function isTokenPrincipalKind(value: unknown): value is Exclude<PrincipalKind, 'system'> {
-  return value === 'user' || value === 'delegated' || value === 'service';
+  return value === 'user' || value === 'delegated' || value === 'service' || value === 'enterprise';
 }

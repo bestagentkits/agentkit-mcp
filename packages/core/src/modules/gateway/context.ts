@@ -1,6 +1,8 @@
 import { type AuditSink, redactPayload, withoutPayloads } from '../../audit/audit.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { type GatewayConfig, isLoopback } from '../../config.js';
+import { createEmaStore, type EmaStore } from '../../enterprise/ema-store.js';
+import { createJwksCache, type JwksCache } from '../../enterprise/id-jag.js';
 import { DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from '../../net/destination-policy.js';
 import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
@@ -67,6 +69,25 @@ export interface GatewayModuleOptions {
    * Requests without a known address share one limit.
    */
   clientAddress?: (request: Request) => string | undefined;
+  /**
+   * Enterprise-Managed Authorization hooks, used only when `EMA_ENABLED` is on. `checkEntitlement`
+   * answers whether an AgentKit user holds the AgentKit entitlement that the gateway requires before
+   * an enterprise identity linked to them gets a grant. Without it every ID-JAG is refused with
+   * `access_denied`: EMA complements entitlement and never stands in for it.
+   */
+  enterprise?: EnterpriseOptions;
+}
+
+export interface EnterpriseOptions {
+  /** True when the AgentKit user is entitled; false refuses; a throw answers 503 and refuses. */
+  checkEntitlement?: (agentkitSubject: string) => Promise<boolean>;
+}
+
+/** What the gateway's EMA token endpoint and admin API need beyond the shared context. */
+export interface EnterpriseRuntime {
+  store: EmaStore;
+  keys: JwksCache;
+  checkEntitlement: ((agentkitSubject: string) => Promise<boolean>) | undefined;
 }
 
 /** The default {@link GatewayModuleOptions.clientAddress}: Cloudflare's connecting address. */
@@ -97,6 +118,8 @@ export interface GatewayContext {
   now: () => number;
   /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
   clientAddress(request: Request): string | undefined;
+  /** Enterprise-Managed Authorization, present only with `EMA_ENABLED` on. */
+  enterprise: EnterpriseRuntime | undefined;
 }
 
 export class GatewayUnavailableError extends Error {
@@ -189,6 +212,21 @@ async function build(
       }),
     now,
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
+    enterprise: config.ema
+      ? {
+          store: createEmaStore(db, now),
+          // IdP key sets are public; no credential header, and no redirect is followed.
+          keys: createJwksCache(
+            createSafeFetch({
+              ...destinationPolicy,
+              maxRedirects: 0,
+              ...(options.fetch ? { fetch: options.fetch } : {}),
+            }),
+            now,
+          ),
+          checkEntitlement: options.enterprise?.checkEntitlement,
+        }
+      : undefined,
   };
 }
 

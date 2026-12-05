@@ -8,6 +8,8 @@ import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerCatalogItemRoutes } from './rest-catalog-items.js';
 import { registerConnectionRoutes } from './rest-connections.js';
+import { registerEmaRoutes } from './rest-ema.js';
+import { registerEmaTokenRoute } from './rest-ema-token.js';
 import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
 import { registerJobRoutes } from './rest-jobs.js';
@@ -81,6 +83,7 @@ export function registerGatewayRoutes(
   registerApprovalRoutes(api);
   registerProfileRoutes(api);
   registerJobRoutes(api);
+  if (services.config.ema) registerEmaRoutes(api, services.config.ema);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     console.error('gateway api error', error instanceof Error ? error.name : 'unknown');
@@ -90,5 +93,7 @@ export function registerGatewayRoutes(
   // The OAuth callback and client document are reached without a gateway token, so they are mounted
   // ahead of the authenticated sub-app; the callback is authorized by its single-use state alone.
   registerOAuthPublicRoutes(app, services, load);
+  // The EMA token endpoint authenticates the organization's client and the ID-JAG itself.
+  if (services.config.ema) registerEmaTokenRoute(app, services, load);
   app.route('/api/v1', api);
 }

@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nEvery operation tagged other than `capabilities` and `oauth-public` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nEvery operation tagged other than `capabilities`, `oauth-public` and `ema-public` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -37,6 +37,10 @@ tags:
     description: "Durable background jobs (also served as MCP tasks)"
   - name: oauth-public
     description: "Unauthenticated OAuth routes for browsers and authorization servers"
+  - name: enterprise
+    description: "Enterprise-Managed Authorization (EMA_ENABLED): organizations, trusted IdP issuers, clients, role policies, links and grants"
+  - name: ema-public
+    description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG"
 paths:
   /capabilities:
     get:
@@ -2554,6 +2558,1652 @@ paths:
             text/html:
               schema:
                 type: string
+  /ema/token:
+    post:
+      operationId: emaToken
+      tags:
+        - ema-public
+      summary: "Exchange an ID-JAG for an access token (RFC 7523 JWT bearer grant, Enterprise-Managed Authorization)"
+      description: "Only with EMA_ENABLED. A confidential client an organization registered authenticates with `client_secret_basic` or `client_secret_post` and presents an ID-JAG its enterprise IdP issued for this gateway. Answers an opaque access token for the linked AgentKit user, valid 300 s, with no refresh token. Errors follow RFC 6749 section 5.2 with a fixed description per code. Rate limited per client network (`ema_token`)."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              "$ref": "#/components/schemas/EmaTokenRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaTokenResponse"
+        "400":
+          description: "Invalid request: `access_denied`, `invalid_grant`, `invalid_request`, `invalid_scope`, `invalid_target`, `unsupported_grant_type`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaTokenError"
+          x-error-codes:
+            - access_denied
+            - invalid_grant
+            - invalid_request
+            - invalid_scope
+            - invalid_target
+            - unsupported_grant_type
+        "401":
+          description: "Client authentication failed: `invalid_client`"
+          headers:
+            WWW-Authenticate:
+              description: "Basic challenge, with client_secret_basic"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaTokenError"
+          x-error-codes:
+            - invalid_client
+        "429":
+          description: "Too many requests: `rate_limited`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaTokenError"
+          x-error-codes:
+            - rate_limited
+        "503":
+          description: "Temporarily unavailable: `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaTokenError"
+          x-error-codes:
+            - temporarily_unavailable
+  /ema/orgs:
+    get:
+      operationId: listEmaOrgs
+      tags:
+        - enterprise
+      summary: "List the admin's organizations"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaOrgList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createEmaOrg
+      tags:
+        - enterprise
+      summary: "Create an organization"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created. `audience`, when sent, must be this gateway's EMA issuer, which is also the default."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewEmaOrgRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaOrgEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}:
+    get:
+      operationId: getEmaOrg
+      tags:
+        - enterprise
+      summary: "An organization with its issuers, clients and policies"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaOrgDetail"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    delete:
+      operationId: deleteEmaOrg
+      tags:
+        - enterprise
+      summary: "Delete an organization, revoking every grant it issued"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaOrgDeleted"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}/issuers:
+    post:
+      operationId: addEmaIssuer
+      tags:
+        - enterprise
+      summary: "Trust an enterprise IdP issuer (and tenant) for the organization"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created. An issuer and tenant pair is trusted by at most one organization on the instance."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewEmaIssuerRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaIssuerEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `issuer_taken`, `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - issuer_taken
+            - limit_reached
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}/issuers/{issuerId}:
+    delete:
+      operationId: removeEmaIssuer
+      tags:
+        - enterprise
+      summary: "Stop trusting an issuer, removing its links and revoking their grants"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: issuerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaRemoved"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}/issuers/{issuerId}/rotate:
+    post:
+      operationId: rotateEmaIssuer
+      tags:
+        - enterprise
+      summary: "Key rotation: refetch the issuer's keys (optionally from a new JWKS URL) and revoke its live grants"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: issuerId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/RotateEmaIssuerRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaIssuerRotation"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}/clients:
+    post:
+      operationId: addEmaClient
+      tags:
+        - enterprise
+      summary: "Register a confidential client; its secret is shown once"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewEmaClientRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaClientCreated"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}/clients/{clientId}:
+    delete:
+      operationId: removeEmaClient
+      tags:
+        - enterprise
+      summary: "Remove a registered client, revoking the grants issued to it"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaRemoved"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}/policies:
+    post:
+      operationId: createEmaPolicy
+      tags:
+        - enterprise
+      summary: "Define a role's scopes, approved upstream servers and exposure profile"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewEmaPolicyRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaPolicyEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}/policies/{policyId}:
+    patch:
+      operationId: updateEmaPolicy
+      tags:
+        - enterprise
+      summary: "Change a role's policy, revoking that role's live grants"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: policyId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/EmaPolicyPatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaPolicyUpdate"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteEmaPolicy
+      tags:
+        - enterprise
+      summary: "Delete a role's policy; its links grant nothing until a policy exists again"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: policyId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaRemoved"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}/links:
+    get:
+      operationId: listEmaLinks
+      tags:
+        - enterprise
+      summary: "The organization's links"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaLinkList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createEmaLink
+      tags:
+        - enterprise
+      summary: "Declare a pending link of an enterprise subject; answers its one-time confirmation code"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created. The link grants nothing until the AgentKit user confirms the code while signed in as themselves."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewEmaLinkRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaLinkCreated"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`, `unknown_role`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+            - unknown_role
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}/links/{linkId}:
+    patch:
+      operationId: updateEmaLink
+      tags:
+        - enterprise
+      summary: "Membership change: move a link to another role, revoking its live grants"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: linkId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/EmaLinkPatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaLinkUpdate"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `unknown_role`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - unknown_role
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteEmaLink
+      tags:
+        - enterprise
+      summary: "Remove a link, revoking its live grants"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: linkId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaRemoved"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/orgs/{orgId}/grants:
+    get:
+      operationId: listEmaGrants
+      tags:
+        - enterprise
+      summary: "Grants the organization issued, newest first (kept 24 h past expiry)"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaGrantList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /ema/orgs/{orgId}/grants/{grantId}/revoke:
+    post:
+      operationId: revokeEmaGrant
+      tags:
+        - enterprise
+      summary: "Revoke one grant now; its access token stops working at its next request"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: grantId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaGrantRevoked"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/links/confirm:
+    post:
+      operationId: confirmEmaLink
+      tags:
+        - enterprise
+      summary: "Confirm a link with its one-time code, binding the enterprise identity to the caller"
+      description: "Only with EMA_ENABLED. Needs a user principal (signed in with AgentKit as themselves)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ConfirmEmaLinkRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaLinkEnvelope"
+        "400":
+          description: "Invalid request: `invalid_link_code`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_link_code
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /ema/links:
+    get:
+      operationId: listOwnEmaLinks
+      tags:
+        - enterprise
+      summary: "The enterprise links bound to the caller"
+      description: "Only with EMA_ENABLED. Needs a user principal."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaOwnLinks"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /ema/links/{linkId}:
+    delete:
+      operationId: unlinkEmaLink
+      tags:
+        - enterprise
+      summary: "Unlink: remove a link bound to the caller, revoking its live grants"
+      description: "Only with EMA_ENABLED. Needs a user principal."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: linkId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaRemoved"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -2652,6 +4302,7 @@ components:
         - invalid_config
         - invalid_credential
         - invalid_grant
+        - invalid_link_code
         - invalid_name
         - invalid_request
         - invalid_state
@@ -2660,6 +4311,7 @@ components:
         - invalid_update
         - invalid_url
         - issuer_mismatch
+        - issuer_taken
         - job_expired
         - job_finished
         - limit_reached
@@ -2685,6 +4337,7 @@ components:
         - transport_error
         - unauthorized_client
         - unavailable
+        - unknown_role
         - unsupported_server
       description: "Machine-readable error code; the operation lists the codes it can answer with in x-error-codes"
     ErrorEnvelope:
@@ -3858,6 +5511,9 @@ components:
                 items:
                   type: string
                 description: "Tools offering the same capability to hosts without it"
+              verified:
+                description: "Present and false while the extension has not been verified end to end with a real client and identity provider"
+                type: boolean
             required:
               - id
               - enabled
@@ -3877,11 +5533,15 @@ components:
               servicePrincipals:
                 type: boolean
                 description: "A service principal (OAuth client credentials) may use this module; otherwise it is hidden from one"
+              enterprisePrincipals:
+                type: boolean
+                description: "An enterprise principal (an Enterprise-Managed Authorization access token) may use this module; otherwise it is hidden from one"
             required:
               - id
               - enabled
               - status
               - servicePrincipals
+              - enterprisePrincipals
             additionalProperties: false
         tools:
           type: array
@@ -3959,6 +5619,39 @@ components:
             ownerPinned:
               type: boolean
               description: "Only tokens of one configured owner are accepted (GATEWAY_OWNER_SUBJECT); the owner is never shown"
+            enterpriseManaged:
+              anyOf:
+                - type: object
+                  properties:
+                    issuer:
+                      type: string
+                      description: "The gateway's own EMA authorization server issuer identifier"
+                    metadata:
+                      type: string
+                      description: "Its RFC 8414 authorization server metadata URL"
+                    tokenEndpoint:
+                      type: string
+                      description: "Where an ID-JAG is exchanged for an access token (RFC 7523 JWT bearer grant)"
+                    specRevision:
+                      type: string
+                      description: "The MCP extension revision implemented"
+                    idJagDraft:
+                      type: string
+                      description: "The ID-JAG draft revision the validation follows"
+                    verified:
+                      type: boolean
+                      const: false
+                      description: "Not yet verified end to end with a real enterprise identity provider or MCP client"
+                  required:
+                    - issuer
+                    - metadata
+                    - tokenEndpoint
+                    - specRevision
+                    - idJagDraft
+                    - verified
+                  additionalProperties: false
+                - type: "null"
+              description: "Enterprise-Managed Authorization (EMA_ENABLED), or null when off; never lists a trusted issuer"
           required:
             - mode
             - resource
@@ -3966,6 +5659,7 @@ components:
             - protectedResourceMetadata
             - scopesSupported
             - ownerPinned
+            - enterpriseManaged
           additionalProperties: false
         upstream:
           anyOf:
@@ -4127,6 +5821,481 @@ components:
         - telemetry
       additionalProperties: false
       description: "What this gateway instance serves; public, no secrets"
+    EmaOrgView:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        audience:
+          type: string
+          description: "The exact `aud` every ID-JAG for this organization carries: this gateway's EMA issuer"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - name
+        - audience
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    EmaIssuerView:
+      type: object
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        issuer:
+          type: string
+          description: "The IdP issuer identifier (`iss`) trusted for this organization"
+        tenant:
+          type: string
+          description: "The `tenant` claim a multi-tenant issuer must carry; empty for a single-tenant issuer"
+        jwksUrl:
+          type: string
+        algorithms:
+          type: array
+          items:
+            type: string
+            enum:
+              - RS256
+              - ES256
+              - PS256
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Last change or key rotation; grants issued before it no longer work"
+      required:
+        - id
+        - orgId
+        - issuer
+        - tenant
+        - jwksUrl
+        - algorithms
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    EmaClientView:
+      type: object
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        clientId:
+          type: string
+          description: "The client ID the ID-JAG `client_id` claim and the token request must name"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - orgId
+        - clientId
+        - createdAt
+      additionalProperties: false
+    EmaPolicyView:
+      type: object
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        role:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+          description: "Enterprise principal scopes: skills:read, mcp:discover, mcp:invoke"
+        servers:
+          type: array
+          items:
+            type: string
+          description: "HTTPS origins of upstream MCP servers the role may reach through the linked user's connections"
+        profile:
+          description: "The linked user's exposure profile to use, or null for their default"
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - orgId
+        - role
+        - scopes
+        - servers
+        - profile
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    EmaLinkView:
+      type: object
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        issuerId:
+          type: string
+        enterpriseSubject:
+          type: string
+          description: "The `sub` the IdP puts in ID-JAGs for this person"
+        role:
+          type: string
+        agentkitSubject:
+          description: "The AgentKit user who confirmed the link; null while pending"
+          type:
+            - string
+            - "null"
+        status:
+          type: string
+          enum:
+            - pending
+            - active
+        codeExpiresAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        confirmedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+      required:
+        - id
+        - orgId
+        - issuerId
+        - enterpriseSubject
+        - role
+        - agentkitSubject
+        - status
+        - codeExpiresAt
+        - createdAt
+        - updatedAt
+        - confirmedAt
+      additionalProperties: false
+    EmaGrantView:
+      type: object
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        linkId:
+          type: string
+        issuerId:
+          type: string
+        agentkitSubject:
+          type: string
+        clientId:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+          description: "Enterprise principal scopes: skills:read, mcp:discover, mcp:invoke"
+        issuedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        expiresAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        revokedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        revokedReason:
+          type:
+            - string
+            - "null"
+      required:
+        - id
+        - orgId
+        - linkId
+        - issuerId
+        - agentkitSubject
+        - clientId
+        - scopes
+        - issuedAt
+        - expiresAt
+        - revokedAt
+        - revokedReason
+      additionalProperties: false
+    EmaOrgList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EmaOrgView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    EmaOrgEnvelope:
+      type: object
+      properties:
+        org:
+          "$ref": "#/components/schemas/EmaOrgView"
+      required:
+        - org
+      additionalProperties: false
+    EmaOrgDetail:
+      type: object
+      properties:
+        org:
+          "$ref": "#/components/schemas/EmaOrgView"
+        issuers:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EmaIssuerView"
+        clients:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EmaClientView"
+        policies:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EmaPolicyView"
+      required:
+        - org
+        - issuers
+        - clients
+        - policies
+      additionalProperties: false
+    EmaOrgDeleted:
+      type: object
+      properties:
+        deleted:
+          type: boolean
+          const: true
+        revoked:
+          type: integer
+          description: "Live grants this change revoked"
+      required:
+        - deleted
+        - revoked
+      additionalProperties: false
+    EmaRemoved:
+      type: object
+      properties:
+        removed:
+          type: boolean
+          const: true
+        revoked:
+          type: integer
+          description: "Live grants this change revoked"
+      required:
+        - removed
+        - revoked
+      additionalProperties: false
+    EmaIssuerEnvelope:
+      type: object
+      properties:
+        issuer:
+          "$ref": "#/components/schemas/EmaIssuerView"
+      required:
+        - issuer
+      additionalProperties: false
+    EmaIssuerRotation:
+      type: object
+      properties:
+        issuer:
+          "$ref": "#/components/schemas/EmaIssuerView"
+        revoked:
+          type: integer
+          description: "Live grants this change revoked"
+      required:
+        - issuer
+        - revoked
+      additionalProperties: false
+    EmaClientCreated:
+      type: object
+      properties:
+        client:
+          "$ref": "#/components/schemas/EmaClientView"
+        clientSecret:
+          type: string
+          description: "Shown once; only its hash is stored"
+      required:
+        - client
+        - clientSecret
+      additionalProperties: false
+    EmaPolicyEnvelope:
+      type: object
+      properties:
+        policy:
+          "$ref": "#/components/schemas/EmaPolicyView"
+      required:
+        - policy
+      additionalProperties: false
+    EmaPolicyUpdate:
+      type: object
+      properties:
+        policy:
+          "$ref": "#/components/schemas/EmaPolicyView"
+        revoked:
+          type: integer
+          description: "Live grants this change revoked"
+      required:
+        - policy
+        - revoked
+      additionalProperties: false
+    EmaLinkList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EmaLinkView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    EmaOwnLinks:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EmaLinkView"
+      required:
+        - items
+      additionalProperties: false
+    EmaLinkEnvelope:
+      type: object
+      properties:
+        link:
+          "$ref": "#/components/schemas/EmaLinkView"
+      required:
+        - link
+      additionalProperties: false
+    EmaLinkCreated:
+      type: object
+      properties:
+        link:
+          "$ref": "#/components/schemas/EmaLinkView"
+        linkCode:
+          type: string
+          description: "One-time code for the person to confirm while signed in with AgentKit; shown once"
+        linkCodeExpiresAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - link
+        - linkCode
+        - linkCodeExpiresAt
+      additionalProperties: false
+    EmaLinkUpdate:
+      type: object
+      properties:
+        link:
+          "$ref": "#/components/schemas/EmaLinkView"
+        revoked:
+          type: integer
+          description: "Live grants this change revoked"
+      required:
+        - link
+        - revoked
+      additionalProperties: false
+    EmaGrantList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EmaGrantView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    EmaGrantRevoked:
+      type: object
+      properties:
+        revoked:
+          type: boolean
+          const: true
+      required:
+        - revoked
+      additionalProperties: false
+    EmaTokenResponse:
+      type: object
+      properties:
+        access_token:
+          type: string
+          description: "Opaque `akema_` access token for MCP_RESOURCE_URL; never forwarded upstream"
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+        scope:
+          type: string
+      required:
+        - access_token
+        - token_type
+        - expires_in
+        - scope
+      additionalProperties: false
+    EmaTokenError:
+      type: object
+      properties:
+        error:
+          type: string
+          enum:
+            - invalid_request
+            - invalid_client
+            - invalid_grant
+            - invalid_scope
+            - invalid_target
+            - unsupported_grant_type
+            - access_denied
+            - temporarily_unavailable
+            - rate_limited
+        error_description:
+          type: string
+      required:
+        - error
+        - error_description
+      additionalProperties: false
+      description: "RFC 6749 section 5.2 token error; the description never says which check failed"
     CredentialInput:
       oneOf:
         - type: object
@@ -4457,4 +6626,183 @@ components:
       required:
         - kind
         - connectionId
+      additionalProperties: false
+    NewEmaOrgRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+        audience:
+          type: string
+          maxLength: 2048
+      required:
+        - name
+      additionalProperties: false
+    NewEmaIssuerRequest:
+      type: object
+      properties:
+        issuer:
+          type: string
+          maxLength: 2048
+        tenant:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: "^[\\x21-\\x7e]+$"
+        jwksUrl:
+          type: string
+          maxLength: 2048
+        algorithms:
+          minItems: 1
+          maxItems: 3
+          type: array
+          items:
+            type: string
+            enum:
+              - RS256
+              - ES256
+              - PS256
+      required:
+        - issuer
+        - jwksUrl
+      additionalProperties: false
+    RotateEmaIssuerRequest:
+      type: object
+      properties:
+        jwksUrl:
+          type: string
+          maxLength: 2048
+      additionalProperties: false
+    NewEmaClientRequest:
+      type: object
+      properties:
+        clientId:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: "^[\\x21-\\x7e]+$"
+      required:
+        - clientId
+      additionalProperties: false
+    NewEmaPolicyRequest:
+      type: object
+      properties:
+        role:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+        scopes:
+          minItems: 1
+          maxItems: 3
+          type: array
+          items:
+            type: string
+            enum:
+              - "skills:read"
+              - "mcp:discover"
+              - "mcp:invoke"
+        servers:
+          maxItems: 50
+          type: array
+          items:
+            type: string
+            maxLength: 512
+        profile:
+          default: null
+          anyOf:
+            - type: string
+              pattern: "^[a-z][a-z0-9_-]{0,31}$"
+            - type: "null"
+      required:
+        - role
+        - scopes
+        - servers
+      additionalProperties: false
+    EmaPolicyPatchRequest:
+      type: object
+      properties:
+        scopes:
+          minItems: 1
+          maxItems: 3
+          type: array
+          items:
+            type: string
+            enum:
+              - "skills:read"
+              - "mcp:discover"
+              - "mcp:invoke"
+        servers:
+          maxItems: 50
+          type: array
+          items:
+            type: string
+            maxLength: 512
+        profile:
+          anyOf:
+            - type: string
+              pattern: "^[a-z][a-z0-9_-]{0,31}$"
+            - type: "null"
+      additionalProperties: false
+    NewEmaLinkRequest:
+      type: object
+      properties:
+        issuerId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        enterpriseSubject:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: "^[\\x21-\\x7e]+$"
+        role:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+      required:
+        - issuerId
+        - enterpriseSubject
+        - role
+      additionalProperties: false
+    EmaLinkPatchRequest:
+      type: object
+      properties:
+        role:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+      required:
+        - role
+      additionalProperties: false
+    ConfirmEmaLinkRequest:
+      type: object
+      properties:
+        code:
+          type: string
+          maxLength: 64
+      required:
+        - code
+      additionalProperties: false
+    EmaTokenRequest:
+      type: object
+      properties:
+        grant_type:
+          type: string
+          const: "urn:ietf:params:oauth:grant-type:jwt-bearer"
+        assertion:
+          type: string
+          description: "The ID-JAG (JOSE `typ` `oauth-id-jag+jwt`) the enterprise IdP issued for this gateway"
+        client_id:
+          description: "With client_secret_post; with HTTP Basic it must match when sent"
+          type: string
+        client_secret:
+          description: "With client_secret_post only"
+          type: string
+        scope:
+          description: "Narrows the granted scopes further"
+          type: string
+        resource:
+          description: "When sent, exactly MCP_RESOURCE_URL"
+          type: string
+      required:
+        - grant_type
+        - assertion
       additionalProperties: false

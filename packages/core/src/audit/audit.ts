@@ -1,4 +1,4 @@
-import { type Principal, serviceOwnerLabel } from '../auth/principal.js';
+import { enterpriseLabel, type Principal, serviceOwnerLabel } from '../auth/principal.js';
 import { redactUrl } from '../net/redact-url.js';
 import type { SqlDatabase } from '../store/sql.js';
 import { stripSecrets } from '../upstream/upstream-error.js';
@@ -162,6 +162,8 @@ export interface AuditActor {
   actorChain: string | null;
   /** `user:<id>` or `team:<id>`, or null. */
   serviceOwner: string | null;
+  /** An enterprise principal's `org:<id>/link:<id>/grant:<id>`, or null. */
+  enterprise: string | null;
 }
 
 export function auditActor(principal: Principal | undefined): AuditActor {
@@ -169,6 +171,7 @@ export function auditActor(principal: Principal | undefined): AuditActor {
     principalKind: principal?.kind ?? null,
     actorChain: principal?.actors?.length ? JSON.stringify(principal.actors) : null,
     serviceOwner: principal?.serviceOwner ? serviceOwnerLabel(principal.serviceOwner) : null,
+    enterprise: principal?.enterprise ? enterpriseLabel(principal.enterprise) : null,
   };
 }
 
@@ -204,8 +207,8 @@ export function sqlAuditSink(db: SqlDatabase): AuditSink {
           db
             .prepare(
               `INSERT INTO audit_events
-                 (id, at, subject, client_id, principal_kind, actor_chain, service_owner, action, target, outcome, detail)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 (id, at, subject, client_id, principal_kind, actor_chain, service_owner, enterprise, action, target, outcome, detail)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .bind(
               id,
@@ -215,6 +218,7 @@ export function sqlAuditSink(db: SqlDatabase): AuditSink {
               actor.principalKind,
               actor.actorChain,
               actor.serviceOwner,
+              actor.enterprise,
               event.action,
               event.target ?? null,
               event.outcome,

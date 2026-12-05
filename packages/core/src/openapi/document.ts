@@ -16,6 +16,17 @@ import {
   ResourceApprovalBody,
 } from '../modules/gateway/rest-catalog-items.js';
 import { ConnectionPatch, NewConnectionBody } from '../modules/gateway/rest-connections.js';
+import {
+  ConfirmEmaLinkBody,
+  EmaLinkPatch,
+  EmaPolicyPatch,
+  NewEmaClientBody,
+  NewEmaIssuerBody,
+  NewEmaLinkBody,
+  NewEmaOrgBody,
+  NewEmaPolicyBody,
+  RotateEmaIssuerBody,
+} from '../modules/gateway/rest-ema.js';
 import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
 import { NewJobBody } from '../modules/gateway/rest-jobs.js';
@@ -45,6 +56,8 @@ interface Operation {
   query?: readonly string[];
   /** Name of the request body component. */
   body?: string;
+  /** Name of an `application/x-www-form-urlencoded` request body component (OAuth endpoints). */
+  formBody?: string;
   /** Success responses: status to component name, `null` for no body, or `html` for a page. */
   ok: Record<number, string | null | 'html'>;
   /** Operation-specific error codes by status, on top of the shared gate errors. */
@@ -76,6 +89,16 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   NewProfileRequest: NewProfileBody,
   ProfilePatchRequest: ProfilePatch,
   NewJobRequest: NewJobBody,
+  NewEmaOrgRequest: NewEmaOrgBody,
+  NewEmaIssuerRequest: NewEmaIssuerBody,
+  RotateEmaIssuerRequest: RotateEmaIssuerBody,
+  NewEmaClientRequest: NewEmaClientBody,
+  NewEmaPolicyRequest: NewEmaPolicyBody,
+  EmaPolicyPatchRequest: EmaPolicyPatch,
+  NewEmaLinkRequest: NewEmaLinkBody,
+  EmaLinkPatchRequest: EmaLinkPatch,
+  ConfirmEmaLinkRequest: ConfirmEmaLinkBody,
+  EmaTokenRequest: S.EmaTokenRequest,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -121,6 +144,31 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   JobEnvelope: S.JobEnvelope,
   ClientMetadataDocument: S.ClientMetadataDocument,
   CapabilitiesDocument,
+  EmaOrgView: S.EmaOrgView,
+  EmaIssuerView: S.EmaIssuerView,
+  EmaClientView: S.EmaClientView,
+  EmaPolicyView: S.EmaPolicyView,
+  EmaLinkView: S.EmaLinkView,
+  EmaGrantView: S.EmaGrantView,
+  EmaOrgList: S.EmaOrgList,
+  EmaOrgEnvelope: S.EmaOrgEnvelope,
+  EmaOrgDetail: S.EmaOrgDetail,
+  EmaOrgDeleted: S.EmaOrgDeleted,
+  EmaRemoved: S.EmaRemoved,
+  EmaIssuerEnvelope: S.EmaIssuerEnvelope,
+  EmaIssuerRotation: S.EmaIssuerRotation,
+  EmaClientCreated: S.EmaClientCreated,
+  EmaPolicyEnvelope: S.EmaPolicyEnvelope,
+  EmaPolicyUpdate: S.EmaPolicyUpdate,
+  EmaLinkList: S.EmaLinkList,
+  EmaOwnLinks: S.EmaOwnLinks,
+  EmaLinkEnvelope: S.EmaLinkEnvelope,
+  EmaLinkCreated: S.EmaLinkCreated,
+  EmaLinkUpdate: S.EmaLinkUpdate,
+  EmaGrantList: S.EmaGrantList,
+  EmaGrantRevoked: S.EmaGrantRevoked,
+  EmaTokenResponse: S.EmaTokenResponse,
+  EmaTokenError: S.EmaTokenError,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -592,6 +640,231 @@ const OPERATIONS: readonly Operation[] = [
   }),
 ];
 
+/** EMA admin operations: organization routes need an admin of EMA_ADMIN_SUBJECTS signed in as themselves. */
+const EMA_ADMIN =
+  'Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created.';
+const EMA_ORG_404 = { 404: ['not_found'] } as const;
+const EMA_ADMIN_403 = { 403: ['principal_not_allowed'] } as const;
+const emaAdmin = (
+  op: Omit<Operation, 'tag' | 'access'> & { errors?: Record<number, readonly string[]> },
+): Operation => ({
+  ...op,
+  tag: 'enterprise',
+  access: 'manage',
+  description: op.description ? `${EMA_ADMIN} ${op.description}` : EMA_ADMIN,
+  errors: merge(EMA_ADMIN_403, EMA_ORG_404, op.errors ?? {}),
+});
+
+const EMA_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'post',
+    path: '/ema/token',
+    operationId: 'emaToken',
+    tag: 'ema-public',
+    summary: 'Exchange an ID-JAG for an access token (RFC 7523 JWT bearer grant, Enterprise-Managed Authorization)',
+    description:
+      'Only with EMA_ENABLED. A confidential client an organization registered authenticates with `client_secret_basic` or `client_secret_post` and presents an ID-JAG its enterprise IdP issued for this gateway. Answers an opaque access token for the linked AgentKit user, valid 300 s, with no refresh token. Errors follow RFC 6749 section 5.2 with a fixed description per code. Rate limited per client network (`ema_token`).',
+    access: 'public',
+    formBody: 'EmaTokenRequest',
+    ok: { 200: 'EmaTokenResponse' },
+    errors: {
+      400: [
+        'invalid_request',
+        'invalid_grant',
+        'invalid_scope',
+        'invalid_target',
+        'unsupported_grant_type',
+        'access_denied',
+      ],
+      401: ['invalid_client'],
+      429: ['rate_limited'],
+      503: ['temporarily_unavailable'],
+    },
+  },
+  emaAdmin({
+    method: 'get',
+    path: '/ema/orgs',
+    operationId: 'listEmaOrgs',
+    summary: "List the admin's organizations",
+    query: ['limit', 'offset'],
+    ok: { 200: 'EmaOrgList' },
+  }),
+  emaAdmin({
+    method: 'post',
+    path: '/ema/orgs',
+    operationId: 'createEmaOrg',
+    summary: 'Create an organization',
+    description: "`audience`, when sent, must be this gateway's EMA issuer, which is also the default.",
+    body: 'NewEmaOrgRequest',
+    ok: { 201: 'EmaOrgEnvelope' },
+    errors: { 409: ['name_taken', 'limit_reached'] },
+  }),
+  emaAdmin({
+    method: 'get',
+    path: '/ema/orgs/{orgId}',
+    operationId: 'getEmaOrg',
+    summary: 'An organization with its issuers, clients and policies',
+    ok: { 200: 'EmaOrgDetail' },
+  }),
+  emaAdmin({
+    method: 'delete',
+    path: '/ema/orgs/{orgId}',
+    operationId: 'deleteEmaOrg',
+    summary: 'Delete an organization, revoking every grant it issued',
+    ok: { 200: 'EmaOrgDeleted' },
+  }),
+  emaAdmin({
+    method: 'post',
+    path: '/ema/orgs/{orgId}/issuers',
+    operationId: 'addEmaIssuer',
+    summary: 'Trust an enterprise IdP issuer (and tenant) for the organization',
+    description: 'An issuer and tenant pair is trusted by at most one organization on the instance.',
+    body: 'NewEmaIssuerRequest',
+    ok: { 201: 'EmaIssuerEnvelope' },
+    errors: { 409: ['issuer_taken', 'limit_reached'] },
+  }),
+  emaAdmin({
+    method: 'delete',
+    path: '/ema/orgs/{orgId}/issuers/{issuerId}',
+    operationId: 'removeEmaIssuer',
+    summary: 'Stop trusting an issuer, removing its links and revoking their grants',
+    ok: { 200: 'EmaRemoved' },
+  }),
+  emaAdmin({
+    method: 'post',
+    path: '/ema/orgs/{orgId}/issuers/{issuerId}/rotate',
+    operationId: 'rotateEmaIssuer',
+    summary: "Key rotation: refetch the issuer's keys (optionally from a new JWKS URL) and revoke its live grants",
+    body: 'RotateEmaIssuerRequest',
+    ok: { 200: 'EmaIssuerRotation' },
+  }),
+  emaAdmin({
+    method: 'post',
+    path: '/ema/orgs/{orgId}/clients',
+    operationId: 'addEmaClient',
+    summary: 'Register a confidential client; its secret is shown once',
+    body: 'NewEmaClientRequest',
+    ok: { 201: 'EmaClientCreated' },
+    errors: { 409: ['name_taken', 'limit_reached'] },
+  }),
+  emaAdmin({
+    method: 'delete',
+    path: '/ema/orgs/{orgId}/clients/{clientId}',
+    operationId: 'removeEmaClient',
+    summary: 'Remove a registered client, revoking the grants issued to it',
+    ok: { 200: 'EmaRemoved' },
+  }),
+  emaAdmin({
+    method: 'post',
+    path: '/ema/orgs/{orgId}/policies',
+    operationId: 'createEmaPolicy',
+    summary: "Define a role's scopes, approved upstream servers and exposure profile",
+    body: 'NewEmaPolicyRequest',
+    ok: { 201: 'EmaPolicyEnvelope' },
+    errors: { 409: ['name_taken', 'limit_reached'] },
+  }),
+  emaAdmin({
+    method: 'patch',
+    path: '/ema/orgs/{orgId}/policies/{policyId}',
+    operationId: 'updateEmaPolicy',
+    summary: "Change a role's policy, revoking that role's live grants",
+    body: 'EmaPolicyPatchRequest',
+    ok: { 200: 'EmaPolicyUpdate' },
+  }),
+  emaAdmin({
+    method: 'delete',
+    path: '/ema/orgs/{orgId}/policies/{policyId}',
+    operationId: 'deleteEmaPolicy',
+    summary: "Delete a role's policy; its links grant nothing until a policy exists again",
+    ok: { 200: 'EmaRemoved' },
+  }),
+  emaAdmin({
+    method: 'get',
+    path: '/ema/orgs/{orgId}/links',
+    operationId: 'listEmaLinks',
+    summary: "The organization's links",
+    query: ['limit', 'offset'],
+    ok: { 200: 'EmaLinkList' },
+  }),
+  emaAdmin({
+    method: 'post',
+    path: '/ema/orgs/{orgId}/links',
+    operationId: 'createEmaLink',
+    summary: 'Declare a pending link of an enterprise subject; answers its one-time confirmation code',
+    description: 'The link grants nothing until the AgentKit user confirms the code while signed in as themselves.',
+    body: 'NewEmaLinkRequest',
+    ok: { 201: 'EmaLinkCreated' },
+    errors: { 409: ['name_taken', 'limit_reached', 'unknown_role'] },
+  }),
+  emaAdmin({
+    method: 'patch',
+    path: '/ema/orgs/{orgId}/links/{linkId}',
+    operationId: 'updateEmaLink',
+    summary: 'Membership change: move a link to another role, revoking its live grants',
+    body: 'EmaLinkPatchRequest',
+    ok: { 200: 'EmaLinkUpdate' },
+    errors: { 409: ['unknown_role'] },
+  }),
+  emaAdmin({
+    method: 'delete',
+    path: '/ema/orgs/{orgId}/links/{linkId}',
+    operationId: 'deleteEmaLink',
+    summary: 'Remove a link, revoking its live grants',
+    ok: { 200: 'EmaRemoved' },
+  }),
+  emaAdmin({
+    method: 'get',
+    path: '/ema/orgs/{orgId}/grants',
+    operationId: 'listEmaGrants',
+    summary: 'Grants the organization issued, newest first (kept 24 h past expiry)',
+    query: ['limit', 'offset'],
+    ok: { 200: 'EmaGrantList' },
+  }),
+  emaAdmin({
+    method: 'post',
+    path: '/ema/orgs/{orgId}/grants/{grantId}/revoke',
+    operationId: 'revokeEmaGrant',
+    summary: 'Revoke one grant now; its access token stops working at its next request',
+    ok: { 200: 'EmaGrantRevoked' },
+  }),
+  {
+    method: 'post',
+    path: '/ema/links/confirm',
+    operationId: 'confirmEmaLink',
+    tag: 'enterprise',
+    summary: 'Confirm a link with its one-time code, binding the enterprise identity to the caller',
+    description: 'Only with EMA_ENABLED. Needs a user principal (signed in with AgentKit as themselves).',
+    access: 'manage',
+    body: 'ConfirmEmaLinkRequest',
+    ok: { 200: 'EmaLinkEnvelope' },
+    errors: { 400: ['invalid_link_code'], 403: ['principal_not_allowed'] },
+  },
+  {
+    method: 'get',
+    path: '/ema/links',
+    operationId: 'listOwnEmaLinks',
+    tag: 'enterprise',
+    summary: 'The enterprise links bound to the caller',
+    description: 'Only with EMA_ENABLED. Needs a user principal.',
+    access: 'manage',
+    ok: { 200: 'EmaOwnLinks' },
+    errors: { 403: ['principal_not_allowed'] },
+  },
+  {
+    method: 'delete',
+    path: '/ema/links/{linkId}',
+    operationId: 'unlinkEmaLink',
+    tag: 'enterprise',
+    summary: 'Unlink: remove a link bound to the caller, revoking its live grants',
+    description: 'Only with EMA_ENABLED. Needs a user principal.',
+    access: 'manage',
+    ok: { 200: 'EmaRemoved' },
+    errors: { 403: ['principal_not_allowed'], 404: ['not_found'] },
+  },
+];
+
+const ALL_OPERATIONS: readonly Operation[] = [...OPERATIONS, ...EMA_OPERATIONS];
+
 const QUERY_PARAMETERS: Record<string, object> = {
   limit: {
     name: 'limit',
@@ -677,6 +950,7 @@ function sharedResponse(status: number, codes: readonly string[]): object | unde
 
 function errorResponse(op: Operation | undefined, status: number, codes: readonly string[]) {
   const sorted = [...codes].sort();
+  if (op?.formBody) return tokenErrorResponse(status, sorted);
   const schemas: object[] = [ref('ErrorEnvelope')];
   if (status === 401 || (status === 503 && codes.includes('temporarily_unavailable')))
     schemas.push(ref('OAuthErrorBody'));
@@ -702,6 +976,26 @@ function errorResponse(op: Operation | undefined, status: number, codes: readonl
   };
 }
 
+/** An OAuth token endpoint error: the RFC 6749 body, never the management envelope. */
+function tokenErrorResponse(status: number, sorted: readonly string[]) {
+  return {
+    description: `${status === 401 ? 'Client authentication failed' : (STATUS_TEXT[status] ?? 'Error')}: ${sorted.map((code) => `\`${code}\``).join(', ')}`,
+    ...(status === 429 || status === 503 ? { headers: RETRY_AFTER } : {}),
+    ...(status === 401
+      ? {
+          headers: {
+            'WWW-Authenticate': {
+              description: 'Basic challenge, with client_secret_basic',
+              schema: { type: 'string' },
+            },
+          },
+        }
+      : {}),
+    content: { 'application/json': { schema: ref('EmaTokenError') } },
+    'x-error-codes': [...sorted],
+  };
+}
+
 function pathParameters(path: string) {
   return [...path.matchAll(/\{([^}]+)\}/g)].map(([, name]) => ({
     name,
@@ -713,6 +1007,9 @@ function pathParameters(path: string) {
 
 function operationObject(op: Operation) {
   const responses: Record<string, object> = {};
+  // The token endpoint's errors are OAuth bodies, so none of them is a shared envelope response.
+  const shared = (status: number, codes: readonly string[]) =>
+    op.formBody ? undefined : sharedResponse(status, codes);
   for (const [status, body] of Object.entries(op.ok)) {
     const code = Number(status);
     if (body === null) responses[status] = { description: STATUS_TEXT[code] ?? 'OK' };
@@ -728,7 +1025,7 @@ function operationObject(op: Operation) {
       };
   }
   for (const [status, codes] of Object.entries(errorTable(op)).sort(([a], [b]) => Number(a) - Number(b))) {
-    responses[status] = sharedResponse(Number(status), codes) ?? errorResponse(op, Number(status), codes);
+    responses[status] = shared(Number(status), codes) ?? errorResponse(op, Number(status), codes);
   }
   const parameters = [...pathParameters(op.path), ...(op.query ?? []).map((name) => QUERY_PARAMETERS[name])];
   const manage = op.access === 'manage';
@@ -740,6 +1037,14 @@ function operationObject(op: Operation) {
     security: manage ? [{ bearerAuth: [SCOPES.mcpManage] }] : [],
     ...(parameters.length > 0 ? { parameters } : {}),
     ...(op.body ? { requestBody: { required: true, content: { 'application/json': { schema: ref(op.body) } } } } : {}),
+    ...(op.formBody
+      ? {
+          requestBody: {
+            required: true,
+            content: { 'application/x-www-form-urlencoded': { schema: ref(op.formBody) } },
+          },
+        }
+      : {}),
     responses,
     ...(manage ? { 'x-required-scopes': [SCOPES.mcpManage] } : {}),
     ...(manage && isMutation(op) ? { 'x-forbidden-scopes': [SCOPES.mcpInvoke] } : {}),
@@ -772,7 +1077,7 @@ function componentSchemas(schemas: Record<string, z.ZodType>, io: 'input' | 'out
 /** Builds the document; the same input always yields the same output (key order included). */
 export function buildOpenApiDocument() {
   const paths: Record<string, Record<string, object>> = {};
-  for (const op of OPERATIONS) {
+  for (const op of ALL_OPERATIONS) {
     const item = paths[op.path] ?? {};
     item[op.method] = operationObject(op);
     paths[op.path] = item;
@@ -784,7 +1089,7 @@ export function buildOpenApiDocument() {
       version: '1.0.0',
       description: [
         'The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.',
-        `Every operation tagged other than \`capabilities\` and \`oauth-public\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Every operation tagged other than \`capabilities\`, \`oauth-public\` and \`ema-public\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, message}\`; \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -813,6 +1118,15 @@ export function buildOpenApiDocument() {
       { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },
       { name: 'jobs', description: 'Durable background jobs (also served as MCP tasks)' },
       { name: 'oauth-public', description: 'Unauthenticated OAuth routes for browsers and authorization servers' },
+      {
+        name: 'enterprise',
+        description:
+          'Enterprise-Managed Authorization (EMA_ENABLED): organizations, trusted IdP issuers, clients, role policies, links and grants',
+      },
+      {
+        name: 'ema-public',
+        description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG",
+      },
     ],
     paths,
     components: {
@@ -841,5 +1155,5 @@ export function buildOpenApiDocument() {
 
 /** `METHOD /path` of every documented operation (paths relative to `/api/v1`). */
 export function documentedOperations(): string[] {
-  return OPERATIONS.map((op) => `${op.method.toUpperCase()} ${op.path}`);
+  return ALL_OPERATIONS.map((op) => `${op.method.toUpperCase()} ${op.path}`);
 }

@@ -5,6 +5,14 @@ import type * as z from 'zod/v4';
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
 import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
+import type {
+  clientView,
+  grantView,
+  issuerView,
+  linkView,
+  orgView,
+  policyView,
+} from '../src/modules/gateway/rest-ema.js';
 import type { jobView } from '../src/modules/gateway/rest-jobs.js';
 import type { approvalView, connectionView, toolDetail } from '../src/modules/gateway/views.js';
 import { buildOpenApiDocument, documentedOperations } from '../src/openapi/document.js';
@@ -35,7 +43,40 @@ const viewChecks: [
   Assignable<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
   SameKeys<ReturnType<typeof jobView>, z.infer<typeof S.JobView>>,
   Assignable<ReturnType<typeof jobView>, z.infer<typeof S.JobView>>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true];
+  SameKeys<ReturnType<typeof orgView>, z.infer<typeof S.EmaOrgView>>,
+  SameKeys<ReturnType<typeof issuerView>, z.infer<typeof S.EmaIssuerView>>,
+  Assignable<ReturnType<typeof issuerView>, z.infer<typeof S.EmaIssuerView>>,
+  SameKeys<ReturnType<typeof clientView>, z.infer<typeof S.EmaClientView>>,
+  SameKeys<ReturnType<typeof policyView>, z.infer<typeof S.EmaPolicyView>>,
+  Assignable<ReturnType<typeof policyView>, z.infer<typeof S.EmaPolicyView>>,
+  SameKeys<ReturnType<typeof linkView>, z.infer<typeof S.EmaLinkView>>,
+  Assignable<ReturnType<typeof linkView>, z.infer<typeof S.EmaLinkView>>,
+  SameKeys<ReturnType<typeof grantView>, z.infer<typeof S.EmaGrantView>>,
+  Assignable<ReturnType<typeof grantView>, z.infer<typeof S.EmaGrantView>>,
+] = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+];
 
 describe('OpenAPI contract', () => {
   const yaml = toYaml(buildOpenApiDocument());
@@ -51,17 +92,33 @@ describe('OpenAPI contract', () => {
     expect(toYaml(buildOpenApiDocument())).toBe(yaml);
   });
 
-  it('documents exactly the routes the gateway mounts under /api/v1', async () => {
+  const mountedRoutes = async (env: Record<string, string>) => {
     const built = await createTestApp(
-      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...env },
       { db: openNodeSqlite(), modules: [createGatewayModule()] },
     );
-    const mounted = new Set(
+    return new Set(
       built.app.routes
         .filter((route) => route.method !== 'ALL' && route.path.startsWith('/api/v1/'))
         .map((route) => `${route.method} ${route.path.slice('/api/v1'.length).replace(/:(\w+)/g, '{$1}')}`),
     );
+  };
+
+  it('documents exactly the routes the gateway mounts under /api/v1 with every optional mode on', async () => {
+    const mounted = await mountedRoutes({ EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'admin-1' });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
+  });
+
+  it('mounts no enterprise route with Enterprise-Managed Authorization off', async () => {
+    const mounted = await mountedRoutes({});
+    const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
+    expect(enterprise.length).toBeGreaterThan(10);
+    expect(enterprise.filter((op) => mounted.has(op))).toEqual([]);
+    expect([...mounted].sort()).toEqual(
+      documentedOperations()
+        .filter((op) => !op.includes(' /ema/'))
+        .sort(),
+    );
   });
 
   it('declares bearer auth with mcp:manage on every management operation and none on public ones', () => {
@@ -69,7 +126,7 @@ describe('OpenAPI contract', () => {
     for (const [path, item] of Object.entries(doc.paths)) {
       for (const [method, op] of Object.entries(item) as [string, Record<string, unknown>][]) {
         const tags = op.tags as string[];
-        if (tags.includes('oauth-public') || tags.includes('capabilities')) {
+        if (tags.includes('oauth-public') || tags.includes('capabilities') || tags.includes('ema-public')) {
           expect(op.security, `${method} ${path}`).toEqual([]);
           continue;
         }
@@ -119,6 +176,12 @@ describe('OpenAPI contract', () => {
       'PolicyRequest',
       'ResourceApprovalRequest',
       'PromptApprovalRequest',
+      'NewEmaOrgRequest',
+      'NewEmaIssuerRequest',
+      'NewEmaPolicyRequest',
+      'NewEmaLinkRequest',
+      'ConfirmEmaLinkRequest',
+      'EmaTokenRequest',
     ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);
     }

@@ -386,6 +386,7 @@ describe('rate limiter: rule validation', () => {
       catalog_refresh: DEFAULT_RATE_LIMITS.catalog_refresh,
       oauth_start: DEFAULT_RATE_LIMITS.oauth_start,
       oauth_callback: DEFAULT_RATE_LIMITS.oauth_callback,
+      ema_token: DEFAULT_RATE_LIMITS.ema_token,
       listen: DEFAULT_RATE_LIMITS.listen,
     });
     expect(DEFAULT_RATE_LIMITS.listen).toEqual([{ windowMs: 60 * MINUTE, limit: 30 }]);

@@ -1,0 +1,854 @@
+import { exportJWK, generateKeyPair, type JWK, type JWTPayload, SignJWT } from 'jose';
+import { describe, expect, it } from 'vitest';
+import { EMA_EXTENSION_ID, ID_JAG_GRANT_PROFILE, JWT_BEARER_GRANT } from '../../src/enterprise/ema-model.js';
+import { RESOURCE } from '../helpers.js';
+import { auditRows, countRows, createGatewayHarness, payload } from './gateway-harness.js';
+
+/**
+ * Enterprise-Managed Authorization end to end, against fake enterprise IdPs whose keys are generated
+ * per test: organization setup, explicit linking, the ID-JAG token exchange with each refusal, the
+ * enterprise principal's narrowed reach, and every revocation path.
+ */
+
+const EMA_ISSUER = 'https://gw.test/ema';
+const TOKEN_URL = 'https://gw.test/api/v1/ema/token';
+const MANAGE = 'mcp:manage';
+const AGENT = 'mcp:discover mcp:invoke';
+const OTHER_URL = 'https://other.test/mcp';
+
+type Alg = 'RS256' | 'ES256';
+
+/** A fake enterprise IdP: an issuer with a published key set it can rotate, minting ID-JAGs. */
+async function createIdp(issuer: string, alg: Alg) {
+  let generation = 0;
+  let current: { kid: string; privateKey: CryptoKey; jwk: JWK };
+  const rotate = async () => {
+    generation += 1;
+    const { publicKey, privateKey } = await generateKeyPair(alg);
+    const kid = `${new URL(issuer).hostname}-key-${generation}`;
+    current = { kid, privateKey, jwk: { ...(await exportJWK(publicKey)), kid, alg, use: 'sig' } };
+  };
+  await rotate();
+  let jti = 0;
+  return {
+    issuer,
+    jwksUrl: `${issuer}/jwks`,
+    fetches: 0,
+    jwks: () => ({ keys: [current.jwk] }),
+    rotate,
+    /** An ID-JAG for `sub`; `claims` override the defaults (an `undefined` value removes the claim). */
+    async sign(sub: string, clientId: string, claims: JWTPayload = {}, header: { typ?: string; key?: CryptoKey } = {}) {
+      const now = Math.floor(Date.now() / 1000);
+      jti += 1;
+      const body: JWTPayload = {
+        iss: issuer,
+        sub,
+        aud: EMA_ISSUER,
+        client_id: clientId,
+        jti: `${new URL(issuer).hostname}-jti-${jti}-${crypto.randomUUID()}`,
+        iat: now,
+        exp: now + 300,
+        resource: RESOURCE,
+        scope: AGENT,
+        ...claims,
+      };
+      for (const [key, value] of Object.entries(body)) if (value === undefined) delete body[key];
+      return new SignJWT(body)
+        .setProtectedHeader({ alg, typ: header.typ ?? 'oauth-id-jag+jwt', kid: current.kid })
+        .sign(header.key ?? current.privateKey);
+    },
+    get privateKey() {
+      return current.privateKey;
+    },
+  };
+}
+
+type Idp = Awaited<ReturnType<typeof createIdp>>;
+
+interface Setup {
+  entitled?: Set<string>;
+  withoutEntitlementCheck?: boolean;
+  env?: Record<string, string>;
+}
+
+/** A gateway with EMA on, two fake IdPs reachable through the outbound fetch, and a movable clock. */
+async function emaHarness(setup: Setup = {}) {
+  const idps = { a: await createIdp('https://idp-a.test', 'RS256'), b: await createIdp('https://idp-b.test', 'ES256') };
+  const entitled = setup.entitled ?? new Set(['user-1', 'user-2']);
+  const clock = { offset: 0 };
+  const h = await createGatewayHarness(
+    { EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'admin-a,admin-b', ...setup.env },
+    {
+      now: () => Date.now() + clock.offset,
+      ...(setup.withoutEntitlementCheck
+        ? {}
+        : { enterprise: { checkEntitlement: async (subject: string) => entitled.has(subject) } }),
+    },
+    {
+      intercept: (request) => {
+        const idp = Object.values(idps).find((candidate) => request.url === candidate.jwksUrl);
+        if (!idp) return undefined;
+        idp.fetches += 1;
+        return Response.json(idp.jwks());
+      },
+    },
+  );
+  return { h, idps, entitled, clock };
+}
+
+type EmaHarness = Awaited<ReturnType<typeof emaHarness>>;
+
+interface Org {
+  orgId: string;
+  issuerId: string;
+  client: { id: string; secret: string };
+  rowId: string;
+  linkId: string;
+}
+
+/**
+ * One organization end to end: trust `idp`, register a client, define the `engineer` role reaching
+ * the fake upstream's origin, and link `enterpriseSubject` to `user`, who confirms the code.
+ */
+async function setUpOrg(
+  { h }: EmaHarness,
+  idp: Idp,
+  options: { admin: string; name: string; clientId: string; enterpriseSubject: string; user: string },
+): Promise<Org> {
+  const admin = await h.token(MANAGE, options.admin, 'console');
+  const org = await h.api('POST', '/ema/orgs', admin, { name: options.name });
+  expect(org.status).toBe(201);
+  const orgId = org.json.org.id as string;
+  const issuer = await h.api('POST', `/ema/orgs/${orgId}/issuers`, admin, { issuer: idp.issuer, jwksUrl: idp.jwksUrl });
+  expect(issuer.status).toBe(201);
+  const client = await h.api('POST', `/ema/orgs/${orgId}/clients`, admin, { clientId: options.clientId });
+  expect(client.status).toBe(201);
+  const policy = await h.api('POST', `/ema/orgs/${orgId}/policies`, admin, {
+    role: 'engineer',
+    scopes: ['mcp:discover', 'mcp:invoke'],
+    servers: ['https://upstream.test'],
+  });
+  expect(policy.status).toBe(201);
+  const link = await h.api('POST', `/ema/orgs/${orgId}/links`, admin, {
+    issuerId: issuer.json.issuer.id,
+    enterpriseSubject: options.enterpriseSubject,
+    role: 'engineer',
+  });
+  expect(link.status).toBe(201);
+  expect(link.json.link.status).toBe('pending');
+  const confirmed = await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, options.user, 'console'), {
+    code: link.json.linkCode,
+  });
+  expect(confirmed.status).toBe(200);
+  expect(confirmed.json.link).toMatchObject({ status: 'active', agentkitSubject: options.user });
+  return {
+    orgId,
+    issuerId: issuer.json.issuer.id,
+    client: { id: options.clientId, secret: client.json.clientSecret },
+    rowId: client.json.client.id,
+    linkId: link.json.link.id,
+  };
+}
+
+/** POST an RFC 7523 token request; `basic` authenticates with HTTP Basic, else in the body. */
+async function exchange(
+  { h }: EmaHarness,
+  assertion: string,
+  client: { id: string; secret: string },
+  extra: Record<string, string> = {},
+  method: 'basic' | 'post' = 'basic',
+) {
+  const form = new URLSearchParams({ grant_type: JWT_BEARER_GRANT, assertion, client_id: client.id, ...extra });
+  const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
+  if (method === 'basic') {
+    headers.authorization = `Basic ${btoa(`${encodeURIComponent(client.id)}:${encodeURIComponent(client.secret)}`)}`;
+  } else {
+    form.set('client_secret', client.secret);
+  }
+  const res = await h.fetchApp(TOKEN_URL, { method: 'POST', headers, body: form.toString() });
+  return { status: res.status, headers: res.headers, json: (await res.json()) as Record<string, unknown> };
+}
+
+/** A user's two connections: the approved origin and one the organization never approved. */
+async function addConnections({ h }: EmaHarness, user: string) {
+  const owner = await h.token(MANAGE, user, 'console');
+  expect((await h.addConnection(owner, 'upstream')).status).toBe(201);
+  expect((await h.addConnection(owner, 'other', OTHER_URL)).status).toBe(201);
+}
+
+async function serverNames(h: EmaHarness['h'], bearer: string): Promise<string[]> {
+  const client = await h.mcp(bearer);
+  const result = payload(await client.callTool({ name: 'mcp_list_servers', arguments: {} }));
+  return (result.servers as { name: string }[]).map((server) => server.name).sort();
+}
+
+/** A token request answered with an access token. */
+async function accessToken(t: EmaHarness, idp: Idp, org: Org, sub: string, claims: JWTPayload = {}) {
+  const res = await exchange(t, await idp.sign(sub, org.client.id, claims), org.client);
+  expect(res.status, JSON.stringify(res.json)).toBe(200);
+  return res.json.access_token as string;
+}
+
+async function denials(h: EmaHarness['h']) {
+  return (await auditRows(h, 'ema.token.issue'))
+    .filter((row) => row.outcome === 'denied')
+    .map((row) => row.detail.reason);
+}
+
+describe('enterprise-managed authorization: disabled', () => {
+  it('changes nothing while EMA_ENABLED is off', async () => {
+    const h = await createGatewayHarness();
+    const prm = await (await h.fetchApp('https://gw.test/.well-known/oauth-protected-resource/mcp')).json();
+    expect(prm.authorization_servers).toEqual(['https://as.test']);
+    expect((await h.fetchApp('https://gw.test/.well-known/oauth-authorization-server/ema')).status).toBe(404);
+    // The token path is an ordinary authenticated management route: unknown, behind the bearer gate.
+    const token = await h.fetchApp(TOKEN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=${encodeURIComponent(JWT_BEARER_GRANT)}&assertion=x`,
+    });
+    const unknown = await h.fetchApp('https://gw.test/api/v1/no-such-route', { method: 'POST' });
+    expect(token.status).toBe(unknown.status);
+    expect((await h.api('GET', '/ema/orgs', await h.token(MANAGE, 'admin-a'))).status).toBe(404);
+    const capabilities = (await h.api('GET', '/capabilities')).json;
+    expect(capabilities.extensions.map((extension: { id: string }) => extension.id)).not.toContain(EMA_EXTENSION_ID);
+    expect(capabilities.auth.enterpriseManaged).toBeNull();
+    expect(capabilities.auth.authorizationServers).toEqual(['https://as.test']);
+    // A bearer shaped like an EMA access token is verified as a JWT, and fails like any bad token.
+    const shaped = `akema_${'A'.repeat(43)}`;
+    expect((await h.api('GET', '/connections', shaped)).status).toBe(401);
+    const client = await h.mcp(await h.token(AGENT));
+    expect(client.getServerCapabilities()?.extensions?.[EMA_EXTENSION_ID]).toBeUndefined();
+    expect(await countRows(h, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'ema_grants'")).toBe(1);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM ema_orgs')).toBe(0);
+  });
+});
+
+describe('enterprise-managed authorization: discovery', () => {
+  it('advertises its authorization server, the grant profile and the unverified extension only when on', async () => {
+    const { h } = await emaHarness();
+    const prm = await (await h.fetchApp('https://gw.test/.well-known/oauth-protected-resource/mcp')).json();
+    expect(prm.authorization_servers).toEqual(['https://as.test', EMA_ISSUER]);
+    const metadata = await (await h.fetchApp('https://gw.test/.well-known/oauth-authorization-server/ema')).json();
+    expect(metadata).toMatchObject({
+      issuer: EMA_ISSUER,
+      token_endpoint: TOKEN_URL,
+      grant_types_supported: [JWT_BEARER_GRANT],
+      authorization_grant_profiles_supported: [ID_JAG_GRANT_PROFILE],
+      token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post'],
+    });
+    // The metadata never reveals which issuers are trusted.
+    expect(JSON.stringify(metadata)).not.toContain('idp-');
+    const capabilities = (await h.api('GET', '/capabilities')).json;
+    expect(capabilities.extensions).toContainEqual({
+      id: EMA_EXTENSION_ID,
+      enabled: true,
+      compatibilityTools: [],
+      verified: false,
+    });
+    expect(capabilities.auth.enterpriseManaged).toMatchObject({ issuer: EMA_ISSUER, verified: false });
+    const gateway = capabilities.modules.find((module: { id: string }) => module.id === 'gateway');
+    expect(gateway.enterprisePrincipals).toBe(true);
+    const client = await h.mcp(await h.token(AGENT));
+    expect(client.getServerCapabilities()?.extensions?.[EMA_EXTENSION_ID]).toEqual({});
+  });
+});
+
+describe('enterprise-managed authorization: token exchange and reach', () => {
+  it('serves two organizations and users, each narrowed to its own approved servers, never forwarding the token', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const orgA = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice@acme',
+      user: 'user-1',
+    });
+    const orgB = await setUpOrg(t, idps.b, {
+      admin: 'admin-b',
+      name: 'globex',
+      clientId: 'globex-agent',
+      enterpriseSubject: 'bob@globex',
+      user: 'user-2',
+    });
+    await addConnections(t, 'user-1');
+    await addConnections(t, 'user-2');
+
+    const issued = await exchange(t, await idps.a.sign('alice@acme', orgA.client.id), orgA.client);
+    expect(issued.status).toBe(200);
+    expect(issued.headers.get('cache-control')).toBe('no-store');
+    expect(issued.json).toMatchObject({ token_type: 'Bearer', expires_in: 300, scope: AGENT });
+    expect(issued.json).not.toHaveProperty('refresh_token');
+    const alice = issued.json.access_token as string;
+    expect(alice).toMatch(/^akema_[A-Za-z0-9_-]{43}$/);
+    const bob = await accessToken(t, idps.b, orgB, 'bob@globex');
+
+    // Each acts as its linked user, and sees only the connection whose origin the role approves.
+    expect(await serverNames(h, alice)).toEqual(['upstream']);
+    expect(await serverNames(h, bob)).toEqual(['upstream']);
+    const own = await h.token(AGENT, 'user-1');
+    expect(await serverNames(h, own)).toEqual(['other', 'upstream']);
+
+    const agent = await h.mcp(alice);
+    // Discovery reads the narrowed profile too: no tool of the unapproved connection is found.
+    const search = payload(await agent.callTool({ name: 'mcp_search_tools', arguments: { query: 'echo' } }));
+    expect(search.results.length).toBeGreaterThan(0);
+    expect(new Set(search.results.map((hit: { server: string }) => hit.server))).toEqual(new Set(['upstream']));
+    const listOther = payload(await agent.callTool({ name: 'mcp_list_tools', arguments: { server: 'other' } }));
+    expect(listOther.error.code).toBe('server_not_found');
+    const info = payload(await agent.callTool({ name: 'server_info', arguments: {} }));
+    expect(info.principal).toEqual({
+      subject: 'user-1',
+      clientId: 'acme-agent',
+      kind: 'enterprise',
+      scopes: AGENT.split(' '),
+    });
+    const echo = await agent.callTool({
+      name: 'mcp_call_tool',
+      arguments: { server: 'upstream', tool: 'echo', arguments: { text: 'hi' } },
+    });
+    expect(echo.isError).not.toBe(true);
+    const unapproved = payload(
+      await agent.callTool({ name: 'mcp_call_tool', arguments: { server: 'other', tool: 'echo', arguments: {} } }),
+    );
+    expect(unapproved.error.code).toBe('server_not_found');
+    // The upstream got the user's stored credential, never the enterprise access token.
+    expect(h.upstream.requests.some((headers) => (headers.get('authorization') ?? '').includes('akema_'))).toBe(false);
+
+    // Audited with the grant behind the call.
+    const { results } = await h.db
+      .prepare("SELECT subject, principal_kind, enterprise FROM audit_events WHERE action = 'gateway.tool.invoke'")
+      .all<{ subject: string; principal_kind: string; enterprise: string | null }>();
+    expect(
+      results.some(
+        (row) =>
+          row.principal_kind === 'enterprise' &&
+          row.enterprise?.startsWith(`org:${orgA.orgId}/link:${orgA.linkId}/grant:`),
+      ),
+    ).toBe(true);
+    const issuances = (await auditRows(h, 'ema.token.issue')).filter((row) => row.outcome === 'success');
+    expect(issuances).toHaveLength(2);
+    expect(JSON.stringify(issuances)).not.toContain('akema_');
+
+    // Admins see only their own organization.
+    expect((await h.api('GET', `/ema/orgs/${orgA.orgId}`, await h.token(MANAGE, 'admin-b', 'console'))).status).toBe(
+      404,
+    );
+    const grants = await h.api('GET', `/ema/orgs/${orgA.orgId}/grants`, await h.token(MANAGE, 'admin-a', 'console'));
+    expect(grants.json.items).toHaveLength(1);
+    expect(JSON.stringify(grants.json)).not.toMatch(/akema_|token_hash|tokenHash/);
+  });
+
+  it('accepts client_secret_post and refuses requests without client authentication', async () => {
+    const t = await emaHarness();
+    const org = await setUpOrg(t, t.idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    const post = await exchange(t, await t.idps.a.sign('alice', org.client.id), org.client, {}, 'post');
+    expect(post.status).toBe(200);
+    const anonymous = await t.h.fetchApp(TOKEN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: JWT_BEARER_GRANT,
+        assertion: await t.idps.a.sign('alice', org.client.id),
+      }).toString(),
+    });
+    expect(anonymous.status).toBe(401);
+    expect((await anonymous.json()).error).toBe('invalid_client');
+    const wrongGrant = await exchange(t, 'x', org.client, { grant_type: 'client_credentials' });
+    expect(wrongGrant.json.error).toBe('unsupported_grant_type');
+    const wrongSecret = await exchange(t, await t.idps.a.sign('alice', org.client.id), {
+      id: org.client.id,
+      secret: 'akemacs_wrong',
+    });
+    expect(wrongSecret.status).toBe(401);
+    expect(wrongSecret.json.error).toBe('invalid_client');
+    expect(wrongSecret.headers.get('www-authenticate')).toContain('Basic');
+  });
+
+  it('refuses an expired or replayed ID-JAG, and a revoked grant at its next request', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const now = Math.floor(Date.now() / 1000);
+    const expired = await exchange(
+      t,
+      await idps.a.sign('alice', org.client.id, { iat: now - 400, exp: now - 100 }),
+      org.client,
+    );
+    expect(expired.status).toBe(400);
+    expect(expired.json).toEqual({
+      error: 'invalid_grant',
+      error_description: 'The assertion is invalid, expired, replayed or not issued for this server',
+    });
+    const tooLong = await exchange(t, await idps.a.sign('alice', org.client.id, { exp: now + 3600 }), org.client);
+    expect(tooLong.json.error).toBe('invalid_grant');
+
+    const assertion = await idps.a.sign('alice', org.client.id);
+    expect((await exchange(t, assertion, org.client)).status).toBe(200);
+    expect((await exchange(t, assertion, org.client)).json.error).toBe('invalid_grant');
+    expect(await denials(h)).toEqual(expect.arrayContaining(['expired', 'lifetime_too_long', 'replayed']));
+
+    const token = await accessToken(t, idps.a, org, 'alice');
+    expect(await serverNames(h, token)).toEqual(['upstream']);
+    const admin = await h.token(MANAGE, 'admin-a', 'console');
+    const grants = (await h.api('GET', `/ema/orgs/${org.orgId}/grants`, admin)).json.items as { id: string }[];
+    // Newest first: the grant behind `token`.
+    const latest = grants[0]?.id as string;
+    expect((await h.api('POST', `/ema/orgs/${org.orgId}/grants/${latest}/revoke`, admin)).json).toEqual({
+      revoked: true,
+    });
+    expect((await h.api('POST', `/ema/orgs/${org.orgId}/grants/${latest}/revoke`, admin)).status).toBe(404);
+    expect((await h.fetchApp(RESOURCE, { method: 'POST', headers: { authorization: `Bearer ${token}` } })).status).toBe(
+      401,
+    );
+    expect((await auditRows(h, 'ema.grant.revoke'))[0]?.detail).toEqual({ grant: latest });
+  });
+
+  it('refuses issuer confusion and audience mismatch', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    // Signed by a key the trusted issuer never published, while naming that issuer.
+    const attacker = await generateKeyPair('RS256');
+    const forged = await exchange(
+      t,
+      await idps.a.sign('alice', org.client.id, {}, { key: attacker.privateKey }),
+      org.client,
+    );
+    expect(forged.json.error).toBe('invalid_grant');
+    // An issuer no organization trusts: refused before any lookup is written down.
+    const unknown = await exchange(t, await idps.b.sign('alice', org.client.id), org.client);
+    expect(unknown.json.error).toBe('invalid_grant');
+    // Another audience, such as another gateway's EMA issuer or this gateway's resource.
+    for (const aud of ['https://other-gateway.test/ema', RESOURCE, [EMA_ISSUER, 'https://x.test']]) {
+      const res = await exchange(t, await idps.a.sign('alice', org.client.id, { aud }), org.client);
+      expect(res.json.error, JSON.stringify(aud)).toBe('invalid_grant');
+    }
+    // A token of another type (an ID token) presented as an ID-JAG.
+    const idToken = await exchange(t, await idps.a.sign('alice', org.client.id, {}, { typ: 'JWT' }), org.client);
+    expect(idToken.json.error).toBe('invalid_grant');
+    // A resource this gateway does not serve, in the assertion or the request.
+    expect(
+      (
+        await exchange(
+          t,
+          await idps.a.sign('alice', org.client.id, { resource: 'https://elsewhere.test/mcp' }),
+          org.client,
+        )
+      ).json.error,
+    ).toBe('invalid_grant');
+    expect(
+      (
+        await exchange(t, await idps.a.sign('alice', org.client.id), org.client, {
+          resource: 'https://elsewhere.test/mcp',
+        })
+      ).json.error,
+    ).toBe('invalid_target');
+    // A sender-constrained assertion is refused rather than accepted unbound.
+    expect(
+      (await exchange(t, await idps.a.sign('alice', org.client.id, { cnf: { jkt: 'x' } }), org.client)).json.error,
+    ).toBe('invalid_grant');
+    expect(await denials(h)).toEqual(
+      expect.arrayContaining([
+        'bad_signature',
+        'audience_mismatch',
+        'resource_mismatch',
+        'proof_of_possession_unsupported',
+      ]),
+    );
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM ema_grants')).toBe(0);
+  });
+
+  it('refuses a cross-organization grant attempt', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const orgA = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    const orgB = await setUpOrg(t, idps.b, {
+      admin: 'admin-b',
+      name: 'globex',
+      clientId: 'globex-agent',
+      enterpriseSubject: 'bob',
+      user: 'user-2',
+    });
+    // Organization B's client presents organization A's assertion (as A's client or as itself).
+    const asA = await exchange(t, await idps.a.sign('alice', orgA.client.id), orgB.client);
+    expect(asA.json.error).toBe('invalid_client');
+    const asB = await exchange(t, await idps.a.sign('alice', orgB.client.id), orgB.client);
+    expect(asB.json.error).toBe('invalid_client');
+    // A's IdP vouching for B's enterprise subject reaches no link: links are per issuer.
+    const foreignSubject = await exchange(t, await idps.a.sign('bob', orgA.client.id), orgA.client);
+    expect(foreignSubject.json.error).toBe('access_denied');
+    // The ID-JAG names a different client than the one authenticating (client binding).
+    const otherClient = await h.api(
+      'POST',
+      `/ema/orgs/${orgA.orgId}/clients`,
+      await h.token(MANAGE, 'admin-a', 'console'),
+      { clientId: 'acme-other' },
+    );
+    const mismatch = await exchange(t, await idps.a.sign('alice', 'acme-other'), orgA.client);
+    expect(mismatch.json.error).toBe('invalid_grant');
+    expect(otherClient.status).toBe(201);
+    // Organization B cannot trust A's issuer too, and cannot touch A's rows.
+    const adminB = await h.token(MANAGE, 'admin-b', 'console');
+    const steal = await h.api('POST', `/ema/orgs/${orgB.orgId}/issuers`, adminB, {
+      issuer: idps.a.issuer,
+      jwksUrl: idps.a.jwksUrl,
+    });
+    expect(steal.status).toBe(409);
+    expect(steal.json.error).toBe('issuer_taken');
+    expect((await h.api('DELETE', `/ema/orgs/${orgA.orgId}/links/${orgA.linkId}`, adminB)).status).toBe(404);
+    expect(
+      (
+        await h.api('POST', `/ema/orgs/${orgA.orgId}/links`, adminB, {
+          issuerId: orgA.issuerId,
+          enterpriseSubject: 'mallory',
+          role: 'engineer',
+        })
+      ).status,
+    ).toBe(404);
+    expect(await denials(h)).toEqual(expect.arrayContaining(['unknown_client', 'not_linked', 'client_mismatch']));
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM ema_grants')).toBe(0);
+  });
+
+  it('narrows scopes to the role and the request, and refuses a scope it cannot grant', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    const manage = await exchange(t, await idps.a.sign('alice', org.client.id, { scope: 'mcp:manage' }), org.client);
+    expect(manage.status).toBe(400);
+    expect(manage.json.error).toBe('invalid_scope');
+    // skills:read is grantable in principle but not by this role.
+    expect(
+      (await exchange(t, await idps.a.sign('alice', org.client.id, { scope: 'skills:read' }), org.client)).json.error,
+    ).toBe('invalid_scope');
+    const narrowed = await exchange(
+      t,
+      await idps.a.sign('alice', org.client.id, { scope: 'mcp:discover mcp:invoke mcp:manage' }),
+      org.client,
+      {
+        scope: 'mcp:discover',
+      },
+    );
+    expect(narrowed.json.scope).toBe('mcp:discover');
+    const discoverOnly = await h.mcp(narrowed.json.access_token as string);
+    const names = (await discoverOnly.listTools()).tools.map((tool) => tool.name);
+    expect(names).toContain('mcp_list_servers');
+    expect(names).not.toContain('mcp_call_tool');
+    // An enterprise token never manages the gateway, even its own linked user's settings.
+    const rest = await h.api('GET', '/connections', narrowed.json.access_token as string);
+    expect(rest.status).toBe(403);
+    expect(rest.json.error).toBe('insufficient_scope');
+  });
+
+  it('refuses an identity without the AgentKit entitlement, and every identity when no check is wired', async () => {
+    const t = await emaHarness({ entitled: new Set() });
+    const org = await setUpOrg(t, t.idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    const res = await exchange(t, await t.idps.a.sign('alice', org.client.id), org.client);
+    expect(res.status).toBe(400);
+    expect(res.json.error).toBe('access_denied');
+    t.entitled.add('user-1');
+    expect((await exchange(t, await t.idps.a.sign('alice', org.client.id), org.client)).status).toBe(200);
+    expect(await denials(t.h)).toContain('no_entitlement');
+
+    const unwired = await emaHarness({ withoutEntitlementCheck: true });
+    const orgU = await setUpOrg(unwired, unwired.idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    expect((await exchange(unwired, await unwired.idps.a.sign('alice', orgU.client.id), orgU.client)).json.error).toBe(
+      'access_denied',
+    );
+    expect(await denials(unwired.h)).toContain('entitlement_not_configured');
+  });
+
+  it('honors the owner pin: only the owner administers, links and gets grants', async () => {
+    const t = await emaHarness({ env: { GATEWAY_OWNER_SUBJECT: 'admin-a' } });
+    const { h, idps } = t;
+    // Another subject's token is refused outright on a pinned instance.
+    expect((await h.api('GET', '/ema/orgs', await h.token(MANAGE, 'admin-b'))).status).toBe(401);
+    t.entitled.add('admin-a');
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'admin-a',
+    });
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).status).toBe(200);
+    // A link bound to anyone else (for example from before the pin) gets no grant.
+    await h.db.prepare("UPDATE ema_links SET agentkit_subject = 'user-1' WHERE id = ?").bind(org.linkId).run();
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).json.error).toBe('access_denied');
+    expect(await denials(h)).toContain('owner_pin');
+  });
+});
+
+describe('enterprise-managed authorization: lifecycle', () => {
+  it('ends grants on a membership change and applies the new role to the next exchange', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const admin = await h.token(MANAGE, 'admin-a', 'console');
+    const before = await accessToken(t, idps.a, org, 'alice');
+    expect(await serverNames(h, before)).toEqual(['upstream']);
+    const viewer = await h.api('POST', `/ema/orgs/${org.orgId}/policies`, admin, {
+      role: 'viewer',
+      scopes: ['mcp:discover'],
+      servers: ['https://other.test'],
+    });
+    expect(viewer.status).toBe(201);
+    const moved = await h.api('PATCH', `/ema/orgs/${org.orgId}/links/${org.linkId}`, admin, { role: 'viewer' });
+    expect(moved.status).toBe(200);
+    expect(moved.json.revoked).toBe(1);
+    expect(
+      (await h.fetchApp(RESOURCE, { method: 'POST', headers: { authorization: `Bearer ${before}` } })).status,
+    ).toBe(401);
+    const after = await exchange(t, await idps.a.sign('alice', org.client.id), org.client);
+    expect(after.json.scope).toBe('mcp:discover');
+    expect(await serverNames(h, after.json.access_token as string)).toEqual(['other']);
+    const audit = await auditRows(h, 'ema.link.update');
+    expect(audit[0]?.detail).toMatchObject({ role: 'viewer', revoked: 1 });
+    expect(
+      (await h.api('PATCH', `/ema/orgs/${org.orgId}/links/${org.linkId}`, admin, { role: 'ghost' })).json.error,
+    ).toBe('unknown_role');
+  });
+
+  it('ends grants when the policy changes or is deleted', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    const admin = await h.token(MANAGE, 'admin-a', 'console');
+    const policyId = (await h.api('GET', `/ema/orgs/${org.orgId}`, admin)).json.policies[0].id as string;
+    const first = await accessToken(t, idps.a, org, 'alice');
+    const patched = await h.api('PATCH', `/ema/orgs/${org.orgId}/policies/${policyId}`, admin, { servers: [] });
+    expect(patched.json.revoked).toBe(1);
+    expect((await h.fetchApp(RESOURCE, { method: 'POST', headers: { authorization: `Bearer ${first}` } })).status).toBe(
+      401,
+    );
+    await accessToken(t, idps.a, org, 'alice');
+    const deleted = await h.api('DELETE', `/ema/orgs/${org.orgId}/policies/${policyId}`, admin);
+    expect(deleted.json.revoked).toBe(1);
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).json.error).toBe('access_denied');
+    expect(await denials(h)).toContain('no_policy');
+  });
+
+  it('ends grants when the user unlinks, and lets only the linked user see and remove the link', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    const token = await accessToken(t, idps.a, org, 'alice');
+    const user = await h.token(MANAGE, 'user-1', 'console');
+    const mine = await h.api('GET', '/ema/links', user);
+    expect(mine.json.items.map((link: { id: string }) => link.id)).toEqual([org.linkId]);
+    expect((await h.api('GET', '/ema/links', await h.token(MANAGE, 'user-2', 'console'))).json.items).toEqual([]);
+    expect((await h.api('DELETE', `/ema/links/${org.linkId}`, await h.token(MANAGE, 'user-2', 'console'))).status).toBe(
+      404,
+    );
+    const unlinked = await h.api('DELETE', `/ema/links/${org.linkId}`, user);
+    expect(unlinked.json).toEqual({ removed: true, revoked: 1 });
+    expect((await h.fetchApp(RESOURCE, { method: 'POST', headers: { authorization: `Bearer ${token}` } })).status).toBe(
+      401,
+    );
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).json.error).toBe('access_denied');
+    expect((await auditRows(h, 'ema.link.unlink'))[0]?.detail).toMatchObject({ revoked: 1 });
+  });
+
+  it('confirms a link code once, only for a person signed in as themselves', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const admin = await h.token(MANAGE, 'admin-a', 'console');
+    const orgId = (await h.api('POST', '/ema/orgs', admin, { name: 'acme' })).json.org.id as string;
+    const issuerId = (
+      await h.api('POST', `/ema/orgs/${orgId}/issuers`, admin, { issuer: idps.a.issuer, jwksUrl: idps.a.jwksUrl })
+    ).json.issuer.id as string;
+    const noRole = await h.api('POST', `/ema/orgs/${orgId}/links`, admin, {
+      issuerId,
+      enterpriseSubject: 'alice',
+      role: 'engineer',
+    });
+    expect(noRole.json.error).toBe('unknown_role');
+    await h.api('POST', `/ema/orgs/${orgId}/policies`, admin, {
+      role: 'engineer',
+      scopes: ['mcp:discover'],
+      servers: [],
+    });
+    const link = await h.api('POST', `/ema/orgs/${orgId}/links`, admin, {
+      issuerId,
+      enterpriseSubject: 'alice',
+      role: 'engineer',
+    });
+    const code = link.json.linkCode as string;
+    expect(code).toMatch(/^akemalc_/);
+    // A delegated token (a person acting through an agent) cannot confirm.
+    const delegated = await h.issuer.sign({
+      sub: 'user-1',
+      client_id: 'agent',
+      scope: MANAGE,
+      principal_type: 'delegated',
+      act: { sub: 'agent' },
+    });
+    const refused = await h.api('POST', '/ema/links/confirm', delegated, { code });
+    expect([403, 401]).toContain(refused.status);
+    expect(
+      (await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, 'user-1'), { code: 'akemalc_wrong' })).json
+        .error,
+    ).toBe('invalid_link_code');
+    expect((await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, 'user-1'), { code })).status).toBe(200);
+    const again = await h.api('POST', '/ema/links/confirm', await h.token(MANAGE, 'user-2'), { code });
+    expect(again.json.error).toBe('invalid_link_code');
+    expect(await countRows(h, "SELECT COUNT(*) AS n FROM ema_links WHERE agentkit_subject = 'user-1'")).toBe(1);
+    // Codes and secrets are stored only as hashes.
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM ema_links WHERE code_hash IS NOT NULL')).toBe(0);
+  });
+
+  it('picks up a rotated IdP key, and an admin rotation ends live grants and refetches the keys', async () => {
+    const t = await emaHarness();
+    const { h, idps, clock } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    const token = await accessToken(t, idps.a, org, 'alice');
+    expect(idps.a.fetches).toBe(1);
+    await idps.a.rotate();
+    // Within the refetch interval an unknown key id is refused without a fetch storm.
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).json.error).toBe('invalid_grant');
+    expect(idps.a.fetches).toBe(1);
+    clock.offset = 31_000;
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).status).toBe(200);
+    expect(idps.a.fetches).toBe(2);
+
+    const admin = await h.token(MANAGE, 'admin-a', 'console');
+    const rotated = await h.api('POST', `/ema/orgs/${org.orgId}/issuers/${org.issuerId}/rotate`, admin, {});
+    expect(rotated.status).toBe(200);
+    expect(rotated.json.revoked).toBe(2);
+    expect((await h.fetchApp(RESOURCE, { method: 'POST', headers: { authorization: `Bearer ${token}` } })).status).toBe(
+      401,
+    );
+    await idps.a.rotate();
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).status).toBe(200);
+    expect(idps.a.fetches).toBe(3);
+    expect((await auditRows(h, 'ema.issuer.rotate'))[0]?.detail).toMatchObject({ revoked: 2, jwksChanged: false });
+  });
+
+  it('ends grants when an issuer, a client or the organization is removed', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const admin = await h.token(MANAGE, 'admin-a', 'console');
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await accessToken(t, idps.a, org, 'alice');
+    const client = await h.api('DELETE', `/ema/orgs/${org.orgId}/clients/${org.rowId}`, admin);
+    expect(client.json).toEqual({ removed: true, revoked: 1 });
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).json.error).toBe(
+      'invalid_client',
+    );
+
+    const second = await setUpOrg(t, idps.b, {
+      admin: 'admin-a',
+      name: 'second',
+      clientId: 'second-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await accessToken(t, idps.b, second, 'alice');
+    const issuer = await h.api('DELETE', `/ema/orgs/${second.orgId}/issuers/${second.issuerId}`, admin);
+    expect(issuer.json).toEqual({ removed: true, revoked: 1 });
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM ema_links WHERE org_id = ?', second.orgId)).toBe(0);
+
+    const deleted = await h.api('DELETE', `/ema/orgs/${org.orgId}`, admin);
+    expect(deleted.json.deleted).toBe(true);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM ema_grants WHERE org_id = ?', org.orgId)).toBe(0);
+    for (const action of ['ema.client.remove', 'ema.issuer.remove', 'ema.org.delete']) {
+      expect((await auditRows(h, action)).length, action).toBe(1);
+    }
+  });
+
+  it('keeps organization management to the configured admins', async () => {
+    const t = await emaHarness();
+    const { h } = t;
+    const stranger = await h.api('POST', '/ema/orgs', await h.token(MANAGE, 'user-1', 'console'), { name: 'acme' });
+    expect(stranger.status).toBe(403);
+    expect(stranger.json.error).toBe('principal_not_allowed');
+    expect((await h.api('GET', '/ema/orgs', await h.token(MANAGE, 'user-1', 'console'))).status).toBe(403);
+    const invoker = await h.api('POST', '/ema/orgs', await h.token(`${MANAGE} mcp:invoke`, 'admin-a'), {
+      name: 'acme',
+    });
+    expect(invoker.json.error).toBe('separation_of_duties');
+    const copied = await h.api('POST', '/ema/orgs', await h.token(MANAGE, 'admin-a'), {
+      name: 'acme',
+      audience: 'https://other.test/ema',
+    });
+    expect(copied.status).toBe(400);
+    const badIssuer = await h.api('POST', '/ema/orgs', await h.token(MANAGE, 'admin-a'), { name: 'Bad Name' });
+    expect(badIssuer.status).toBe(400);
+    expect((await auditRows(h, 'ema.org.create')).map((row) => row.outcome)).toEqual(['denied']);
+  });
+});

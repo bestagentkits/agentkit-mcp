@@ -32,6 +32,15 @@ export interface Env {
   UPSTREAM_MAX_RESULT_BYTES?: string;
   /** `true` advertises the MCP Tasks extension and serves catalog refreshes as tasks. */
   MCP_TASKS_ENABLED?: string;
+  /**
+   * `true` turns on Enterprise-Managed Authorization (off by default). Every ID-JAG is refused until
+   * the deployment wires an AgentKit entitlement check into the gateway module.
+   */
+  EMA_ENABLED?: string;
+  /** The gateway's EMA authorization server issuer; defaults to `<resource origin>/ema`. */
+  EMA_ISSUER?: string;
+  /** Comma-separated AgentKit subjects allowed to manage enterprise organizations. */
+  EMA_ADMIN_SUBJECTS?: string;
   /** Comma-separated exact SkillX pins served next to the built-in skills. */
   SKILLX_PACKAGES?: string;
   SKILLX_BASE_URL?: string;
@@ -118,6 +127,9 @@ function appFor(env: Env): Promise<App> {
     env.UPSTREAM_REQUIRE_TOOL_APPROVAL,
     env.UPSTREAM_MAX_RESULT_BYTES,
     env.MCP_TASKS_ENABLED,
+    env.EMA_ENABLED,
+    env.EMA_ISSUER,
+    env.EMA_ADMIN_SUBJECTS,
     env.SKILLX_PACKAGES,
     env.SKILLX_BASE_URL,
     Boolean(env.SKILLX_TOKEN),

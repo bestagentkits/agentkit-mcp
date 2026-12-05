@@ -460,6 +460,97 @@ export const MIGRATIONS: readonly Migration[] = [
       ...revisionTriggers(),
     ],
   },
+  {
+    // Enterprise-Managed Authorization (off unless EMA_ENABLED): organizations an EMA admin owns,
+    // the IdP issuers each trusts (one issuer and tenant belong to exactly one organization, so an
+    // ID-JAG can never be read against another organization's trust), confidential clients, role
+    // policies, explicit links of an enterprise subject to an AgentKit user, and the grants issued
+    // for accepted ID-JAGs. Access tokens and secrets are stored only as SHA-256 hashes; a grant's
+    // (issuer, jti) is unique, so an ID-JAG is accepted once. Created even with the mode off, like
+    // every gateway table, so turning it on later needs no migration. Idempotent statements.
+    id: '0014_enterprise_authorization',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS ema_orgs (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        audience TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner, name)
+      )`,
+      `CREATE TABLE IF NOT EXISTS ema_issuers (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        issuer TEXT NOT NULL,
+        tenant TEXT NOT NULL DEFAULT '',
+        jwks_url TEXT NOT NULL,
+        algorithms TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (issuer, tenant)
+      )`,
+      'CREATE INDEX IF NOT EXISTS ema_issuers_org ON ema_issuers (org_id)',
+      `CREATE TABLE IF NOT EXISTS ema_clients (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        secret_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE (org_id, client_id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS ema_policies (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        scopes TEXT NOT NULL,
+        servers TEXT NOT NULL,
+        profile TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (org_id, role)
+      )`,
+      `CREATE TABLE IF NOT EXISTS ema_links (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        issuer_id TEXT NOT NULL,
+        enterprise_subject TEXT NOT NULL,
+        role TEXT NOT NULL,
+        agentkit_subject TEXT,
+        status TEXT NOT NULL,
+        code_hash TEXT,
+        code_expires_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        confirmed_at INTEGER,
+        UNIQUE (issuer_id, enterprise_subject)
+      )`,
+      'CREATE INDEX IF NOT EXISTS ema_links_org ON ema_links (org_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ema_links_agentkit ON ema_links (agentkit_subject)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS ema_links_code ON ema_links (code_hash) WHERE code_hash IS NOT NULL',
+      `CREATE TABLE IF NOT EXISTS ema_grants (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        link_id TEXT NOT NULL,
+        issuer_id TEXT NOT NULL,
+        agentkit_subject TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        scopes TEXT NOT NULL,
+        jti TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        issued_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        revoked_reason TEXT,
+        UNIQUE (issuer_id, jti)
+      )`,
+      'CREATE INDEX IF NOT EXISTS ema_grants_org ON ema_grants (org_id, issued_at)',
+      'CREATE INDEX IF NOT EXISTS ema_grants_link ON ema_grants (link_id)',
+      'CREATE INDEX IF NOT EXISTS ema_grants_expires ON ema_grants (expires_at)',
+    ],
+    // Which enterprise grant an audited request used: `org:<id>/link:<id>/grant:<id>`.
+    columns: [{ table: 'audit_events', column: 'enterprise', definition: 'TEXT' }],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

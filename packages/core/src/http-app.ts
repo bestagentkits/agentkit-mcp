@@ -20,6 +20,8 @@ import {
 } from './auth/verifier.js';
 import { describeCapabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
+import { emaAuthorizationServerMetadata, emaAuthorizationServerMetadataPath } from './enterprise/ema-metadata.js';
+import { createEmaTokenVerifier, isEmaAccessToken } from './enterprise/ema-tokens.js';
 import {
   LISTEN_MAX_POLLS,
   LISTEN_POLL_INTERVAL_MS,
@@ -130,18 +132,21 @@ function authorizationOutcome(result: AuthInfo | Response): AuthorizationOutcome
  * module does not serve (a service principal on a person-only module) with 403.
  */
 function routeServices(services: ModuleServices, module: GatewayModule): ModuleServices {
-  if (module.servicePrincipals === true) return services;
+  if (module.servicePrincipals === true && module.enterprisePrincipals === true) return services;
   return {
     ...services,
     async authenticate(request) {
       const result = await services.authenticate(request);
       if (result instanceof Response || moduleServes(module, result)) return result;
+      const enterprise = result.kind === 'enterprise';
       return Response.json(
         {
           error: {
             code: 'principal_not_allowed',
-            message: `The ${module.id} module does not serve service principals`,
-            remediation: 'Use a token issued to a person for this API.',
+            message: `The ${module.id} module does not serve ${enterprise ? 'enterprise' : 'service'} principals`,
+            remediation: enterprise
+              ? 'Use an AgentKit access token for this API; an enterprise-managed token reaches only the gateway.'
+              : 'Use a token issued to a person for this API.',
           },
         },
         { status: 403 },
@@ -233,7 +238,9 @@ export function protectedResourceMetadataUrl(config: GatewayConfig): string {
 export function protectedResourceMetadata(config: GatewayConfig, scopes: readonly string[] = SUPPORTED_SCOPES) {
   return {
     resource: config.resourceUrl,
-    authorization_servers: [config.issuer],
+    // The gateway's own EMA authorization server is listed after the AgentKit one, and only with the
+    // mode on, so hosts that pick the first server keep signing in with AgentKit.
+    authorization_servers: config.ema ? [config.issuer, config.ema.issuer] : [config.issuer],
     bearer_methods_supported: ['header'],
     // Only scopes this build enforces are advertised; new scopes are added with the tools that check them.
     scopes_supported: [...scopes],
@@ -248,7 +255,17 @@ export function protectedResourceMetadata(config: GatewayConfig, scopes: readonl
  */
 export function createGatewayApp(deps: GatewayAppDeps) {
   const { config } = deps;
-  const verifier = deps.verifyAccessToken ? { verifyAccessToken: deps.verifyAccessToken } : createTokenVerifier(config);
+  const tokenVerifier = deps.verifyAccessToken
+    ? { verifyAccessToken: deps.verifyAccessToken }
+    : createTokenVerifier(config);
+  // Enterprise-Managed Authorization: only with the mode on and storage bound does a bearer value
+  // shaped like an EMA access token take the grant lookup; every other token, and every token with
+  // the mode off, is verified exactly as before.
+  const verifyEma = config.ema && deps.db ? createEmaTokenVerifier(deps.db, config) : undefined;
+  const verifier = {
+    verifyAccessToken: (token: string): Promise<AuthInfo> =>
+      verifyEma && isEmaAccessToken(token) ? verifyEma(token) : tokenVerifier.verifyAccessToken(token),
+  };
   const resourceMetadataUrl = protectedResourceMetadataUrl(config);
   const resource = new URL(config.resourceUrl);
   /**
@@ -262,8 +279,9 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         async verifyAccessToken(token: string) {
           try {
             const info = await verifier.verifyAccessToken(token);
-            // Refused here, as a 401 invalid_token, when it names a kind no token may carry.
-            tokenPrincipalKind(info);
+            // Refused here, as a 401 invalid_token, when it names a kind no token may carry or an
+            // enterprise principal without its grant reference.
+            if (tokenPrincipalKind(info) === 'enterprise') principalOf(info);
             return info;
           } catch (error) {
             if (error instanceof TokenVerificationUnavailableError) unavailable = true;
@@ -437,6 +455,14 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   };
   app.get(new URL(resourceMetadataUrl).pathname, metadata);
   app.get('/.well-known/oauth-protected-resource', metadata);
+  if (config.ema) {
+    const emaMetadata = emaAuthorizationServerMetadata(config, config.ema);
+    app.get(emaAuthorizationServerMetadataPath(config.ema), (c) => {
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Cache-Control', 'public, max-age=300');
+      return c.json(emaMetadata);
+    });
+  }
 
   const corsHeaders = (origin: string | null): Record<string, string> =>
     origin ? { ...MCP_CORS_HEADERS, 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {};

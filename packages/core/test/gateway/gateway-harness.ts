@@ -138,11 +138,15 @@ export async function createGatewayHarness(
   extraEnv: Record<string, string> = {},
   moduleOptions: GatewayModuleOptions = {},
   // Fake-upstream options plus the app dependencies a test may inject (the OTLP export fetch).
-  // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one).
+  // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one). `intercept`
+  // answers outbound requests it recognizes (for example a fake IdP's JWKS) before the upstream.
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
-    Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> & { wrapDb?: (db: SqlDatabase) => SqlDatabase } = {},
+    Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> & {
+      wrapDb?: (db: SqlDatabase) => SqlDatabase;
+      intercept?: (request: Request) => Response | undefined | Promise<Response | undefined>;
+    } = {},
 ) {
-  const { otlpFetch, wrapDb, listen, ...upstreamOptions } = extra;
+  const { otlpFetch, wrapDb, listen, intercept, ...upstreamOptions } = extra;
   const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> = {
     ...(otlpFetch ? { otlpFetch } : {}),
     ...(listen ? { listen } : {}),
@@ -150,7 +154,13 @@ export async function createGatewayHarness(
   const tools = { current: defaultTools() };
   const db = openNodeSqlite();
   const upstream = createFakeUpstream({ ...upstreamOptions, requiredKey: API_KEY, tools: () => tools.current });
-  const module = createGatewayModule({ fetch: upstream.fetch, resolver: stubResolver, ...moduleOptions });
+  const outbound = intercept
+    ? async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        const answer = await intercept(new Request(input, init));
+        return answer ?? upstream.fetch(input, init);
+      }
+    : upstream.fetch;
+  const module = createGatewayModule({ fetch: outbound, resolver: stubResolver, ...moduleOptions });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
     { db: wrapDb ? wrapDb(db) : db, modules: [module], ...appDeps },

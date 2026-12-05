@@ -298,3 +298,62 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     }
   });
 });
+
+describe('parseConfig EMA_*', () => {
+  const ema = { ...base, MODULES: 'gateway', EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'admin-1, admin-2,admin-1' };
+
+  it('leaves Enterprise-Managed Authorization off by default', () => {
+    expect(parseConfig(base, { version: '1' }).ema).toBeUndefined();
+    expect(parseConfig({ ...base, EMA_ENABLED: 'false' }, { version: '1' }).ema).toBeUndefined();
+  });
+
+  it('refuses EMA settings while the mode is off', () => {
+    expect(() =>
+      parseConfig({ ...base, EMA_ISSUER: 'https://staging.mcp.agentkit.best/ema' }, { version: '1' }),
+    ).toThrow('EMA_ISSUER is set but EMA_ENABLED is not true');
+    expect(() => parseConfig({ ...base, EMA_ADMIN_SUBJECTS: 'admin-1' }, { version: '1' })).toThrow(
+      'EMA_ADMIN_SUBJECTS is set but EMA_ENABLED is not true',
+    );
+  });
+
+  it('defaults the issuer to <resource origin>/ema and deduplicates the admins', () => {
+    expect(parseConfig(ema, { version: '1' }).ema).toEqual({
+      issuer: 'https://staging.mcp.agentkit.best/ema',
+      adminSubjects: ['admin-1', 'admin-2'],
+    });
+    const custom = parseConfig(
+      { ...ema, EMA_ISSUER: 'https://staging.mcp.agentkit.best/enterprise' },
+      { version: '1' },
+    );
+    expect(custom.ema?.issuer).toBe('https://staging.mcp.agentkit.best/enterprise');
+  });
+
+  it('needs the gateway module, real token checks and at least one valid admin', () => {
+    expect(() => parseConfig({ ...ema, MODULES: '' }, { version: '1' })).toThrow('needs the gateway module');
+    expect(() => parseConfig({ ...ema, EMA_ADMIN_SUBJECTS: '' }, { version: '1' })).toThrow('needs EMA_ADMIN_SUBJECTS');
+    expect(() => parseConfig({ ...ema, EMA_ADMIN_SUBJECTS: 'admin 1' }, { version: '1' })).toThrow(
+      'EMA_ADMIN_SUBJECTS entry 1',
+    );
+    const many = Array.from({ length: 21 }, (_, index) => `admin-${index}`).join(',');
+    expect(() => parseConfig({ ...ema, EMA_ADMIN_SUBJECTS: many }, { version: '1' })).toThrow('at most 20');
+    expect(() =>
+      parseConfig({ ...ema, MCP_RESOURCE_URL: 'http://localhost:8787/mcp', AUTH_MODE: 'disabled' }, { version: '1' }),
+    ).toThrow('AUTH_MODE=disabled');
+  });
+
+  it('keeps the issuer on the resource origin and apart from the AgentKit issuer', () => {
+    expect(() => parseConfig({ ...ema, EMA_ISSUER: 'https://idp.example.com/ema' }, { version: '1' })).toThrow(
+      'same origin as MCP_RESOURCE_URL',
+    );
+    expect(() =>
+      parseConfig(
+        {
+          ...ema,
+          OAUTH_ISSUER: 'https://staging.mcp.agentkit.best/ema',
+          EMA_ISSUER: 'https://staging.mcp.agentkit.best/ema',
+        },
+        { version: '1' },
+      ),
+    ).toThrow('EMA_ISSUER must differ from OAUTH_ISSUER');
+  });
+});

@@ -51,6 +51,11 @@ export const OAUTH_STARTS_PER_HOUR = 30;
  */
 export const OAUTH_CALLBACKS_PER_MINUTE = 20;
 /**
+ * Requests one client address may send per minute to the unauthenticated enterprise token endpoint.
+ * An enterprise client presents one ID-JAG per five-minute access token, so this leaves wide room.
+ */
+export const EMA_TOKEN_REQUESTS_PER_MINUTE = 60;
+/**
  * `subscriptions/listen` streams one owner may open per hour, counted in the database across every
  * runtime instance. A stream lasts up to about 20 minutes, so this bounds an owner to about 10 open
  * streams across instances; one client re-listening on 4 streams uses 12 an hour.

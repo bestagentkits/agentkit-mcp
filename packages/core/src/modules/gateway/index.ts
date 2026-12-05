@@ -1,6 +1,8 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
+import { EMA_EXTENSION_ID } from '../../enterprise/ema-model.js';
+import { enterpriseScopedContext } from '../../enterprise/ema-scope.js';
 import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
@@ -342,11 +344,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
   const auditRetentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
   const load = contextLoader(options);
   const rateLimitRules = resolveRateLimitRules(options.rateLimits);
-  /** The gateway context for one caller; loading it records a service principal as seen. */
+  /**
+   * The gateway context for one caller; loading it records a service principal as seen, and narrows
+   * an enterprise principal to what its organization's policy approves.
+   */
   const callerContext = (services: ModuleServices, principal: Principal | undefined) => async () => {
     const context = await load(services);
-    if (principal) await touchServiceTenant(context.db, principal, context.now());
-    return context;
+    if (!principal) return context;
+    await touchServiceTenant(context.db, principal, context.now());
+    return enterpriseScopedContext(context, principal);
   };
   const module: GatewayModuleWithMaintenance = {
     id: 'gateway',
@@ -355,6 +361,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     // A service principal works in its own tenant (its client ID), never its owner's rows, and the
     // invocation path refuses it human approval; see invokeTool and the approval service.
     servicePrincipals: true,
+    // An enterprise principal acts on its linked user's rows, narrowed to its organization's policy
+    // (see enterpriseScopedContext); it never holds mcp:manage and never decides approvals.
+    enterprisePrincipals: true,
     available(services) {
       if (!services.db) return { ok: false, reason: 'needs a database binding' };
       if (!services.config.dataEncryptionKeys) return { ok: false, reason: 'needs DATA_ENCRYPTION_KEYS' };
@@ -371,6 +380,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       if (services.config.mcpTasksEnabled) {
         registerRefreshTask(server, principal, context, { startGraceMs: JOB_START_GRACE_MS });
       }
+      // Advertised only with the mode on; the extension adds no MCP method, its flow is OAuth.
+      if (services.config.ema) server.server.registerCapabilities({ extensions: { [EMA_EXTENSION_ID]: {} } });
     },
     dynamicTools(services, principal) {
       // A direct tool both reveals catalog metadata and invokes, so it needs both scopes.

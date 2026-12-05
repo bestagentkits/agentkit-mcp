@@ -4,6 +4,8 @@ import { SCOPES } from './auth/scopes.js';
 import type { Principal } from './auth/verifier.js';
 import { MAX_CATALOG_ITEMS_PER_LIST } from './catalog/catalog-items.js';
 import type { GatewayConfig } from './config.js';
+import { EMA_TOKEN_PATH, emaAuthorizationServerMetadataPath } from './enterprise/ema-metadata.js';
+import { EMA_EXTENSION_ID, EMA_SPEC_REVISION, ID_JAG_DRAFT } from './enterprise/ema-model.js';
 import { LISTEN_MAX_POLLS, LISTEN_POLL_INTERVAL_MS, MAX_LISTEN_STREAMS_PER_OWNER } from './listen.js';
 import type { ModuleState } from './mcp-server.js';
 import {
@@ -73,6 +75,12 @@ export const CapabilitiesDocument = z
         id: z.string(),
         enabled: z.boolean(),
         compatibilityTools: z.array(z.string()).describe('Tools offering the same capability to hosts without it'),
+        verified: z
+          .boolean()
+          .optional()
+          .describe(
+            'Present and false while the extension has not been verified end to end with a real client and identity provider',
+          ),
       }),
     ),
     modules: z.array(
@@ -84,6 +92,11 @@ export const CapabilitiesDocument = z
           .boolean()
           .describe(
             'A service principal (OAuth client credentials) may use this module; otherwise it is hidden from one',
+          ),
+        enterprisePrincipals: z
+          .boolean()
+          .describe(
+            'An enterprise principal (an Enterprise-Managed Authorization access token) may use this module; otherwise it is hidden from one',
           ),
       }),
     ),
@@ -107,6 +120,21 @@ export const CapabilitiesDocument = z
       ownerPinned: z
         .boolean()
         .describe('Only tokens of one configured owner are accepted (GATEWAY_OWNER_SUBJECT); the owner is never shown'),
+      enterpriseManaged: z
+        .object({
+          issuer: z.string().describe("The gateway's own EMA authorization server issuer identifier"),
+          metadata: z.string().describe('Its RFC 8414 authorization server metadata URL'),
+          tokenEndpoint: z
+            .string()
+            .describe('Where an ID-JAG is exchanged for an access token (RFC 7523 JWT bearer grant)'),
+          specRevision: z.string().describe('The MCP extension revision implemented'),
+          idJagDraft: z.string().describe('The ID-JAG draft revision the validation follows'),
+          verified: z
+            .literal(false)
+            .describe('Not yet verified end to end with a real enterprise identity provider or MCP client'),
+        })
+        .nullable()
+        .describe('Enterprise-Managed Authorization (EMA_ENABLED), or null when off; never lists a trusted issuer'),
     }),
     upstream: z
       .object({
@@ -347,6 +375,10 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       { id: SKILLS_EXTENSION_ID, enabled: true, compatibilityTools: [...SKILL_COMPAT_TOOL_NAMES] },
       // Served with the gateway when enabled; a client without it gets the same tools synchronously.
       ...(gateway && config.mcpTasksEnabled ? [{ id: TASKS_EXTENSION_ID, enabled: true, compatibilityTools: [] }] : []),
+      // Enterprise-Managed Authorization is an authorization extension: there is no tool to fall back to.
+      ...(gateway && config.ema
+        ? [{ id: EMA_EXTENSION_ID, enabled: true, compatibilityTools: [], verified: false }]
+        : []),
     ],
     modules: [
       {
@@ -354,6 +386,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
         enabled: true,
         status: 'native Skills over MCP plus compatibility tools',
         servicePrincipals: true,
+        enterprisePrincipals: true,
       },
       ...modules.map((state) => ({
         id: state.module.id,
@@ -361,6 +394,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
         status:
           state.enabled && !contributions.get(state.module) ? `${state.status}; ${PROBE_FAILED_STATUS}` : state.status,
         servicePrincipals: state.module.servicePrincipals === true,
+        enterprisePrincipals: state.module.enterprisePrincipals === true,
       })),
     ],
     tools: [
@@ -377,10 +411,20 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
     auth: {
       mode: config.authMode,
       resource: config.resourceUrl,
-      authorizationServers: [config.issuer],
+      authorizationServers: config.ema ? [config.issuer, config.ema.issuer] : [config.issuer],
       protectedResourceMetadata: inputs.protectedResourceMetadata,
       scopesSupported: [...inputs.scopes],
       ownerPinned: config.ownerSubject !== undefined,
+      enterpriseManaged: config.ema
+        ? {
+            issuer: config.ema.issuer,
+            metadata: `${new URL(config.resourceUrl).origin}${emaAuthorizationServerMetadataPath(config.ema)}`,
+            tokenEndpoint: `${new URL(config.resourceUrl).origin}${EMA_TOKEN_PATH}`,
+            specRevision: EMA_SPEC_REVISION,
+            idJagDraft: ID_JAG_DRAFT,
+            verified: false,
+          }
+        : null,
     },
     upstream: gateway
       ? {
