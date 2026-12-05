@@ -11,6 +11,7 @@ import {
   scheduledPurgeCost,
 } from '../../src/modules/gateway/index.js';
 import { type RunCost, UNBOUNDED_RUN_BUDGET, WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
+import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
 import { auditRows, createGatewayHarness, KEYRING, type Payload, stubResolver } from '../gateway/gateway-harness.js';
 import { STORAGE_FIXTURES, type StorageFixture } from './artifact-fixtures.js';
 
@@ -56,7 +57,7 @@ afterEach(() => {
 });
 
 describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFixture) => {
-  async function setup(env: Record<string, string> = {}) {
+  async function setup(env: Record<string, string> = {}, wrapDb?: (db: SqlDatabase) => SqlDatabase) {
     const fixture = await makeFixture();
     fixtures.push(fixture);
     const clock = { now: Date.now() };
@@ -69,7 +70,7 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
         resolver: stubResolver,
         rateLimits: { api_mutation: [] },
       },
-      { artifactStorage: fixture.storage },
+      { artifactStorage: fixture.storage, ...(wrapDb ? { wrapDb } : {}) },
     );
     const manage = await h.token(MANAGE);
 
@@ -276,6 +277,40 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
       expect(elf.json.error).toBe('artifact_refused');
       expect(await t.fixture.count()).toBe(2);
       expect(JSON.stringify(await auditRows(t.h, 'gateway.artifact.pull'))).not.toContain('sig=abc');
+    });
+
+    it('reports a pull whose row left pending before it settled, and removes its bytes', async () => {
+      // A tenant purge that marks the new row deleted just before the settle statement runs.
+      const purgeBeforeSettle = (db: SqlDatabase): SqlDatabase => {
+        const inner = new WeakMap<SqlStatement, SqlStatement>();
+        const wrap = (sql: string, statement: SqlStatement): SqlStatement => {
+          const wrapped: SqlStatement = {
+            bind: (...values) => wrap(sql, statement.bind(...values)),
+            first: () => statement.first(),
+            all: () => statement.all(),
+            run: async () => {
+              if (sql.trimStart().startsWith('UPDATE artifacts SET status = ?, quarantine_reason')) {
+                await db.prepare("UPDATE artifacts SET status = 'deleted', expires_at = 0 WHERE origin = 'pull'").run();
+              }
+              return statement.run();
+            },
+          };
+          inner.set(wrapped, statement);
+          return wrapped;
+        };
+        return {
+          prepare: (sql) => wrap(sql, db.prepare(sql)),
+          batch: (statements) => db.batch(statements.map((statement) => inner.get(statement) ?? statement)),
+        };
+      };
+      const t = await setup({}, purgeBeforeSettle);
+      const pulled = await t.h.api('POST', '/artifacts/pull', t.manage, { url: 'https://files.example.com/notes.txt' });
+      expect(pulled.status).toBe(404);
+      expect(pulled.json.error).toBe('artifact_not_found');
+      expect(await t.fixture.count()).toBe(0);
+      const audit = await auditRows(t.h, 'gateway.artifact.pull');
+      expect(audit.map((row) => row.outcome)).toEqual(['error']);
+      expect(audit[0]?.detail).toMatchObject({ reason: 'not_settled' });
     });
 
     it('refuses hosts off the allowlist, private destinations, redirects and oversized bodies', async () => {

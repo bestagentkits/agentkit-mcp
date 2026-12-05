@@ -380,4 +380,25 @@ describe('draft MCP File Transfer extension', () => {
     expect(executable.result.isError).toBe(true);
     expect(payload(executable.result).error.code).toBe('artifact_refused');
   });
+
+  it('releases the reservation of inline bytes that fail their checks at once', async () => {
+    const { h, agent } = await setup(ENV);
+    const failed = await modern(h, agent, 'tools/call', {
+      name: 'artifact_upload',
+      arguments: {
+        file: {
+          id: 'f1',
+          mimeType: 'text/plain',
+          size: TEXT.byteLength,
+          data: base64(TEXT),
+          digest: { algorithm: 'sha-256', value: base64Url('00'.repeat(32)) },
+        },
+      },
+    });
+    expect(payload(failed.result).error.code).toBe('artifact_digest_mismatch');
+    const { results } = await h.db.prepare('SELECT status FROM artifacts').all<{ status: string }>();
+    expect(results.map((row) => row.status)).toEqual(['deleted']);
+    const usage = await h.api('GET', '/artifacts', await h.token('mcp:manage', 'user-1', 'console'));
+    expect(usage.json.usage).toMatchObject({ count: 0, bytes: 0 });
+  });
 });

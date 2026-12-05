@@ -271,7 +271,10 @@ export interface ArtifactService {
   /** A fresh upload target for a pending artifact nobody uploaded yet. */
   uploadTarget(record: ArtifactRecord): Promise<TransferTarget>;
   receiveUpload(artifactId: string, request: Request): Promise<ArtifactView>;
-  /** Receive bytes already in memory (the draft extension's inline fallback), under the caller's own binding. */
+  /**
+   * Receive bytes already in memory (the draft extension's inline data), under the caller's own
+   * binding. A failure releases the reservation, since inline bytes are never retried under it.
+   */
   receiveInline(principal: Principal, record: ArtifactRecord, bytes: Uint8Array): Promise<ArtifactView>;
   finalize(
     principal: Principal,
@@ -533,7 +536,16 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       if (!sameBinding(record, artifactPrincipal(principal))) {
         throw new ArtifactError('artifact_not_found', 'No such artifact');
       }
-      return store(record, bytes, principal);
+      try {
+        return await store(record, bytes, principal);
+      } catch (error) {
+        // Inline bytes cannot be sent again under this reservation (a new call creates another), so
+        // a failed one is released now instead of holding quota until it expires.
+        await markDeleted(db, record.owner, record.id, now()).catch((cause: unknown) => {
+          console.error('artifact release failed', cause instanceof Error ? cause.name : 'unknown');
+        });
+        throw error;
+      }
     },
 
     async finalize(principal, record) {
@@ -725,7 +737,22 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
         verdict.verdict === 'accept'
           ? ({ status: 'ready', reason: null } as const)
           : ({ status: 'quarantined', reason: verdict.reason } as const);
-      await settleArtifact(db, id, outcome, now());
+      if (!(await settleArtifact(db, id, outcome, now()))) {
+        // The row left `pending` between insert and settle (its tenant was purged, or it expired):
+        // report the pull as failed and remove its bytes now rather than leaving them to the GC.
+        await markDeleted(db, principal.subject, id, now()).catch(() => undefined);
+        await storage.delete([key]).catch(() => undefined);
+        await audit(principal, {
+          action: 'gateway.artifact.pull',
+          outcome: 'error',
+          target: id,
+          detail: { host, reason: 'not_settled' },
+        });
+        throw new ArtifactError(
+          'artifact_not_found',
+          'The pulled artifact was removed before it could be kept; pull again',
+        );
+      }
       await audit(principal, {
         action: 'gateway.artifact.pull',
         outcome: 'success',
