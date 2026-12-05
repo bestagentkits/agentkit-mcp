@@ -217,6 +217,38 @@ describe('Node server', () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'stores artifacts under ARTIFACTS_DIR, created owner-only, and reports the filesystem adapter',
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
+      tempDirs.push(dir);
+      const artifactsDir = join(dir, 'artifacts');
+      expect(parseNodeOptions({ ARTIFACTS_DIR: ` ${artifactsDir} ` }).artifactsDir).toBe(artifactsDir);
+      expect(parseNodeOptions({}).artifactsDir).toBeUndefined();
+      const gateway = await createNodeGateway({
+        ...BASE_ENV,
+        MODULES: 'gateway',
+        DATA_ENCRYPTION_KEYS: KEYRING,
+        ARTIFACTS_ENABLED: 'true',
+        ARTIFACTS_DIR: artifactsDir,
+      });
+      expect(statSync(artifactsDir).mode & 0o777).toBe(0o700);
+      const registry = await (await gateway.app.fetch(new Request('http://127.0.0.1:8787/api/v1/capabilities'))).json();
+      expect(registry.artifacts).toMatchObject({ enabled: true, storage: 'filesystem' });
+      gateway.close();
+      // Without a directory the feature reports as unavailable whatever ARTIFACTS_ENABLED says.
+      const unbound = await createNodeGateway({
+        ...BASE_ENV,
+        MODULES: 'gateway',
+        DATA_ENCRYPTION_KEYS: KEYRING,
+        ARTIFACTS_ENABLED: 'true',
+      });
+      const off = await (await unbound.app.fetch(new Request('http://127.0.0.1:8787/api/v1/capabilities'))).json();
+      expect(off.artifacts).toMatchObject({ enabled: false });
+      unbound.close();
+    },
+  );
+
   it('limits the OAuth callback per socket address and ignores a client-sent CF-Connecting-IP', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
     tempDirs.push(dir);

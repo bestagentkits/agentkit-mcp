@@ -1,5 +1,11 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import {
+  DEFAULT_ARTIFACT_TTL_S,
+  MAX_ARTIFACT_BYTES_PER_OWNER,
+  MAX_ARTIFACT_TTL_S,
+  MAX_ARTIFACTS_PER_OWNER,
+} from './artifacts/artifact-service.js';
 import { SCOPES } from './auth/scopes.js';
 import type { Principal } from './auth/verifier.js';
 import { MAX_CATALOG_ITEMS_PER_LIST } from './catalog/catalog-items.js';
@@ -176,6 +182,22 @@ export const CapabilitiesDocument = z
       })
       .nullable()
       .describe('Upstream gateway features, or null when the gateway module is not running'),
+    artifacts: z
+      .object({
+        enabled: z.boolean().describe('ARTIFACTS_ENABLED is on and a storage adapter is bound'),
+        storage: z.enum(['r2', 'filesystem']).nullable().describe('The bound storage adapter, if any'),
+        maxBytes: z.number().int().describe('Largest artifact accepted (ARTIFACTS_MAX_BYTES)'),
+        maxPerOwner: z.number().int().describe('Live artifacts one owner may hold'),
+        maxBytesPerOwner: z.number().int().describe('Bytes of live artifacts one owner may hold'),
+        defaultTtlSeconds: z.number().int(),
+        maxTtlSeconds: z.number().int(),
+        pull: z.boolean().describe('Artifacts can be pulled from allowlisted transfer hosts'),
+        fileTransferExtension: z
+          .boolean()
+          .describe('The draft MCP File Transfer extension is served (MCP_FILE_TRANSFER_ENABLED)'),
+      })
+      .nullable()
+      .describe('The artifact gateway, or null when the gateway module is not running'),
     subscriptions: z
       .object({
         listChanged: z
@@ -381,6 +403,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
   const contributions = new Map(running.map((state) => [state.module, contributionOf(state.module, services)]));
   const gateway = running.find((state) => state.module.id === GATEWAY_MODULE_ID)?.module;
   const direct = gateway ? contributions.get(gateway)?.direct : null;
+  const artifactsOn = Boolean(gateway && config.artifactsEnabled && services.artifactStorage);
   const contentModules = running.filter((state) => contributions.get(state.module)?.content).map((s) => s.module.id);
   return {
     server: {
@@ -395,9 +418,13 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       endpoint: config.resourceUrl,
       sessions: 'stateless',
     },
-    // Tasks are served with the gateway module (which needs a database) when MCP_TASKS_ENABLED is on.
+    // Tasks are served with the gateway module (which needs a database) when MCP_TASKS_ENABLED is on;
+    // the draft Files extension when artifacts are served and MCP_FILE_TRANSFER_ENABLED is on.
     extensions: EXTENSION_REGISTRY.map((entry) =>
-      extensionView(entry, { tasks: gateway !== undefined && config.mcpTasksEnabled }),
+      extensionView(entry, {
+        tasks: gateway !== undefined && config.mcpTasksEnabled,
+        files: artifactsOn && config.fileTransferEnabled,
+      }),
     ),
     modules: [
       {
@@ -456,6 +483,19 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
             maxItemsPerList: MAX_CATALOG_ITEMS_PER_LIST,
             maxCompletionValues: MAX_COMPLETION_VALUES,
           },
+        }
+      : null,
+    artifacts: gateway
+      ? {
+          enabled: artifactsOn,
+          storage: services.artifactStorage?.kind ?? null,
+          maxBytes: config.artifactsMaxBytes,
+          maxPerOwner: MAX_ARTIFACTS_PER_OWNER,
+          maxBytesPerOwner: MAX_ARTIFACT_BYTES_PER_OWNER,
+          defaultTtlSeconds: DEFAULT_ARTIFACT_TTL_S,
+          maxTtlSeconds: MAX_ARTIFACT_TTL_S,
+          pull: artifactsOn && config.artifactTransferHosts.length > 0,
+          fileTransferExtension: artifactsOn && config.fileTransferEnabled,
         }
       : null,
     subscriptions: {

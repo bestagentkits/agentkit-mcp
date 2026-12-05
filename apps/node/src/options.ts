@@ -10,6 +10,11 @@ export interface NodeServerOptions {
   hostname: string;
   /** SQLite file holding gateway state, or `:memory:` for a throwaway instance. */
   databasePath: string;
+  /**
+   * Directory holding artifact bytes (`ARTIFACTS_DIR`), created owner-only when missing. Unset leaves
+   * the artifact feature unavailable whatever `ARTIFACTS_ENABLED` says.
+   */
+  artifactsDir?: string;
 }
 
 export const DEFAULT_PORT = 8787;
@@ -30,6 +35,7 @@ export function parseNodeOptions(env: Record<string, string | undefined>): NodeS
     port: parsePort(vars.PORT),
     hostname: vars.AGENTKIT_MCP_HOST?.trim() ?? DEFAULT_HOSTNAME,
     databasePath: vars.DATABASE_PATH?.trim() ?? DEFAULT_DATABASE_PATH,
+    ...(vars.ARTIFACTS_DIR ? { artifactsDir: vars.ARTIFACTS_DIR.trim() } : {}),
   };
 }
 

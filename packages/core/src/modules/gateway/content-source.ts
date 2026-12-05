@@ -19,6 +19,7 @@ import {
   MAX_RESOURCE_URI_CHARS,
 } from '../../catalog/catalog-items.js';
 import type { DynamicContentSource, ScopeChallenge, ScopeChallengeContext } from '../module.js';
+import { artifactIdOfUri, readArtifactResource } from './artifact-tools.js';
 import {
   guardedContent,
   insufficientScope,
@@ -322,7 +323,9 @@ export function gatewayContentSource(
       return guardedContent(async () => {
         const ctx = await load();
         if (uri.startsWith(FIRST_PARTY_URI_PREFIX)) {
-          const result = await readFirstParty(ctx, caller.subject, uri);
+          const result = artifactIdOfUri(uri)
+            ? await readArtifactResource(ctx, caller, uri)
+            : await readFirstParty(ctx, caller.subject, uri);
           if (!result) {
             // A probe for a first-party resource the caller does not have is limited and audited like a federated one.
             await auditProbe(ctx, caller, 'gateway.resource.read', 'gateway', 'resource_not_found');

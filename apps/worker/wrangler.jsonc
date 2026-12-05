@@ -43,6 +43,9 @@
         "MODULES": "gateway,build_with_ak",
         // Advertises the MCP Tasks extension and serves catalog refreshes as tasks (see README).
         "MCP_TASKS_ENABLED": "true",
+        // Mounts the MCP Events webhook subscriptions under /api/v1/events and delivers signed
+        // webhooks (ADR 0015); the native Events extension stays unadvertised.
+        "MCP_EVENTS_ENABLED": "true",
         // The confidential client the authorization server registers for RFC 8693 token exchange.
         // Its secret is the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET Worker secret.
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",

@@ -161,7 +161,7 @@ describe('extension registry', () => {
   it('serves the optional Tasks extension on the 2026 era only, when the instance turns it on', async () => {
     const gateway = await createGatewayHarness({ AUTH_MODE: 'optional', MCP_TASKS_ENABLED: 'true' });
     const seen = await advertised(gateway.fetchApp);
-    expect(seen.modern).toEqual([...nativeExtensionIds('modern', EXTENSION_REGISTRY, { tasks: true })]);
+    expect(seen.modern).toEqual([...nativeExtensionIds('modern', EXTENSION_REGISTRY, { tasks: true, files: false })]);
     expect(seen.modern).toEqual([SKILLS_EXTENSION_ID, TASKS_EXTENSION_ID]);
     expect(seen.legacy).toEqual([SKILLS_EXTENSION_ID]);
     const document = CapabilitiesDocument.parse(

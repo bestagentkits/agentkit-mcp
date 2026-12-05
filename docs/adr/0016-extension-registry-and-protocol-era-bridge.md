@@ -59,7 +59,9 @@ retries a 2026 call refused with `-32020` for a missing `Mcp-Param-*` header.
      `tasks/update` and `tasks/cancel` answer `-32021` (missing client capability) with the
      extension named in `requiredCapabilities`, through the entry's `refuse` wiring. The refusal
      checks only the task handle, so `tasks/update` is refused the same way although the 2025 era
-     does not carry its `inputResponses` through.
+     does not carry its `inputResponses` through. The draft Files extension is another optional
+     example: native on 2026-07-28 while the gateway serves artifacts with `MCP_FILE_TRANSFER_ENABLED`
+     on ([ADR 0017](0017-artifact-gateway.md)).
    - Extensions the gateway does not implement (Apps, Events, enterprise-managed authorization) are
      listed as not served. Client credentials is listed as accepted at the authorization layer and
      never appears in MCP capabilities.

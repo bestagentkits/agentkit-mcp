@@ -17,6 +17,7 @@ import {
   UNBOUNDED_RUN_BUDGET,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
+import { createFsArtifactStorage } from '@agentkit-mcp/core/fs-storage';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { clientAddressOf } from './client-address.js';
 import { parseNodeOptions, withoutEmptyValues } from './options.js';
@@ -79,7 +80,9 @@ export async function createNodeGateway(
 ): Promise<NodeGateway> {
   const vars = withKeyringFile(withoutEmptyValues(env));
   const config = parseConfig(vars, { version: VERSION });
-  const { databasePath } = parseNodeOptions(vars);
+  const { databasePath, artifactsDir } = parseNodeOptions(vars);
+  // Created (owner-only) before the database opens, so a bad ARTIFACTS_DIR fails startup cleanly.
+  const artifactStorage = artifactsDir ? await createFsArtifactStorage(artifactsDir) : undefined;
   // SkillX registry requests get the same connect-time address check as upstreams, always without
   // the private-network opt-in: the registry is a public service. A long-lived process keeps
   // background refreshes alive on its own, so no onRefresh is needed.
@@ -92,14 +95,16 @@ export async function createNodeGateway(
     { allowPrivateNetworks: config.upstreamAllowPrivateNetworks },
     lookupOption(options),
   );
-  // MCP Events webhooks get their own pinned connections that always refuse private addresses:
-  // webhook destinations are public only, so the upstream private-network opt-in must not reach them.
-  const webhookEgress = createPinnedFetch({}, lookupOption(options));
+  // MCP Events webhooks and artifact pulls get their own pinned connections that always refuse
+  // private addresses: their destinations are public only, so the upstream private-network opt-in
+  // must not reach them.
+  const publicEgress = createPinnedFetch({}, lookupOption(options));
   // A committed event's deliveries are attempted right after the commit; the process outlives the
   // request, and the tracker (when given) lets shutdown wait for the attempt.
   const gatewayModule = createGatewayModule({
     fetch: egress.fetch,
-    eventsFetch: webhookEgress.fetch,
+    eventsFetch: publicEgress.fetch,
+    transferFetch: publicEgress.fetch,
     clientAddress: clientAddressOf,
     background: options.trackWork ?? (() => undefined),
   });
@@ -109,7 +114,7 @@ export async function createNodeGateway(
   const close = () => {
     db.close();
     egress.close().catch(() => undefined);
-    webhookEgress.close().catch(() => undefined);
+    publicEgress.close().catch(() => undefined);
     registryEgress.close().catch(() => undefined);
   };
   try {
@@ -119,10 +124,17 @@ export async function createNodeGateway(
       skills,
       db,
       modules,
+      ...(artifactStorage ? { artifactStorage } : {}),
       ...(options.trackWork ? { trackWork: options.trackWork } : {}),
     });
     const gatewayOn = config.enabledModules.includes(gatewayModule.id) && Boolean(config.dataEncryptionKeys);
-    const services: ModuleServices = { config, db, audit: sqlAuditSink(db), authenticate: noRequestAuth };
+    const services: ModuleServices = {
+      config,
+      db,
+      audit: sqlAuditSink(db),
+      authenticate: noRequestAuth,
+      ...(artifactStorage ? { artifactStorage } : {}),
+    };
     return {
       app,
       config,

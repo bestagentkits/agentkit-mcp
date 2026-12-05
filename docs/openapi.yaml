@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nEvery operation tagged other than `capabilities` and `oauth-public` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nEvery operation tagged other than `capabilities`, `oauth-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -37,6 +37,10 @@ tags:
     description: "Durable background jobs (also served as MCP tasks)"
   - name: events
     description: "MCP Events webhook subscriptions and delivery diagnostics (only with MCP_EVENTS_ENABLED)"
+  - name: artifacts
+    description: "Files uploaded or pulled into short-lived artifact storage"
+  - name: artifact-transfers
+    description: "Artifact byte transfers, authorized by a short-lived Artifact-Intent header instead of a bearer token"
   - name: oauth-public
     description: "Unauthenticated OAuth routes for browsers and authorization servers"
 paths:
@@ -2124,6 +2128,708 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /artifacts:
+    get:
+      operationId: listArtifacts
+      tags:
+        - artifacts
+      summary: "List the caller's live artifacts, newest first, with quota usage"
+      description: "Every artifact of the token subject, whichever client created it. Every artifact operation answers 404 `artifacts_unavailable` while ARTIFACTS_ENABLED is off or no storage is bound."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArtifactList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `artifacts_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifacts_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createArtifactUpload
+      tags:
+        - artifacts
+      summary: "Reserve an artifact and get its upload target"
+      description: "PUT the exact bytes to the target within 15 minutes, then finalize; an upload never finalized expires. At most 100 artifacts and 256 MiB per owner; the size limit is ARTIFACTS_MAX_BYTES. Retention after finalize defaults to 24 hours."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewArtifactRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArtifactUploadResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `artifacts_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifacts_unavailable
+        "409":
+          description: "Conflict: `artifact_quota_exceeded`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_quota_exceeded
+        "413":
+          description: "Request body too large: `artifact_too_large`, `payload_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_too_large
+            - payload_too_large
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /artifacts/pull:
+    post:
+      operationId: pullArtifact
+      tags:
+        - artifacts
+      summary: "Fetch an https URL on an allowed transfer host into a new artifact"
+      description: "Only hosts in ARTIFACTS_TRANSFER_HOSTS, on public addresses, without credentials or redirects, up to ARTIFACTS_MAX_BYTES. Only the source host is kept in the metadata."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/PullArtifactRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArtifactEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`, `transfer_host_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+            - transfer_host_not_allowed
+        "404":
+          description: "Not found: `artifacts_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifacts_unavailable
+        "409":
+          description: "Conflict: `artifact_quota_exceeded`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_quota_exceeded
+        "413":
+          description: "Request body too large: `artifact_too_large`, `payload_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_too_large
+            - payload_too_large
+        "422":
+          description: "Unprocessable: `artifact_refused`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_refused
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "502":
+          description: "Upstream or authorization server failure: `transfer_failed`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - transfer_failed
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /artifacts/{id}:
+    get:
+      operationId: getArtifact
+      tags:
+        - artifacts
+      summary: "Read one artifact's metadata"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArtifactEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `artifacts_unavailable`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifacts_unavailable
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    delete:
+      operationId: deleteArtifact
+      tags:
+        - artifacts
+      summary: "Delete an artifact; it stops serving at once and its bytes are removed"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `artifact_not_found`, `artifacts_unavailable`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_not_found
+            - artifacts_unavailable
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /artifacts/{id}/finalize:
+    post:
+      operationId: finalizeArtifact
+      tags:
+        - artifacts
+      summary: "Verify an uploaded artifact (size, SHA-256, content) and settle it as ready or quarantined"
+      description: "Idempotent: a repeated call answers the settled artifact with `alreadyFinalized: true`. Executables are refused and removed; archives, active markup and type mismatches are quarantined and never served."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArtifactFinalizeResult"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `artifact_not_found`, `artifacts_unavailable`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_not_found
+            - artifacts_unavailable
+            - not_found
+        "409":
+          description: "Conflict: `artifact_not_uploaded`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_not_uploaded
+        "422":
+          description: "Unprocessable: `artifact_integrity_failed`, `artifact_refused`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_integrity_failed
+            - artifact_refused
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /artifacts/{id}/download:
+    post:
+      operationId: createArtifactDownload
+      tags:
+        - artifacts
+      summary: "Issue a short-lived download target for a ready artifact"
+      description: "The target is valid for 5 minutes and authorizes whoever holds it; the artifact is re-checked on every download."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArtifactDownloadResult"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `artifacts_unavailable`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifacts_unavailable
+            - not_found
+        "409":
+          description: "Conflict: `artifact_not_ready`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_not_ready
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /artifact-transfers/{id}:
+    put:
+      operationId: uploadArtifactBytes
+      tags:
+        - artifact-transfers
+      summary: "Upload the bytes of a pending artifact (authorized by its upload intent)"
+      description: "No bearer token: the `Artifact-Intent` header from the upload target authorizes this one artifact. The body must have exactly the declared size and digest; executables are refused. A failed upload may be retried with the same intent; a successful one uses it up. Transfer requests count against a per-owner limit (429 with Retry-After)."
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Artifact-Intent
+          in: header
+          required: true
+          description: "Transfer intent from an upload or download target; never put it in a URL or log"
+          schema:
+            type: string
+            maxLength: 2048
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              contentMediaType: application/octet-stream
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArtifactEnvelope"
+        "401":
+          description: "Missing or invalid transfer intent: `invalid_intent`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_intent
+        "404":
+          description: "Not found: `artifact_not_found`, `artifacts_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_not_found
+            - artifacts_unavailable
+        "409":
+          description: "Conflict: `artifact_upload_used`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_upload_used
+        "413":
+          description: "Request body too large: `artifact_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_too_large
+        "422":
+          description: "Unprocessable: `artifact_digest_mismatch`, `artifact_refused`, `artifact_size_mismatch`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_digest_mismatch
+            - artifact_refused
+            - artifact_size_mismatch
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `storage_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - storage_unavailable
+    get:
+      operationId: downloadArtifactBytes
+      tags:
+        - artifact-transfers
+      summary: "Download the bytes of a ready artifact (authorized by its download intent)"
+      description: "No bearer token: the `Artifact-Intent` header from the download target authorizes this one artifact until it expires. Served as an attachment with `Content-Security-Policy: default-src 'none'; sandbox`, `X-Content-Type-Options: nosniff` and, when known, `ETag` and `Repr-Digest`. Each GET counts against a per-owner limit (429 with Retry-After); the first successful GET of an intent is audited."
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Artifact-Intent
+          in: header
+          required: true
+          description: "Transfer intent from an upload or download target; never put it in a URL or log"
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: "The artifact bytes, as an attachment"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "401":
+          description: "Missing or invalid transfer intent: `invalid_intent`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_intent
+        "404":
+          description: "Not found: `artifact_not_found`, `artifacts_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_not_found
+            - artifacts_unavailable
+        "409":
+          description: "Conflict: `artifact_not_ready`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_not_ready
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `storage_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - storage_unavailable
   /profiles:
     get:
       operationId: listProfiles
@@ -3091,6 +3797,17 @@ components:
     ErrorCode:
       type: string
       enum:
+        - artifact_digest_mismatch
+        - artifact_integrity_failed
+        - artifact_not_found
+        - artifact_not_ready
+        - artifact_not_uploaded
+        - artifact_quota_exceeded
+        - artifact_refused
+        - artifact_size_mismatch
+        - artifact_too_large
+        - artifact_upload_used
+        - artifacts_unavailable
         - auth_required
         - authorization_denied
         - blocked_destination
@@ -3116,6 +3833,7 @@ components:
         - invalid_config
         - invalid_credential
         - invalid_grant
+        - invalid_intent
         - invalid_name
         - invalid_request
         - invalid_state
@@ -3146,6 +3864,8 @@ components:
         - too_large
         - too_many_pending
         - tool_error
+        - transfer_failed
+        - transfer_host_not_allowed
         - transport_error
         - unauthorized_client
         - unavailable
@@ -4499,6 +5219,209 @@ components:
       required:
         - job
       additionalProperties: false
+    ArtifactView:
+      type: object
+      properties:
+        id:
+          type: string
+          description: "Opaque artifact id (32 random bytes, base64url)"
+        filename:
+          type: string
+          description: "Name the artifact is downloaded under"
+        mimeType:
+          type: string
+          enum:
+            - application/json
+            - application/octet-stream
+            - application/pdf
+            - application/gzip
+            - application/x-tar
+            - application/zip
+            - image/gif
+            - image/jpeg
+            - image/png
+            - image/webp
+            - text/csv
+            - text/markdown
+            - text/plain
+          description: "Declared type, checked against the bytes on finalize"
+        size:
+          type: integer
+          description: "Size in bytes"
+        sha256:
+          description: "Lowercase hex SHA-256 of the bytes, once known"
+          type:
+            - string
+            - "null"
+        status:
+          type: string
+          enum:
+            - pending
+            - ready
+            - quarantined
+          description: "`pending` until finalized; only `ready` artifacts are ever served"
+        quarantineReason:
+          description: "Why a quarantined artifact is not served: `archive`, `active_content` or `mime_mismatch`"
+          type:
+            - string
+            - "null"
+        origin:
+          type: string
+          enum:
+            - upload
+            - pull
+        uploaded:
+          type: boolean
+          description: "Whether bytes were received"
+        sourceHost:
+          description: "Host a pulled artifact came from; the full URL is never shown"
+          type:
+            - string
+            - "null"
+        connectionId:
+          type:
+            - string
+            - "null"
+        clientId:
+          type: string
+          description: "OAuth client that created the artifact"
+        createdAt:
+          type: string
+          description: "RFC 3339 time"
+        finalizedAt:
+          description: "RFC 3339 time"
+          type:
+            - string
+            - "null"
+        expiresAt:
+          type: string
+          description: "RFC 3339 time after which the artifact is removed"
+      required:
+        - id
+        - filename
+        - mimeType
+        - size
+        - sha256
+        - status
+        - quarantineReason
+        - origin
+        - uploaded
+        - sourceHost
+        - connectionId
+        - clientId
+        - createdAt
+        - finalizedAt
+        - expiresAt
+      additionalProperties: false
+      description: "Artifact metadata; never its bytes or storage location"
+    TransferTarget:
+      type: object
+      properties:
+        method:
+          type: string
+          enum:
+            - PUT
+            - GET
+        url:
+          type: string
+          description: "Transfer URL; it carries no secret"
+        headers:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: string
+          description: "Headers to send, `Artifact-Intent` among them: a short-lived intent that authorizes whoever holds it"
+        expiresAt:
+          type: string
+          description: "RFC 3339 time the intent expires"
+      required:
+        - method
+        - url
+        - headers
+        - expiresAt
+      additionalProperties: false
+      description: "Where to send or fetch the bytes, and the header that authorizes it"
+    ArtifactUsage:
+      type: object
+      properties:
+        count:
+          type: integer
+          description: "Live artifacts of the owner"
+        bytes:
+          type: integer
+          description: "Their total declared size"
+        maxCount:
+          type: integer
+        maxBytes:
+          type: integer
+      required:
+        - count
+        - bytes
+        - maxCount
+        - maxBytes
+      additionalProperties: false
+    ArtifactList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ArtifactView"
+        total:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+        usage:
+          "$ref": "#/components/schemas/ArtifactUsage"
+      required:
+        - items
+        - total
+        - nextOffset
+        - usage
+      additionalProperties: false
+    ArtifactEnvelope:
+      type: object
+      properties:
+        artifact:
+          "$ref": "#/components/schemas/ArtifactView"
+      required:
+        - artifact
+      additionalProperties: false
+    ArtifactUploadResult:
+      type: object
+      properties:
+        artifact:
+          "$ref": "#/components/schemas/ArtifactView"
+        upload:
+          "$ref": "#/components/schemas/TransferTarget"
+      required:
+        - artifact
+        - upload
+      additionalProperties: false
+    ArtifactFinalizeResult:
+      type: object
+      properties:
+        artifact:
+          "$ref": "#/components/schemas/ArtifactView"
+        alreadyFinalized:
+          type: boolean
+          description: "True when an earlier call had already settled the artifact"
+      required:
+        - artifact
+        - alreadyFinalized
+      additionalProperties: false
+    ArtifactDownloadResult:
+      type: object
+      properties:
+        download:
+          "$ref": "#/components/schemas/TransferTarget"
+      required:
+        - download
+      additionalProperties: false
     ClientMetadataDocument:
       type: object
       propertyNames:
@@ -4816,6 +5739,53 @@ components:
               additionalProperties: false
             - type: "null"
           description: "Upstream gateway features, or null when the gateway module is not running"
+        artifacts:
+          anyOf:
+            - type: object
+              properties:
+                enabled:
+                  type: boolean
+                  description: "ARTIFACTS_ENABLED is on and a storage adapter is bound"
+                storage:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - r2
+                        - filesystem
+                    - type: "null"
+                  description: "The bound storage adapter, if any"
+                maxBytes:
+                  type: integer
+                  description: "Largest artifact accepted (ARTIFACTS_MAX_BYTES)"
+                maxPerOwner:
+                  type: integer
+                  description: "Live artifacts one owner may hold"
+                maxBytesPerOwner:
+                  type: integer
+                  description: "Bytes of live artifacts one owner may hold"
+                defaultTtlSeconds:
+                  type: integer
+                maxTtlSeconds:
+                  type: integer
+                pull:
+                  type: boolean
+                  description: "Artifacts can be pulled from allowlisted transfer hosts"
+                fileTransferExtension:
+                  type: boolean
+                  description: "The draft MCP File Transfer extension is served (MCP_FILE_TRANSFER_ENABLED)"
+              required:
+                - enabled
+                - storage
+                - maxBytes
+                - maxPerOwner
+                - maxBytesPerOwner
+                - defaultTtlSeconds
+                - maxTtlSeconds
+                - pull
+                - fileTransferExtension
+              additionalProperties: false
+            - type: "null"
+          description: "The artifact gateway, or null when the gateway module is not running"
         subscriptions:
           type: object
           properties:
@@ -4871,6 +5841,7 @@ components:
         - content
         - auth
         - upstream
+        - artifacts
         - subscriptions
         - telemetry
       additionalProperties: false
@@ -5228,4 +6199,90 @@ components:
       required:
         - kind
         - connectionId
+      additionalProperties: false
+    NewArtifactRequest:
+      type: object
+      properties:
+        filename:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: "File name shown on download; no path separators"
+        mimeType:
+          type: string
+          enum:
+            - application/json
+            - application/octet-stream
+            - application/pdf
+            - application/gzip
+            - application/x-tar
+            - application/zip
+            - image/gif
+            - image/jpeg
+            - image/png
+            - image/webp
+            - text/csv
+            - text/markdown
+            - text/plain
+          description: "Declared type; the bytes are checked against it"
+        size:
+          type: integer
+          minimum: 0
+          description: "Exact size in bytes of the upload"
+        sha256:
+          description: "Lowercase hex SHA-256 of the bytes; checked on upload and again on finalize"
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        ttlSeconds:
+          type: integer
+          minimum: 300
+          maximum: 604800
+          description: "Retention after finalize, 300 to 604800 seconds; defaults to 86400 (24 hours)"
+        connectionId:
+          description: "One of your connections this artifact relates to"
+          type: string
+          minLength: 1
+          maxLength: 64
+      required:
+        - filename
+        - mimeType
+        - size
+      additionalProperties: false
+    PullArtifactRequest:
+      type: object
+      properties:
+        url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: "https URL on an allowed transfer host (ARTIFACTS_TRANSFER_HOSTS)"
+        filename:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: "File name shown on download; no path separators"
+        mimeType:
+          type: string
+          enum:
+            - application/json
+            - application/octet-stream
+            - application/pdf
+            - application/gzip
+            - application/x-tar
+            - application/zip
+            - image/gif
+            - image/jpeg
+            - image/png
+            - image/webp
+            - text/csv
+            - text/markdown
+            - text/plain
+          description: "Declared type; the bytes are checked against it"
+        ttlSeconds:
+          type: integer
+          minimum: 300
+          maximum: 604800
+          description: "Retention after finalize, 300 to 604800 seconds; defaults to 86400 (24 hours)"
+      required:
+        - url
       additionalProperties: false

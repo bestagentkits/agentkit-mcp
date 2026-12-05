@@ -1,0 +1,368 @@
+import type { OwnerScope } from '../store/owner-scope.js';
+import type { SqlDatabase } from '../store/sql.js';
+import type { ArtifactMimeType, QuarantineReason } from './content-inspection.js';
+
+/**
+ * The `artifacts` table: one row per stored file, bound to the principal that created it. Every
+ * read names the owner, and every state change is a conditional update, so two runtimes acting on
+ * the same artifact at once never both win a transition.
+ */
+
+export const ARTIFACT_STATUSES = ['pending', 'ready', 'quarantined', 'deleted'] as const;
+export type ArtifactStatus = (typeof ARTIFACT_STATUSES)[number];
+export type ArtifactOrigin = 'upload' | 'pull';
+
+/** The principal an artifact is bound to: token subject, client and grant. */
+export interface ArtifactPrincipal {
+  owner: string;
+  clientId: string;
+  grantId: string | null;
+}
+
+export interface ArtifactRecord {
+  id: string;
+  owner: string;
+  clientId: string;
+  grantId: string | null;
+  connectionId: string | null;
+  storageKey: string | null;
+  mimeType: ArtifactMimeType;
+  /** Declared size until the bytes arrive, then the received size (always equal once uploaded). */
+  size: number;
+  /** Lowercase hex SHA-256: declared, or computed from the received bytes. */
+  sha256: string | null;
+  origin: ArtifactOrigin;
+  status: ArtifactStatus;
+  quarantineReason: QuarantineReason | null;
+  /** Sealed filename and source URL, as stored (JSON of the vault envelope). */
+  sealedMeta: string;
+  ttlMs: number;
+  uploadedAt: number | null;
+  finalizedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number;
+}
+
+interface ArtifactRow {
+  id: string;
+  owner: string;
+  client_id: string;
+  grant_id: string | null;
+  connection_id: string | null;
+  storage_key: string | null;
+  mime_type: string;
+  size: number;
+  sha256: string | null;
+  origin: string;
+  status: string;
+  quarantine_reason: string | null;
+  sealed_meta: string;
+  ttl_ms: number;
+  uploaded_at: number | null;
+  finalized_at: number | null;
+  created_at: number;
+  updated_at: number;
+  expires_at: number;
+}
+
+function toRecord(row: ArtifactRow): ArtifactRecord {
+  return {
+    id: row.id,
+    owner: row.owner,
+    clientId: row.client_id,
+    grantId: row.grant_id,
+    connectionId: row.connection_id,
+    storageKey: row.storage_key,
+    mimeType: row.mime_type as ArtifactMimeType,
+    size: row.size,
+    sha256: row.sha256,
+    origin: row.origin as ArtifactOrigin,
+    status: row.status as ArtifactStatus,
+    quarantineReason: row.quarantine_reason as QuarantineReason | null,
+    sealedMeta: row.sealed_meta,
+    ttlMs: row.ttl_ms,
+    uploadedAt: row.uploaded_at,
+    finalizedAt: row.finalized_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    expiresAt: row.expires_at,
+  };
+}
+
+/** An unguessable artifact id: 32 random bytes, base64url without padding (43 characters). */
+export function newArtifactId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+/** The only artifact id shape any lookup accepts. */
+export const ARTIFACT_ID = /^[A-Za-z0-9_-]{43}$/;
+
+export interface ArtifactQuota {
+  maxCount: number;
+  maxBytes: number;
+}
+
+export interface NewArtifact {
+  id: string;
+  principal: ArtifactPrincipal;
+  connectionId: string | null;
+  storageKey: string | null;
+  mimeType: ArtifactMimeType;
+  size: number;
+  sha256: string | null;
+  origin: ArtifactOrigin;
+  sealedMeta: string;
+  ttlMs: number;
+  uploadedAt: number | null;
+  /** When a still-pending row expires (the upload intent's lifetime). */
+  expiresAt: number;
+}
+
+/** A row that holds quota: not deleted and not yet expired. */
+const LIVE = "status <> 'deleted' AND expires_at > ?";
+
+/**
+ * Insert an artifact when the owner's scope stays within `quota` (count and bytes of live rows,
+ * declared sizes counted) in the same statement, so concurrent creations cannot overshoot it.
+ * Returns false when the quota refused it.
+ */
+export async function insertArtifact(
+  db: SqlDatabase,
+  input: NewArtifact,
+  scope: OwnerScope,
+  quota: ArtifactQuota,
+  now: number,
+): Promise<boolean> {
+  const { principal } = input;
+  const result = await db
+    .prepare(
+      `INSERT INTO artifacts (id, owner, client_id, grant_id, connection_id, storage_key, mime_type, size, sha256,
+         origin, status, quarantine_reason, sealed_meta, ttl_ms, uploaded_at, finalized_at, created_at, updated_at,
+         expires_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, NULL, ?, ?, ?
+       WHERE (SELECT COUNT(*) FROM artifacts WHERE ${scope.sql} AND ${LIVE}) < ?
+         AND (SELECT COALESCE(SUM(size), 0) FROM artifacts WHERE ${scope.sql} AND ${LIVE}) + ? <= ?`,
+    )
+    .bind(
+      input.id,
+      principal.owner,
+      principal.clientId,
+      principal.grantId,
+      input.connectionId,
+      input.storageKey,
+      input.mimeType,
+      input.size,
+      input.sha256,
+      input.origin,
+      input.sealedMeta,
+      input.ttlMs,
+      input.uploadedAt,
+      now,
+      now,
+      input.expiresAt,
+      ...scope.params,
+      now,
+      quota.maxCount,
+      ...scope.params,
+      now,
+      input.size,
+      quota.maxBytes,
+    )
+    .run();
+  return result.meta.changes === 1;
+}
+
+/** Live (unexpired, not deleted) usage of the owner's scope, for the quota a caller sees. */
+export async function artifactUsage(
+  db: SqlDatabase,
+  scope: OwnerScope,
+  now: number,
+): Promise<{ count: number; bytes: number }> {
+  const row = await db
+    .prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM artifacts WHERE ${scope.sql} AND ${LIVE}`)
+    .bind(...scope.params, now)
+    .first<{ count: number; bytes: number }>();
+  return { count: row?.count ?? 0, bytes: row?.bytes ?? 0 };
+}
+
+/**
+ * A live artifact by id alone, or null. Only for a caller that checks the row's principal itself:
+ * the transfer routes, whose sealed intent binds the principal by digest.
+ */
+export async function findLiveArtifact(db: SqlDatabase, id: string, now: number): Promise<ArtifactRecord | null> {
+  if (!ARTIFACT_ID.test(id)) return null;
+  const row = await db.prepare(`SELECT * FROM artifacts WHERE id = ? AND ${LIVE}`).bind(id, now).first<ArtifactRow>();
+  return row ? toRecord(row) : null;
+}
+
+/** The owner's live artifact, or null (also for a deleted or expired one). */
+export async function findOwnedArtifact(
+  db: SqlDatabase,
+  owner: string,
+  id: string,
+  now: number,
+): Promise<ArtifactRecord | null> {
+  if (!ARTIFACT_ID.test(id)) return null;
+  const row = await db
+    .prepare(`SELECT * FROM artifacts WHERE id = ? AND owner = ? AND ${LIVE}`)
+    .bind(id, owner, now)
+    .first<ArtifactRow>();
+  return row ? toRecord(row) : null;
+}
+
+/** The artifact only when owner, client and grant all match the principal (an agent's view). */
+export async function findArtifactForPrincipal(
+  db: SqlDatabase,
+  principal: ArtifactPrincipal,
+  id: string,
+  now: number,
+): Promise<ArtifactRecord | null> {
+  const found = await findOwnedArtifact(db, principal.owner, id, now);
+  return found && sameBinding(found, principal) ? found : null;
+}
+
+export function sameBinding(record: ArtifactRecord, principal: ArtifactPrincipal): boolean {
+  return (
+    record.owner === principal.owner && record.clientId === principal.clientId && record.grantId === principal.grantId
+  );
+}
+
+/** A page of live artifacts, newest first. `principal` narrows to one client and grant. */
+export async function listArtifacts(
+  db: SqlDatabase,
+  owner: string,
+  page: { limit: number; offset: number },
+  now: number,
+  principal?: ArtifactPrincipal,
+): Promise<{ items: ArtifactRecord[]; total: number }> {
+  const binding = principal ? ' AND client_id = ? AND grant_id IS ?' : '';
+  const params = principal ? [principal.clientId, principal.grantId] : [];
+  const [rows, count] = await Promise.all([
+    db
+      .prepare(
+        `SELECT * FROM artifacts WHERE owner = ? AND ${LIVE}${binding} ORDER BY created_at DESC, id LIMIT ? OFFSET ?`,
+      )
+      .bind(owner, now, ...params, page.limit, page.offset)
+      .all<ArtifactRow>(),
+    db
+      .prepare(`SELECT COUNT(*) AS total FROM artifacts WHERE owner = ? AND ${LIVE}${binding}`)
+      .bind(owner, now, ...params)
+      .first<{ total: number }>(),
+  ]);
+  return { items: rows.results.map(toRecord), total: count?.total ?? 0 };
+}
+
+/**
+ * Claim the single upload of a pending artifact by recording the fresh storage key its bytes will
+ * be written under. Only one claim per artifact can win, so concurrent uploads under one intent never
+ * write the same object.
+ */
+export async function claimUpload(db: SqlDatabase, id: string, storageKey: string, now: number): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE artifacts SET storage_key = ?, updated_at = ?
+       WHERE id = ? AND status = 'pending' AND storage_key IS NULL AND uploaded_at IS NULL AND expires_at > ?`,
+    )
+    .bind(storageKey, now, id, now)
+    .run();
+  return result.meta.changes === 1;
+}
+
+/** Give a claim back after its write failed, so the same intent may retry within its lifetime. */
+export async function releaseUpload(db: SqlDatabase, id: string, storageKey: string, now: number): Promise<void> {
+  await db
+    .prepare(
+      'UPDATE artifacts SET storage_key = NULL, updated_at = ? WHERE id = ? AND storage_key = ? AND uploaded_at IS NULL',
+    )
+    .bind(now, id, storageKey)
+    .run();
+}
+
+/**
+ * Record the bytes written under the claimed key, and keep the reservation until at least
+ * `reserveUntil` so the upload can still be finalized. False when the row moved on (deleted or
+ * expired).
+ */
+export async function markUploaded(
+  db: SqlDatabase,
+  id: string,
+  storageKey: string,
+  received: { size: number; sha256: string },
+  now: number,
+  reserveUntil: number,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE artifacts SET uploaded_at = ?, size = ?, sha256 = ?, updated_at = ?, expires_at = MAX(expires_at, ?)
+       WHERE id = ? AND storage_key = ? AND status = 'pending' AND uploaded_at IS NULL AND expires_at > ?`,
+    )
+    .bind(now, received.size, received.sha256, now, reserveUntil, id, storageKey, now)
+    .run();
+  return result.meta.changes === 1;
+}
+
+/**
+ * Settle an uploaded pending artifact as `ready` or `quarantined`, starting its retention. Only the
+ * first settlement wins; false means another finalize settled it (or it was deleted) meanwhile.
+ */
+export async function settleArtifact(
+  db: SqlDatabase,
+  id: string,
+  outcome: { status: 'ready' | 'quarantined'; reason: QuarantineReason | null },
+  now: number,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE artifacts SET status = ?, quarantine_reason = ?, finalized_at = ?, updated_at = ?, expires_at = ? + ttl_ms
+       WHERE id = ? AND status = 'pending' AND uploaded_at IS NOT NULL AND expires_at > ?`,
+    )
+    .bind(outcome.status, outcome.reason, now, now, now, id, now)
+    .run();
+  return result.meta.changes === 1;
+}
+
+/**
+ * Mark an artifact deleted. Its row stays, expired, until the scheduled GC has removed its bytes; a
+ * plain row delete would leave them orphaned in storage.
+ */
+export async function markDeleted(db: SqlDatabase, owner: string, id: string, now: number): Promise<boolean> {
+  const result = await db
+    .prepare(
+      "UPDATE artifacts SET status = 'deleted', updated_at = ?, expires_at = ? WHERE id = ? AND owner = ? AND status <> 'deleted'",
+    )
+    .bind(now, now, id, owner)
+    .run();
+  return result.meta.changes === 1;
+}
+
+/** Rows whose bytes the GC removes: expired or deleted, oldest first. */
+export async function collectableArtifacts(
+  db: SqlDatabase,
+  now: number,
+  limit: number,
+): Promise<{ id: string; storageKey: string | null }[]> {
+  const { results } = await db
+    .prepare('SELECT id, storage_key FROM artifacts WHERE expires_at <= ? ORDER BY expires_at LIMIT ?')
+    .bind(now, limit)
+    .all<{ id: string; storage_key: string | null }>();
+  return results.map((row) => ({ id: row.id, storageKey: row.storage_key }));
+}
+
+/**
+ * Delete collected rows, each only if it is still expired (an upload never revives one, but check).
+ * The ids travel as one JSON parameter: D1 binds at most 100 parameters per statement, fewer than a
+ * paid GC batch, and one statement keeps the GC's declared cost whatever the batch size.
+ */
+export async function deleteCollected(db: SqlDatabase, ids: readonly string[], now: number): Promise<number> {
+  if (ids.length === 0) return 0;
+  const result = await db
+    .prepare('DELETE FROM artifacts WHERE id IN (SELECT value FROM json_each(?)) AND expires_at <= ?')
+    .bind(JSON.stringify(ids), now)
+    .run();
+  return result.meta.changes;
+}

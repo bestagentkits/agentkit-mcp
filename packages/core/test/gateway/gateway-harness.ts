@@ -142,15 +142,16 @@ export async function createGatewayHarness(
   // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one);
   // `extraModules` are served next to the gateway (MODULES must name them).
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
-    Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> & {
+    Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage'> & {
       wrapDb?: (db: SqlDatabase) => SqlDatabase;
       extraModules?: GatewayModule[];
     } = {},
 ) {
-  const { otlpFetch, wrapDb, listen, extraModules = [], ...upstreamOptions } = extra;
-  const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen'> = {
+  const { otlpFetch, wrapDb, listen, artifactStorage, extraModules = [], ...upstreamOptions } = extra;
+  const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage'> = {
     ...(otlpFetch ? { otlpFetch } : {}),
     ...(listen ? { listen } : {}),
+    ...(artifactStorage ? { artifactStorage } : {}),
   };
   const tools = { current: defaultTools() };
   const db = openNodeSqlite();
