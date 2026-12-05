@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { PROTOCOL_BRIDGE } from '../src/protocol/bridge.js';
-import { PROTOCOL_ERAS, upstreamEraOrder } from '../src/protocol/eras.js';
+import { PROTOCOL_ERAS, UPSTREAM_PROTOCOL_VERSIONS } from '../src/protocol/eras.js';
 import { EXTENSION_REGISTRY } from '../src/protocol/extensions.js';
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
@@ -35,10 +35,9 @@ interface Matrix {
 
 /** The part of the matrix owned by the registry source: regenerated, never edited by hand. */
 function registrySection() {
-  const versionsOf = (era: string) => PROTOCOL_ERAS.find((spec) => spec.era === era)?.versions ?? [];
   return {
     protocolEras: PROTOCOL_ERAS.map(({ era, versions, discovery }) => ({ era, versions, discovery })),
-    upstreamProtocolVersions: upstreamEraOrder(null).flatMap((era) => versionsOf(era)),
+    upstreamProtocolVersions: [...UPSTREAM_PROTOCOL_VERSIONS],
     extensions: EXTENSION_REGISTRY.map((entry) => ({
       id: entry.id,
       title: entry.title,

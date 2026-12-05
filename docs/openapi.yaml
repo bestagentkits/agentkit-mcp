@@ -4029,7 +4029,7 @@ components:
                   type: array
                   items:
                     type: string
-                  description: "MCP revisions the gateway speaks to upstreams, in the order it tries them; a connection that last negotiated a later one starts there"
+                  description: "MCP revisions the gateway can negotiate with upstreams, era by era in the order it tries the eras (newest first within an era); a connection that last negotiated a modern revision starts in that era"
                 maxResultBytes:
                   type: integer
                 exposure:

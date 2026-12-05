@@ -70,7 +70,9 @@ retries a 2026 call refused with `-32020` for a missing `Mcp-Param-*` header.
    `enabled` is true only for an extension served natively in some revision on this instance. The
    new fields are `stage`, `negotiation`, `protocolVersions`, `degradesTo`, `upstream`, and
    `condition` for an optional extension.
-   `upstream.protocolVersions` states the revisions spoken to upstreams in the order tried. Tool
+   `upstream.protocolVersions` states the revisions the upstream client can negotiate: era by era
+   in the order tried, newest first within an era, so the pinned modern revision and every legacy
+   revision the SDK client accepts in an `initialize` answer. Tool
    names, capability names and existing field values are unchanged.
 4. **Each upstream is spoken to in its own era, legacy first.**
    - With no stored era, the upstream client opens with the legacy handshake. Every upstream that

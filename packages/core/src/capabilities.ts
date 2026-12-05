@@ -21,7 +21,7 @@ import {
   MAX_HYBRID_LIMIT,
 } from './modules/gateway/profile-store.js';
 import type { GatewayModule, ModuleServices } from './modules/module.js';
-import { PROTOCOL_ERAS, SUPPORTED_PROTOCOL_VERSIONS, upstreamEraOrder } from './protocol/eras.js';
+import { PROTOCOL_ERAS, SUPPORTED_PROTOCOL_VERSIONS, UPSTREAM_PROTOCOL_VERSIONS } from './protocol/eras.js';
 import {
   EXTENSION_REGISTRY,
   type ExtensionAdapter,
@@ -140,7 +140,7 @@ export const CapabilitiesDocument = z
         protocolVersions: z
           .array(z.string())
           .describe(
-            'MCP revisions the gateway speaks to upstreams, in the order it tries them; a connection that last negotiated a later one starts there',
+            'MCP revisions the gateway can negotiate with upstreams, era by era in the order it tries the eras (newest first within an era); a connection that last negotiated a modern revision starts in that era',
           ),
         maxResultBytes: z.number().int(),
         exposure: z
@@ -371,11 +371,6 @@ function extensionView(entry: ExtensionAdapter, features: ServedFeatures): Exten
   };
 }
 
-/** The revisions spoken to an upstream with no stored era, in the order they are tried. */
-function upstreamProtocolVersions(): string[] {
-  return upstreamEraOrder(null).flatMap((era) => [...(PROTOCOL_ERAS.find((spec) => spec.era === era)?.versions ?? [])]);
-}
-
 /** Shown in place of a module's tools when its probe failed. */
 export const PROBE_FAILED_STATUS = 'its tools could not be listed';
 
@@ -442,7 +437,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       ? {
           oauth: true,
           toolApprovalRequired: config.upstreamRequireToolApproval,
-          protocolVersions: upstreamProtocolVersions(),
+          protocolVersions: [...UPSTREAM_PROTOCOL_VERSIONS],
           maxResultBytes: config.upstreamMaxResultBytes,
           exposure: {
             modes: [...EXPOSURE_MODES],
