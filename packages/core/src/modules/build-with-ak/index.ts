@@ -2,10 +2,17 @@ import { SCOPES } from '../../auth/scopes.js';
 import type { GatewayModule } from '../module.js';
 import { buildWithAkContentSource, buildWithAkScopeChallenge } from './content.js';
 import { type BuildWithAkModuleOptions, contextLoader } from './delegation.js';
+import { BUILD_WITH_AK_MODULE_ID, missingBuildWithAkSettings } from './legacy-endpoint.js';
 import { registerBuildWithAkTools } from './tools.js';
 
 export { MAX_API_RESPONSE_BYTES } from './api-client.js';
 export type { BuildWithAkModuleOptions } from './delegation.js';
+export {
+  duplicateBuildWithAkWarning,
+  isLegacyBuildWithAkUrl,
+  LEGACY_BUILD_WITH_AK_HOSTS,
+  servesBuildWithAk,
+} from './legacy-endpoint.js';
 export {
   MAX_PAYLOAD_BASE64_CHARS,
   MAX_PAYLOAD_BYTES,
@@ -23,16 +30,11 @@ export {
 export function createBuildWithAkModule(options: BuildWithAkModuleOptions = {}): GatewayModule {
   const load = contextLoader(options);
   return {
-    id: 'build_with_ak',
+    id: BUILD_WITH_AK_MODULE_ID,
     description: 'Build with AK: author, submit and review your product listings through the Build with AK API',
     scopes: [SCOPES.buildWithAkRead, SCOPES.buildWithAkWrite],
     available(services) {
-      const missing = [
-        ...(services.config.gatewayClient
-          ? []
-          : ['AGENTKIT_MCP_GATEWAY_CLIENT_ID and AGENTKIT_MCP_GATEWAY_CLIENT_SECRET']),
-        ...(services.config.buildWithAkAudience ? [] : ['BUILD_WITH_AK_AUDIENCE']),
-      ];
+      const missing = missingBuildWithAkSettings(services.config);
       return missing.length === 0 ? { ok: true } : { ok: false, reason: `needs ${missing.join(' and ')}` };
     },
     registerTools(server, services, principal) {

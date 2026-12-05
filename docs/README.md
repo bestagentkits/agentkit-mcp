@@ -10,6 +10,7 @@ point to the owning source. Start with the root [README](../README.md) for what 
 | What does the management API accept and answer?           | [OpenAPI 3.1 contract](openapi.yaml)                          |
 | Which hosts and clients are known to work?                | [Support matrix](support-matrix.md)                           |
 | Which extensions and protocol eras are bridged, tested?   | [Compatibility matrix](conformance/compatibility-matrix.json) |
+| How does Build with AK on the gateway match the old MCP?  | [Build with AK compatibility](build-with-ak-compatibility.md) |
 | Why is the architecture shaped this way?                  | [Architecture decisions](adr/)                                |
 | How do I report a vulnerability?                          | [SECURITY.md](../SECURITY.md)                                 |
 

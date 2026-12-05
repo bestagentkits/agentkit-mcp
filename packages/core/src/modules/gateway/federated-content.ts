@@ -423,6 +423,9 @@ async function governed<T, R>(
         // The allowance never refills, so a refused resume would leave the read waiting out its deadline.
         resumeFailureIsFinal: (error) => budget.caused(error),
         ...era.options,
+        // Also an unsure one, as for a tool call: a read ended early can be retried, while a read left
+        // waiting holds the agent for the whole deadline.
+        resumeFailureScope: 'possible-own',
       },
     );
     answered = true;

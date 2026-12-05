@@ -288,6 +288,10 @@ export async function invokeTool(
         // The allowance never refills, so a refused resume would leave the call waiting out its deadline.
         resumeFailureIsFinal: (error) => budget.caused(error),
         ...era.options,
+        // Also an unsure one: a call ended early fails closed (a read can be retried), while a call
+        // left waiting holds the agent for the whole deadline. Only a refused resume that certainly
+        // reconnects the standalone stream, which the call never reads, lets the call go on.
+        resumeFailureScope: 'possible-own',
         onToolListChanged: () => {
           listChanged = true;
         },

@@ -330,11 +330,19 @@ export const ConnectionList = z.object({
 export const ConnectionEnvelope = z.object({ connection: ConnectionView });
 export const HealthEnvelope = z.object({ health: ConnectionHealth });
 export const OperationFailure = z.object({ code: z.string(), message: z.string() });
+const connectionWarnings = () =>
+  z
+    .array(z.string())
+    .optional()
+    .describe(
+      'Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools',
+    );
 export const ConnectionSetupResult = z
   .object({
     connection: ConnectionView,
     catalog: RefreshSummary.optional().describe('Present when the test and the catalog refresh succeeded'),
     error: OperationFailure.optional().describe('Present when the test or the refresh failed'),
+    warnings: connectionWarnings(),
   })
   .describe('A stored connection with the outcome of its test and catalog refresh');
 export const ConnectionTestResult = z.object({
@@ -344,7 +352,11 @@ export const ConnectionTestResult = z.object({
   error: z.string().optional(),
   message: z.string().optional(),
 });
-export const RefreshResult = z.object({ connection: ConnectionView, catalog: RefreshSummary });
+export const RefreshResult = z.object({
+  connection: ConnectionView,
+  catalog: RefreshSummary,
+  warnings: connectionWarnings(),
+});
 
 export const ImportItem = z.object({
   source: z.string().describe("The entry's key in the submitted config"),

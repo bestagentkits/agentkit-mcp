@@ -312,6 +312,17 @@ export async function refreshConnection(
       { ...target, fetch: span.instrumentFetch(target.fetch) },
       {
         ...callOptions,
+        // The allowance never refills, so a refused resume of the refresh's own response stream
+        // would leave it waiting out its deadline. Only a certain one ends it: a refused background
+        // reconnect must never replace the upstream's real error (an `auth_required` would become a
+        // `budget_exceeded` that keeps the connection's status), so an unsure resume, whose id the
+        // standalone stream also ended with, waits for the bounded refresh deadline instead.
+        ...(budget
+          ? {
+              resumeFailureIsFinal: (error: unknown) => budget.caused(error),
+              resumeFailureScope: 'certain-own' as const,
+            }
+          : {}),
         catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },
       },
     );

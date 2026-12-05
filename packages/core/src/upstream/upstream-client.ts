@@ -28,6 +28,7 @@ import {
   upstreamEraOrder,
 } from '../protocol/eras.js';
 import { credentialSecrets, type UpstreamCredential } from './credential.js';
+import { StreamLineage } from './stream-lineage.js';
 import {
   classifyUpstreamError,
   noteToolCallFailure,
@@ -64,10 +65,13 @@ export interface CallOptions {
   /** Caller cancellation; aborting it aborts the in-flight upstream HTTP request. */
   signal?: AbortSignal;
   /**
-   * Whether a failed resume of a broken response stream (a GET carrying `Last-Event-ID`) can never
-   * succeed, for example because the caller's request allowance refused it. The SDK only reports
-   * a failed resume and keeps the request pending, so a permanent failure ends the operation at
-   * once with that failure instead of waiting for the deadline.
+   * Whether a failed resume of one of the operation's own broken response streams can never
+   * succeed, for example because the caller's request allowance refused it. The SDK only reports a
+   * failed resume and keeps the request pending, so a permanent failure ends the operation at once
+   * with that failure instead of waiting for the deadline. A resume is a GET carrying the
+   * `Last-Event-ID` of the last event of the stream it continues; `resumeFailureScope` decides how
+   * a resume that may continue either kind of stream is treated. A failed resume that certainly
+   * reconnects the standalone background stream never ends the operation.
    */
   resumeFailureIsFinal?: (error: unknown) => boolean;
   /**
@@ -82,6 +86,17 @@ export interface CallOptions {
    * operation opens in the working era at once.
    */
   onEraChanged?: (negotiatedVersion: string) => void;
+  /**
+   * Which failed resumes `resumeFailureIsFinal` may end the operation for. A resume is matched to a
+   * stream by the last event id of each: a server may number each stream from 1 (ids need only be
+   * unique within one stream), so the same id can be the last of an own response stream and of the
+   * standalone background stream, and the resume is unsure.
+   * - `possible-own` (the default): an own or unsure resume. A failed background reconnect that
+   *   shares the id may then end the operation too.
+   * - `certain-own`: only a resume that can continue nothing but an own stream. A failed own resume
+   *   that shares the background stream's id then waits for the deadline.
+   */
+  resumeFailureScope?: 'possible-own' | 'certain-own';
 }
 
 /** One progress update relayed from the upstream, already validated and scrubbed. */
@@ -471,12 +486,15 @@ async function withUpstream<T>(
    */
   let skipStandaloneStream = false;
   const upstreamFetch = target.fetch;
+  const lineage = options.resumeFailureIsFinal ? new StreamLineage() : undefined;
+  const scope = options.resumeFailureScope ?? 'possible-own';
   const guardedFetch: FetchLike = async (input, init) => {
     if (skipStandaloneStream && (init?.method ?? 'GET').toUpperCase() === 'GET' && !isResume(init)) {
       return new Response(null, { status: 405, headers: { allow: 'POST' } });
     }
     const attempt = connecting ? attempts.at(-1) : undefined;
     if (attempt) attempt.requests += 1;
+    const route = lineage?.route(init) ?? {};
     let response: Response;
     try {
       response = await upstreamFetch(input, {
@@ -484,7 +502,8 @@ async function withUpstream<T>(
         signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
       });
     } catch (error) {
-      if (isResume(init) && resume.failure === undefined && options.resumeFailureIsFinal?.(error)) {
+      const ends = route.resume === 'own' || (route.resume === 'unsure' && scope === 'possible-own');
+      if (ends && resume.failure === undefined && options.resumeFailureIsFinal?.(error)) {
         resume.failure = error;
         resume.controller.abort(error);
       }
@@ -499,7 +518,8 @@ async function withUpstream<T>(
         if (response.status === 400 || response.status === 404) attempt.refusal = await readRefusal(response);
       }
     }
-    return budget ? budget.cap(response) : response;
+    const capped = budget ? budget.cap(response) : response;
+    return lineage ? lineage.track(capped, route) : capped;
   };
   const headers = { ...(target.credential.type === 'none' ? {} : (target.credential.headers ?? {})) };
   const onToolListChanged = options.onToolListChanged;
@@ -553,6 +573,8 @@ async function withUpstream<T>(
       instructions: client.getInstructions() ?? null,
     };
     const value = await run({ client, signal, remainingMs, enterToolCall: () => (toolCall = true) });
+    // A step that tolerates its own failure (an optional catalog list) still ends the operation.
+    if (resume.failure !== undefined) throw resume.failure;
     return { session, value };
   } catch (error) {
     if (budget?.exceeded) {
