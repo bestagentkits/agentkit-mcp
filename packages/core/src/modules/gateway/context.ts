@@ -43,6 +43,13 @@ export interface GatewayModuleOptions {
    */
   eventsFetch?: typeof fetch;
   /**
+   * Underlying fetch behind the SSRF guard for `artifact_pull`; defaults to `fetch`. A pull reads a
+   * whole response that the caller can download afterwards, so its destinations are public only,
+   * whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says: the guard refuses private addresses in its DNS
+   * check, and a runtime that pins connections passes one that refuses them at connect time.
+   */
+  transferFetch?: typeof fetch;
+  /**
    * DNS check for upstream destinations: every resolved address must be public. Defaults to the
    * DoH resolver, so a public name pointing at a private or metadata address is refused in every
    * runtime. Tests inject a stub.
@@ -241,8 +248,16 @@ async function build(
         maxBytes: config.artifactsMaxBytes,
         transferHosts: config.artifactTransferHosts,
         // No credential is ever sent, and no redirect is followed: an allowlisted host cannot bounce
-        // the pull to a host that is not on the list.
-        pullFetch: (limits) => upstreamFetch([], { maxRedirects: 0, ...limits }),
+        // the pull to a host that is not on the list. Public destinations only, like webhooks.
+        pullFetch: (limits) =>
+          createSafeFetch({
+            ...destinationPolicy,
+            allowPrivateNetworks: false,
+            credentialHeaders: [],
+            maxRedirects: 0,
+            ...limits,
+            ...((options.transferFetch ?? options.fetch) ? { fetch: options.transferFetch ?? options.fetch } : {}),
+          }),
       })
     : undefined;
   return {

@@ -426,7 +426,8 @@ only what the code in this repository does today.
     finalize answers the settled artifact. An agent sees only artifacts its own client and grant
     created. Each owner may hold 100 live artifacts and 256 MiB; retention defaults to 24 hours.
   - `artifact_pull` fetches only https URLs on `ARTIFACTS_TRANSFER_HOSTS`, through the SSRF-safe
-    fetch, without redirects, up to `ARTIFACTS_MAX_BYTES`.
+    fetch, without redirects, up to `ARTIFACTS_MAX_BYTES`. Like webhooks, pulls reach public
+    addresses only: `UPSTREAM_ALLOW_PRIVATE_NETWORKS` never applies to them.
   - `MCP_FILE_TRANSFER_ENABLED=true` also serves the draft MCP File Transfer extension
     (`io.modelcontextprotocol/files`) with `artifact_upload`; the draft may change.
   - The scheduled run removes expired and deleted artifacts, 50 per Free run and 500 per paid one,
@@ -835,7 +836,7 @@ are refused, so the remaining rows can only be removed from the database directl
 With `MODULES=gateway`, upstream requests pass the same SSRF checks as on Workers, and Node also pins
 each connection: a connect-time DNS lookup refuses any address outside that policy, so a hostname
 cannot pass the DNS check with a public address and then connect to a private, link-local or cloud
-metadata one. SkillX registry requests and MCP Events webhooks are pinned the same way, always
+metadata one. SkillX registry requests, MCP Events webhooks and artifact pulls are pinned the same way, always
 refusing private addresses even with `UPSTREAM_ALLOW_PRIVATE_NETWORKS=true`; the token key-set and DNS-over-HTTPS
 requests, whose targets the operator sets, are not. Network egress rules that deny RFC 1918,
 link-local and metadata ranges are still good defense in depth for the container. Expired audit events and rate limit counters are purged at

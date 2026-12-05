@@ -88,8 +88,11 @@ targets and a `requestState`), and how a result offers download targets
 8. **Upstream pull only from allowlisted hosts.** `artifact_pull` fetches an https URL on the default
    port, without credentials, whose host is in `ARTIFACTS_TRANSFER_HOSTS`, through the same
    SSRF-safe fetch as upstreams ([ADR 0003](0003-ssrf-safe-upstream-egress.md)): connect-time address
-   checks, no redirects, a 30 s deadline and the `ARTIFACTS_MAX_BYTES` cap. Pulls stay synchronous:
-   the size and time bounds keep them within one request.
+   checks, no redirects, a 30 s deadline and the `ARTIFACTS_MAX_BYTES` cap. Unlike upstream calls,
+   a pull never honours `UPSTREAM_ALLOW_PRIVATE_NETWORKS`: it reads a whole response its caller can
+   download, so, like webhooks, it reaches public addresses only (on Node through its own pinned
+   connections that refuse private addresses). Pulls stay synchronous: the size and time bounds keep
+   them within one request.
 9. **Quotas.** At most 100 live artifacts and 256 MiB per owner, checked atomically inside the
    insert. Changing MCP tools spend the owner's `tool_call` budget; REST changes spend
    `api_mutation` like every management change.
