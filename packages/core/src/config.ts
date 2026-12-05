@@ -144,6 +144,12 @@ export interface GatewayConfig {
    */
   ownerSubject?: string;
   /**
+   * `GATEWAY_VERIFICATION_TOKENS`: the `akgw_` tokens the AgentKit authorization server issued when
+   * this self-hosted gateway was registered, served at {@link GATEWAY_PROOF_PATH} so it can verify
+   * that the operator controls this origin. Public by design. Absent, the path answers 404.
+   */
+  gatewayVerificationTokens?: string[];
+  /**
    * Enterprise-Managed Authorization (`EMA_ENABLED`, `EMA_ISSUER`, `EMA_ADMIN_SUBJECTS`). Absent, the
    * default, means the mode is off: no extension is advertised, no EMA route is mounted and no EMA
    * access token is accepted, so community, single-user and AgentKit SSO behavior is unchanged.
@@ -285,6 +291,8 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   }
   const ownerSubject = parseOwnerSubject(env.GATEWAY_OWNER_SUBJECT);
   if (ownerSubject !== undefined) config.ownerSubject = ownerSubject;
+  const verificationTokens = parseVerificationTokens(env.GATEWAY_VERIFICATION_TOKENS);
+  if (verificationTokens !== undefined) config.gatewayVerificationTokens = verificationTokens;
   if (config.mcpEventsEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error('MCP_EVENTS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_EVENTS_ENABLED');
   }
@@ -567,6 +575,31 @@ function parseOwnerSubject(raw: string | undefined): string | undefined {
     throw new Error('GATEWAY_OWNER_SUBJECT must be a single subject id without whitespace or control characters');
   }
   return value;
+}
+
+/** Where the AgentKit authorization server fetches a self-hosted gateway's verification proof. */
+export const GATEWAY_PROOF_PATH = '/.well-known/agentkit-mcp-gateway';
+/** The authorization server reads at most this many bytes of the proof. */
+export const GATEWAY_PROOF_MAX_BYTES = 4096;
+const VERIFICATION_TOKEN = /^akgw_[A-Za-z0-9_-]{16,256}$/;
+
+/** `GATEWAY_VERIFICATION_TOKENS`: comma- or whitespace-separated `akgw_` tokens; unset or blank means none. */
+function parseVerificationTokens(raw: string | undefined): string[] | undefined {
+  const tokens = [...new Set((raw ?? '').split(/[\s,]+/).filter((token) => token !== ''))];
+  if (tokens.length === 0) return undefined;
+  if (!tokens.every((token) => VERIFICATION_TOKEN.test(token))) {
+    // Never echo the value: name the expected shape instead.
+    throw new Error('GATEWAY_VERIFICATION_TOKENS must list akgw_ tokens exactly as the registration page shows them');
+  }
+  if (new TextEncoder().encode(proofBody(tokens)).length > GATEWAY_PROOF_MAX_BYTES) {
+    throw new Error(`GATEWAY_VERIFICATION_TOKENS must fit in ${GATEWAY_PROOF_MAX_BYTES} bytes, one token per line`);
+  }
+  return tokens;
+}
+
+/** The proof document: one token per line. */
+export function proofBody(tokens: readonly string[]): string {
+  return `${tokens.join('\n')}\n`;
 }
 
 const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;

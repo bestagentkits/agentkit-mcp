@@ -284,6 +284,47 @@ describe('parseConfig account and contributor APIs', () => {
   );
 });
 
+describe('parseConfig GATEWAY_VERIFICATION_TOKENS', () => {
+  const token = 'akgw_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+  it('serves no proof when unset or blank', () => {
+    expect(parseConfig(base, { version: '1' }).gatewayVerificationTokens).toBeUndefined();
+    expect(
+      parseConfig({ ...base, GATEWAY_VERIFICATION_TOKENS: ' , ' }, { version: '1' }).gatewayVerificationTokens,
+    ).toBeUndefined();
+  });
+
+  it('accepts tokens separated by commas or whitespace, once each', () => {
+    const other = 'akgw_B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9B-_9';
+    expect(
+      parseConfig({ ...base, GATEWAY_VERIFICATION_TOKENS: `${token},${other}\n${token}` }, { version: '1' })
+        .gatewayVerificationTokens,
+    ).toEqual([token, other]);
+  });
+
+  it('refuses a malformed token without echoing it', () => {
+    for (const value of ['akgw_short', 'not-a-token', `${token}!`, `akgw_${'a'.repeat(20)}<x>`]) {
+      let message = '';
+      try {
+        parseConfig({ ...base, GATEWAY_VERIFICATION_TOKENS: value }, { version: '1' });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toBe(
+        'GATEWAY_VERIFICATION_TOKENS must list akgw_ tokens exactly as the registration page shows them',
+      );
+      expect(message).not.toContain(value);
+    }
+  });
+
+  it('refuses a proof larger than the authorization server reads', () => {
+    const many = Array.from({ length: 20 }, (_, i) => `akgw_${String(i).padStart(3, '0')}${'x'.repeat(250)}`);
+    expect(() => parseConfig({ ...base, GATEWAY_VERIFICATION_TOKENS: many.join(',') }, { version: '1' })).toThrow(
+      'GATEWAY_VERIFICATION_TOKENS must fit in 4096 bytes, one token per line',
+    );
+  });
+});
+
 describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
   it('leaves the instance unpinned when unset, empty or blank', () => {
     expect(parseConfig(base, { version: '1' }).ownerSubject).toBeUndefined();
