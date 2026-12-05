@@ -198,7 +198,7 @@ describe('build_with_ak compatibility: legacy codes for timeouts and cancellatio
     expect(error.extra).toMatchObject({ legacyCode: 'TIMEOUT' });
   });
 
-  it('maps a cancelled storage PUT to TIMEOUT', async () => {
+  it('maps a cancelled storage PUT to R2_UPLOAD_FAILED like the standalone server', async () => {
     const controller = new AbortController();
     const config = parseConfig(
       {
@@ -243,7 +243,7 @@ describe('build_with_ak compatibility: legacy codes for timeouts and cancellatio
       ),
     );
     expect(error.code).toBe('cancelled');
-    expect(error.extra).toMatchObject({ legacyCode: 'TIMEOUT' });
+    expect(error.extra).toMatchObject({ legacyCode: 'R2_UPLOAD_FAILED' });
   });
 });
 

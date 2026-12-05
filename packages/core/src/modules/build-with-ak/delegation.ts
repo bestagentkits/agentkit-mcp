@@ -204,7 +204,11 @@ async function presignedPut(
       signal,
     });
   } catch (error) {
-    if (signal.aborted) throw apiError('cancelled', 'The media upload was cancelled', { legacyCode: 'TIMEOUT' });
+    // The standalone server answers every failed storage PUT, an aborted one included, with
+    // R2_UPLOAD_FAILED, so only the gateway's own code says it was cancelled.
+    if (signal.aborted) {
+      throw apiError('cancelled', 'The media upload was cancelled', { legacyCode: 'R2_UPLOAD_FAILED' });
+    }
     // The guard's messages name at most scheme://host, never the presigned query.
     const reason = error instanceof SafeFetchError ? ` (${error.code}: ${error.message})` : '';
     throw apiError('upload_failed', `The media upload to storage failed${reason}`, { legacyCode: 'R2_UPLOAD_FAILED' });
