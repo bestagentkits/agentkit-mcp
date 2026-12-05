@@ -210,9 +210,17 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
   it('refuses expired upload and download intents', async () => {
     const t = await setup();
     const created = await t.create(t.manage, TEXT);
+    const pending = created.json.artifact.id as string;
+    // The reservation outlives the intent here, so only the intent's own expiry can refuse the upload.
+    await t.h.db
+      .prepare('UPDATE artifacts SET expires_at = expires_at + ? WHERE id = ?')
+      .bind(60 * 60 * 1000, pending)
+      .run();
     t.clock.now += UPLOAD_INTENT_TTL_MS + 1;
+    expect((await t.h.api('GET', `/artifacts/${pending}`, t.manage)).json.artifact.status).toBe('pending');
     const late = await t.put(created.json.upload, TEXT);
     expect(late.status).toBe(401);
+    expect(late.json?.error).toBe('invalid_intent');
     expect(await t.fixture.count()).toBe(0);
 
     const { id } = await t.ready(TEXT);
