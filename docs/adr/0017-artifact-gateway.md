@@ -124,7 +124,10 @@ targets and a `requestState`), and how a result offers download targets
     44 and 40 with MCP Events delivering 5 webhooks). On paid, a refresh limit of 35 leaves it room
     in every run (877 of 900 fetches, 892 with MCP Events); at 36 it waits for the hour's first
     quarter, where the resumed job waits instead. Reads already ignore expired rows, so a deferred
-    GC only delays freeing storage.
+    GC only delays freeing storage. The run that upgrades a database to this migration applies it
+    (5 statements) before any step and charges them to the same budget, so the steps, the GC
+    included, fit in what is left; a budget test checks that such a run spends and declares exactly
+    those statements more than the same run on a migrated database.
 11. **Purged service tenants.** A trigger on `service_tenants` marks the purged tenant's artifacts
     deleted and expired, so the GC removes their bytes before their rows. The artifact table is not
     added to the purge's per-table row deletes: deleting the rows would orphan the bytes, and one

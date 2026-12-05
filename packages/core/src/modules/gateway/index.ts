@@ -9,7 +9,7 @@ import {
   type EventPurgeMode,
   eventRetentionCost,
 } from '../../events/index.js';
-import { ensureSchema, type SqlDatabase } from '../../store/sql.js';
+import { ensureSchema, ensureSchemaCounted, type SqlDatabase } from '../../store/sql.js';
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
@@ -199,12 +199,15 @@ export type DeferredStep =
   | 'event_delivery'
   | 'artifact_gc';
 
+/** Queries the schema check makes on a migrated database; a pending migration adds its statements. */
+const SCHEMA_CHECK_QUERIES = 2;
+
 /**
  * What the purge costs at most: the 2 schema checks of a run, then 2 statements per audit round and
  * one per counter round. Charged whatever the budget, since retention never waits for the rest.
  */
 export function scheduledPurgeCost(auditRounds: number, counterRounds: number): RunCost {
-  return { queries: 2 + 2 * auditRounds + counterRounds, fetches: 0 };
+  return { queries: SCHEMA_CHECK_QUERIES + 2 * auditRounds + counterRounds, fetches: 0 };
 }
 
 /** Most purge rounds of either kind one scheduled run accepts. */
@@ -234,7 +237,7 @@ export interface GatewayMaintenanceResult {
   /** Expired and deleted artifacts whose bytes and rows were removed; null when no storage is bound. */
   artifactsCollected: number | null;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('refresh' | 'purge' | 'service_tenants' | 'jobs' | 'events' | 'artifacts')[];
+  failed: ('schema' | 'refresh' | 'purge' | 'service_tenants' | 'jobs' | 'events' | 'artifacts')[];
   /** Steps left whole for the next run because the run budget could not afford them. */
   deferred: DeferredStep[];
   /** The run budget left after the run, worst cases charged; infinite when unbounded. */
@@ -580,6 +583,18 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       const { db } = services;
       if (!db) return result;
       const now = runOptions.now ?? (options.now ?? Date.now)();
+      // Pending migrations run before any step, so the statements they take come out of this run's
+      // budget before the steps size their work; the 2 schema checks of a migrated database are
+      // already part of the purge cost. A run whose schema cannot be brought up does nothing else.
+      try {
+        const schemaQueries = await ensureSchemaCounted(db);
+        budget.charge({ queries: Math.max(0, schemaQueries - SCHEMA_CHECK_QUERIES), fetches: 0 });
+      } catch (error) {
+        console.error('scheduled schema migration failed', error instanceof Error ? error.name : 'unknown');
+        result.failed.push('schema');
+        result.budgetRemaining = budget.remaining();
+        return result;
+      }
       // Purge first, bounded to a few statements, so retention never depends on the refresh
       // fitting the invocation's budget; a backlog continues on the next run.
       budget.charge(scheduledPurgeCost(auditRounds, counterRounds));

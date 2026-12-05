@@ -50,9 +50,12 @@ describe('worker scheduled handler', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const summaries = () =>
       log.mock.calls.map(([line]) => JSON.parse(String(line)) as { type: string; events?: unknown });
-    await worker.scheduled(EVENT, { ...baseEnv, DB: openNodeSqlite() });
-    expect(summaries().at(-1)).toMatchObject({ type: 'scheduled_maintenance', events: null });
-    await worker.scheduled(EVENT, { ...baseEnv, MCP_EVENTS_ENABLED: 'true', DB: openNodeSqlite() });
+    // The first run on a new database applies every migration and charges it to its budget, so
+    // the second run, on the migrated database, has room for every step.
+    const db = openNodeSqlite();
+    await worker.scheduled(EVENT, { ...baseEnv, DB: db });
+    expect(summaries().at(-1)).toMatchObject({ type: 'scheduled_maintenance', events: null, failed: [] });
+    await worker.scheduled(EVENT, { ...baseEnv, MCP_EVENTS_ENABLED: 'true', DB: db });
     expect(summaries().at(-1)).toMatchObject({
       type: 'scheduled_maintenance',
       events: { claimed: 0, delivered: 0 },

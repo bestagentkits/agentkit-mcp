@@ -91,6 +91,10 @@ const eventQueries = (deliveries: number) => 1 + (deliveries > 0 ? 3 + deliverie
 /** Each delivery is one POST with its two DNS lookups. */
 const eventFetches = (deliveries: number) => deliveries * 3;
 
+/** The newest schema migration; its 4 idempotent statements apply again with their record in one batch. */
+const NEWEST_MIGRATION = '0013_artifacts';
+const NEWEST_MIGRATION_STATEMENTS = 4 + 1;
+
 afterEach(() => vi.restoreAllMocks());
 
 /** A DNS-over-HTTPS answer with one public address per record type. */
@@ -152,6 +156,8 @@ async function worstCaseRun(
      * runs first in an hour's first 15 minutes and last otherwise.
      */
     at?: number;
+    /** The newest migration is recorded as not applied, so the run applies it again first. */
+    pendingMigration?: boolean;
   } = {},
 ) {
   const at = contention.at ?? NOW;
@@ -435,6 +441,9 @@ async function worstCaseRun(
     fetches.storage += bucket.calls.delete - deletes;
     return { result, counter };
   };
+  if (contention.pendingMigration) {
+    await raw.prepare('DELETE FROM schema_migrations WHERE id = ?').bind(NEWEST_MIGRATION).run();
+  }
   const { result, counter } = await run();
   return {
     raw,
@@ -1449,5 +1458,61 @@ describe('scheduled run budget with the artifact GC', () => {
     expect(run.objects.size).toBe(1);
     const left = await run.raw.prepare('SELECT COUNT(*) AS n FROM artifacts').first<{ n: number }>();
     expect(left?.n).toBe(1);
+  });
+});
+
+describe('scheduled run budget with a pending migration', () => {
+  /** What the run declared spent: its budget minus what it reports left. */
+  const declared = (result: GatewayMaintenanceResult, budget: RunCost) =>
+    budget.queries - result.budgetRemaining.queries;
+
+  it('charges the migration statements to the run and spends exactly what it declares', async () => {
+    const paid = { limit: null, runBudget: WORKERS_PAID_RUN_BUDGET } as const;
+    const baseline = await worstCaseRun('healthy', paid);
+    const run = await worstCaseRun('healthy', { ...paid, pendingMigration: true });
+
+    expect(run.result.failed).toEqual([]);
+    expect(run.result.deferred).toEqual(baseline.result.deferred);
+    const applied = await run.raw
+      .prepare('SELECT COUNT(*) AS n FROM schema_migrations WHERE id = ?')
+      .bind(NEWEST_MIGRATION)
+      .first<{ n: number }>();
+    expect(applied?.n).toBe(1);
+    const measured = queries(run.counter) - queries(baseline.counter);
+    const charged = declared(run.result, WORKERS_PAID_RUN_BUDGET) - declared(baseline.result, WORKERS_PAID_RUN_BUDGET);
+    expect(measured).toBe(NEWEST_MIGRATION_STATEMENTS);
+    expect(charged).toBe(NEWEST_MIGRATION_STATEMENTS);
+  });
+
+  it('keeps a free run that applies a migration within 45 queries and 50 fetches', async () => {
+    const { result, counter, fetches } = await worstCaseRun('oauth', {
+      owner1: 'oauth',
+      leaseHeld: true,
+      content: true,
+      limit: null,
+      pendingMigration: true,
+    });
+
+    expect(result.failed).toEqual([]);
+    expectWithinFreeLimits(counter, fetches, result);
+  });
+
+  it('runs no step when the schema cannot be migrated', async () => {
+    const { run, raw } = await worstCaseRun('healthy');
+    await raw.prepare('DELETE FROM schema_migrations WHERE id = ?').bind(NEWEST_MIGRATION).run();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const prepare = raw.prepare.bind(raw);
+    vi.spyOn(raw, 'prepare').mockImplementation((sql) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS artifacts')) throw new Error('disk I/O error');
+      return prepare(sql);
+    });
+
+    const { result, counter } = await run();
+
+    expect(result.failed).toEqual(['schema']);
+    expect(result.purge).toBeNull();
+    expect(result.refresh).toBeNull();
+    expect(counter.statements.some((sql) => sql.startsWith('DELETE FROM audit_events'))).toBe(false);
+    expect(error).toHaveBeenCalledWith('scheduled schema migration failed', 'Error');
   });
 });

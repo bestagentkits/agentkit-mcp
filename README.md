@@ -350,8 +350,10 @@ only what the code in this repository does today.
     server refuses for good (`invalid_grant` and the like) moves the connection to `auth_required`;
     a token the upstream rejects with 401 is not renewed and retried within the run, so the
     connection moves to `auth_required` and its next use renews it.
-    Not counted: the first run on a new or upgrading database, which also applies one batch per
-    pending migration. An upstream that needs more requests (several `tools/list` pages, a
+    A run on a new or upgrading database first applies one batch per pending migration and charges
+    every statement of it to the run budget before any step starts, so the steps size their work to
+    what is left; if the schema cannot be brought up, the run reports `schema` as failed and does
+    nothing else. An upstream that needs more requests (several `tools/list` pages, a
     redirect, or a resume of a broken list response stream, which ends the refresh at once rather
     than at its deadline unless the upstream's standalone stream last sent the same event id) is
     not refreshed by the cron: it fails with `budget_exceeded`, keeps its connection
