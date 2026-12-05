@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type * as z from 'zod/v4';
+import type { deliveryView, subscriptionView } from '../src/events/subscription-store.js';
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
 import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
@@ -35,7 +36,11 @@ const viewChecks: [
   Assignable<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
   SameKeys<ReturnType<typeof jobView>, z.infer<typeof S.JobView>>,
   Assignable<ReturnType<typeof jobView>, z.infer<typeof S.JobView>>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true];
+  SameKeys<ReturnType<typeof subscriptionView>, z.infer<typeof S.EventSubscriptionView>>,
+  Assignable<ReturnType<typeof subscriptionView>, z.infer<typeof S.EventSubscriptionView>>,
+  SameKeys<ReturnType<typeof deliveryView>, z.infer<typeof S.EventDeliveryView>>,
+  Assignable<ReturnType<typeof deliveryView>, z.infer<typeof S.EventDeliveryView>>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
 
 describe('OpenAPI contract', () => {
   const yaml = toYaml(buildOpenApiDocument());
@@ -52,8 +57,9 @@ describe('OpenAPI contract', () => {
   });
 
   it('documents exactly the routes the gateway mounts under /api/v1', async () => {
+    // With every optional surface on, so the flag-gated MCP Events routes are counted too.
     const built = await createTestApp(
-      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, MCP_EVENTS_ENABLED: 'true' },
       { db: openNodeSqlite(), modules: [createGatewayModule()] },
     );
     const mounted = new Set(

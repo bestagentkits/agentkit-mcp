@@ -2,7 +2,9 @@ import {
   BUILTIN_SKILL_FILES,
   configWarnings,
   createGatewayApp,
+  createGatewayModule,
   createStaticSkillProvider,
+  DEFAULT_MODULES,
   type GatewayConfig,
   gatewayModule,
   type ModuleServices,
@@ -12,6 +14,7 @@ import {
   sqlAuditSink,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
+import { keepAliveInRequest, type WaitUntil, withRequestContext } from './request-context.js';
 
 /** Worker bindings. String vars come from wrangler.jsonc; secrets from `wrangler secret`. */
 export interface Env {
@@ -39,7 +42,8 @@ export interface Env {
   SKILLX_TOKEN?: string;
   /**
    * Most upstream catalogs one cron run refreshes (1 to 100). Unset keeps the gateway default,
-   * which fits the Workers Free per-invocation budget; raise it on Workers Paid.
+   * which fits the Workers Free per-invocation budget. The run budget (`SCHEDULED_RUN_BUDGET`) may
+   * refresh fewer: on `free` at most 2 per run.
    */
   SCHEDULED_REFRESH_LIMIT?: string;
   /** `free` (default: 45 D1 queries, 50 fetches per cron run) or `paid` (900 and 900) on Workers Paid. */
@@ -70,17 +74,14 @@ export interface Env {
   CONTRIBUTOR_API_AUDIENCE?: string;
   /** Pins a self-hosted instance to one owner: tokens of any other subject are refused. Unset on the hosted service. */
   GATEWAY_OWNER_SUBJECT?: string;
+  /** `true` turns on the MCP Events webhook gateway (needs `MODULES=gateway`); off when unset. */
+  MCP_EVENTS_ENABLED?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
 }
 
 const VERSION = '0.0.0-development';
-
-/** The part of the Workers execution context this adapter uses. */
-interface WaitUntil {
-  waitUntil(promise: Promise<unknown>): void;
-}
 
 /** What Hono expects as an execution context; only `waitUntil` is ever called. */
 type ExecutionContextLike = Parameters<App['fetch']>[2];
@@ -91,6 +92,19 @@ type ExecutionContextLike = Parameters<App['fetch']>[2];
  * provider ignores a `waitUntil` that throws because that request already ended.
  */
 let liveContext: WaitUntil | undefined;
+
+/**
+ * The gateway module of requests: an event a request commits is delivered right away under the
+ * `waitUntil` of that same request (its async context), never of another request that happens to
+ * be live, so a concurrent request ending first cannot cut the attempt short. Without a request
+ * context the attempt still runs, and the cron recovers it if the isolate stops first. Cron runs use
+ * the plain module: their own delivery step, after the refresh, sends the events the run commits
+ * within the run's Workers Free budget.
+ */
+const workerGatewayModule = createGatewayModule({ background: keepAliveInRequest });
+const workerModules = DEFAULT_MODULES.map((module) =>
+  module.id === workerGatewayModule.id ? workerGatewayModule : module,
+);
 
 type App = ReturnType<typeof createGatewayApp>;
 let cached: { key: string; app: Promise<App> } | undefined;
@@ -135,6 +149,7 @@ function appFor(env: Env): Promise<App> {
     env.CONTRIBUTOR_API_URL,
     env.CONTRIBUTOR_API_AUDIENCE,
     env.GATEWAY_OWNER_SUBJECT,
+    env.MCP_EVENTS_ENABLED,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;
@@ -152,6 +167,7 @@ function appFor(env: Env): Promise<App> {
       // SkillX refreshes outlive the request that started them; keep the isolate alive for them.
       skills: withSkillxSkills(builtin, config.skillx, { onRefresh: (refresh) => liveContext?.waitUntil(refresh) }),
       db,
+      modules: workerModules,
     }),
   );
   const entry = { key, app };
@@ -177,11 +193,12 @@ const noRequestAuth: ModuleServices['authenticate'] = async () =>
 /**
  * One cron run: purge expired audit events and rate limit counters, then (when the gateway module
  * is enabled) delete idle service tenants, refresh due upstream catalogs, at most
- * `SCHEDULED_REFRESH_LIMIT` of them, then expire, settle and purge durable jobs and resume one a
- * stopped isolate abandoned. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by default) bounds
- * the steps together; work that does not fit waits for the next run, listed under `deferred`. Safe
- * to overlap with a slow previous run. Throws after both
- * steps when one failed, so the invocation shows as failed in Workers Observability; errors are
+ * `SCHEDULED_REFRESH_LIMIT` of them, expire, settle and purge durable jobs and resume one a
+ * stopped isolate abandoned, then (with `MCP_EVENTS_ENABLED`) purge expired events data and
+ * deliver due MCP Events webhooks. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by default)
+ * bounds the steps together; work that does not fit waits for the next run, listed under
+ * `deferred`. Safe to overlap with a slow previous run. Throws after every
+ * step when one failed, so the invocation shows as failed in Workers Observability; errors are
  * logged by name only.
  */
 async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
@@ -205,6 +222,7 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
       purge: result.purge,
       serviceTenantsPurged: result.serviceTenantsPurged,
       jobs: result.jobs,
+      events: result.events,
       deferred: result.deferred,
       budgetRemaining: result.budgetRemaining,
       failed: result.failed,
@@ -239,7 +257,10 @@ export default {
         { status: 503, headers: { 'Retry-After': '5' } },
       );
     }
-    // The execution context lets the app hand trace exports to waitUntil, after the response.
-    return ctx ? app.fetch(request, {}, ctx as ExecutionContextLike) : app.fetch(request);
+    // The execution context lets the app hand trace exports to waitUntil, after the response; the
+    // request context lets work the request commits find this request's waitUntil.
+    return withRequestContext(ctx, () =>
+      ctx ? app.fetch(request, {}, ctx as ExecutionContextLike) : app.fetch(request),
+    );
   },
 };

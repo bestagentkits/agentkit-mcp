@@ -78,19 +78,22 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * 50 items). Counted that way, the refresh step adds 3 D1 queries of its own (orphan cleanup,
  * selection, summary; {@link SCHEDULED_REFRESH_STEP_COST}) and each connection at most
  * {@link SCHEDULED_CONNECTION_QUERIES} queries and 3 × (`maxRequests` + 3 + 1) fetches
- * ({@link scheduledConnectionCost}: 17 and 24 by default).
+ * ({@link scheduledConnectionCost}: 17 and 24 by default). With `MCP_EVENTS_ENABLED` the event a
+ * refresh may commit adds its {@link SCHEDULED_EVENT_QUERIES} statements, counted each: 19 queries.
  *
  * The scheduled maintenance run spends one run budget (`run-budget.ts`, 45 queries and 50 fetches on
- * Workers Free) across its steps in order: purge, idle service tenants, this refresh, durable jobs.
- * The refresh takes as many connections as `limit` allows and the budget still affords at their
- * worst case ({@link capRefreshLimit}), and none when not even one fits: the due connections stay
- * due for the next run. At the default `limit` of 1 a run makes at most 28 D1 queries and 24
- * fetches with the purge, even when its connection waits for a lease, renews under a race and
- * advertises every optional list, and at most 45 queries and 36 fetches after work on an idle
- * service tenant. Throughput comes from the cron instead: every run takes the next due connection
- * in the fair rotation above, so the queue moves one connection per tick. A `limit` of 2 fits only
- * without tenant work (45 queries and 48 fetches); a larger `limit` takes effect only with a larger
- * run budget (`SCHEDULED_RUN_BUDGET=paid` on Workers Paid, or Node's unbounded one).
+ * Workers Free) across its steps in order: purge, idle service tenants, this refresh, durable jobs,
+ * then MCP Events retention and delivery. The refresh takes as many connections as `limit` allows
+ * and the budget still affords at their worst case ({@link capRefreshLimit}), and none when not even
+ * one fits: the due connections stay due for the next run. At the default `limit` of 1 a run makes
+ * at most 28 D1 queries and 24 fetches with the purge (30 with events on), even when its connection
+ * waits for a lease, renews under a race and advertises every optional list, and at most 45 queries
+ * and 36 fetches after work on an idle service tenant. With events on, a run that worked on an idle
+ * tenant cannot afford a connection (7 + 1 + 17 + 3 + 19 = 47) and defers the refresh to the next
+ * run. Throughput comes from the cron instead: every run takes the next due connection in the fair
+ * rotation above, so the queue moves one connection per tick. A `limit` of 2 fits only without
+ * tenant work and with events off (45 queries and 48 fetches); a larger `limit` takes effect only
+ * with a larger run budget (`SCHEDULED_RUN_BUDGET=paid` on Workers Paid, or Node's unbounded one).
  *
  * Connections are refreshed one at a time, so a run holds at most one claim: if the platform kills
  * the invocation (a CPU or memory limit), only the connection in flight is charged with the failure
@@ -147,17 +150,31 @@ export const SCHEDULED_REFRESH_STEP_COST: RunCost = { queries: 3, fetches: 0 };
 export const SCHEDULED_CONNECTION_QUERIES = 7 + 2 * OAUTH_LEASE_WAITS + 2 + 4;
 
 /**
- * Worst case of one scheduled connection: {@link SCHEDULED_CONNECTION_QUERIES} queries, and each of
- * its `maxRequests` requests, the 3 optional lists and the token request with their two DNS
- * lookups. A `maxRequests` outside its bounds costs as the default, for the option check to refuse.
+ * D1 statements an MCP Events producer adds to one connection's refresh with `MCP_EVENTS_ENABLED`:
+ * the outbox insert and the fan-out of a `mcp.tool.schema_changed` in the catalog batch, or of a
+ * `mcp.server.disconnected` in a failed refresh's status write (never both).
  */
-export function scheduledConnectionCost(maxRequests: number = SCHEDULED_REFRESH_DEFAULTS.maxRequests): RunCost {
+export const SCHEDULED_EVENT_QUERIES = 2;
+
+/**
+ * Worst case of one scheduled connection: {@link SCHEDULED_CONNECTION_QUERIES} queries, plus
+ * {@link SCHEDULED_EVENT_QUERIES} when `events` are on, and each of its `maxRequests` requests, the
+ * 3 optional lists and the token request with their two DNS lookups. A `maxRequests` outside its
+ * bounds costs as the default, for the option check to refuse.
+ */
+export function scheduledConnectionCost(
+  maxRequests: number = SCHEDULED_REFRESH_DEFAULTS.maxRequests,
+  events = false,
+): RunCost {
   const [min, max] = BOUNDS.maxRequests;
   const requests =
     Number.isSafeInteger(maxRequests) && maxRequests >= min && maxRequests <= max
       ? maxRequests
       : SCHEDULED_REFRESH_DEFAULTS.maxRequests;
-  return { queries: SCHEDULED_CONNECTION_QUERIES, fetches: 3 * (requests + 3 + 1) };
+  return {
+    queries: SCHEDULED_CONNECTION_QUERIES + (events ? SCHEDULED_EVENT_QUERIES : 0),
+    fetches: 3 * (requests + 3 + 1),
+  };
 }
 
 /** The refresh limit `limit` asks for (the default when unset), or undefined when out of range. */

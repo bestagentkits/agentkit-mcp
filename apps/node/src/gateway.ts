@@ -22,6 +22,12 @@ import { clientAddressOf } from './client-address.js';
 import { parseNodeOptions, withoutEmptyValues } from './options.js';
 import { type BaseLookup, createPinnedFetch } from './pinned-egress.js';
 
+/**
+ * MCP Events webhook deliveries one Node maintenance run attempts: Node has no per-invocation
+ * budget, and 25 deliveries of at most two 5-second waits each fit well inside the 15-minute timer.
+ */
+export const NODE_EVENT_DELIVERIES_PER_RUN = 25;
+
 /** Fallback version when `APP_VERSION` is unset; matches the Worker adapter. */
 export const VERSION = '0.0.0-development';
 
@@ -47,7 +53,10 @@ export interface NodeGateway {
 export interface NodeGatewayOptions {
   /** DNS lookup behind the connect-time address check of outbound requests (tests stub it). */
   lookup?: BaseLookup;
-  /** Receives every tool call's work, so shutdown can wait for calls whose stream was cancelled. */
+  /**
+   * Receives every tool call's work and every immediate MCP Events delivery, so shutdown can wait
+   * for calls whose stream was cancelled and for attempts in flight.
+   */
   trackWork?: (work: Promise<unknown>) => void;
 }
 
@@ -83,13 +92,24 @@ export async function createNodeGateway(
     { allowPrivateNetworks: config.upstreamAllowPrivateNetworks },
     lookupOption(options),
   );
-  const gatewayModule = createGatewayModule({ fetch: egress.fetch, clientAddress: clientAddressOf });
+  // MCP Events webhooks get their own pinned connections that always refuse private addresses:
+  // webhook destinations are public only, so the upstream private-network opt-in must not reach them.
+  const webhookEgress = createPinnedFetch({}, lookupOption(options));
+  // A committed event's deliveries are attempted right after the commit; the process outlives the
+  // request, and the tracker (when given) lets shutdown wait for the attempt.
+  const gatewayModule = createGatewayModule({
+    fetch: egress.fetch,
+    eventsFetch: webhookEgress.fetch,
+    clientAddress: clientAddressOf,
+    background: options.trackWork ?? (() => undefined),
+  });
   const modules = DEFAULT_MODULES.map((module) => (module.id === gatewayModule.id ? gatewayModule : module));
   if (databasePath !== ':memory:') prepareDatabaseFile(databasePath);
   const db = openNodeSqlite(databasePath);
   const close = () => {
     db.close();
     egress.close().catch(() => undefined);
+    webhookEgress.close().catch(() => undefined);
     registryEgress.close().catch(() => undefined);
   };
   try {
@@ -113,9 +133,10 @@ export async function createNodeGateway(
             // is unbounded: SCHEDULED_REFRESH_LIMIT alone bounds the refresh.
             runScheduled: () =>
               gatewayModule.runScheduled(services, {
+                runBudget: UNBOUNDED_RUN_BUDGET,
                 purgeAuditRounds: PURGE_AUDIT_ROUNDS,
                 purgeCounterRounds: PURGE_COUNTER_ROUNDS,
-                runBudget: UNBOUNDED_RUN_BUDGET,
+                eventDeliveryLimit: NODE_EVENT_DELIVERIES_PER_RUN,
               }),
           }
         : {}),
