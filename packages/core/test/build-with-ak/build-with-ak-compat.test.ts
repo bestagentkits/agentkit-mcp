@@ -300,10 +300,11 @@ describe('build_with_ak compatibility: media listing pages (additive extension)'
     const page = payload(await client.callTool({ name: 'build_with_ak_list_media_assets', arguments: {} }));
     expect(h.fake.state.apiRequests[0]?.search).toBe('');
     expect(page.assets).toHaveLength(2);
-    expect(page.nextCursor).toBeNull();
+    expect(page.pagination).toEqual({ hasMore: false, nextCursor: null });
+    expect(page).not.toHaveProperty('nextCursor');
   });
 
-  it('passes limit and cursor through and returns the API nextCursor until the last page', async () => {
+  it('passes limit and cursor through and returns the API pagination until the last page', async () => {
     const h = await createHarness();
     h.fake.state.mediaAssets.push(asset(1), asset(2), asset(3), asset(4, 'user-2'));
     const client = await h.mcp(await h.token(READ));
@@ -312,17 +313,17 @@ describe('build_with_ak compatibility: media listing pages (additive extension)'
     );
     expect(h.fake.state.apiRequests[0]?.search).toBe('?kind=screenshot&limit=2');
     expect(first.assets.map((a: { id: string }) => a.id)).toEqual([asset(1).id, asset(2).id]);
-    expect(first.nextCursor).toBe(asset(2).finalizedAt);
+    expect(first.pagination).toEqual({ hasMore: true, nextCursor: asset(2).finalizedAt });
     const second = payload(
       await client.callTool({
         name: 'build_with_ak_list_media_assets',
-        arguments: { kind: 'screenshot', limit: 2, cursor: first.nextCursor },
+        arguments: { kind: 'screenshot', limit: 2, cursor: first.pagination.nextCursor },
       }),
     );
-    expect(new URLSearchParams(h.fake.state.apiRequests[1]?.search).get('cursor')).toBe(first.nextCursor);
+    expect(new URLSearchParams(h.fake.state.apiRequests[1]?.search).get('cursor')).toBe(first.pagination.nextCursor);
     // Only the caller's own assets, and the last page has no cursor.
     expect(second.assets.map((a: { id: string }) => a.id)).toEqual([asset(3).id]);
-    expect(second.nextCursor).toBeNull();
+    expect(second.pagination).toEqual({ hasMore: false, nextCursor: null });
   });
 
   it.each([{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { cursor: '' }, { cursor: 'x'.repeat(129) }])(

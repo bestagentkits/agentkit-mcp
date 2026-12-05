@@ -104,7 +104,7 @@ const listMediaInputSchema = z.object({
     .min(1)
     .max(128)
     .optional()
-    .describe('Opaque nextCursor from the previous page; omit for the first page.'),
+    .describe('Opaque pagination.nextCursor from the previous page; omit for the first page.'),
 });
 const uploadIntentInputSchema = z.object({ kind: mediaKindSchema, mimeType: mediaMimeSchema });
 const finalizeMediaInputSchema = z.object({ stagingKey: z.string().min(1), kind: mediaKindSchema });
@@ -346,7 +346,7 @@ const TOOLS = [
     name: 'build_with_ak_list_media_assets',
     title: 'List Media Assets',
     description:
-      "Query the customer's finalized asset library (requires target contract capability). Optional limit and cursor page through it; pass a returned nextCursor as cursor for the next page.",
+      "Query the customer's finalized asset library (requires target contract capability). Returns { assets, pagination: { hasMore, nextCursor } }. Optional limit and cursor page through it: while pagination.hasMore is true, pass pagination.nextCursor as cursor for the next page.",
     inputSchema: listMediaInputSchema,
     annotations: READ,
     remote: (session, { kind, limit, cursor }) =>

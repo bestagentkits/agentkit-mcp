@@ -187,7 +187,9 @@ export function createFakeBuildWithAk(options: FakeOptions = {}) {
       return json({ available: !listings.some((listing) => listing.slug === slug), slug });
     }
     if (route === 'GET /media') {
-      // Like the API: newest first, `limit` (default 50) per page, `cursor` = the last item's finalizedAt.
+      // Like the API (app/api/build-with-ak/media/route.ts): newest first, `limit` (default 50) per
+      // page, and `{ assets, pagination: { hasMore, nextCursor } }` where `nextCursor` is the last
+      // item's finalizedAt while more remain, otherwise null.
       const kind = url.searchParams.get('kind');
       const limit = Number(url.searchParams.get('limit') ?? 50);
       const cursor = url.searchParams.get('cursor');
@@ -195,8 +197,9 @@ export function createFakeBuildWithAk(options: FakeOptions = {}) {
         .filter((asset) => asset.owner === subject && (!kind || asset.kind === kind))
         .filter((asset) => !cursor || asset.finalizedAt < cursor);
       const page = mine.slice(0, limit);
-      const nextCursor = mine.length > limit ? (page.at(-1)?.finalizedAt ?? null) : null;
-      return json({ assets: page.map(({ owner: _owner, ...asset }) => asset), nextCursor, kind });
+      const hasMore = mine.length > limit;
+      const nextCursor = hasMore ? (page.at(-1)?.finalizedAt ?? null) : null;
+      return json({ assets: page.map(({ owner: _owner, ...asset }) => asset), pagination: { hasMore, nextCursor } });
     }
     if (route === 'POST /media/upload-intent') {
       return json({

@@ -309,7 +309,8 @@ describe('build_with_ak module: listing semantics', () => {
     const media = payload(
       await client.callTool({ name: 'build_with_ak_list_media_assets', arguments: { kind: 'logo' } }),
     );
-    expect(media.kind).toBe('logo');
+    expect(h.fake.state.apiRequests.at(-1)?.search).toBe('?kind=logo');
+    expect(media).toEqual({ assets: [], pagination: { hasMore: false, nextCursor: null } });
   });
 });
 

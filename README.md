@@ -551,7 +551,9 @@ only what the code in this repository does today.
 
 - **Build with AK** (`MODULES=build_with_ak`, off by default): the tools, prompts and resources of
   the standalone Build with AK MCP, served by the gateway under the same names and input schemas
-  (`build_with_ak_list_media_assets` also takes optional `limit` and `cursor` and returns `nextCursor`).
+  (`build_with_ak_list_media_assets` also takes optional `limit` and `cursor` and returns the API's
+  `{ assets, pagination: { hasMore, nextCursor } }`; pass `pagination.nextCursor` as `cursor` for the
+  next page).
   - Tools (17): `build_with_ak_get_analytics`, `build_with_ak_list_listings`,
     `build_with_ak_get_listing`, `build_with_ak_create_listing`, `build_with_ak_update_listing`,
     `build_with_ak_submit_listing`, `build_with_ak_validate_listing`, `build_with_ak_list_templates`,
