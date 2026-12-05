@@ -571,9 +571,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       const auditRounds = purgeRounds('purgeAuditRounds', purgeAuditRounds, SCHEDULED_PURGE_AUDIT_ROUNDS);
       const counterRounds = purgeRounds('purgeCounterRounds', purgeCounterRounds, SCHEDULED_PURGE_COUNTER_ROUNDS);
       const limits = runBudget ?? runBudgetFor(services.config.scheduledRunBudget);
-      // Purge rounds that could never fit next to the schema check would defer the purge on every
-      // run, so retention would silently stop: refuse that combination instead.
-      if (scheduledPurgeCost(auditRounds, counterRounds).queries + SCHEMA_CHECK_QUERIES > limits.queries) {
+      // Purge rounds a caller chose that could never fit next to the schema check would defer the
+      // purge on every run, so retention would silently stop: refuse that combination instead.
+      const roundsChosen = purgeAuditRounds !== undefined || purgeCounterRounds !== undefined;
+      if (
+        roundsChosen &&
+        scheduledPurgeCost(auditRounds, counterRounds).queries + SCHEMA_CHECK_QUERIES > limits.queries
+      ) {
         throw new RangeError(
           `purgeAuditRounds and purgeCounterRounds cost more than the run budget's ${limits.queries} queries allow`,
         );
