@@ -757,7 +757,53 @@ describe('refreshStaleCatalogs', () => {
     });
   }, 15_000);
 
-  it('lets a refresh finish when the budget refuses a background reconnect, even with a shared event id', async () => {
+  it.each([['prompts/list'], ['resources/list']] as const)(
+    'ends a refresh at once when the budget refuses the resume of its optional %s stream',
+    async (method) => {
+      const s = await setup();
+      const connection = await s.addConnection('alpha', null);
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const content = createFakeUpstream({ requiredKey: API_KEY, tools: defaultTools, content: {} });
+      const stream = { headers: { 'content-type': 'text/event-stream' } };
+      let resumes = 0;
+      // The optional list is answered with an event stream that breaks before the result, and so is
+      // every resume of it, so the SDK keeps resuming it until the budget refuses one. The optional
+      // list swallows its own failure, so only the refused resume itself can end the refresh.
+      const broken: typeof fetch = async (input, init) => {
+        const request = new Request(input, init);
+        const resumed = request.headers.get('last-event-id');
+        if (request.method === 'GET' && resumed?.startsWith('list-')) {
+          resumes += 1;
+          return new Response(`id: list-${Number(resumed.slice(5)) + 1}\nretry: 10\ndata: \n\n`, stream);
+        }
+        if (request.method === 'POST' && (await request.clone().text()).includes(`"${method}"`)) {
+          return new Response('id: list-1\nretry: 10\ndata: \n\n', stream);
+        }
+        return content.fetch(request);
+      };
+      const ctx: GatewayContext = { ...s.ctx, upstreamFetch: () => broken };
+
+      const startedAt = Date.now();
+      expect(await refreshStaleCatalogs(ctx)).toMatchObject({ failed: 1 });
+      // Ends after the SDK's reconnect delays, not the scheduled refresh deadline.
+      expect(Date.now() - startedAt).toBeLessThan(SCHEDULED_REFRESH_DEFAULTS.timeoutMs / 4);
+      // The allowance for the optional lists let at most a few resumes through before one was refused.
+      expect(resumes).toBeLessThan(3);
+      const events = await audit(s.db, 'gateway.connection.refresh');
+      expect(events.at(-1)).toMatchObject({
+        outcome: 'error',
+        detail: { trigger: 'scheduled', code: 'budget_exceeded' },
+      });
+      // The budget, not the upstream, stopped the refresh: the status stays and the reason is shown.
+      expect(await s.ctx.connections.get(OWNER, connection.id)).toMatchObject({
+        status: 'connected',
+        lastError: BUDGET_EXCEEDED.message,
+      });
+    },
+    15_000,
+  );
+
+  it('lets a refresh finish when the budget refuses a background reconnect whose id its own stream shares', async () => {
     const s = await setup();
     const connection = await s.addConnection('alpha', null);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -765,12 +811,13 @@ describe('refreshStaleCatalogs', () => {
     if (!upstream) throw new Error('missing fetch');
     const stream = { headers: { 'content-type': 'text/event-stream' } };
     let reconnects = 0;
-    // The standalone stream closes after an event whose id the tools/list stream also uses, so
-    // the SDK reconnects it with that id while tools/list is still pending; the budget refuses it.
+    // The upstream numbers each stream's events from 1. The standalone stream closes after its
+    // event 1, so the SDK reconnects it with id 1 while tools/list, whose stream also sent an
+    // event 1, is still pending: the reconnect may resume either stream, so it is unsure.
     const resumable: typeof fetch = async (input, init) => {
       const request = new Request(input, init);
       if (request.method === 'GET') {
-        if (request.headers.has('last-event-id')) reconnects += 1;
+        if (request.headers.get('last-event-id') === '1') reconnects += 1;
         return new Response('id: 1\nretry: 50\ndata: \n\n', stream);
       }
       const body = await request.clone().text();
@@ -795,10 +842,18 @@ describe('refreshStaleCatalogs', () => {
     };
     const ctx: GatewayContext = { ...s.ctx, upstreamFetch: () => resumable };
 
-    expect(await refreshStaleCatalogs(ctx)).toMatchObject({ refreshed: 1 });
+    // With room to spare, the SDK does reconnect the standalone stream while tools/list is pending.
+    expect((await refreshConnection(ctx, connection, { maxRequests: 10 })).ok).toBe(true);
+    expect(reconnects).toBeGreaterThan(0);
+
+    // At the scheduled budget every such reconnect is refused before it is sent, and the refusal
+    // of an unsure resume does not decide the refresh, which finishes with the list's result.
+    reconnects = 0;
+    s.clock.now = NOW + DAY;
+    expect(await refreshStaleCatalogs(ctx, { now: s.clock.now })).toMatchObject({ refreshed: 1 });
     expect(reconnects).toBe(0);
     expect(await s.ctx.connections.get(OWNER, connection.id)).toMatchObject({ status: 'connected', lastError: null });
-    expect(await lastRefreshed(s.ctx, connection.id)).toBe(NOW);
+    expect(await lastRefreshed(s.ctx, connection.id)).toBe(NOW + DAY);
   });
 
   it('counts a manual failure only once while a scheduled claim is in flight', async () => {
