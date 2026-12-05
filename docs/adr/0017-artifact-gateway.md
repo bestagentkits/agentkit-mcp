@@ -42,7 +42,8 @@ targets and a `requestState`), and how a result offers download targets
    files), builds every path from the resolved root and a validated key and checks it stays under
    that root, writes to an exclusive temporary file and renames it into place, and reads with
    `O_NOFOLLOW`, so a symlink planted at an object path is refused. The R2 binding
-   (`ARTIFACTS`) is optional; `wrangler.jsonc` binds none, so staging keeps the feature off.
+   (`ARTIFACTS`) is optional; the local `wrangler.jsonc` config binds none, and staging binds
+   `agentkit-mcp-artifacts-staging` with `ARTIFACTS_ENABLED`.
 3. **A row per artifact** (migration `0013_artifacts`,
    [`artifact-store.ts`](../../packages/core/src/artifacts/artifact-store.ts)). The id is 32 random
    bytes (base64url); the row binds owner, OAuth client and grant (and an optional connection of the

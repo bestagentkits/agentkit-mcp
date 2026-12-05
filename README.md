@@ -420,7 +420,8 @@ only what the code in this repository does today.
     `ARTIFACTS_DIR` on Node) serves `/api/v1/artifacts` (`mcp:manage`) and the MCP tools
     `artifact_list` and `artifact_get` (`mcp:discover`), `artifact_create_upload`,
     `artifact_finalize` and `artifact_pull` (`mcp:invoke`). Without storage the feature reports as
-    unavailable. Staging binds no bucket, so it stays off there.
+    unavailable. Staging binds the `agentkit-mcp-artifacts-staging` bucket and serves artifacts; it
+    sets no transfer hosts, so `artifact_pull` is refused there.
   - Tools and resources answer metadata and a `resource_link` to
     `agentkit-mcp://gateway/artifacts/{id}`, never file bytes. Bytes move over
     `PUT`/`GET /api/v1/artifact-transfers/{id}`, authorized by a short-lived `Artifact-Intent`
