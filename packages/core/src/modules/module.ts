@@ -140,6 +140,12 @@ export interface GatewayModule {
    * access token is not an AgentKit token and cannot be exchanged.
    */
   enterprisePrincipals?: boolean;
+  /**
+   * For the module that serves Enterprise-Managed Authorization: where its entitlement decision
+   * comes from (the organization registry by default, or a deployment's hook). Shown in the
+   * capability registry while `EMA_ENABLED` is on.
+   */
+  enterpriseEntitlement?: 'organization-registry' | 'deployment-hook';
   /** Whether the module can run here, e.g. it needs a database. A reason is shown when not. */
   available(services: ModuleServices): { ok: true } | { ok: false; reason: string };
   /**

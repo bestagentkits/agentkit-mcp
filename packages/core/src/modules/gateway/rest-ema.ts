@@ -90,6 +90,8 @@ export const NewEmaOrgBody = z
   })
   .strict();
 
+export const EmaOrgPatch = z.object({ disabled: z.boolean() }).strict();
+
 export const NewEmaIssuerBody = z
   .object({
     issuer: HttpsUrl,
@@ -225,6 +227,20 @@ export function registerEmaRoutes(api: Hono<ApiEnv>, ema: EmaConfig): void {
       clients: detail.clients.map(clientView),
       policies: detail.policies.map(policyView),
     });
+  });
+
+  api.patch('/ema/orgs/:orgId', async (c) => {
+    const enterprise = await adminOf(c, ema, 'ema.org.update');
+    if (enterprise instanceof Response) return enterprise;
+    const body = await readBody(c, EmaOrgPatch);
+    if (body instanceof Response) return body;
+    const orgId = c.req.param('orgId');
+    const result = await enterprise.store.setOrgDisabled(owner(c), orgId, body.disabled);
+    if (!result) return apiError(c, 404, 'not_found', 'No such organization');
+    await audit(c, body.disabled ? 'ema.org.disable' : 'ema.org.enable', `org:${orgId}`, {
+      revoked: result.revoked,
+    });
+    return c.json({ org: orgView(result.org), revoked: result.revoked });
   });
 
   api.delete('/ema/orgs/:orgId', async (c) => {

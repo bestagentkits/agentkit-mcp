@@ -277,14 +277,16 @@ after `OAUTH_ISSUER` in the protected resource metadata's `authorization_servers
   `MCP_RESOURCE_URL`; no `cnf`; `jti` not seen before for that issuer.
 - **Then:** `sub` must have an active link in that organization under that issuer, the link's role a
   policy, the granted scopes (role ∩ ID-JAG `scope` ∩ request `scope` ∩ the enterprise scopes) must
-  be non-empty, the deployment's entitlement check must answer true for the linked user, and with
+  be non-empty, the organization must not be disabled, the entitlement decision must answer true
+  (by default the organization registry: the organization was registered by an admin still in
+  `EMA_ADMIN_SUBJECTS`; a deployment's `checkEntitlement` hook replaces it), and with
   `GATEWAY_OWNER_SUBJECT` set the linked user must be the owner.
 - **Answer:** `{access_token, token_type: "Bearer", expires_in: 300, scope}` with
   `Cache-Control: no-store`; no refresh token. Errors are RFC 6749 section 5.2 bodies
   `{error, error_description}` with one fixed description per code: `invalid_request`,
   `unsupported_grant_type`, `invalid_client` (401), `invalid_grant` (every assertion failure and a
   replay), `invalid_scope`, `invalid_target`, `access_denied` (valid identity, not authorized: not
-  linked, no policy, no entitlement, owner pin), `rate_limited` (429, 60 a minute per client
+  linked, no policy, organization disabled, no entitlement, owner pin), `rate_limited` (429, 60 a minute per client
   network) and `temporarily_unavailable` (503: storage, IdP keys or the entitlement check
   unreachable).
 
@@ -391,7 +393,7 @@ Read routes (GET) work with any `mcp:manage` token. Change routes (POST, PATCH, 
 | Tools                  | [`rest-tools.ts`](../packages/core/src/modules/gateway/rest-tools.ts): list, enable or disable, approve a reviewed fingerprint                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Resources and prompts  | [`rest-catalog-items.ts`](../packages/core/src/modules/gateway/rest-catalog-items.ts): `GET /resources` (resources and templates) and `GET /prompts`, paged, optional `connectionId`; `POST /resources/approve` and `POST /prompts/approve` approve a reviewed fingerprint (`404 not_found`, `409 fingerprint_mismatch`)                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Approvals and policies | [`rest-approvals.ts`](../packages/core/src/modules/gateway/rest-approvals.ts): list and decide approvals; list, create and delete policies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Enterprise (EMA)       | [`rest-ema.ts`](../packages/core/src/modules/gateway/rest-ema.ts), only with `EMA_ENABLED`: `/ema/orgs` and below (organizations, issuers with `rotate`, clients, policies, links, grants with `revoke`) for a `user` principal named in `EMA_ADMIN_SUBJECTS`, on organizations it created (else `403 principal_not_allowed` or `404`); `POST /ema/links/confirm`, `GET /ema/links` and `DELETE /ema/links/{id}` for any `user` principal, on links bound to itself                                                                                                                                                                                                                                                                                      |
+| Enterprise (EMA)       | [`rest-ema.ts`](../packages/core/src/modules/gateway/rest-ema.ts), only with `EMA_ENABLED`: `/ema/orgs` and below (organizations, which `PATCH` disables or re-enables, issuers with `rotate`, clients, policies, links, grants with `revoke`) for a `user` principal named in `EMA_ADMIN_SUBJECTS`, on organizations it created (else `403 principal_not_allowed` or `404`); `POST /ema/links/confirm`, `GET /ema/links` and `DELETE /ema/links/{id}` for any `user` principal, on links bound to itself                                                                                                                                                                                                                                                |
 | Exposure profiles      | [`rest-profiles.ts`](../packages/core/src/modules/gateway/rest-profiles.ts): `GET /profiles` (with the `effective` profile, the built-in hybrid default while none is stored), `POST /profiles`, `GET`, `PATCH` and `DELETE /profiles/{id}`; `isDefault: true` moves the owner's single default; deleting the default or demoting it with `isDefault: false` returns the owner to the built-in default, which reaches every connection, so removing a restrictive default widens reach                                                                                                                                                                                                                                                                   |
 
 Approval decisions add two more checks: the decider must be a `user` principal (never a service
@@ -658,8 +660,7 @@ version 0.
    this resource for a person's token. Introspection is not used.
 8. **Enterprise-Managed Authorization verification.** Implemented behind `EMA_ENABLED`
    ([ADR 0018](adr/0018-enterprise-managed-authorization.md)) and tested only against fake IdPs.
-   Still open: a real IdP and client proof of concept (owner steps in the ADR), wiring the
-   deployment's AgentKit entitlement check, and public clients, Client ID Metadata Documents and
-   sender-constrained tokens.
+   Still open: a real IdP and client proof of concept (owner steps in the ADR), and public
+   clients, Client ID Metadata Documents and sender-constrained tokens.
 9. **Approval continuation.** Binding a human approval into the MCP request flow (instead of a
    separate management client) is not implemented.

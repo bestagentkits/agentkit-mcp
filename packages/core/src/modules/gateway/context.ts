@@ -71,23 +71,42 @@ export interface GatewayModuleOptions {
   clientAddress?: (request: Request) => string | undefined;
   /**
    * Enterprise-Managed Authorization hooks, used only when `EMA_ENABLED` is on. `checkEntitlement`
-   * answers whether an AgentKit user holds the AgentKit entitlement that the gateway requires before
-   * an enterprise identity linked to them gets a grant. Without it every ID-JAG is refused with
-   * `access_denied`: EMA complements entitlement and never stands in for it.
+   * answers whether an enterprise identity linked to an AgentKit user may get a grant. Without it the
+   * organization registry is the entitlement ({@link organizationRegistryEntitlement}): an
+   * organization an `EMA_ADMIN_SUBJECTS` admin registered and has not disabled or deleted is
+   * entitled. A supplied hook replaces that default; a disabled organization is refused either way.
    */
   enterprise?: EnterpriseOptions;
 }
 
+/** What an entitlement decision is about, besides the linked AgentKit user. */
+export interface EntitlementRequest {
+  /** The organization whose trusted IdP issued the ID-JAG. */
+  organizationId: string;
+}
+
+/** True when the grant is entitled; false refuses with `access_denied`; a throw answers 503 and refuses. */
+export type CheckEntitlement = (agentkitSubject: string, request: EntitlementRequest) => Promise<boolean>;
+
 export interface EnterpriseOptions {
-  /** True when the AgentKit user is entitled; false refuses; a throw answers 503 and refuses. */
-  checkEntitlement?: (agentkitSubject: string) => Promise<boolean>;
+  checkEntitlement?: CheckEntitlement;
 }
 
 /** What the gateway's EMA token endpoint and admin API need beyond the shared context. */
 export interface EnterpriseRuntime {
   store: EmaStore;
   keys: JwksCache;
-  checkEntitlement: ((agentkitSubject: string) => Promise<boolean>) | undefined;
+  checkEntitlement: CheckEntitlement;
+}
+
+/**
+ * The default entitlement: the organization registry itself. Registering an organization is
+ * restricted to `EMA_ADMIN_SUBJECTS` and audited, and the extension leaves entitlement to the
+ * resource server, so an organization that a current admin registered and has not disabled or
+ * deleted is entitled. Read fresh on every token request.
+ */
+export function organizationRegistryEntitlement(store: EmaStore, adminSubjects: readonly string[]): CheckEntitlement {
+  return (_agentkitSubject, request) => store.organizationEntitled(request.organizationId, adminSubjects);
 }
 
 /** The default {@link GatewayModuleOptions.clientAddress}: Cloudflare's connecting address. */
@@ -213,20 +232,31 @@ async function build(
     now,
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
     enterprise: config.ema
-      ? {
-          store: createEmaStore(db, now),
-          // IdP key sets are public; no credential header, and no redirect is followed.
-          keys: createJwksCache(
-            createSafeFetch({
-              ...destinationPolicy,
-              maxRedirects: 0,
-              ...(options.fetch ? { fetch: options.fetch } : {}),
-            }),
-            now,
-          ),
-          checkEntitlement: options.enterprise?.checkEntitlement,
-        }
+      ? enterpriseRuntime(db, now, config.ema.adminSubjects, destinationPolicy, options)
       : undefined,
+  };
+}
+
+function enterpriseRuntime(
+  db: SqlDatabase,
+  now: () => number,
+  adminSubjects: readonly string[],
+  destinationPolicy: DestinationPolicy,
+  options: GatewayModuleOptions,
+): EnterpriseRuntime {
+  const store = createEmaStore(db, now);
+  return {
+    store,
+    // IdP key sets are public; no credential header, and no redirect is followed.
+    keys: createJwksCache(
+      createSafeFetch({
+        ...destinationPolicy,
+        maxRedirects: 0,
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      }),
+      now,
+    ),
+    checkEntitlement: options.enterprise?.checkEntitlement ?? organizationRegistryEntitlement(store, adminSubjects),
   };
 }
 

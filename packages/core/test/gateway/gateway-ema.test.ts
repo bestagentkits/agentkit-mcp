@@ -66,23 +66,35 @@ async function createIdp(issuer: string, alg: Alg) {
 type Idp = Awaited<ReturnType<typeof createIdp>>;
 
 interface Setup {
+  /**
+   * Supplies the deployment's entitlement hook, entitling exactly these AgentKit users; without it
+   * the gateway uses its default, the organization registry.
+   */
   entitled?: Set<string>;
-  withoutEntitlementCheck?: boolean;
   env?: Record<string, string>;
 }
 
 /** A gateway with EMA on, two fake IdPs reachable through the outbound fetch, and a movable clock. */
 async function emaHarness(setup: Setup = {}) {
   const idps = { a: await createIdp('https://idp-a.test', 'RS256'), b: await createIdp('https://idp-b.test', 'ES256') };
-  const entitled = setup.entitled ?? new Set(['user-1', 'user-2']);
+  const { entitled } = setup;
+  /** Every call the supplied hook received. */
+  const hookCalls: { subject: string; organizationId: string }[] = [];
   const clock = { offset: 0 };
   const h = await createGatewayHarness(
     { EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'admin-a,admin-b', ...setup.env },
     {
       now: () => Date.now() + clock.offset,
-      ...(setup.withoutEntitlementCheck
-        ? {}
-        : { enterprise: { checkEntitlement: async (subject: string) => entitled.has(subject) } }),
+      ...(entitled
+        ? {
+            enterprise: {
+              checkEntitlement: async (subject: string, request: { organizationId: string }) => {
+                hookCalls.push({ subject, organizationId: request.organizationId });
+                return entitled.has(subject);
+              },
+            },
+          }
+        : {}),
     },
     {
       intercept: (request) => {
@@ -93,7 +105,7 @@ async function emaHarness(setup: Setup = {}) {
       },
     },
   );
-  return { h, idps, entitled, clock };
+  return { h, idps, entitled, hookCalls, clock };
 }
 
 type EmaHarness = Awaited<ReturnType<typeof emaHarness>>;
@@ -572,34 +584,52 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     expect(rest.json.error).toBe('insufficient_scope');
   });
 
-  it('refuses an identity without the AgentKit entitlement, and every identity when no check is wired', async () => {
-    const t = await emaHarness({ entitled: new Set() });
-    const org = await setUpOrg(t, t.idps.a, {
+  it('entitles, by default, an organization a current EMA admin registered', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const capabilities = (await h.api('GET', '/capabilities')).json;
+    expect(capabilities.auth.enterpriseManaged).toMatchObject({
+      entitlement: 'organization-registry',
+      verified: false,
+    });
+    const org = await setUpOrg(t, idps.a, {
       admin: 'admin-a',
       name: 'acme',
       clientId: 'acme-agent',
       enterpriseSubject: 'alice',
       user: 'user-1',
     });
-    const res = await exchange(t, await t.idps.a.sign('alice', org.client.id), org.client);
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).status).toBe(200);
+    // An organization whose admin is no longer in EMA_ADMIN_SUBJECTS is not entitled any more.
+    await h.db.prepare("UPDATE ema_orgs SET owner = 'former-admin' WHERE id = ?").bind(org.orgId).run();
+    const orphaned = await exchange(t, await idps.a.sign('alice', org.client.id), org.client);
+    expect(orphaned.status).toBe(400);
+    expect(orphaned.json.error).toBe('access_denied');
+    expect(await denials(h)).toContain('no_entitlement');
+  });
+
+  it('lets a supplied entitlement hook replace the default', async () => {
+    const t = await emaHarness({ entitled: new Set() });
+    const { h, idps, hookCalls } = t;
+    expect((await h.api('GET', '/capabilities')).json.auth.enterpriseManaged.entitlement).toBe('deployment-hook');
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    // The registry would entitle this organization; the hook says no, and wins.
+    const res = await exchange(t, await idps.a.sign('alice', org.client.id), org.client);
     expect(res.status).toBe(400);
     expect(res.json.error).toBe('access_denied');
-    t.entitled.add('user-1');
-    expect((await exchange(t, await t.idps.a.sign('alice', org.client.id), org.client)).status).toBe(200);
-    expect(await denials(t.h)).toContain('no_entitlement');
-
-    const unwired = await emaHarness({ withoutEntitlementCheck: true });
-    const orgU = await setUpOrg(unwired, unwired.idps.a, {
-      admin: 'admin-a',
-      name: 'acme',
-      clientId: 'acme-agent',
-      enterpriseSubject: 'alice',
-      user: 'user-1',
-    });
-    expect((await exchange(unwired, await unwired.idps.a.sign('alice', orgU.client.id), orgU.client)).json.error).toBe(
-      'access_denied',
-    );
-    expect(await denials(unwired.h)).toContain('entitlement_not_configured');
+    expect(await denials(h)).toContain('no_entitlement');
+    t.entitled?.add('user-1');
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).status).toBe(200);
+    expect(hookCalls).toEqual([
+      { subject: 'user-1', organizationId: org.orgId },
+      { subject: 'user-1', organizationId: org.orgId },
+    ]);
   });
 
   it('honors the owner pin: only the owner administers, links and gets grants', async () => {
@@ -607,7 +637,6 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     const { h, idps } = t;
     // Another subject's token is refused outright on a pinned instance.
     expect((await h.api('GET', '/ema/orgs', await h.token(MANAGE, 'admin-b'))).status).toBe(401);
-    t.entitled.add('admin-a');
     const org = await setUpOrg(t, idps.a, {
       admin: 'admin-a',
       name: 'acme',
@@ -829,6 +858,78 @@ describe('enterprise-managed authorization: lifecycle', () => {
     for (const action of ['ema.client.remove', 'ema.issuer.remove', 'ema.org.delete']) {
       expect((await auditRows(h, action)).length, action).toBe(1);
     }
+  });
+
+  it('disables an organization: its ID-JAGs and live tokens are refused until re-enabled', async () => {
+    // A hook that entitles the user: disabling refuses whatever the entitlement decision says.
+    const t = await emaHarness({ entitled: new Set(['user-1']) });
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const admin = await h.token(MANAGE, 'admin-a', 'console');
+    const live = await accessToken(t, idps.a, org, 'alice');
+    expect(await serverNames(h, live)).toEqual(['upstream']);
+
+    // Only the organization's own admin can disable it.
+    const other = await h.api('PATCH', `/ema/orgs/${org.orgId}`, await h.token(MANAGE, 'admin-b', 'console'), {
+      disabled: true,
+    });
+    expect(other.status).toBe(404);
+    const disabled = await h.api('PATCH', `/ema/orgs/${org.orgId}`, admin, { disabled: true });
+    expect(disabled.status).toBe(200);
+    expect(disabled.json.revoked).toBe(1);
+    expect(disabled.json.org.disabledAt).toEqual(expect.any(Number));
+    expect((await h.fetchApp(RESOURCE, { method: 'POST', headers: { authorization: `Bearer ${live}` } })).status).toBe(
+      401,
+    );
+    const refused = await exchange(t, await idps.a.sign('alice', org.client.id), org.client);
+    expect(refused.status).toBe(400);
+    expect(refused.json.error).toBe('access_denied');
+    expect(await denials(h)).toContain('org_disabled');
+    expect((await auditRows(h, 'ema.org.disable'))[0]?.detail).toEqual({ revoked: 1 });
+
+    // Re-enabling admits new ID-JAGs; the revoked token stays dead.
+    const enabled = await h.api('PATCH', `/ema/orgs/${org.orgId}`, admin, { disabled: false });
+    expect(enabled.json).toMatchObject({ org: { disabledAt: null }, revoked: 0 });
+    expect((await auditRows(h, 'ema.org.enable')).length).toBe(1);
+    const fresh = await accessToken(t, idps.a, org, 'alice');
+    expect(await serverNames(h, fresh)).toEqual(['upstream']);
+    expect((await h.fetchApp(RESOURCE, { method: 'POST', headers: { authorization: `Bearer ${live}` } })).status).toBe(
+      401,
+    );
+
+    // The resource server checks the organization itself on every request, not only the revocation.
+    await h.db.prepare('UPDATE ema_orgs SET disabled_at = ? WHERE id = ?').bind(Date.now(), org.orgId).run();
+    expect((await h.fetchApp(RESOURCE, { method: 'POST', headers: { authorization: `Bearer ${fresh}` } })).status).toBe(
+      401,
+    );
+    expect((await h.api('PATCH', `/ema/orgs/${org.orgId}`, admin, {})).status).toBe(400);
+  });
+
+  it('refuses the live tokens and ID-JAGs of a removed organization', async () => {
+    const t = await emaHarness();
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    const live = await accessToken(t, idps.a, org, 'alice');
+    const deleted = await h.api('DELETE', `/ema/orgs/${org.orgId}`, await h.token(MANAGE, 'admin-a', 'console'));
+    expect(deleted.json).toEqual({ deleted: true, revoked: 1 });
+    expect((await h.fetchApp(RESOURCE, { method: 'POST', headers: { authorization: `Bearer ${live}` } })).status).toBe(
+      401,
+    );
+    // Its issuer is trusted by no organization any more.
+    expect((await exchange(t, await idps.a.sign('alice', org.client.id), org.client)).json.error).toBe('invalid_grant');
   });
 
   it('keeps organization management to the configured admins', async () => {

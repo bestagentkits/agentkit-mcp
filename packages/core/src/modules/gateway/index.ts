@@ -55,7 +55,13 @@ import {
   touchServiceTenant,
 } from './service-tenants.js';
 
-export { destinationPolicyFor, type GatewayContext, type GatewayModuleOptions } from './context.js';
+export {
+  type CheckEntitlement,
+  destinationPolicyFor,
+  type EntitlementRequest,
+  type GatewayContext,
+  type GatewayModuleOptions,
+} from './context.js';
 export { MAX_ALIAS_LENGTH, toolAlias } from './exposure.js';
 export {
   API_MUTATIONS_PER_DAY,
@@ -364,6 +370,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     // An enterprise principal acts on its linked user's rows, narrowed to its organization's policy
     // (see enterpriseScopedContext); it never holds mcp:manage and never decides approvals.
     enterprisePrincipals: true,
+    enterpriseEntitlement: options.enterprise?.checkEntitlement ? 'deployment-hook' : 'organization-registry',
     available(services) {
       if (!services.db) return { ok: false, reason: 'needs a database binding' };
       if (!services.config.dataEncryptionKeys) return { ok: false, reason: 'needs DATA_ENCRYPTION_KEYS' };

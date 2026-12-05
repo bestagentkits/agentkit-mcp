@@ -475,6 +475,7 @@ export const MIGRATIONS: readonly Migration[] = [
         owner TEXT NOT NULL,
         name TEXT NOT NULL,
         audience TEXT NOT NULL,
+        disabled_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         UNIQUE (owner, name)

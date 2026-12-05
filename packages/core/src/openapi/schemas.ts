@@ -446,6 +446,9 @@ export const EmaOrgView = z.object({
   audience: z
     .string()
     .describe("The exact `aud` every ID-JAG for this organization carries: this gateway's EMA issuer"),
+  disabledAt: timestamp()
+    .nullable()
+    .describe('When an admin disabled the organization; while set it is not entitled and none of its grants work'),
   createdAt: timestamp(),
   updatedAt: timestamp(),
 });
@@ -512,6 +515,7 @@ export const EmaOrgDetail = z.object({
   clients: z.array(EmaClientView),
   policies: z.array(EmaPolicyView),
 });
+export const EmaOrgUpdated = z.object({ org: EmaOrgView, revoked: revoked() });
 export const EmaOrgDeleted = z.object({ deleted: z.literal(true), revoked: revoked() });
 export const EmaRemoved = z.object({ removed: z.literal(true), revoked: revoked() });
 export const EmaIssuerEnvelope = z.object({ issuer: EmaIssuerView });

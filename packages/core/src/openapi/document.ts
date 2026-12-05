@@ -19,6 +19,7 @@ import { ConnectionPatch, NewConnectionBody } from '../modules/gateway/rest-conn
 import {
   ConfirmEmaLinkBody,
   EmaLinkPatch,
+  EmaOrgPatch,
   EmaPolicyPatch,
   NewEmaClientBody,
   NewEmaIssuerBody,
@@ -90,6 +91,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   ProfilePatchRequest: ProfilePatch,
   NewJobRequest: NewJobBody,
   NewEmaOrgRequest: NewEmaOrgBody,
+  EmaOrgPatchRequest: EmaOrgPatch,
   NewEmaIssuerRequest: NewEmaIssuerBody,
   RotateEmaIssuerRequest: RotateEmaIssuerBody,
   NewEmaClientRequest: NewEmaClientBody,
@@ -153,6 +155,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   EmaOrgList: S.EmaOrgList,
   EmaOrgEnvelope: S.EmaOrgEnvelope,
   EmaOrgDetail: S.EmaOrgDetail,
+  EmaOrgUpdated: S.EmaOrgUpdated,
   EmaOrgDeleted: S.EmaOrgDeleted,
   EmaRemoved: S.EmaRemoved,
   EmaIssuerEnvelope: S.EmaIssuerEnvelope,
@@ -705,6 +708,16 @@ const EMA_OPERATIONS: readonly Operation[] = [
     operationId: 'getEmaOrg',
     summary: 'An organization with its issuers, clients and policies',
     ok: { 200: 'EmaOrgDetail' },
+  }),
+  emaAdmin({
+    method: 'patch',
+    path: '/ema/orgs/{orgId}',
+    operationId: 'updateEmaOrg',
+    summary: 'Disable or re-enable an organization',
+    description:
+      'A disabled organization is not entitled: the token endpoint refuses its ID-JAGs and every live grant is revoked. Re-enabling does not bring back a revoked grant; clients present a new ID-JAG.',
+    body: 'EmaOrgPatchRequest',
+    ok: { 200: 'EmaOrgUpdated' },
   }),
   emaAdmin({
     method: 'delete',

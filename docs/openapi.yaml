@@ -2845,6 +2845,85 @@ paths:
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "mcp:manage"
+    patch:
+      operationId: updateEmaOrg
+      tags:
+        - enterprise
+      summary: "Disable or re-enable an organization"
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created. A disabled organization is not entitled: the token endpoint refuses its ID-JAGs and every live grant is revoked. Re-enabling does not bring back a revoked grant; clients present a new ID-JAG."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/EmaOrgPatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EmaOrgUpdated"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
     delete:
       operationId: deleteEmaOrg
       tags:
@@ -5638,6 +5717,12 @@ components:
                     idJagDraft:
                       type: string
                       description: "The ID-JAG draft revision the validation follows"
+                    entitlement:
+                      type: string
+                      enum:
+                        - organization-registry
+                        - deployment-hook
+                      description: "What entitles a grant: the organization registry (an organization a current EMA admin registered and has not disabled), or a hook the deployment supplies"
                     verified:
                       type: boolean
                       const: false
@@ -5648,6 +5733,7 @@ components:
                     - tokenEndpoint
                     - specRevision
                     - idJagDraft
+                    - entitlement
                     - verified
                   additionalProperties: false
                 - type: "null"
@@ -5831,6 +5917,12 @@ components:
         audience:
           type: string
           description: "The exact `aud` every ID-JAG for this organization carries: this gateway's EMA issuer"
+        disabledAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+          description: "When an admin disabled the organization; while set it is not entitled and none of its grants work"
         createdAt:
           type: integer
           description: "Unix time in milliseconds"
@@ -5841,6 +5933,7 @@ components:
         - id
         - name
         - audience
+        - disabledAt
         - createdAt
         - updatedAt
       additionalProperties: false
@@ -6089,6 +6182,18 @@ components:
         - issuers
         - clients
         - policies
+      additionalProperties: false
+    EmaOrgUpdated:
+      type: object
+      properties:
+        org:
+          "$ref": "#/components/schemas/EmaOrgView"
+        revoked:
+          type: integer
+          description: "Live grants this change revoked"
+      required:
+        - org
+        - revoked
       additionalProperties: false
     EmaOrgDeleted:
       type: object
@@ -6638,6 +6743,14 @@ components:
           maxLength: 2048
       required:
         - name
+      additionalProperties: false
+    EmaOrgPatchRequest:
+      type: object
+      properties:
+        disabled:
+          type: boolean
+      required:
+        - disabled
       additionalProperties: false
     NewEmaIssuerRequest:
       type: object

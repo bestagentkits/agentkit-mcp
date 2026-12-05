@@ -131,17 +131,33 @@ authority.
 11. **Lifecycle, each step audited.** Revocation happens first, then the change that caused it, so
     a failure in between leaves access revoked: admin revoke of one grant, membership change (a
     link's role), policy change or deletion, link deletion and user unlink, issuer removal, issuer
-    key rotation (with an optional new JWKS URL; the cache is dropped), client removal and
-    organization deletion. Audit rows carry `org:<id>/link:<id>/grant:<id>` in a new
+    key rotation (with an optional new JWKS URL; the cache is dropped), client removal,
+    organization disable (`PATCH /api/v1/ema/orgs/{id}` with `{"disabled": true}`) and
+    organization deletion. A disabled organization's grants are also refused by the per-request
+    lookup, which requires the organization enabled and unchanged since the grant was issued, so
+    re-enabling never revives a grant; clients present a new ID-JAG. Audit rows carry `org:<id>/link:<id>/grant:<id>` in a new
     `audit_events.enterprise` column; token endpoint refusals for a trusted issuer are audited under
     the organization's admin once per reason and minute, and assertions from untrusted issuers are
     not audited at all, so unauthenticated callers cannot fill the audit table. Grant rows are
     kept 24 hours past expiry for the admin's grant list.
-12. **EMA complements entitlement.** The token endpoint issues nothing until a deployment-supplied
-    `GatewayModuleOptions.enterprise.checkEntitlement(agentkitSubject)` answers true for the linked
-    user. Without that hook (the default on both adapters today) every ID-JAG is refused with
-    `access_denied`; a hook that throws answers `503`. With `GATEWAY_OWNER_SUBJECT` set, a link
-    bound to anyone else gets no grant and its tokens are refused.
+12. **The organization registry is the default entitlement.** The token endpoint issues a grant
+    only when the entitlement decision answers true. By default, on both adapters and with nothing
+    else to configure, that decision is the registry itself
+    ([`organizationRegistryEntitlement`](../../packages/core/src/modules/gateway/context.ts)): the
+    organization exists, is not disabled, and the admin who registered it is still in
+    `EMA_ADMIN_SUBJECTS`, read fresh on every token request. Why this is enough: registering an
+    organization, trusting its IdP, registering its clients and declaring links are restricted to
+    the configured admins and audited, each link is confirmed by the AgentKit user it binds, and
+    the extension specification leaves entitlement to the resource server's own policy rather than
+    defining an entitlement source. An earlier draft refused every ID-JAG until a deployment wired
+    a hook, which left the feature unusable on both adapters without adding protection the
+    admin-gated registry does not already give. An embedder that supplies
+    `GatewayModuleOptions.enterprise.checkEntitlement(agentkitSubject, { organizationId })`
+    replaces the default (for example to require a paid AgentKit plan for the linked user); a hook
+    that throws answers `503`. A disabled organization is refused either way, before its keys are
+    fetched. The capability registry states the source as `auth.enterpriseManaged.entitlement`
+    (`organization-registry` or `deployment-hook`). With `GATEWAY_OWNER_SUBJECT` set, a link bound
+    to anyone else gets no grant and its tokens are refused.
 13. **Coexistence with service principals** ([ADR 0011](0011-service-principals-and-machine-identity.md)).
     The two are disjoint: a service principal works in its own client tenant and holds no link; an
     enterprise principal works in its linked person's tenant and is never a service. The token
@@ -155,21 +171,23 @@ authority.
 ## Verification status
 
 A real proof of concept is not possible from this repository: it needs an enterprise IdP tenant
-that issues ID-JAGs, an MCP client with EMA enabled for that tenant, and a deployed gateway whose
-deployment wires an entitlement check. The tests in
+that issues ID-JAGs, an MCP client with EMA enabled for that tenant, and a deployed gateway with
+the mode on. The tests in
 [`gateway-ema.test.ts`](../../packages/core/test/gateway/gateway-ema.test.ts) drive the whole flow
 against fake IdPs whose keys are generated per test: two organizations and users, expired and
 replayed assertions, revoked grants, issuer and audience mismatch, forged signatures, wrong scope,
-missing entitlement, membership and policy changes, key rotation, cross-organization attempts and
-the mode off. They prove this implementation matches the specification as read; they do not prove
+the registry entitlement and a hook replacing it, organization disable and deletion, membership
+and policy changes, key rotation, cross-organization attempts and the mode off; each adapter's
+tests check that the default entitlement is in place with nothing extra configured. The
+`verified: false` marking stays until a real IdP proof of concept. They prove this implementation matches the specification as read; they do not prove
 interoperability.
 
 ### Owner steps to run a real proof of concept
 
-1. **Wire entitlement.** In the deployment that builds the gateway module, pass
-   `createGatewayModule({ enterprise: { checkEntitlement } })`, where `checkEntitlement` answers
-   whether an AgentKit user id holds the entitlement the hosted service requires (for example a
-   call to the AgentKit account service). Without it every request is refused.
+1. **Choose the entitlement.** Nothing is needed for the default (the organization registry). To
+   require more, such as a paid AgentKit plan, pass
+   `createGatewayModule({ enterprise: { checkEntitlement } })` in the deployment that builds the
+   gateway module.
 2. **Enable on staging only.** Set `EMA_ENABLED=true` and `EMA_ADMIN_SUBJECTS=<your AgentKit user
    id>` on the staging Worker (leave `EMA_ISSUER` unset to use `https://<staging host>/ema`), deploy,
    and check `GET /.well-known/oauth-authorization-server/ema` and `GET /api/v1/capabilities`.
@@ -188,8 +206,8 @@ interoperability.
 6. **Configure the client** with the gateway's MCP URL, the client ID and secret, and EMA for the
    IdP tenant. Sign in at the IdP, call a tool, and confirm the audit shows `ema.token.issue` and a
    `gateway.tool.invoke` row with the `enterprise` column set.
-7. **Exercise revocation**: change the link's role, delete the policy, rotate the issuer and
-   unlink, checking each time that the client's next request is refused and a new ID-JAG reflects
+7. **Exercise revocation**: change the link's role, delete the policy, rotate the issuer, disable
+   and re-enable the organization, and unlink, checking each time that the client's next request is refused and a new ID-JAG reflects
    the change.
 8. **Record the result** (IdP, client, versions, what worked and any deviation) in this ADR and
    flip `verified` in [`capabilities.ts`](../../packages/core/src/capabilities.ts) only for the

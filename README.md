@@ -69,9 +69,11 @@ only what the code in this repository does today.
   explicitly linked to (the user confirms a one-time code), narrowed to the role's scopes (never
   `mcp:manage`), approved upstream origins and exposure profile, and is never forwarded upstream.
   Organizations, trusted issuers, clients, role policies, links and grants are managed under
-  `/api/v1/ema/...` by `EMA_ADMIN_SUBJECTS`; a role change, policy change, unlink, issuer removal or
-  key rotation ends live tokens at their next request. The AgentKit entitlement stays required: a
-  deployment must wire an entitlement check, and without one every ID-JAG is refused. See
+  `/api/v1/ema/...` by `EMA_ADMIN_SUBJECTS`; a role change, policy change, unlink, issuer removal,
+  key rotation, or disabling or deleting the organization ends live tokens at their next request.
+  Entitlement needs no extra configuration: an organization an `EMA_ADMIN_SUBJECTS` admin
+  registered and has not disabled or deleted is entitled, and an embedder can replace that default
+  with its own `checkEntitlement` hook. Still advertised as unverified (no real IdP proof yet). See
   [ADR 0018](docs/adr/0018-enterprise-managed-authorization.md) and the
   [auth contract](docs/auth-contract.md#enterprise-principals-enterprise-managed-authorization).
 - **MCP over MCP gateway** (`MODULES=gateway`, on in staging): each signed-in user connects their own

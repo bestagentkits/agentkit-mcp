@@ -129,6 +129,11 @@ export const CapabilitiesDocument = z
             .describe('Where an ID-JAG is exchanged for an access token (RFC 7523 JWT bearer grant)'),
           specRevision: z.string().describe('The MCP extension revision implemented'),
           idJagDraft: z.string().describe('The ID-JAG draft revision the validation follows'),
+          entitlement: z
+            .enum(['organization-registry', 'deployment-hook'])
+            .describe(
+              'What entitles a grant: the organization registry (an organization a current EMA admin registered and has not disabled), or a hook the deployment supplies',
+            ),
           verified: z
             .literal(false)
             .describe('Not yet verified end to end with a real enterprise identity provider or MCP client'),
@@ -422,6 +427,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
             tokenEndpoint: `${new URL(config.resourceUrl).origin}${EMA_TOKEN_PATH}`,
             specRevision: EMA_SPEC_REVISION,
             idJagDraft: ID_JAG_DRAFT,
+            entitlement: gateway?.enterpriseEntitlement ?? 'organization-registry',
             verified: false,
           }
         : null,

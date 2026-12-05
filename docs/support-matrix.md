@@ -89,7 +89,7 @@ the tool disappears without it.
 | `modules`       | Each module, whether it runs here, why not, `servicePrincipals`: whether a service principal (OAuth client credentials) may use it, and `enterprisePrincipals`: whether an Enterprise-Managed Authorization principal may                                                                                                                                                                                                          |
 | `tools`         | Every tool this instance can serve, the module that registers it and the scopes an authenticated caller needs for it; module tools only while their module runs                                                                                                                                                                                                                                                                    |
 | `content`       | Whether resources, prompts and completions are served (resources always, for the skills) and the running modules that serve them                                                                                                                                                                                                                                                                                                   |
-| `auth`          | `AUTH_MODE`, the resource, the authorization server, the protected resource metadata URL and the advertised scopes; with `EMA_ENABLED`, the EMA issuer among the authorization servers and `enterpriseManaged` (issuer, metadata URL, token endpoint, spec revision, ID-JAG draft, `verified: false`), else `null`                                                                                                                 |
+| `auth`          | `AUTH_MODE`, the resource, the authorization server, the protected resource metadata URL and the advertised scopes; with `EMA_ENABLED`, the EMA issuer among the authorization servers and `enterpriseManaged` (issuer, metadata URL, token endpoint, spec revision, ID-JAG draft, the entitlement source, `verified: false`), else `null`                                                                                         |
 | `upstream`      | While the gateway runs: upstream OAuth, approval of new tools, resources and prompts, the result size cap, `exposure` (the exposure modes, the default mode, the hybrid and direct tool limits, and the scopes direct tools need) and `content` (the gateway's own prompts, the scopes gateway and upstream content need, the list page size, the items stored per connection and kind, and the completion value cap); else `null` |
 | `subscriptions` | Whether `subscriptions/listen` delivers `list_changed` (a running module offers a change feed), that per-resource subscriptions are not served, and the poll interval, stream lifetime and per-instance stream cap per owner                                                                                                                                                                                                       |
 | `telemetry`     | Whether OpenTelemetry traces are exported (`OTEL_EXPORTER_OTLP_ENDPOINT` set) and whether metrics are (`OTEL_METRICS_EXPORTER=otlp`), never the collector or its headers                                                                                                                                                                                                                                                           |
@@ -155,11 +155,13 @@ capabilities the MCP server advertises.
   deployment: with `EMA_ENABLED=true` the gateway serves EMA authorization server metadata and
   `POST /api/v1/ema/token` for the `io.modelcontextprotocol/enterprise-managed-authorization`
   extension (2026-07-28, ID-JAG draft 06). ID-JAG validation, issuer confusion, cross-organization
-  and replay refusals, linking, policy narrowing, revocation, entitlement and coexistence with
+  and replay refusals, linking, policy narrowing, revocation, organization disable, the default
+  entitlement (the organization registry) and a hook replacing it, and coexistence with
   service principals are covered by UNIT against a fake IdP with keys generated in the tests
   ([`gateway-ema.test.ts`](../packages/core/test/gateway/gateway-ema.test.ts)). No real IdP or
-  enterprise client has run the flow, neither adapter wires the required entitlement hook yet (so
-  every ID-JAG is refused with `access_denied`), and the registry says `verified: false`
+  enterprise client has run the flow; both adapters use the default entitlement with nothing extra
+  configured (UNIT, [`worker-ema.test.ts`](../apps/worker/test/worker-ema.test.ts),
+  [`server.test.ts`](../apps/node/test/server.test.ts)), and the registry says `verified: false`
   ([ADR 0018](adr/0018-enterprise-managed-authorization.md#verification-status)).
 - **Change notifications are verified in-process and over local HTTP only.** The listen
   acknowledgement is checked on both adapters (CONF). Notifications after a change, per-owner

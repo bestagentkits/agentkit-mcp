@@ -85,7 +85,7 @@ type RefusalReason =
   | 'no_policy'
   | 'no_scope'
   | 'no_entitlement'
-  | 'entitlement_not_configured'
+  | 'org_disabled'
   | 'owner_pin';
 
 function tokenError(c: Context, code: TokenErrorCode, extra: { basic?: boolean; retryAfter?: number } = {}) {
@@ -200,7 +200,7 @@ const REFUSAL_CODES: Partial<Record<RefusalReason, TokenErrorCode>> = {
   not_linked: 'access_denied',
   no_policy: 'access_denied',
   no_entitlement: 'access_denied',
-  entitlement_not_configured: 'access_denied',
+  org_disabled: 'access_denied',
   owner_pin: 'access_denied',
   no_scope: 'invalid_scope',
 };
@@ -269,6 +269,8 @@ export function registerEmaTokenRoute(
       const presented = await hashSecret(credentials.secret);
       if (!stored) return refuse('unknown_client');
       if (!sameHash(stored, presented)) return refuse('wrong_client_secret');
+      // A disabled organization grants nothing, whatever the entitlement decision would say.
+      if (trusted.org.disabledAt !== null) return refuse('org_disabled');
 
       let verified: Awaited<ReturnType<typeof verifyIdJag>>;
       try {
@@ -296,11 +298,10 @@ export function registerEmaTokenRoute(
       const scopes = grantedScopes(policy.scopes, verified.scopes, requested);
       if (scopes.length === 0) return refuse('no_scope');
 
-      // EMA complements the AgentKit entitlement and never stands in for it.
-      if (!enterprise.checkEntitlement) return refuse('entitlement_not_configured');
+      // The deployment's hook when supplied, else the organization registry itself.
       let entitled: boolean;
       try {
-        entitled = await enterprise.checkEntitlement(link.agentkitSubject);
+        entitled = await enterprise.checkEntitlement(link.agentkitSubject, { organizationId: trusted.org.id });
       } catch (error) {
         console.error('ema entitlement check failed', error instanceof Error ? error.name : 'unknown');
         return tokenError(c, 'temporarily_unavailable');

@@ -52,6 +52,8 @@ export interface EmaOrg {
   id: string;
   name: string;
   audience: string;
+  /** When an admin disabled the organization, or null while it is enabled. */
+  disabledAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -128,6 +130,7 @@ export type EmaRevocationReason =
   | 'issuer_removed'
   | 'key_rotated'
   | 'client_removed'
+  | 'org_disabled'
   | 'org_deleted';
 
 /** A role or organization name: lowercase letters, digits, `_` and `-`, starting with a letter. */

@@ -88,6 +88,7 @@ export {
 export {
   affordableUnits,
   BUILTIN_DEFAULT_PROFILE,
+  type CheckEntitlement,
   createGatewayModule,
   createRunBudget,
   DEFAULT_AUDIT_RETENTION_DAYS,
@@ -96,6 +97,7 @@ export {
   DEFAULT_RATE_LIMITS,
   type DeferredStep,
   destinationPolicyFor,
+  type EntitlementRequest,
   EXPOSURE_MODES,
   type ExposureMode,
   type ExposureProfile,

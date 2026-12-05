@@ -22,7 +22,7 @@ import {
  * Storage of Enterprise-Managed Authorization. Every admin operation takes the admin's subject
  * (`owner`) and touches only organizations that subject created; child rows are reached through
  * their organization, so one admin can never read or change another's organization. Every change
- * that can narrow what a grant was issued for (membership, policy, link, issuer, client) revokes the
+ * that can narrow what a grant was issued for (membership, policy, link, issuer, client, organization) revokes the
  * affected grants in the same batch, so the next request with their tokens is refused.
  */
 
@@ -31,6 +31,7 @@ interface OrgRow {
   owner: string;
   name: string;
   audience: string;
+  disabled_at: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -92,6 +93,7 @@ const toOrg = (row: OrgRow): EmaOrg => ({
   id: row.id,
   name: row.name,
   audience: row.audience,
+  disabledAt: row.disabled_at,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
@@ -284,6 +286,41 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
         clients: clients.results.map(toClient),
         policies: policies.results.map(toPolicy),
       };
+    },
+
+    /**
+     * Disable or re-enable an organization. Disabling revokes every live grant first, then marks
+     * the row; the resource server also refuses any grant issued before the row last changed, and the
+     * token endpoint refuses a disabled organization, so nothing it holds works until re-enabled.
+     * Null when the admin has no such organization.
+     */
+    async setOrgDisabled(
+      owner: string,
+      orgId: string,
+      disabled: boolean,
+    ): Promise<{ org: EmaOrg; revoked: number } | null> {
+      const current = await ownedOrg(owner, orgId);
+      if (!current) return null;
+      if ((current.disabled_at !== null) === disabled) return { org: toOrg(current), revoked: 0 };
+      const revoked = disabled ? await revokeNow('org_id = ?', [orgId], 'org_disabled') : 0;
+      const at = now();
+      const row = await db
+        .prepare('UPDATE ema_orgs SET disabled_at = ?, updated_at = ? WHERE owner = ? AND id = ? RETURNING *')
+        .bind(disabled ? at : null, at, owner, orgId)
+        .first<OrgRow>();
+      return row ? { org: toOrg(row), revoked } : null;
+    },
+
+    /**
+     * Whether an organization is entitled under the default entitlement: it exists, is not disabled,
+     * and the admin who registered it is still one of `adminSubjects`.
+     */
+    async organizationEntitled(orgId: string, adminSubjects: readonly string[]): Promise<boolean> {
+      const row = await db
+        .prepare('SELECT owner FROM ema_orgs WHERE id = ? AND disabled_at IS NULL')
+        .bind(orgId)
+        .first<{ owner: string }>();
+      return row !== null && adminSubjects.includes(row.owner);
     },
 
     /** Delete an organization with every issuer, client, policy, link and grant it holds. */
@@ -646,7 +683,7 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
       const row = await db
         .prepare(
           `SELECT i.*, o.owner AS org_owner, o.name AS org_name, o.audience AS org_audience,
-                  o.created_at AS org_created_at, o.updated_at AS org_updated_at
+                  o.disabled_at AS org_disabled_at, o.created_at AS org_created_at, o.updated_at AS org_updated_at
            FROM ema_issuers i JOIN ema_orgs o ON o.id = i.org_id
            WHERE i.issuer = ? AND i.tenant = ?`,
         )
@@ -656,6 +693,7 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
             org_owner: string;
             org_name: string;
             org_audience: string;
+            org_disabled_at: number | null;
             org_created_at: number;
             org_updated_at: number;
           }
@@ -668,6 +706,7 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
           id: row.org_id,
           name: row.org_name,
           audience: row.org_audience,
+          disabledAt: row.org_disabled_at,
           createdAt: row.org_created_at,
           updatedAt: row.org_updated_at,
         },
@@ -770,7 +809,8 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
     /**
      * The live grant behind an access token hash, in one query. Live means not revoked or expired,
      * its link still active and bound to the same AgentKit user, its issuer still trusted by the same
-     * organization, and its role's policy present and unchanged since the grant was issued.
+     * organization, its role's policy present and unchanged since the grant was issued, and its
+     * organization enabled and unchanged since then (so disabling, even re-enabled, ends it).
      */
     async findLiveGrant(tokenHash: string): Promise<LiveGrant | null> {
       const at = now();
@@ -782,7 +822,7 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
              AND l.agentkit_subject = g.agentkit_subject AND l.updated_at <= g.issued_at
            JOIN ema_issuers i ON i.id = g.issuer_id AND i.org_id = g.org_id AND i.updated_at <= g.issued_at
            JOIN ema_policies p ON p.org_id = g.org_id AND p.role = l.role AND p.updated_at <= g.issued_at
-           JOIN ema_orgs o ON o.id = g.org_id
+           JOIN ema_orgs o ON o.id = g.org_id AND o.disabled_at IS NULL AND o.updated_at <= g.issued_at
            WHERE g.token_hash = ? AND g.revoked_at IS NULL AND g.expires_at > ?`,
         )
         .bind(tokenHash, at)
