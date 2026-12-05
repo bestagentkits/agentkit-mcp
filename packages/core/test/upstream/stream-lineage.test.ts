@@ -49,6 +49,11 @@ describe('event id scanner', () => {
     expect(ids.has('e1')).toBe(true);
   });
 
+  it('keeps an empty line that follows a lone LF chunk ending a split CRLF', () => {
+    // Only the first LF after a CR belongs to it; the next chunk's LF is the event's empty line.
+    expect(scan('id: e1\ndata: x\r', '\n', '\n').has('e1')).toBe(true);
+  });
+
   it('ignores an id containing NUL and keeps the previous one', () => {
     const ids = scan('id: e1\ndata: x\n\n', 'id: e\u00002\ndata: y\n\n');
     expect(ids.has('e1')).toBe(true);
@@ -153,6 +158,15 @@ describe('stream lineage', () => {
     // A resume matching no stream also counts for a new own stream besides the background one.
     expect((await exchange(lineage, get('lost'), 'id: 9\ndata: x\n\n')).resume).toBe('unsure');
     expect(lineage.route(get('9')).resume).toBe('unsure');
+  });
+
+  it('records nothing for a resume that is routed but never answered', () => {
+    const lineage = new StreamLineage();
+    // The new own stream it would continue is left for track() to open, so a refused resume
+    // leaves no stream behind.
+    const route = lineage.route(get('lost'));
+    expect(route).toMatchObject({ resume: 'unsure', opensOwn: true });
+    expect(route.sinks).toHaveLength(1);
   });
 
   it('passes other responses through untouched', async () => {

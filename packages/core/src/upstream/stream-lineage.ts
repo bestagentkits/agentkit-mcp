@@ -55,7 +55,10 @@ export class EventIdScanner {
   push(chunk: string): void {
     let text = chunk;
     // A CRLF split across chunks is one line end, not a CR line end and an empty line.
-    if (this.afterCR && text.startsWith('\n')) text = text.slice(1);
+    if (this.afterCR && text.startsWith('\n')) {
+      text = text.slice(1);
+      this.afterCR = false;
+    }
     if (text === '') return;
     this.afterCR = text.endsWith('\r');
     const lines = (this.pending + text).split(/\r\n|\r|\n/);
@@ -101,6 +104,8 @@ export interface StreamRoute {
   resume?: ResumeAttribution;
   /** Unset for a request that opens a new own response stream (a POST). */
   sinks?: StreamIds[];
+  /** Its events also count for a new own stream, opened only once a response is tracked. */
+  opensOwn?: boolean;
 }
 
 /** The latest event ids of every stream of one operation. */
@@ -118,15 +123,20 @@ export class StreamLineage {
     if (own.length > 0 && !background) return { resume: 'own', sinks: own };
     if (own.length === 0 && background) return { resume: 'background', sinks: [this.background] };
     // An unsure resume's events count for every stream it may continue, and for a new own stream
-    // when it matched none, so its later resumes stay unsure instead of looking certain.
-    return { resume: 'unsure', sinks: [this.background, ...(own.length > 0 ? own : [this.openOwn()])] };
+    // when it matched none, so its later resumes stay unsure instead of looking certain. Routing
+    // records nothing itself: that new stream opens only if a response is tracked.
+    if (own.length > 0) return { resume: 'unsure', sinks: [this.background, ...own] };
+    return { resume: 'unsure', sinks: [this.background], opensOwn: true };
   }
 
   /** Pass an event-stream response through unchanged, recording its event ids for its route. */
   track(response: Response, route: StreamRoute): Response {
     const type = response.headers.get('content-type')?.toLowerCase() ?? '';
     if (!response.ok || !response.body || !type.includes('text/event-stream')) return response;
-    const scanner = new EventIdScanner(route.sinks ?? [this.openOwn()]);
+    const sinks = route.sinks ?? [];
+    const scanner = new EventIdScanner(
+      route.sinks === undefined || route.opensOwn ? [...sinks, this.openOwn()] : sinks,
+    );
     const decoder = new TextDecoder();
     const traced = response.body.pipeThrough(
       new TransformStream<Uint8Array, Uint8Array>({
