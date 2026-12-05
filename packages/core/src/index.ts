@@ -56,6 +56,20 @@ export {
   type SkillxConfig,
 } from './config.js';
 export {
+  DEFAULT_DELIVERIES_PER_RUN,
+  EVENT_TYPE_NAMES,
+  EVENT_TYPES,
+  type EventDeliveryResult,
+  type EventDispatchResult,
+  type EventType,
+  eventCatalog,
+  generateWebhookSecret,
+  signWebhook,
+  verifyWebhook,
+  type WebhookHeaders,
+  type WebhookVerification,
+} from './events/index.js';
+export {
   createGatewayApp,
   type GatewayAppDeps,
   protectedResourceMetadata,

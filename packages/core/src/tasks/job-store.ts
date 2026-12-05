@@ -1,5 +1,5 @@
 import { canonicalJson } from '../policy/canonical-json.js';
-import type { SqlDatabase, SqlValue } from '../store/sql.js';
+import { batchChanges, type SqlDatabase, type SqlValue } from '../store/sql.js';
 
 /**
  * Durable jobs: the storage and state machine behind MCP Tasks and the management API's long
@@ -498,11 +498,6 @@ export async function maintainJobs(
     db
       .prepare('DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE expires_at <= ? LIMIT ?)')
       .bind(now - options.purgeGraceMs, options.purgeLimit ?? options.limit),
-  ])) as Array<{ meta?: { changes?: number }; changes?: number | bigint } | undefined>;
-  return { expired: changesOf(expired), cancelled: changesOf(cancelled), purged: changesOf(purged) };
-}
-
-/** Rows changed by one batched statement: D1 reports `meta.changes`, `node:sqlite` `changes`. */
-function changesOf(result: { meta?: { changes?: number }; changes?: number | bigint } | undefined): number {
-  return Number(result?.meta?.changes ?? result?.changes ?? 0);
+  ])) as unknown[];
+  return { expired: batchChanges(expired), cancelled: batchChanges(cancelled), purged: batchChanges(purged) };
 }

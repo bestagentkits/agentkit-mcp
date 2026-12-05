@@ -10,6 +10,7 @@ import { registerCatalogItemRoutes } from './rest-catalog-items.js';
 import { registerConnectionRoutes } from './rest-connections.js';
 import { registerEmaRoutes } from './rest-ema.js';
 import { registerEmaTokenRoute } from './rest-ema-token.js';
+import { registerEventRoutes } from './rest-events.js';
 import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
 import { registerJobRoutes } from './rest-jobs.js';
@@ -84,6 +85,8 @@ export function registerGatewayRoutes(
   registerProfileRoutes(api);
   registerJobRoutes(api);
   if (services.config.ema) registerEmaRoutes(api, services.config.ema);
+  // MCP Events stay unmounted (404) unless the operator turns them on.
+  if (services.config.mcpEventsEnabled) registerEventRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     console.error('gateway api error', error instanceof Error ? error.name : 'unknown');

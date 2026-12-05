@@ -1,5 +1,5 @@
 import { classifyToolRisk } from '../policy/risk.js';
-import type { SqlDatabase, SqlStatement } from '../store/sql.js';
+import type { BatchExtension, SqlDatabase, SqlStatement } from '../store/sql.js';
 import {
   type CatalogRow,
   type CatalogState,
@@ -64,6 +64,15 @@ const UPSERT_ASSIGNMENTS = `title = excluded.title, description = excluded.descr
 
 const json = (value: unknown) => (value === undefined || value === null ? null : JSON.stringify(value));
 
+/** One existing tool a refresh redefined: its fingerprint before and after, and its revision before. */
+export interface SchemaChange {
+  name: string;
+  previousFingerprint: string;
+  fingerprint: string;
+  /** The tool's `revision` before this change; the refresh's batch raises it by one. */
+  previousRevision: number;
+}
+
 /**
  * Per-owner cache of upstream tool metadata in `catalog_tools`. Every query filters on `owner`. A
  * refresh replaces one connection's rows atomically: new tools are added, a changed fingerprint
@@ -75,7 +84,21 @@ const json = (value: unknown) => (value === undefined || value === null ? null :
  * is computed in SQL from the stored approved fingerprint, so a racing refresh or approval is never
  * overwritten with a stale read.
  */
-export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
+export interface CatalogOptions {
+  /**
+   * Statements appended to a refresh's batch when it redefines existing tools (the MCP Events
+   * outbox). Not called when no existing tool's fingerprint changed; `afterCommit` runs once the
+   * batch committed.
+   */
+  onSchemaChanged?: (
+    owner: string,
+    connectionId: string,
+    changes: SchemaChange[],
+    at: number,
+  ) => Promise<BatchExtension | null>;
+}
+
+export function createCatalog(db: SqlDatabase, now: () => number = Date.now, catalogOptions: CatalogOptions = {}) {
   async function get(owner: string, connectionId: string, name: string): Promise<CatalogTool | null> {
     const row = await db
       .prepare('SELECT * FROM catalog_tools WHERE owner = ? AND connection_id = ? AND name = ?')
@@ -103,6 +126,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
       const seen = new Set<string>();
       const statements: SqlStatement[] = [];
       const summary: RefreshSummary = { total: 0, added: 0, changed: 0, quarantined: 0, removed: 0, skipped: 0 };
+      const changes: SchemaChange[] = [];
 
       for (const tool of tools) {
         if (typeof tool?.name !== 'string' || !TOOL_NAME.test(tool.name) || seen.has(tool.name)) {
@@ -146,7 +170,15 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
           );
           continue;
         }
-        if (previous.fingerprint !== fingerprint) summary.changed += 1;
+        if (previous.fingerprint !== fingerprint) {
+          summary.changed += 1;
+          changes.push({
+            name: tool.name,
+            previousFingerprint: previous.fingerprint,
+            fingerprint,
+            previousRevision: previous.revision,
+          });
+        }
         statements.push(
           db
             .prepare(
@@ -170,7 +202,14 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now) {
       }
       summary.total = seen.size;
       statements.push(...(options.alsoRun ?? []));
-      if (statements.length > 0) await db.batch(statements);
+      const also =
+        changes.length > 0 && catalogOptions.onSchemaChanged
+          ? await catalogOptions.onSchemaChanged(owner, connectionId, changes, at)
+          : null;
+      if (also) statements.push(...also.statements);
+      const committed = statements.length > 0 ? await db.batch(statements) : [];
+      // The extension's statements are the batch's last ones.
+      if (also?.afterCommit) also.afterCommit(committed.slice(committed.length - also.statements.length));
       return summary;
     },
 

@@ -519,6 +519,20 @@ describe('scheduled gateway maintenance', () => {
     gateway.close();
   });
 
+  it('runs the MCP Events delivery step only with MCP_EVENTS_ENABLED', async () => {
+    const off = await createNodeGateway({ ...BASE_ENV, MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING });
+    expect(await off.runScheduled?.()).toMatchObject({ events: null, failed: [] });
+    off.close();
+    const on = await createNodeGateway({
+      ...BASE_ENV,
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: KEYRING,
+      MCP_EVENTS_ENABLED: 'true',
+    });
+    expect(await on.runScheduled?.()).toMatchObject({ events: { claimed: 0, delivered: 0 }, failed: [] });
+    on.close();
+  });
+
   it('purges at the full Node size, more than 1,000 expired events in one run', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agentkit-node-purge-'));
     tempDirs.push(dir);

@@ -96,6 +96,13 @@ export async function touchServiceTenant(db: SqlDatabase, principal: Principal, 
  * Deleting rows from the catalog, policy, profile and connection tables fires the change-counter
  * triggers, which recreate the owner's `catalog_revisions` row, so any path that deletes an owner's
  * state removes that row after these tables and before the row that marks the tenant itself.
+ *
+ * The MCP Events tables are not listed. A service principal can never create a webhook
+ * subscription (the API refuses every non-user principal), so `event_subscriptions` and the
+ * `event_deliveries` fanned out to subscriptions never hold a service tenant's rows. What
+ * `event_outbox` holds for one is a retention-bound log, like audit events: no scheduled refresh
+ * runs for a tenant idle for a day, so by the time it is deleted its events are weeks past
+ * `EVENT_RETENTION_MS` and, with no delivery pending, the events retention step deletes them.
  */
 const TENANT_TABLES = [
   'upstream_credentials',

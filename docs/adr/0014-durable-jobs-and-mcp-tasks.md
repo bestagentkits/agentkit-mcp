@@ -80,7 +80,11 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
    Paid), whose 900 queries and 900 fetches leave room for both job steps in every run while
    `SCHEDULED_REFRESH_LIMIT` stays at 36 or below. Fetches bind first: idle tenant work (12),
    36 connections (36 × 24) and a resumed job (24) make 900 fetches, against 11 + 17 + 36 × 17 +
-   3 + 21 = 664 queries; a 37th connection would leave the resumed job no fetches. A job resumed
+   3 + 21 = 664 queries; a 37th connection would leave the resumed job no fetches. With MCP
+   Events on ([ADR 0015](0015-mcp-events-webhook-gateway.md)), whose retention and delivery steps
+   run after the job steps, a connection and a resumed job each cost 2 more queries for the event
+   they may record, and 35 is the largest limit that also leaves 5 webhook deliveries their fetches.
+   A job resumed
    by the cron runs bounded by the scheduled refresh's request,
    redirect and byte limits; when they stop it, the job is paused, not failed: its lease ends at
    once and the attempt counts, so the next poll resumes it without those scheduled caps. A
