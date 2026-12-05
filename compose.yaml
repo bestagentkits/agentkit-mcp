@@ -31,6 +31,8 @@ services:
       # anonymous capabilities, and with disabled the pin has no effect.
       GATEWAY_OWNER_SUBJECT: ${GATEWAY_OWNER_SUBJECT:-}
       GATEWAY_VERIFICATION_TOKENS: ${GATEWAY_VERIFICATION_TOKENS:-}
+      # Where a person decides a held call; defaults to the AgentKit page for the hosted gateway.
+      APPROVAL_PAGE_URL: ${APPROVAL_PAGE_URL:-}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       DEPLOY_ENV: ${DEPLOY_ENV:-self-hosted}

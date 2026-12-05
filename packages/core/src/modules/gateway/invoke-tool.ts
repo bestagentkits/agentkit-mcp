@@ -9,6 +9,16 @@ import { traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import { isOutcomeUnknown } from '../../upstream/upstream-error.js';
+import {
+  approvalAnswer,
+  approvalInputRequired,
+  approvalPageUrl,
+  awaitDecision,
+  callerDigest,
+  clientSupportsUrlElicitation,
+  openApprovalState,
+  sealApprovalArguments,
+} from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
@@ -191,17 +201,68 @@ export async function invokeTool(
     fingerprint: tool.fingerprint,
     argsDigest: digest,
   };
-  if (input.approvalId !== undefined) {
-    const consumed = await ctx.approvals.consumeApproval(input.approvalId, owner, {
+  const auditConsume = (approvalId: string, reason?: string) =>
+    ctx.audit.record(principal, {
+      action: 'gateway.approval.consume',
+      outcome: reason === undefined ? 'success' : 'denied',
+      target: approvalId,
+      detail: { ...channel, ...detail, argsDigest: digest, ...(reason === undefined ? {} : { reason }) },
+    });
+  // An in-band retry names its approval through the sealed requestState instead of approvalId.
+  let approvalId = input.approvalId;
+  const rawState = request.mcpReq.requestState();
+  if (typeof rawState === 'string') {
+    const state = await openApprovalState(ctx, owner, rawState);
+    const bound =
+      state !== null &&
+      state.exp > ctx.now() &&
+      state.principal === (await callerDigest(principal)) &&
+      state.connectionId === tuple.connectionId &&
+      state.toolName === tuple.toolName &&
+      state.argsDigest === digest &&
+      (input.approvalId === undefined || input.approvalId === state.approvalId);
+    if (!state || !bound) {
+      await auditConsume(state?.approvalId ?? target, 'invalid_state');
+      return toolError(
+        'approval_invalid',
+        'The approval state is invalid, expired, or for a different call or caller',
+        'Repeat the exact call without requestState to request a new approval.',
+      );
+    }
+    if (approvalAnswer(request) === 'decline') {
+      await auditConsume(state.approvalId, 'declined');
+      return toolError(
+        'approval_declined',
+        `The approval request was declined or cancelled in the client; approval ${state.approvalId} stays pending`,
+        `A person can still decide it at ${approvalPageUrl(ctx, state.approvalId)}; then repeat the exact call with that approvalId.`,
+      );
+    }
+    approvalId = state.approvalId;
+    // The person may still be on the page: wait a little for the decision before asking again.
+    const status = await awaitDecision(ctx, owner, approvalId);
+    if (status === 'pending') {
+      await audit({
+        outcome: 'approval_required',
+        target,
+        detail: { ...detail, reason: 'awaiting_decision', approvalId, argsDigest: digest, inBand: true },
+      });
+      return approvalInputRequired(ctx, owner, state, true);
+    }
+    if (status === 'denied') {
+      await auditConsume(approvalId, 'denied');
+      return toolError(
+        'approval_denied',
+        'A person denied this call',
+        'Do not repeat it unless the person asks you to; a new attempt requests a new approval.',
+      );
+    }
+  }
+  if (approvalId !== undefined) {
+    const consumed = await ctx.approvals.consumeApproval(approvalId, owner, {
       ...tuple,
       requesterClientId: principal.clientId,
     });
-    await ctx.audit.record(principal, {
-      action: 'gateway.approval.consume',
-      outcome: consumed.ok ? 'success' : 'denied',
-      target: input.approvalId,
-      detail: { ...channel, ...detail, argsDigest: digest, ...(consumed.ok ? {} : { reason: consumed.reason }) },
-    });
+    await auditConsume(approvalId, consumed.ok ? undefined : consumed.reason);
     if (!consumed.ok) {
       return toolError(
         'approval_invalid',
@@ -229,29 +290,54 @@ export async function invokeTool(
         'Ask a human to decide or let pending approvals expire, then repeat the call.',
       );
     }
-    const approvalId = await ctx.approvals.requestApproval({
+    const argsSealed = await sealApprovalArguments(ctx, owner, input.arguments);
+    const requested = await ctx.approvals.requestApproval({
       ...tuple,
       owner,
       requesterClientId: principal.clientId,
+      ...(argsSealed === undefined ? {} : { argsSealed }),
     });
+    const inBand = clientSupportsUrlElicitation(request);
     await audit({
       outcome: 'approval_required',
       target,
-      detail: { ...detail, reason: decision.reason, approvalId, argsDigest: digest },
+      detail: {
+        ...detail,
+        reason: decision.reason,
+        approvalId: requested,
+        argsDigest: digest,
+        ...(inBand ? { inBand: true } : {}),
+      },
     });
+    if (inBand) {
+      const stored = await ctx.approvals.get(owner, requested);
+      return approvalInputRequired(
+        ctx,
+        owner,
+        {
+          v: 1,
+          approvalId: requested,
+          ...tuple,
+          principal: await callerDigest(principal),
+          exp: stored?.expiresAt ?? ctx.now(),
+        },
+        false,
+      );
+    }
     return jsonResult({
       status: 'approval_required',
-      approvalId,
+      approvalId: requested,
+      approvalUrl: approvalPageUrl(ctx, requested),
       reason: decision.reason,
       ...(via.alias === undefined
-        ? { message: 'A human must approve this exact call in the gateway; then repeat it with approvalId.' }
+        ? { message: 'A human must approve this exact call at approvalUrl; then repeat it with approvalId.' }
         : {
             // A host cannot add approvalId to a direct tool's own arguments, so the retry goes
             // through mcp_call_tool, which consumes the same approval for the same exact call.
             server: connection.name,
             tool: tool.name,
             message:
-              'A human must approve this exact call in the gateway; then repeat it with mcp_call_tool using ' +
+              'A human must approve this exact call at approvalUrl; then repeat it with mcp_call_tool using ' +
               'this server, tool, the same arguments and approvalId.',
           }),
     });

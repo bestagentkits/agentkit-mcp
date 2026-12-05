@@ -132,6 +132,12 @@ export interface GatewayConfig {
   /** `CONTRIBUTOR_API_URL`: base URL of the Contributor API. Defaults to `<issuer>/api/v1/contributor`. */
   contributorApiUrl: string;
   /**
+   * `APPROVAL_PAGE_URL`: base URL of the web page where a person decides a held call; the gateway
+   * links `<base>/<approvalId>?resource=<MCP_RESOURCE_URL>`. Defaults to
+   * `<issuer>/account/mcp/approvals`, the AgentKit authorization server's page.
+   */
+  approvalPageUrl: string;
+  /**
    * `CONTRIBUTOR_API_AUDIENCE`: the `resource` (audience) requested at token exchange for the
    * Contributor API. No default: the `contributor` module stays unavailable until the operator names it.
    */
@@ -275,6 +281,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     buildWithAkApiUrl: '',
     accountApiUrl: '',
     contributorApiUrl: '',
+    approvalPageUrl: '',
   };
   config.buildWithAkApiUrl = env.BUILD_WITH_AK_API_URL
     ? requireUrl(env, 'BUILD_WITH_AK_API_URL')
@@ -286,6 +293,9 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     ? requireUrl(env, 'CONTRIBUTOR_API_URL')
     : `${config.issuer}/api/v1/contributor`;
   if (env.CONTRIBUTOR_API_AUDIENCE) config.contributorApiAudience = requireUrl(env, 'CONTRIBUTOR_API_AUDIENCE');
+  config.approvalPageUrl = (
+    env.APPROVAL_PAGE_URL ? requireUrl(env, 'APPROVAL_PAGE_URL') : `${config.issuer}/account/mcp/approvals`
+  ).replace(/\/+$/, '');
   if (config.fileTransferEnabled && !config.artifactsEnabled) {
     throw new Error('MCP_FILE_TRANSFER_ENABLED needs ARTIFACTS_ENABLED=true');
   }

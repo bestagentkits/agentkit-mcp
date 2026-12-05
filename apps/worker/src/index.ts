@@ -97,6 +97,8 @@ export interface Env {
   CONTRIBUTOR_API_URL?: string;
   /** Resource indicator the delegated Contributor API token is requested for; the contributor module stays off without it. */
   CONTRIBUTOR_API_AUDIENCE?: string;
+  /** Base URL of the page where a person decides a held call; defaults to `${OAUTH_ISSUER}/account/mcp/approvals`. */
+  APPROVAL_PAGE_URL?: string;
   /** Pins a self-hosted instance to one owner: tokens of any other subject are refused. Unset on the hosted service. */
   GATEWAY_OWNER_SUBJECT?: string;
   /** The `akgw_` tokens a self-hosted gateway's registration issued, served at `/.well-known/agentkit-mcp-gateway`. */
@@ -183,6 +185,7 @@ function appFor(env: Env): Promise<App> {
     env.ACCOUNT_API_AUDIENCE,
     env.CONTRIBUTOR_API_URL,
     env.CONTRIBUTOR_API_AUDIENCE,
+    env.APPROVAL_PAGE_URL,
     env.GATEWAY_OWNER_SUBJECT,
     env.GATEWAY_VERIFICATION_TOKENS,
     env.MCP_EVENTS_ENABLED,

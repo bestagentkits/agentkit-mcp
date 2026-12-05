@@ -284,6 +284,26 @@ describe('parseConfig account and contributor APIs', () => {
   );
 });
 
+describe('parseConfig APPROVAL_PAGE_URL', () => {
+  it("defaults to the issuer's approval page and accepts an override without a trailing slash", () => {
+    expect(parseConfig(base, { version: '1' }).approvalPageUrl).toBe(
+      'https://staging.agentkit.best/account/mcp/approvals',
+    );
+    const overridden = parseConfig({ ...base, APPROVAL_PAGE_URL: 'https://approve.example/held/' }, { version: '1' });
+    expect(overridden.approvalPageUrl).toBe('https://approve.example/held');
+  });
+
+  it('refuses a plain-http, credential-bearing or query-carrying page', () => {
+    for (const value of [
+      'http://approve.example/x',
+      'https://u:p@approve.example/x',
+      'https://approve.example/x?a=1',
+    ]) {
+      expect(() => parseConfig({ ...base, APPROVAL_PAGE_URL: value }, { version: '1' })).toThrow(/APPROVAL_PAGE_URL/);
+    }
+  });
+});
+
 describe('parseConfig GATEWAY_VERIFICATION_TOKENS', () => {
   const token = 'akgw_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 

@@ -31,7 +31,7 @@ export function registerCallTool(server: McpServer, principal: Principal, load: 
       title: 'Call an upstream tool',
       description:
         'Invoke one tool of a connected MCP server with structured arguments, after policy checks. ' +
-        'If the result is {status:"approval_required", approvalId}, ask a human to approve it in the gateway, ' +
+        'If the result is {status:"approval_required", approvalId, approvalUrl}, ask a human to approve it at approvalUrl, ' +
         'then repeat the exact same call with that approvalId. Inspect the tool with mcp_get_tool first.',
       inputSchema: CallInput,
       annotations: { readOnlyHint: false, openWorldHint: true },

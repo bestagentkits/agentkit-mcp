@@ -163,6 +163,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   CatalogItemEnvelope: S.CatalogItemEnvelope,
   ApprovalList: S.ApprovalList,
   ApprovalEnvelope: S.ApprovalEnvelope,
+  ApprovalDetailEnvelope: S.ApprovalDetailEnvelope,
   EventTypeView: S.EventTypeView,
   EventTypeList: S.EventTypeList,
   EventSubscriptionView: S.EventSubscriptionView,
@@ -507,6 +508,18 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     query: ['status', 'limit', 'offset'],
     ok: { 200: 'ApprovalList' },
+  },
+  {
+    method: 'get',
+    path: '/approvals/{id}',
+    operationId: 'getApproval',
+    tag: 'approvals',
+    summary: 'Read one approval with what it decides: the connection, the tool and, while pending, the arguments',
+    description:
+      'The approval page reads this before a person decides. Arguments are kept sealed with the deployment data key and cleared once the approval is denied or consumed.',
+    access: 'manage',
+    ok: { 200: 'ApprovalDetailEnvelope' },
+    errors: { 404: ['not_found'] },
   },
   {
     method: 'post',

@@ -449,7 +449,7 @@ Read routes (GET) work with any `mcp:manage` token. Change routes (POST, PATCH, 
 | Upstream OAuth         | [`rest-oauth.ts`](../packages/core/src/modules/gateway/rest-oauth.ts): `POST /connections/{id}/oauth/start` and `POST /connections/{id}/oauth/complete`; see [Upstream OAuth](#upstream-oauth)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Tools                  | [`rest-tools.ts`](../packages/core/src/modules/gateway/rest-tools.ts): list, enable or disable, approve a reviewed fingerprint                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Resources and prompts  | [`rest-catalog-items.ts`](../packages/core/src/modules/gateway/rest-catalog-items.ts): `GET /resources` (resources and templates) and `GET /prompts`, paged, optional `connectionId`; `POST /resources/approve` and `POST /prompts/approve` approve a reviewed fingerprint (`404 not_found`, `409 fingerprint_mismatch`)                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Approvals and policies | [`rest-approvals.ts`](../packages/core/src/modules/gateway/rest-approvals.ts): list and decide approvals; list, create and delete policies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Approvals and policies | [`rest-approvals.ts`](../packages/core/src/modules/gateway/rest-approvals.ts): list, read (`GET /approvals/{id}`) and decide approvals; list, create and delete policies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Enterprise (EMA)       | [`rest-ema.ts`](../packages/core/src/modules/gateway/rest-ema.ts), only with `EMA_ENABLED`: `/ema/orgs` and below (organizations, which `PATCH` disables or re-enables, issuers with `rotate`, clients, policies, links, grants with `revoke`) for a `user` principal named in `EMA_ADMIN_SUBJECTS`, on organizations it created (else `403 principal_not_allowed` or `404`); `POST /ema/links/preview`, `POST /ema/links/confirm`, `GET /ema/links`, `POST /ema/links/{id}/consent` and `DELETE /ema/links/{id}` for any `user` principal, on links bound to itself                                                                                                                                                                                     |
 | Exposure profiles      | [`rest-profiles.ts`](../packages/core/src/modules/gateway/rest-profiles.ts): `GET /profiles` (with the `effective` profile, the built-in hybrid default while none is stored), `POST /profiles`, `GET`, `PATCH` and `DELETE /profiles/{id}`; `isDefault: true` moves the owner's single default; deleting the default or demoting it with `isDefault: false` returns the owner to the built-in default, which reaches every connection, so removing a restrictive default widens reach                                                                                                                                                                                                                                                                   |
 | MCP Events (flagged)   | [`rest-events.ts`](../packages/core/src/modules/gateway/rest-events.ts), mounted only with `MCP_EVENTS_ENABLED`: `GET /events/types`, webhook subscriptions (`POST` answers the signing secret once; creating, verifying and deleting need a person's own token, never a service or delegated token), `POST /events/subscriptions/{id}/verify`, `DELETE`, and redacted `GET /events/subscriptions/{id}/deliveries`; see [ADR 0015](adr/0015-mcp-events-webhook-gateway.md)                                                                                                                                                                                                                                                                               |
@@ -457,6 +457,38 @@ Read routes (GET) work with any `mcp:manage` token. Change routes (POST, PATCH, 
 Approval decisions add two more checks: the decider must be a `user` principal (never a service
 principal or delegated actor), and the deciding client must differ from the requesting client
 ([`approvals.ts`](../packages/core/src/policy/approvals.ts)).
+
+### Approval continuation
+
+A held call reaches the person who decides it through the approval page, `APPROVAL_PAGE_URL`
+(default `<issuer>/account/mcp/approvals`), linked as `<page>/<approvalId>?resource=<resource>`
+([`approval-continuation.ts`](../packages/core/src/modules/gateway/approval-continuation.ts)). The
+AgentKit authorization server serves that page for the hosted gateway: the person signs in there
+with their own browser session, and the page reads `GET /approvals/{id}` and decides through
+`POST /approvals/{id}/decision` with a short-lived `mcp:manage` token of its own client, which no
+agent holds. The separation of duties above therefore holds for every decision made on the page.
+
+- **Every host** gets `approvalUrl` next to `approvalId` in the `approval_required` answer, and can
+  repeat the exact call with `approvalId` once a person approved it, as before.
+- **A 2026-07-28 client that declares `elicitation.url`** gets the page in-band instead: an
+  `input_required` result with one URL elicitation under the key `approval` and a `requestState`.
+  The state is sealed with the deployment data key under the owner and binds the approval id, the
+  connection, the tool, its fingerprint, the argument digest, a digest of the caller (owner, client
+  and grant) and the approval's expiry. On the retry the gateway opens the state, checks each of
+  those against the retried call and consumes the approval with the same single-use check an
+  `approvalId` retry uses, which also refuses a tool whose fingerprint changed after the decision.
+  A still-pending approval is awaited for up to 15 seconds and then asked for again with a fresh
+  state; a denied one answers `approval_denied`; a `decline` or `cancel` answer returns
+  `approval_declined` and leaves the approval pending for the page or the `ak` CLI. A state that does
+  not open, has expired or does not match the call answers `approval_invalid`. Every refusal is
+  audited as `gateway.approval.consume` with its reason (`invalid_state`, `declined`, `denied`,
+  `mismatch`, ...).
+- **Arguments for the page.** The held call's arguments are stored sealed with the approval while
+  it waits (at most 16 KB of canonical JSON; a larger call shows only its digest), returned by
+  `GET /approvals/{id}` only after they match the approval's digest, and cleared once the approval
+  is denied or consumed.
+
+The 2025-11-25 `-32042` URL elicitation error is not used: its retry carries no approval id.
 
 ### Public routes
 
@@ -683,6 +715,7 @@ neither a catalogued resource nor an expansion of a catalogued template); `-3260
 most 8,192 characters, completion values 1,024); `-32003` with `data.error = "insufficient_scope"`
 where no challenge answered; and `-32010` with `data.error` set to the code the tool envelope uses
 (`policy_denied`, `approval_unavailable` for a service principal's call that needs approval,
+`approval_invalid`, `approval_denied` and `approval_declined` for an approval retry,
 `rate_limited` with `retryAfter`, `too_large`, `budget_exceeded`, `auth_required`, `renewal_busy` with `retryable` and `retryAfterSeconds`, `gateway_unavailable`,
 `internal_error`, ...) plus `remediation` where one applies. Federated reads, gets and completions
 count against the `mcp_call_tool` limit.
@@ -737,5 +770,8 @@ version 0.
    ([ADR 0018](adr/0018-enterprise-managed-authorization.md)) and tested only against fake IdPs.
    Still open: a real IdP and client proof of concept (owner steps in the ADR), and public
    clients, Client ID Metadata Documents and sender-constrained tokens.
-9. **Approval continuation.** Binding a human approval into the MCP request flow (instead of a
-   separate management client) is not implemented.
+9. **Approval continuation.** Implemented ([approval continuation](#approval-continuation)): the
+   approval page on the authorization server, `approvalUrl` on every `approval_required` answer and
+   an in-band URL elicitation with a sealed `requestState` for 2026-07-28 clients. Still open: the
+   page serves the hosted gateway only, so a self-hosted gateway points `APPROVAL_PAGE_URL` at its
+   own surface or its owner decides with `ak mcp gateway approvals`.

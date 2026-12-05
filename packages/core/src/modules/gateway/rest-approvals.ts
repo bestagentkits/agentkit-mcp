@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import type { ApprovalStatus } from '../../policy/approvals.js';
+import { openApprovalArguments } from './approval-continuation.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } from './rest-helpers.js';
 import { budgetScope, capHolder } from './service-tenants.js';
@@ -63,6 +64,38 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
       page,
     );
     return c.json({ items: result.items.map(approvalView), nextOffset: result.nextOffset });
+  });
+
+  // One approval with what the person decides on: the connection, the tool and, while it waits for
+  // a decision, the exact arguments (when small enough to keep). The approval page reads this.
+  api.get('/approvals/:id', async (c) => {
+    const { gateway, principal } = c.var;
+    const owner = principal.subject;
+    const approval = await gateway.approvals.get(owner, c.req.param('id'));
+    if (!approval) return apiError(c, 404, 'not_found', DECISION_FAILURES.not_found[1]);
+    const [connection, tool, sealed] = await Promise.all([
+      gateway.connections.get(owner, approval.connectionId),
+      gateway.catalog.get(owner, approval.connectionId, approval.toolName),
+      gateway.approvals.sealedArguments(owner, approval.id),
+    ]);
+    const args = sealed ? await openApprovalArguments(gateway, owner, sealed, approval.argsDigest) : null;
+    return c.json({
+      approval: {
+        ...approvalView(approval),
+        connectionName: connection?.name ?? null,
+        tool: tool
+          ? {
+              title: tool.title,
+              description: tool.description,
+              risk: tool.risk,
+              annotations: tool.annotations,
+              // Whether the tool still has the definition the approval is bound to.
+              current: tool.fingerprint === approval.fingerprint,
+            }
+          : null,
+        arguments: args,
+      },
+    });
   });
 
   api.post('/approvals/:id/decision', async (c) => {

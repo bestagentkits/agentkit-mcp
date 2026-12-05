@@ -698,6 +698,13 @@ export const MIGRATIONS: readonly Migration[] = [
     // Which enterprise grant an audited request used: `org:<id>/link:<id>/grant:<id>`.
     columns: [{ table: 'audit_events', column: 'enterprise', definition: 'TEXT' }],
   },
+  {
+    id: '0015_approval_arguments',
+    statements: [],
+    // The held call's arguments, sealed with the data key, so the approval page can show the person
+    // what they decide. Cleared once the approval is denied or consumed.
+    columns: [{ table: 'approvals', column: 'args_sealed', definition: 'TEXT' }],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
