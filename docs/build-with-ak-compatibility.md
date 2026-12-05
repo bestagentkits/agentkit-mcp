@@ -238,9 +238,9 @@ migration gates and a rollback plan, decided by the owner.
 
 ## Remaining evidence: staging end-to-end
 
-No contract on this page has been exercised against staging. A live run needs what this repository
-cannot hold: a staging AgentKit account and an authorization server configured for the exchange.
-An owner runs it by:
+No contract on this page has been exercised against staging. Steps 1 and 2 below are done: staging
+runs the module with the gateway's confidential client. What remains needs what this repository
+cannot hold, signed-in staging accounts, so an owner finishes it with steps 3 to 5:
 
 1. Registering the gateway's confidential client on the staging authorization server with the token
    exchange grant, allowed to exchange for the staging Build with AK audience, and issuing

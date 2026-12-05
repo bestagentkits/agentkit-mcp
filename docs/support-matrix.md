@@ -218,8 +218,8 @@ capabilities the MCP server advertises.
   [`build-with-ak-budget.test.ts`](../packages/core/test/build-with-ak/build-with-ak-budget.test.ts),
   [`token-exchange.test.ts`](../packages/core/test/auth/token-exchange.test.ts)). Staging
   enables the module (`MODULES=gateway,build_with_ak`) with the gateway's token-exchange client,
-  but no signed-in host has called a Build with AK tool through the deployed gateway yet. The item-by-item comparison with the standalone server and the staging run an owner
-  needs are in the [Build with AK compatibility matrix](build-with-ak-compatibility.md).
+  but no signed-in host has called a Build with AK tool through the deployed gateway yet. The
+  item-by-item comparison with the standalone server and the staging run an owner needs are in the [Build with AK compatibility matrix](build-with-ak-compatibility.md).
 - **Account and Contributor are verified in-process only.** The `account_*` and `contributor_*`
   tools, scope gating and challenges, token exchange per scope, tenant isolation, error mapping,
   two-call confirmation, idempotency keys and handoff links are covered by UNIT against a fake
@@ -238,8 +238,8 @@ capabilities the MCP server advertises.
   signed-in caller. The 2025-11-25 experimental tasks, `notifications/tasks` and federated upstream tasks
   are not served ([ADR 0014](adr/0014-durable-jobs-and-mcp-tasks.md#not-supported)).
 - **Artifacts and the draft MCP File Transfer extension are verified in-process only.** Off by
-  default and on in staging (an R2 bucket is bound, no transfer hosts are set, so pulls are refused). Uploads, finalize, downloads, quarantine,
-  pulls with the SSRF guard, quotas, GC and cross-tenant refusals are covered by UNIT on both
+  default and on in staging (an R2 bucket is bound; no transfer hosts are set, so pulls are
+  refused). Uploads, finalize, downloads, quarantine, pulls with the SSRF guard, quotas, GC and cross-tenant refusals are covered by UNIT on both
   storage adapters, an in-memory R2 fake and a temporary directory
   ([`artifact-gateway.test.ts`](../packages/core/test/artifacts/artifact-gateway.test.ts),
   [`artifact-storage.test.ts`](../packages/core/test/artifacts/artifact-storage.test.ts)); the MCP

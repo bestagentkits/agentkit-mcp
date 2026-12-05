@@ -226,7 +226,8 @@ up; that is why the largest artifact is capped at 32 MiB and the default is 10 M
 
 - **No real R2 bucket.** The R2 adapter is tested against an in-memory fake that mimics R2's digest
   check; behavior against a real bucket (digest refusal, batch delete, streaming bodies) is
-  unverified. `wrangler.jsonc` binds no bucket, so staging runs with the feature off.
+  unverified. Staging binds the `agentkit-mcp-artifacts-staging` bucket, but no signed-in upload,
+  finalize and download has run against it yet.
 - **No real transfer host.** Pulls are tested against a synthetic fetch; no allowlisted host has
   been pulled from on a deployment.
 - **No host implements the draft extension.** Its flow is tested with raw 2026-era requests only,
