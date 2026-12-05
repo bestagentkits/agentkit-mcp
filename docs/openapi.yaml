@@ -2711,7 +2711,7 @@ paths:
       tags:
         - events
       summary: "Delete a webhook subscription; its waiting deliveries are cancelled"
-      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404."
+      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404. Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2727,7 +2727,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -2743,6 +2743,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"
@@ -2770,7 +2771,7 @@ paths:
       tags:
         - events
       summary: "Send the signed verification challenge; the endpoint must echo it to activate the subscription"
-      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404. POSTs `{\"type\":\"verification\",\"challenge\":\"<nonce>\"}` signed like a delivery, without following redirects, and expects a 2xx JSON answer `{\"challenge\":\"<nonce>\"}`. An active subscription is answered as it is."
+      description: "Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404. Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed. POSTs `{\"type\":\"verification\",\"challenge\":\"<nonce>\"}` signed like a delivery, without following redirects, and expects a 2xx JSON answer `{\"challenge\":\"<nonce>\"}`. An active subscription is answered as it is."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2790,7 +2791,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -2806,6 +2807,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"

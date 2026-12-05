@@ -137,11 +137,12 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 10. **Minimal payloads.** Ids, names, fingerprints, statuses, gateway error codes and expiry only: never tool arguments, results,
     descriptions, schemas or credentials. The receiver reads details through the management API with
     its own token.
-11. **Who may subscribe.** `POST /api/v1/events/subscriptions` needs `mcp:manage` (the management
-    gate) without `mcp:invoke` (separation of duties, [ADR 0005](0005-separation-of-duties.md)) and a
-    person acting directly: the verified principal kind must be `user`, so a service principal
+11. **Who may subscribe.** `POST /api/v1/events/subscriptions`, `POST .../{id}/verify` and
+    `DELETE .../{id}` need `mcp:manage` (the management gate) without `mcp:invoke` (separation of
+    duties, [ADR 0005](0005-separation-of-duties.md)) and a person acting directly: the verified
+    principal kind must be `user` (the rule that also decides approvals), so a service principal
     (client credentials) or a delegated actor gets `403 principal_not_allowed`, audited with the
-    refused kind. Every subscription and delivery read,
+    refused kind, even on a subscription of the same subject. Every subscription and delivery read,
     verification and deletion filters on the token's subject; another owner's subscription is a
     `404`.
 12. **Destinations.** `https` only, no credentials or fragment, at most 2048 characters, never this

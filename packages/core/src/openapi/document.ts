@@ -624,10 +624,13 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'verifyEventSubscription',
     tag: 'events',
     summary: 'Send the signed verification challenge; the endpoint must echo it to activate the subscription',
-    description: `${EVENTS_ONLY} POSTs \`{"type":"verification","challenge":"<nonce>"}\` signed like a delivery, without following redirects, and expects a 2xx JSON answer \`{"challenge":"<nonce>"}\`. An active subscription is answered as it is.`,
+    description: `${EVENTS_ONLY} Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed. POSTs \`{"type":"verification","challenge":"<nonce>"}\` signed like a delivery, without following redirects, and expects a 2xx JSON answer \`{"challenge":"<nonce>"}\`. An active subscription is answered as it is.`,
     access: 'manage',
     ok: { 200: 'EventSubscriptionEnvelope' },
-    errors: merge({ 404: ['not_found'] }, byStatus(EVENT_ROUTE_FAILURES, ['challenge_failed'])),
+    errors: merge(
+      { 404: ['not_found'] },
+      byStatus(EVENT_ROUTE_FAILURES, ['principal_not_allowed', 'challenge_failed']),
+    ),
   },
   {
     method: 'delete',
@@ -635,10 +638,10 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'deleteEventSubscription',
     tag: 'events',
     summary: 'Delete a webhook subscription; its waiting deliveries are cancelled',
-    description: EVENTS_ONLY,
+    description: `${EVENTS_ONLY} Needs a person's own token: a service principal or a delegated actor gets principal_not_allowed.`,
     access: 'manage',
     ok: { 204: null },
-    errors: { 404: ['not_found'] },
+    errors: merge({ 404: ['not_found'] }, byStatus(EVENT_ROUTE_FAILURES, ['principal_not_allowed'])),
   },
   {
     method: 'get',

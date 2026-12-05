@@ -279,12 +279,51 @@ describe('MCP Events: subscriptions', () => {
       .prepare("SELECT detail FROM audit_events WHERE action = 'gateway.events.subscription.create' ORDER BY at, rowid")
       .all<{ detail: string }>();
     expect(kinds.results.map((row) => JSON.parse(row.detail).kind)).toEqual(['service', 'service', 'delegated']);
+    // Verifying and deleting follow the same rule, even on the person's own subscription.
+    const pending = await s.api('POST', '/events/subscriptions', s.manager, {
+      url: HOOK_URL,
+      types: ['approval.required'],
+    });
+    const pendingId = pending.json.subscription.id as string;
+    for (const bearer of [servicePrincipal, delegated]) {
+      for (const method of ['verify', 'delete'] as const) {
+        const res =
+          method === 'verify'
+            ? await s.api('POST', `/events/subscriptions/${pendingId}/verify`, bearer)
+            : await s.api('DELETE', `/events/subscriptions/${pendingId}`, bearer);
+        expect([res.status, res.json.error], method).toEqual([403, 'principal_not_allowed']);
+      }
+    }
+    expect(s.receiver.received).toEqual([]);
+    expect((await s.api('GET', `/events/subscriptions/${pendingId}`, s.manager)).json.subscription.status).toBe(
+      'pending_verification',
+    );
+    const refusals = await s.db
+      .prepare(
+        `SELECT action, target, detail FROM audit_events
+         WHERE action IN ('gateway.events.subscription.verify', 'gateway.events.subscription.remove') ORDER BY at, rowid`,
+      )
+      .all<{ action: string; target: string; detail: string }>();
+    expect(
+      refusals.results.map((row) => [
+        row.action,
+        row.target,
+        JSON.parse(row.detail).reason,
+        JSON.parse(row.detail).kind,
+      ]),
+    ).toEqual([
+      ['gateway.events.subscription.verify', pendingId, 'principal_not_allowed', 'service'],
+      ['gateway.events.subscription.remove', pendingId, 'principal_not_allowed', 'service'],
+      ['gateway.events.subscription.verify', pendingId, 'principal_not_allowed', 'delegated'],
+      ['gateway.events.subscription.remove', pendingId, 'principal_not_allowed', 'delegated'],
+    ]);
     const agent = await s.token(`${MANAGE} mcp:invoke`, 'user-1', 'agent');
     const sod = await s.api('POST', '/events/subscriptions', agent, { url: HOOK_URL, types: ['approval.required'] });
     expect(sod.json.error).toBe('separation_of_duties');
     const noManage = await s.token('mcp:discover', 'user-1', 'console');
     expect((await s.api('GET', '/events/subscriptions', noManage)).status).toBe(403);
-    for (let i = 0; i < 10; i++) {
+    // One subscription exists already: nine more reach the cap.
+    for (let i = 0; i < 9; i++) {
       const res = await s.api('POST', '/events/subscriptions', s.manager, {
         url: HOOK_URL,
         types: ['approval.required'],

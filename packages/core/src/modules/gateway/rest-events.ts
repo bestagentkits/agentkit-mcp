@@ -1,6 +1,6 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
-import type { Principal } from '../../auth/principal.js';
+import { canDecideApprovals } from '../../auth/principal.js';
 import {
   checkWebhookUrl,
   DELIVERY_STATUSES,
@@ -41,12 +41,20 @@ export const EVENT_ROUTE_FAILURES = {
 } as const;
 
 /**
- * Whether the verified principal is a person acting directly. A service principal (client
- * credentials) has no person behind it, and a delegated actor is by definition not the person, so
- * neither may choose where that person's events are sent.
+ * Refuses a principal that is not a person acting directly ({@link canDecideApprovals}: the same
+ * rule as deciding an approval). A service principal (client credentials) has no person behind it,
+ * and a delegated actor is by definition not the person, so neither may choose, prove or remove
+ * where that person's events are sent. Null when the principal may proceed.
  */
-export function isHumanUserPrincipal(principal: Principal): boolean {
-  return principal.kind === 'user';
+async function refuseNonPerson(c: ApiContext, action: string, target?: string): Promise<Response | null> {
+  const { principal } = c.var;
+  if (canDecideApprovals(principal)) return null;
+  return refuseServicePrincipal(
+    c,
+    action,
+    'Webhook subscriptions are created, verified and deleted by a person: use a management client signed in as a user, not a service principal or a delegated token',
+    { ...(target !== undefined ? { target } : {}), detail: { kind: principal.kind } },
+  );
 }
 
 function eventsOf(c: ApiContext): EventsService | Response {
@@ -55,9 +63,9 @@ function eventsOf(c: ApiContext): EventsService | Response {
 
 /**
  * Webhook subscriptions of MCP Events, mounted behind the `mcp:manage` gate only with
- * `MCP_EVENTS_ENABLED`. Creating needs a person's own token (not a service principal or a delegated actor) without
- * `mcp:invoke` (the shared separation-of-duties gate); the secret is answered once and never logged
- * or audited. A subscription delivers nothing until its endpoint passes the verification challenge.
+ * `MCP_EVENTS_ENABLED`. Creating, verifying and deleting need a person's own token (not a service
+ * principal or a delegated actor) without `mcp:invoke` (the shared separation-of-duties gate of
+ * every change). The secret is answered once and never logged or audited. A subscription delivers nothing until its endpoint passes the verification challenge.
  */
 export function registerEventRoutes(api: Hono<ApiEnv>): void {
   api.get('/events/types', (c) => c.json({ items: eventCatalog() }));
@@ -74,14 +82,8 @@ export function registerEventRoutes(api: Hono<ApiEnv>): void {
     const events = eventsOf(c);
     if (events instanceof Response) return events;
     const { gateway, principal } = c.var;
-    if (!isHumanUserPrincipal(principal)) {
-      return refuseServicePrincipal(
-        c,
-        'gateway.events.subscription.create',
-        'Webhook subscriptions are created by a person: use a management client signed in as a user, not a service principal or a delegated token',
-        { detail: { kind: principal.kind } },
-      );
-    }
+    const refused = await refuseNonPerson(c, 'gateway.events.subscription.create');
+    if (refused) return refused;
     const body = await readBody(c, NewSubscriptionBody);
     if (body instanceof Response) return body;
     let url: string;
@@ -135,6 +137,8 @@ export function registerEventRoutes(api: Hono<ApiEnv>): void {
     if (events instanceof Response) return events;
     const { gateway, principal } = c.var;
     const id = c.req.param('id');
+    const refused = await refuseNonPerson(c, 'gateway.events.subscription.verify', id);
+    if (refused) return refused;
     const row = await events.subscriptions.get(principal.subject, id);
     if (!row) return apiError(c, 404, 'not_found', 'No such subscription');
     if (row.status === 'active') return c.json({ subscription: subscriptionView(row) });
@@ -160,6 +164,8 @@ export function registerEventRoutes(api: Hono<ApiEnv>): void {
     if (events instanceof Response) return events;
     const { gateway, principal } = c.var;
     const id = c.req.param('id');
+    const refused = await refuseNonPerson(c, 'gateway.events.subscription.remove', id);
+    if (refused) return refused;
     if (!(await events.subscriptions.remove(principal.subject, id))) {
       return apiError(c, 404, 'not_found', 'No such subscription');
     }
