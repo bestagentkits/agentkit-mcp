@@ -63,6 +63,8 @@ export interface GatewayModuleOptions {
   now?: () => number;
   /** Approval lifetime; defaults to the approval service default. */
   approvalTtlMs?: number;
+  /** Longest wait on an in-band approval retry for a pending decision; defaults to 15 seconds. */
+  approvalWaitMs?: number;
   /**
    * Per-owner rate limits and budgets, replacing the defaults of the named bucket
    * (`DEFAULT_RATE_LIMITS`). An empty list turns that bucket's limits off.
@@ -176,6 +178,10 @@ export interface GatewayContext {
    */
   artifacts: ArtifactService | undefined;
   now: () => number;
+  /** Longest wait on an in-band approval retry (see {@link GatewayModuleOptions.approvalWaitMs}). */
+  approvalWaitMs?: number;
+  /** Waits between reads of a pending approval (see {@link GatewayModuleOptions.sleep}). */
+  sleep?: (ms: number) => Promise<void>;
   /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
   clientAddress(request: Request): string | undefined;
   /** Enterprise-Managed Authorization, present only with `EMA_ENABLED` on. */
@@ -342,6 +348,8 @@ async function build(
     vault,
     artifacts,
     now,
+    ...(options.approvalWaitMs !== undefined ? { approvalWaitMs: options.approvalWaitMs } : {}),
+    ...(options.sleep ? { sleep: options.sleep } : {}),
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
     enterprise: config.ema
       ? enterpriseRuntime(db, now, config.ema.adminSubjects, destinationPolicy, options)

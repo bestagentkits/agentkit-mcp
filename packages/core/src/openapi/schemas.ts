@@ -500,6 +500,31 @@ export const JobList = z.object({ items: z.array(JobView), nextOffset: nextOffse
 export const JobEnvelope = z.object({ job: JobView });
 export const ApprovalList = z.object({ items: z.array(ApprovalView), nextOffset: nextOffset() });
 export const ApprovalEnvelope = z.object({ approval: ApprovalView });
+export const ApprovalDetailEnvelope = z.object({
+  approval: ApprovalView.extend({
+    connectionName: z.string().nullable().describe('Name of the connection, or null when it was deleted'),
+    tool: z
+      .object({
+        title: z.string().nullable(),
+        description: z.string().nullable(),
+        risk: z.string(),
+        annotations: objectRecord().nullable(),
+        current: z
+          .boolean()
+          .describe('Whether the tool still has the definition (fingerprint) the approval is bound to'),
+      })
+      .nullable()
+      .describe('The tool as catalogued now, or null when it is gone'),
+    arguments: objectRecord()
+      .nullable()
+      .describe(
+        'The exact arguments with credential values hidden (see argumentsRedacted), only while the approval waits for a decision, only for a person acting directly, and when they fit in 16 KB (canonical JSON); otherwise null and only `argsDigest` identifies them',
+      ),
+    argumentsRedacted: z
+      .boolean()
+      .describe('Whether a credential value was hidden from `arguments` (always false when `arguments` is null)'),
+  }),
+});
 export const EventTypeList = z.object({ items: z.array(EventTypeView) });
 export const EventSubscriptionList = z.object({ items: z.array(EventSubscriptionView), nextOffset: nextOffset() });
 export const EventSubscriptionEnvelope = z.object({ subscription: EventSubscriptionView });

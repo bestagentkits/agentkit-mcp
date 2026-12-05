@@ -20,6 +20,8 @@ export interface ApprovalTuple {
 export interface ApprovalRequest extends ApprovalTuple {
   owner: string;
   requesterClientId: string;
+  /** The call's arguments sealed for the approval page, or omitted when too large to keep. */
+  argsSealed?: string;
 }
 
 /** What a consume must match: the approved call and the client that asked for it. */
@@ -95,6 +97,7 @@ interface ApprovalRow {
   expires_at: number;
   decided_at: number | null;
   consumed_at: number | null;
+  args_sealed?: string | null;
 }
 
 /**
@@ -134,6 +137,17 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
   return {
     get,
 
+    /** The sealed arguments of the owner's approval while it waits for a decision, or null. */
+    async sealedArguments(owner: string, id: string): Promise<string | null> {
+      const row = await db
+        .prepare(
+          "SELECT args_sealed FROM approvals WHERE id = ? AND owner = ? AND status = 'pending' AND expires_at > ?",
+        )
+        .bind(id, owner, now())
+        .first<{ args_sealed: string | null }>();
+      return row?.args_sealed ?? null;
+    },
+
     /** Creates a pending approval, or returns the id of the live pending one for the same tuple. */
     async requestApproval(request: ApprovalRequest): Promise<string> {
       const at = now();
@@ -144,11 +158,11 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       const insert = db
         .prepare(
           `INSERT INTO approvals (id, owner, requester_client_id, connection_id, tool_name, fingerprint, args_digest,
-             status, created_at, expires_at)
-           SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?
+             status, created_at, expires_at, args_sealed)
+           SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?
            WHERE NOT EXISTS (SELECT 1 FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?)`,
         )
-        .bind(id, ...tuple, at, at + ttlMs, ...tuple, at);
+        .bind(id, ...tuple, at, at + ttlMs, request.argsSealed ?? null, ...tuple, at);
       const also = options.onPending
         ? await options.onPending({
             id,
@@ -159,11 +173,19 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
             expiresAt: at + ttlMs,
           })
         : undefined;
-      let extensionResults: unknown[] = [];
+      // Every new request also clears the sealed arguments of approvals (any owner's) that expired
+      // undecided, in the same batch, so no held call's arguments outlive its approval by more than
+      // the time to the deployment's next approval request. It costs the scheduled run nothing.
+      const clearExpired = db
+        .prepare(
+          `UPDATE approvals SET args_sealed = NULL WHERE rowid IN
+             (SELECT rowid FROM approvals WHERE args_sealed IS NOT NULL AND expires_at <= ? LIMIT ?)`,
+        )
+        .bind(at, EXPIRED_ARGUMENTS_CLEAR_BATCH);
+      const extension = also?.statements ?? [];
       // The extension's statements follow the insert in the batch.
-      if (also && also.statements.length > 0)
-        extensionResults = (await db.batch([insert, ...also.statements])).slice(1);
-      else await insert.run();
+      const results = await db.batch([insert, ...extension, clearExpired]);
+      const extensionResults = results.slice(1, 1 + extension.length);
       const row = await db
         .prepare(
           `SELECT id FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?
@@ -184,7 +206,7 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       const at = now();
       const row = await db
         .prepare(
-          `UPDATE approvals SET status = ?, decided_by_client_id = ?, decided_at = ?
+          `UPDATE approvals SET status = ?, decided_by_client_id = ?, decided_at = ?, args_sealed = NULL
            WHERE id = ? AND owner = ? AND status = 'pending' AND expires_at > ? AND requester_client_id <> ?
            RETURNING *`,
         )
@@ -199,7 +221,7 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       const at = now();
       const row = await db
         .prepare(
-          `UPDATE approvals SET status = 'consumed', consumed_at = ?
+          `UPDATE approvals SET status = 'consumed', consumed_at = ?, args_sealed = NULL
            WHERE id = ? AND owner = ? AND status = 'approved' AND expires_at > ?
              AND connection_id = ? AND tool_name = ? AND fingerprint = ? AND args_digest = ?
              AND requester_client_id = ?
@@ -245,6 +267,12 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
 }
 
 export type ApprovalService = ReturnType<typeof createApprovalService>;
+
+/**
+ * Most expired approvals whose sealed arguments one new approval request clears. Any decision and
+ * any consume clear them at once; this clears the ones that expired undecided.
+ */
+export const EXPIRED_ARGUMENTS_CLEAR_BATCH = 100;
 
 const TUPLE_MATCH =
   'owner = ? AND requester_client_id = ? AND connection_id = ? AND tool_name = ? AND fingerprint = ? AND args_digest = ?';

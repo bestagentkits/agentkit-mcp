@@ -1548,6 +1548,62 @@ paths:
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "mcp:manage"
+  /approvals/{id}:
+    get:
+      operationId: getApproval
+      tags:
+        - approvals
+      summary: "Read one approval with what it decides: the connection, the tool and, while pending, the arguments"
+      description: "The approval page reads this before a person decides. Arguments are kept sealed with the deployment data key, with credential-like values redacted, and cleared once the approval is decided or consumed. Only a person acting directly sees them, and each such read is audited."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApprovalDetailEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
   /approvals/{id}/decision:
     post:
       operationId: decideApproval
@@ -6649,6 +6705,122 @@ components:
       properties:
         approval:
           "$ref": "#/components/schemas/ApprovalView"
+      required:
+        - approval
+      additionalProperties: false
+    ApprovalDetailEnvelope:
+      type: object
+      properties:
+        approval:
+          type: object
+          properties:
+            id:
+              type: string
+            status:
+              type: string
+              enum:
+                - pending
+                - approved
+                - denied
+                - consumed
+                - expired
+            connectionId:
+              type: string
+            toolName:
+              type: string
+            fingerprint:
+              type: string
+            argsDigest:
+              type: string
+            requesterClientId:
+              type: string
+            decidedByClientId:
+              type:
+                - string
+                - "null"
+            createdAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            expiresAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            decidedAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            consumedAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            connectionName:
+              description: "Name of the connection, or null when it was deleted"
+              type:
+                - string
+                - "null"
+            tool:
+              anyOf:
+                - type: object
+                  properties:
+                    title:
+                      type:
+                        - string
+                        - "null"
+                    description:
+                      type:
+                        - string
+                        - "null"
+                    risk:
+                      type: string
+                    annotations:
+                      anyOf:
+                        - type: object
+                          propertyNames:
+                            type: string
+                          additionalProperties: {}
+                        - type: "null"
+                    current:
+                      type: boolean
+                      description: "Whether the tool still has the definition (fingerprint) the approval is bound to"
+                  required:
+                    - title
+                    - description
+                    - risk
+                    - annotations
+                    - current
+                  additionalProperties: false
+                - type: "null"
+              description: "The tool as catalogued now, or null when it is gone"
+            arguments:
+              anyOf:
+                - type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+                - type: "null"
+              description: "The exact arguments with credential values hidden (see argumentsRedacted), only while the approval waits for a decision, only for a person acting directly, and when they fit in 16 KB (canonical JSON); otherwise null and only `argsDigest` identifies them"
+            argumentsRedacted:
+              type: boolean
+              description: "Whether a credential value was hidden from `arguments` (always false when `arguments` is null)"
+          required:
+            - id
+            - status
+            - connectionId
+            - toolName
+            - fingerprint
+            - argsDigest
+            - requesterClientId
+            - decidedByClientId
+            - createdAt
+            - expiresAt
+            - decidedAt
+            - consumedAt
+            - connectionName
+            - tool
+            - arguments
+            - argumentsRedacted
+          additionalProperties: false
       required:
         - approval
       additionalProperties: false
