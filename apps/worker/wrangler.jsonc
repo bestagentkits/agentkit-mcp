@@ -46,6 +46,9 @@
         // Mounts the MCP Events webhook subscriptions under /api/v1/events and delivers signed
         // webhooks (ADR 0015); the native Events extension stays unadvertised.
         "MCP_EVENTS_ENABLED": "true",
+        // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
+        // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
+        "ARTIFACTS_ENABLED": "true",
         // The confidential client the authorization server registers for RFC 8693 token exchange.
         // Its secret is the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET Worker secret.
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
@@ -56,6 +59,8 @@
       // AGENTKIT_MCP_GATEWAY_CLIENT_SECRET are Worker secrets. The client ID and the secret are set
       // together or not at all. The account and contributor modules also need ACCOUNT_API_AUDIENCE
       // and CONTRIBUTOR_API_AUDIENCE before they can be enabled.
+      // Artifact bytes; the scheduled GC removes expired objects, so the bucket has no lifecycle rule.
+      "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "agentkit-mcp-artifacts-staging" }],
       "d1_databases": [
         {
           "binding": "DB",
