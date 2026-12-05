@@ -5,11 +5,54 @@ import {
   duplicateBuildWithAkWarning,
   isLegacyBuildWithAkUrl,
 } from '../../src/modules/build-with-ak/index.js';
-import { ISSUER, RESOURCE } from '../helpers.js';
+import { ISSUER, RESOURCE, rpc } from '../helpers.js';
 import { API_KEY, API_KEY_HEADER, UPSTREAM_URL } from '../upstream/fake-upstream.js';
 import { createGatewayHarness } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
+const DISCOVER = 'mcp:discover';
+const REFRESH = 'mcp_refresh_catalog';
+const TASKS = { extensions: { 'io.modelcontextprotocol/tasks': {} } };
+
+// biome-ignore lint/suspicious/noExplicitAny: test helper reading arbitrary JSON-RPC payloads.
+type Json = Record<string, any>;
+
+/** A raw 2026-07-28 JSON-RPC request, declaring the tasks extension unless `capabilities` is given. */
+async function call(
+  fetchApp: (input: string, init?: RequestInit) => Promise<Response>,
+  token: string,
+  method: string,
+  params: Record<string, unknown>,
+  capabilities: Record<string, unknown> = TASKS,
+): Promise<Json> {
+  const request = rpc(method, {
+    ...params,
+    _meta: {
+      'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientCapabilities': capabilities,
+    },
+  });
+  const name = method === 'tools/call' ? params.name : params.taskId;
+  const res = await fetchApp(RESOURCE, {
+    ...request,
+    headers: {
+      ...request.headers,
+      authorization: `Bearer ${token}`,
+      'mcp-protocol-version': '2026-07-28',
+      'mcp-method': method,
+      ...(typeof name === 'string' ? { 'mcp-name': name } : {}),
+    },
+  });
+  const text = await res.text();
+  const json = res.headers.get('content-type')?.includes('text/event-stream')
+    ? text
+        .split('\n')
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5))
+        .at(-1)
+    : text;
+  return JSON.parse(json ?? '{}') as Json;
+}
 const LEGACY_URL = 'https://bwak.agentkit.best/mcp';
 const SERVING = {
   MODULES: 'gateway,build_with_ak',
@@ -124,6 +167,30 @@ describe('connection routes: duplicate Build with AK warning', () => {
       { timeout: 3000, interval: 20 },
     );
     expect(job.result?.structuredContent?.warnings?.[0]).toContain('build_with_ak');
+  });
+
+  it('warns when a refresh is answered from the cooldown, synchronously and as an MCP task', async () => {
+    const h = await harness({ ...SERVING, MCP_TASKS_ENABLED: 'true' });
+    const manager = await h.token(MANAGE);
+    // Adding the connection refreshed it, so a refresh asked now is answered from the cooldown.
+    expect((await h.addConnection(manager, 'bwak', LEGACY_URL)).status).toBe(201);
+    const agent = await h.token(DISCOVER, 'user-1', 'client-1', { grant_id: 'grant-1' });
+    const sync = await call(h.fetchApp, agent, 'tools/call', { name: REFRESH, arguments: { server: 'bwak' } }, {});
+    expect(sync.result.structuredContent).toMatchObject({ refreshedRecently: true, catalog: null });
+    expect(sync.result.structuredContent.warnings?.[0]).toContain('build_with_ak');
+
+    const task = (await call(h.fetchApp, agent, 'tools/call', { name: REFRESH, arguments: { server: 'bwak' } })).result;
+    expect(task.resultType).toBe('task');
+    let settled: Json = {};
+    await vi.waitFor(
+      async () => {
+        settled = (await call(h.fetchApp, agent, 'tasks/get', { taskId: task.taskId })).result;
+        expect(settled.status).toBe('completed');
+      },
+      { timeout: 3000, interval: 20 },
+    );
+    expect(settled.result.structuredContent).toMatchObject({ refreshedRecently: true });
+    expect(settled.result.structuredContent.warnings?.[0]).toContain('build_with_ak');
   });
 
   it('adds no warnings field for another upstream', async () => {
