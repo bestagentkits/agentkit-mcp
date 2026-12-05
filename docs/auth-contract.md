@@ -481,21 +481,26 @@ configuration, not by this gateway: it is the residual risk of separation of dut
   `approvalId` retry uses, which also refuses a tool whose fingerprint changed after the decision.
   A tool whose fingerprint already differs from the state's answers `approval_invalid` at once
   instead of asking again for an approval that could never be used. A still-pending approval is
-  awaited for up to 15 seconds (reads back off from 1 to 4 seconds, and the wait ends when the
-  caller cancels) and then asked for again with a fresh state; a denied one answers
+  awaited for up to 15 seconds (reads back off from 1 to 4 seconds, and the wait ends without
+  another read or audit row when the caller cancels) and then asked for again with a fresh state; a denied one answers
   `approval_denied`; a `decline` or `cancel` answer returns `approval_declined` without using the
   approval, which the page or the `ak` CLI can still decide while it is pending. A state that does
   not open, has expired or does not match the call answers `approval_invalid`. Every refusal is
   audited as `gateway.approval.consume` with its reason (`invalid_state`, `tool_changed`,
   `declined`, `denied`, `mismatch`, ...).
 - **Arguments for the page.** The held call's arguments are stored sealed with the approval while
-  it waits (at most 16 KB of canonical JSON; a larger call shows only its digest), with values
-  under credential-like keys and token-shaped strings redacted by the same rule as recorded audit
-  payloads. The sealed blob carries the approval's argument digest, and `GET /approvals/{id}`
-  returns the arguments only when that digest matches, only to a person acting directly (the
-  principals that may decide), and audits each such read as `gateway.approval.read_arguments`.
-  They are cleared by any decision and by the consume, and each new approval request also clears
-  those of up to 100 approvals that expired undecided, in the same batch as its insert.
+  it waits (at most 16 KB of canonical JSON; a larger call shows only its digest). Credential
+  values are hidden first: values under keys that name a credential (token, secret, password, API
+  key, cookie, authorization, ...), the connection's own stored credential values, and
+  credential-shaped strings (bearer and basic credentials, JWTs, URL userinfo or sensitive query
+  values). Nothing else is hidden or truncated, and `argumentsRedacted` tells the page when a value
+  was. The sealed blob carries the approval's argument digest, and `GET /approvals/{id}` returns
+  the arguments only when that digest matches, only to a person acting directly (the principals
+  that may decide), and audits each such read as `gateway.approval.read_arguments`. They are
+  cleared by any decision and by the consume, and each new approval request also clears those of up
+  to 100 approvals that expired undecided, in the same batch as its insert (a partial index keeps
+  that lookup to the rows still holding arguments); on a deployment with no new approval request
+  they stay sealed until the next one.
 
 The 2025-11-25 `-32042` URL elicitation error is not used: its retry carries no approval id.
 

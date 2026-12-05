@@ -7,6 +7,7 @@ import { evaluatePolicy } from '../../policy/evaluate.js';
 import { startUpstreamSpan, tracePolicyDecision } from '../../telemetry/instrument.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { credentialSecrets } from '../../upstream/credential.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import { isOutcomeUnknown } from '../../upstream/upstream-error.js';
 import {
@@ -251,6 +252,10 @@ export async function invokeTool(
     approvalId = state.approvalId;
     // The person may still be on the page: wait a little for the decision before asking again.
     const status = await awaitDecision(ctx, owner, approvalId, request.mcpReq.signal);
+    // A caller that cancelled while waiting is gone: no audit row and no fresh state for it.
+    if (request.mcpReq.signal.aborted) {
+      return toolError('request_cancelled', 'The request was cancelled while waiting for the decision');
+    }
     if (status === 'pending') {
       await audit({
         outcome: 'approval_required',
@@ -301,7 +306,16 @@ export async function invokeTool(
         'Ask a human to decide or let pending approvals expire, then repeat the call.',
       );
     }
-    const argsSealed = await sealApprovalArguments(ctx, owner, input.arguments, digest);
+    // The connection's own stored credential values are hidden from the page too, as from recorded
+    // audit payloads; when the credential cannot be read the page shows only the digest.
+    let argsSealed: string | undefined;
+    try {
+      const credential = await ctx.connections.peekCredential(owner, connection.id);
+      const secrets = credential ? credentialSecrets(credential) : [];
+      argsSealed = await sealApprovalArguments(ctx, owner, input.arguments, digest, secrets);
+    } catch {
+      argsSealed = undefined;
+    }
     const requested = await ctx.approvals.requestApproval({
       ...tuple,
       owner,

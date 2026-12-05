@@ -4,6 +4,7 @@ import {
   APPROVAL_POLL_MS,
   APPROVAL_WAIT_MS,
   awaitDecision,
+  redactApprovalArguments,
 } from '../../src/modules/gateway/approval-continuation.js';
 import type { GatewayContext } from '../../src/modules/gateway/context.js';
 import { RESOURCE, rpc } from '../helpers.js';
@@ -146,11 +147,28 @@ describe('approval continuation: website fallback', () => {
 
   it('redacts credential-like values before keeping the arguments, and still runs the exact call', async () => {
     const h = await setup();
-    const args = { text: 'go', password: 'hunter2-secret', nested: { apiKey: 'k-123456' } };
+    const args = {
+      text: 'go',
+      password: 'hunter2-secret',
+      nested: { apiKey: 'k-123456' },
+      private: true,
+      author: 'ana',
+      headers: { accept: 'json' },
+    };
     const first = await modernCall(h, h.agent, call(args));
     const approvalId = new URL(first.result.inputRequests.approval.params.url).pathname.split('/').at(-1) as string;
     const shown = (await h.api('GET', `/approvals/${approvalId}`, h.manager)).json.approval.arguments;
-    expect(shown).toEqual({ text: 'go', password: '[redacted]', nested: { apiKey: '[redacted]' } });
+    // Only credential values are hidden; fields a person needs to decide stay visible.
+    expect(shown).toEqual({
+      text: 'go',
+      password: '[redacted]',
+      nested: { apiKey: '[redacted]' },
+      private: true,
+      author: 'ana',
+      headers: { accept: 'json' },
+    });
+    const detail = (await h.api('GET', `/approvals/${approvalId}`, h.manager)).json.approval;
+    expect(detail.argumentsRedacted).toBe(true);
     await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
     const done = await modernCall(h, h.agent, retry(first.result.requestState, args));
     expect(done.result.content).toEqual([{ type: 'text', text: 'tool failed' }]);
@@ -371,6 +389,34 @@ describe('approval continuation: waiting for a decision', () => {
       },
     } as unknown as GatewayContext;
     expect(await awaitDecision(ctx, 'user-1', 'id', controller.signal)).toBe('pending');
-    expect(reads).toBe(2);
+    expect(reads).toBe(1); // no read after the cancel
+  });
+});
+
+describe('approval continuation: what the page may show', () => {
+  it('hides the connection secret, credential-shaped strings and credential keys, and says so', () => {
+    const shown = redactApprovalArguments(
+      {
+        note: 'use sk-live-upstream-key please',
+        url: 'https://user:pw@db.example/x',
+        auth: 'Bearer abcdefghijklmnop',
+        list: ['plain', 'sk-live-upstream-key'],
+        ['__proto__']: { polluted: true },
+      },
+      ['sk-live-upstream-key'],
+    );
+    expect(shown.redacted).toBe(true);
+    expect(JSON.stringify(shown.arguments)).not.toContain('sk-live-upstream-key');
+    expect(JSON.stringify(shown.arguments)).not.toContain('pw@');
+    expect(shown.arguments.auth).toBe('Bearer [redacted]');
+    expect(Object.hasOwn(shown.arguments, '__proto__')).toBe(true);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('marks nothing redacted when nothing was hidden', () => {
+    expect(redactApprovalArguments({ text: 'go', count: 2 }, [])).toEqual({
+      arguments: { text: 'go', count: 2 },
+      redacted: false,
+    });
   });
 });

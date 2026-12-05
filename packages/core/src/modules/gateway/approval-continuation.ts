@@ -1,7 +1,7 @@
 import { type CallToolResult, inputRequired, inputResponse, type ServerContext } from '@modelcontextprotocol/server';
 import { principalDigest } from '../../artifacts/artifact-intents.js';
 import { artifactPrincipal } from '../../artifacts/artifact-service.js';
-import { redactPayload } from '../../audit/audit.js';
+import { scrubCredentialText } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
@@ -158,7 +158,7 @@ export async function awaitDecision(
   options: { waitMs?: number; pollMs?: number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<string | null> {
   const waitMs = options.waitMs ?? ctx.approvalWaitMs ?? APPROVAL_WAIT_MS;
-  const sleep = options.sleep ?? ctx.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = options.sleep ?? ctx.sleep;
   let delay = options.pollMs ?? APPROVAL_POLL_MS;
   let waited = 0;
   for (;;) {
@@ -166,10 +166,26 @@ export async function awaitDecision(
     if (!approval) return null;
     if (approval.status !== 'pending' || waited >= waitMs || signal?.aborted) return approval.status;
     const step = Math.min(delay, waitMs - waited);
-    await sleepUnlessAborted(sleep, step, signal);
+    await (sleep ? sleepUnlessAborted(sleep, step, signal) : abortableTimer(step, signal));
+    // A cancelled caller is gone: no further read.
+    if (signal?.aborted) return 'pending';
     waited += step;
     delay = Math.min(delay * 2, APPROVAL_MAX_POLL_MS);
   }
+}
+
+/** A timer of `ms` that is cleared when `signal` aborts. */
+function abortableTimer(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
 }
 
 /** Sleeps `ms`, or less when `signal` aborts first. */
@@ -193,24 +209,75 @@ function sleepUnlessAborted(sleep: (ms: number) => Promise<void>, ms: number, si
 interface SealedArguments {
   argsDigest: string;
   arguments: Record<string, unknown>;
+  /** Whether any value was replaced before sealing. */
+  redacted: boolean;
+}
+
+/** The arguments the approval page shows, and whether any value was hidden from them. */
+export interface ApprovalArguments {
+  arguments: Record<string, unknown>;
+  redacted: boolean;
+}
+
+/**
+ * Keys whose values the approval page never shows. Narrower than the audit payload rule, which also
+ * hides fields such as `private`, `author` or `headers` that a person needs to see to decide: only
+ * names that denote a credential.
+ */
+const CREDENTIAL_KEY =
+  /token|secret|passw(or)?d|^pwd$|passphrase|cookie|credential|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|bearer|jwt|^authorization$|connection[-_ ]?string|^dsn$/i;
+const REDACTED_VALUE = '[redacted]';
+
+/**
+ * The arguments with credential values hidden: a value under a credential key, the connection's own
+ * stored credential values, and credential-shaped strings (bearer and basic credentials, JWTs,
+ * URL userinfo or sensitive query values). Nothing is truncated or dropped (the caller bounds the
+ * size) and keys stay as written unless one holds a credential, which sets `redacted` too.
+ */
+export function redactApprovalArguments(args: Record<string, unknown>, secrets: readonly string[]): ApprovalArguments {
+  let redacted = false;
+  const walk = (node: unknown): unknown => {
+    if (typeof node === 'string') {
+      const scrubbed = scrubCredentialText(node, secrets);
+      if (scrubbed !== node) redacted = true;
+      return scrubbed;
+    }
+    if (node === null || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(walk);
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(node)) {
+      const safeKey = walk(key) as string;
+      if (CREDENTIAL_KEY.test(key)) redacted = true;
+      // defineProperty keeps a key such as `__proto__` an ordinary entry.
+      Object.defineProperty(out, safeKey, {
+        value: CREDENTIAL_KEY.test(key) ? REDACTED_VALUE : walk(value),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  };
+  const shown = walk(args) as Record<string, unknown>;
+  return { arguments: shown, redacted };
 }
 
 /**
  * The call's arguments sealed under the owner for the approval page, or undefined when too large.
- * Values under credential-like keys and token-shaped strings are redacted first (the same rule as
- * recorded audit payloads), so the page never shows a secret the agent passed; the sealed digest
- * still binds the blob to the exact call.
+ * Credential values are hidden first ({@link redactApprovalArguments}, with the connection's own
+ * stored credential values as `secrets`), so the page never shows a secret the agent passed; the
+ * sealed digest still binds the blob to the exact call.
  */
 export async function sealApprovalArguments(
   ctx: GatewayContext,
   owner: string,
   args: Record<string, unknown>,
   digest: string,
+  secrets: readonly string[] = [],
 ): Promise<string | undefined> {
   if (new TextEncoder().encode(canonicalJson(args)).byteLength > MAX_APPROVAL_ARGUMENT_BYTES) return undefined;
-  // JSON round trip: the redacted copy has null-prototype objects.
-  const shown = JSON.parse(JSON.stringify(redactPayload(args))) as Record<string, unknown>;
-  const blob: SealedArguments = { argsDigest: digest, arguments: shown };
+  const shown = redactApprovalArguments(args, secrets);
+  const blob: SealedArguments = { argsDigest: digest, ...shown };
   return JSON.stringify(await ctx.vault.sealData(blob, { owner, connectionId: ARGS_BINDING }, ARGS_PURPOSE));
 }
 
@@ -223,7 +290,7 @@ export async function openApprovalArguments(
   owner: string,
   sealed: string,
   digest: string,
-): Promise<Record<string, unknown> | null> {
+): Promise<ApprovalArguments | null> {
   try {
     const opened = await ctx.vault.openData(
       JSON.parse(sealed) as EncryptedCredential,
@@ -231,7 +298,7 @@ export async function openApprovalArguments(
       ARGS_PURPOSE,
     );
     if (!isRecord(opened) || opened.argsDigest !== digest || !isRecord(opened.arguments)) return null;
-    return opened.arguments;
+    return { arguments: opened.arguments, redacted: opened.redacted === true };
   } catch {
     return null;
   }

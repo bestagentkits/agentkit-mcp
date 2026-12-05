@@ -518,8 +518,11 @@ export const ApprovalDetailEnvelope = z.object({
     arguments: objectRecord()
       .nullable()
       .describe(
-        'The exact arguments with credential-like values redacted, only while the approval waits for a decision, only for a person acting directly, and when they fit in 16 KB (canonical JSON); otherwise null and only `argsDigest` identifies them',
+        'The exact arguments with credential values hidden (see argumentsRedacted), only while the approval waits for a decision, only for a person acting directly, and when they fit in 16 KB (canonical JSON); otherwise null and only `argsDigest` identifies them',
       ),
+    argumentsRedacted: z
+      .boolean()
+      .describe('Whether a credential value was hidden from `arguments` (always false when `arguments` is null)'),
   }),
 });
 export const EventTypeList = z.object({ items: z.array(EventTypeView) });

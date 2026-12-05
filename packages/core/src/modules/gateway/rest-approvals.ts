@@ -105,7 +105,9 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
               current: tool.fingerprint === approval.fingerprint,
             }
           : null,
-        arguments: args,
+        arguments: args?.arguments ?? null,
+        // Whether any credential value was hidden from `arguments`.
+        argumentsRedacted: args?.redacted ?? false,
       },
     });
   });

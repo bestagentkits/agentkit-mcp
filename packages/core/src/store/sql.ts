@@ -705,6 +705,14 @@ export const MIGRATIONS: readonly Migration[] = [
     // what they decide. Cleared once the approval is denied or consumed.
     columns: [{ table: 'approvals', column: 'args_sealed', definition: 'TEXT' }],
   },
+  {
+    id: '0016_approval_sealed_expiry',
+    // Each approval request clears the arguments of approvals that expired undecided; this partial
+    // index keeps that lookup to the few rows that still hold arguments instead of the whole table.
+    statements: [
+      'CREATE INDEX IF NOT EXISTS approvals_sealed_expiry ON approvals (expires_at) WHERE args_sealed IS NOT NULL',
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
