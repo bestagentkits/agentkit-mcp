@@ -744,6 +744,13 @@ only what the code in this repository does today.
     bounded polling through an `after` cursor), each with a REST twin under
     `GET /api/v1/observability` (`/overview`, `/errors`, `/logs`, `/logs/{id}`,
     `/invocations/{id}`, `/telemetry`, `/audit`, plus `/health`), in [`openapi.yaml`](docs/openapi.yaml).
+  - Trace Explorer: `observability_search_traces` and `observability_get_trace`
+    (`/traces`, `/traces/{traceId}`) list the caller's stored requests by trace, request,
+    invocation, connection, error and duration, and show one trace as a waterfall (catalog lookup,
+    approval waits, each upstream attempt with retry links, OAuth renewal, token exchange) with
+    upstream time, waits and gateway overhead apart and links to the related audit records.
+    Stored locally only for verified tokens, scrubbed, and sampled (errors first, then refusals and
+    slow requests, then about 10% of the rest), at most 250 per owner for 7 days, pruned on write.
   - Owner-scoped only (no user id or `viewAs`), windows of at most 7 days, pages of at most 100
     with sealed cursors, explicit `partial` and `retentionDays`, and an `observability_query` rate
     limit (60 a minute, 5,000 a day). Records carry ids and codes, never arguments, results or

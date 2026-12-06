@@ -124,7 +124,7 @@ versioned way to read them.
 | -------------------------------------------------- | ----- | ----------------------------------------- | --------------------------- |
 | Instance with `OBSERVABILITY_ENABLED` off          | none  | `404 observability_disabled`              | nothing                     |
 | No token                                           | none  | `401 invalid_token`                       | nothing                     |
-| Person (`user`) with `observability:read`          | all 7 | all 8                                     | own rows only, every client |
+| Person (`user`) with `observability:read`          | all 9 | all 10                                    | own rows only, every client |
 | Person without the scope (even with `mcp:manage`)  | none  | `403 insufficient_scope`                  | nothing                     |
 | Delegated actor, service client, enterprise client | none  | `403 insufficient_scope` (scope narrowed) | nothing                     |
 | Expired token (also after its grant was revoked)   | none  | `401 invalid_token`                       | nothing                     |
@@ -145,7 +145,7 @@ generated [`openapi.yaml`](../openapi.yaml) are authoritative.
 | `target`                                          | `audit_events.target`                                                                |
 | `principal.*`                                     | `principal_kind`, `client_id`, `actor_chain`, `service_owner`, `enterprise`          |
 | `correlation.invocationId`                        | `audit_events.invocation_id` (else `detail.invocationId`)                            |
-| `correlation.traceId`, `spanId`                   | `detail.traceId`, `detail.spanId`, only while trace export is on                     |
+| `correlation.traceId`, `spanId`                   | `detail.traceId`, `detail.spanId`, while trace export or local trace storage is on   |
 | `correlation.connectionId`, `jobId`, `artifactId` | `detail`, else `target` for actions whose target is that object                      |
 | `correlation.approvalId`                          | `detail.approvalId` (resolved ids only), else `target` of a successful approval step |
 | `correlation.requestId`, `eventId`                | `detail`; `requestId` is never recorded today                                        |
@@ -221,9 +221,10 @@ measured; the Worker test runs every query over the schema the Worker migrates, 
 ## Not recorded
 
 - `requestId` is not recorded on audit rows today, so it is always `null`.
-- Traces stay in the operator's collector: the gateway records only trace and span ids, and only
-  while trace export is on; `getInvocation` says `recorded`, `telemetry_disabled` or `not_recorded`
-  rather than fetching spans.
+- Full traces stay in the operator's collector. The gateway records trace and span ids on audit rows
+  while trace export or local trace storage is on, and keeps a sampled, capped local copy of request
+  traces (the Trace Explorer addendum below); `getInvocation` says `recorded`, `telemetry_disabled`
+  or `not_recorded` rather than fetching spans.
 - Only audit rows are served as records. Connection, approval, job, delivery and artifact rows feed
   the overview's summaries; record views of their own are reserved as sources in the envelope.
 - Audit rows written before this change carry no `invocationId`.
@@ -392,6 +393,81 @@ row is new, within the existing per-connection worst case (above). The benchmark
 | audit page, 7 days, `connectionId`          | 2.11     | 3.89     |
 | audit page, 7 days, `tool`, no match        | 18.34    | 20.44    |
 | audit poll, backlog, 100 rows               | 1.39     | 2.69     |
+
+## Addendum: Trace Explorer
+
+Added after the Audit Explorer, under the same flag, scope, rate limit, envelope and sealed cursors;
+no existing tool or route changed shape. The spans it stores are those of the extended tracer
+([ADR 0013 addendum](0013-protocol-hardening-listen-cache-telemetry.md#addendum-step-spans-retry-links-and-local-outcomes)).
+
+### Surface
+
+- **Two tools and two routes.** `observability_search_traces` and `GET /api/v1/observability/traces`
+  list the owner's stored requests by window, trace id, request (root span id, the
+  `correlation.spanId` of its audit records), invocation id, connection id, `error` and
+  `minDurationMs`, newest first, at most 100 per page.
+  `observability_get_trace` and `GET /api/v1/observability/traces/{traceId}` answer one trace as a
+  waterfall: the owner's requests in it (at most 20), their spans with depth, offset, scrubbed
+  attributes and retry links (at most 500), the owner's audit records of its invocations (at most
+  50), and the invocation and connection ids to search runtime `log/v1` lines by. A trace the owner
+  has no stored request in is `404 not_found`, exactly like a missing one. Schemas are in
+  [`trace-views.ts`](../../packages/core/src/observability/trace-views.ts), queries in
+  [`trace-query.ts`](../../packages/core/src/observability/trace-query.ts).
+- **Cursor purpose.** Trace page cursors are sealed under `observability.traces.page`, bound to the
+  owner, window and filters, so neither a log nor an audit cursor opens as one, and a changed
+  filter or a foreign owner's cursor is `invalid_cursor`.
+- **Timing and outcome.** Each request reports `timing.upstreamMs` (the union of its client spans),
+  `waitMs` (spans waiting for a person, such as an approval) and `overheadMs` (the rest: the gateway
+  itself), and its outcome code, so a tool error result, a JSON-RPC error and a policy refusal read
+  differently and `outcome_unknown` stays visible.
+
+### Storage
+
+- **Migration `0020_trace_store`** adds `trace_summaries`: one row per request, keyed by owner and
+  root span id, with the summary columns and the request's spans as compact JSON (at most 32 KiB;
+  the root span is always kept, later spans are counted as dropped). Indexes `(owner, started_at)`,
+  `(owner, trace_id)` and `(started_at)` serve the windowed search, a trace lookup and the sweep.
+- **Owner.** A row is written only under the subject of a token the gateway verified, and never for
+  an anonymous request or a service principal. A caller's `traceparent` only chooses the trace id:
+  two owners sharing a trace id each see only their own requests, and every query binds the owner
+  and the retention horizon, so naming another owner's trace id returns nothing.
+- **Scrubbing.** Span names and string attributes pass the audit scrubber (bounded before the scrub,
+  cut to the span attribute limit after it); attribute keys must have the gateway's dotted lowercase
+  shape and sensitive keys are redacted. On read, every string is scrubbed again and neutralized as
+  in the Audit Explorer.
+- **Sampling.** A failed request (an error, a tool error, a JSON-RPC error, an unknown outcome, or
+  any span ending as an error) is stored first, then a refusal or a request of at least 2 seconds,
+  then about 10% of the rest, drawn per request.
+- **Quota and retention, on write.** Each write is one D1 batch of three statements: the insert,
+  the owner's cap (250 rows: past it the lowest priority, then oldest, go) and 7-day retention, and
+  a sweep of at most 25 expired rows of any owner. Nothing runs on the scheduled path, so
+  `SCHEDULED_CONNECTION_QUERIES` and the scheduled budgets are unchanged.
+- **Best effort.** The write runs after the response (Workers `waitUntil`; Node's background drain),
+  never fails or delays the request, and a failure is counted per process and logged as a
+  `log/v1` `trace_write_failed` line at most once a minute. Listen streams are not stored.
+
+### Budgets
+
+A recorded request adds one D1 batch after its response, and a request outside the sample adds
+none. A trace search is one indexed query and a trace lookup at most two (the owner's rows of the
+trace, then the related audit records through the `(subject, invocation_id)` index). The per-owner
+cap keeps every owner query under 250 rows.
+
+### Gaps
+
+- **Sampling is honest, not complete.** A successful request is stored about one time in ten, and
+  the per-owner cap can evict even error traces once an owner has 250 higher or equal priority
+  rows; every answer reports the sampling settings so a reader knows what may be missing.
+- **Pruning needs writes.** Expired rows of an owner who stopped making requests are swept only by
+  other owners' writes, 25 at a time, and nothing is pruned while the flag is off; such rows are
+  never served past retention, but they stay on disk until a later write reaches them.
+- **Streamed answers.** A JSON-RPC error sent on an event stream for a method other than a tool call
+  is not classified; its request has no outcome code unless the status code gives one.
+- **Request id.** A request is identified by its root span id; there is still no separate request
+  id on audit rows.
+- **Hosted staging.** Reading staging traces needs a staging token with `observability:read`.
+- **Upstream `traceparent`.** With the flag on, upstreams receive a `traceparent` even without an
+  OTLP endpoint (ADR 0013 addendum).
 
 ## Consequences
 
