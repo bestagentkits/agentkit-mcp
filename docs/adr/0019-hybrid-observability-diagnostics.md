@@ -85,7 +85,8 @@ versioned way to read them.
    trail is neither managing connections nor discovering tools, and a dashboard or support agent
    should get it without either. The tools are registered only when the scope is held, and the
    REST routes check it themselves. There is no `observability:export` scope.
-9. **Two surfaces, one contract.** Six MCP tools and seven REST routes under
+9. **Two surfaces, one contract.** Seven MCP tools and eight REST routes (with the Audit Explorer
+   below) under
    `/api/v1/observability` share the zod input and output schemas in
    [`views.ts`](../../packages/core/src/observability/views.ts); the OpenAPI document is generated
    from them. Each tool has a REST twin and answers the same JSON, and a cursor from one surface
@@ -123,7 +124,7 @@ versioned way to read them.
 | -------------------------------------------------- | ----- | ----------------------------------------- | --------------------------- |
 | Instance with `OBSERVABILITY_ENABLED` off          | none  | `404 observability_disabled`              | nothing                     |
 | No token                                           | none  | `401 invalid_token`                       | nothing                     |
-| Person (`user`) with `observability:read`          | all 6 | all 7                                     | own rows only, every client |
+| Person (`user`) with `observability:read`          | all 7 | all 8                                     | own rows only, every client |
 | Person without the scope (even with `mcp:manage`)  | none  | `403 insufficient_scope`                  | nothing                     |
 | Delegated actor, service client, enterprise client | none  | `403 insufficient_scope` (scope narrowed) | nothing                     |
 | Expired token (also after its grant was revoked)   | none  | `401 invalid_token`                       | nothing                     |
@@ -238,6 +239,110 @@ measured; the Worker test runs every query over the schema the Worker migrates, 
   stored as an artifact, [ADR 0017](0017-artifact-gateway.md)) gets its own scope
   (`observability:export`) and decision; v1 serves reads only.
 - **Tenant and operator views, metrics, incidents and usage tools** need their own design.
+
+## Addendum: Audit Explorer, structured logs and durable evidence
+
+Added after the first increment, under the same flag, scope, query service, cursors, rate limit and
+envelope; no new service, and no existing tool or route changed shape.
+
+### Audit Explorer
+
+- **One more tool and route.** `observability_search_audit` and `GET /api/v1/observability/audit`
+  (`searchAudit` in [`query-service.ts`](../../packages/core/src/observability/query-service.ts),
+  schemas `AuditSearchQuery` and `AuditPage` in [`views.ts`](../../packages/core/src/observability/views.ts)).
+  Filters are an allowlist: window, action (exact or `prefix.*`, the same filter as `searchLogs`),
+  outcome, severity (mapped to outcomes), error code (the code rule the error groups use), client
+  id, delegated actor (any entry of `actor_chain`), connection and upstream tool (from `detail`).
+  The window cap, page size, owner binding and `404`-like answer for foreign ids are those of
+  `searchLogs`.
+- **Separate cursor purposes.** Page and poll cursors are sealed with their own purposes
+  (`observability.audit.page`, `observability.audit.poll`), so neither opens as the other nor as a
+  log cursor; both carry the filters, and a changed filter, a foreign owner, another keyring or a
+  forged cursor is `invalid_cursor`.
+- **Bounded polling.** Every answer carries a `pollCursor` and `pollIntervalSeconds`. Passing it back
+  as `after` (never with `cursor`, `since` or `until`) returns records newer than it, oldest first,
+  at most `limit` (100) per answer, with `more` when a full batch was returned. A poll never reads
+  the last 5 seconds, which may still be being written, so a record committed late within that
+  settle window is still delivered; delivery is at least once and a reader deduplicates by `id`. The
+  recommended interval is 15 seconds, or 1 second while `more` is true. A poll cursor older than the
+  7-day window cap is `invalid_cursor`, so a poll never walks more than one window. Each poll counts
+  against the `observability_query` limit like any query.
+- **Index.** No new index serves the explorer: every query is bounded by the owner and the window
+  on `audit_events (subject, at)`, and the filters that read `detail` or `actor_chain` cost what the
+  existing `connectionId` filter costs (benchmark below).
+
+### `log/v1` operational lines
+
+Operational failures on the gateway path (the API error handler, scheduled work, tool-call
+bookkeeping, upstream refresh, OAuth, import, EMA, artifact transfer and service tenants) write one
+JSON line in a versioned shape ([`log-line.ts`](../../packages/core/src/observability/log-line.ts)):
+`schema: "log/v1"`, `eventTime`, `ingestTime`, `severity`, `component`, `event`, `outcome`, a fixed
+`errorCode`, the `errorClass` (the class name only) and `correlation` (`requestId`, `invocationId`,
+`approvalId`, `connectionId`, `jobId`). Component, event, code and ids must match fixed patterns or
+become `invalid`/`null`. The line never carries an exception message, a stack, a payload, tool
+arguments or results, tokens or emails; the code is derived from the error class (`aborted`,
+`timeout`, `type_error`, `audit_write_failed`, else `internal_error`). Console use outside the
+gateway and observability path is unchanged.
+
+### Redaction hardening
+
+- **Before persistence.** Every audit sink scrubs `target` and string `detail` values, and caps
+  them at 1,024 characters. The scrubber removes URL userinfo and signed or sensitive query values,
+  bearer and basic credentials, JWTs, prefixed API keys (the gateway's own `akgw_` family and the
+  common provider prefixes) and email addresses.
+- **On read.** The same scrubber runs again, so rows written before a rule existed are covered.
+  Rendered strings then have control characters and bidi overrides replaced with U+FFFD, and
+  HTML-significant characters (`< > & " '` and the backtick) replaced with their fullwidth forms.
+  This makes rendering an audit field in a terminal, log viewer or page inert.
+- **Limit.** Pattern-based redaction catches known shapes only; a secret with no recognisable
+  shape is not detected. The first line of defense remains that audit detail holds ids and codes,
+  never arguments, results or credentials.
+
+### Durable evidence
+
+- **Fails closed.** Approval decisions and policy add and remove need durable evidence. With the
+  SQL audit sink, the change and its audit row are written in one atomic D1 batch. The row is a
+  guarded `INSERT ... SELECT ... WHERE` that inserts only when the change applied, so a change that
+  did not apply records nothing. If the batch fails, nothing is applied: the route answers
+  `503 audit_unavailable` and writes a `durable_write_failed` line
+  ([`audit.ts`](../../packages/core/src/audit/audit.ts) `recordWithChange`).
+- **Sinks that cannot batch.** A custom or log-only sink records after the change and turns a
+  failure into the same `503`. It cannot undo a change that was already applied.
+- **Not yet covered.** Other changes (EMA policies, tool and connection access changes, catalog
+  approvals) and tool invocations keep best-effort audit writes; moving them is later work.
+- **Counted drops.** A best-effort write that fails is dropped, counted by retention class, and
+  logged as `audit_write_dropped`. The health answer's `recording` section reports the counts
+  (`droppedSecurityRecords`, `droppedDiagnosticRecords`, `since`). They are per process and
+  instance-wide, reset on restart, carry no owner data and are not a durable metric.
+
+### Independent retention
+
+- **Retention classes.** Operational checks (`gateway.catalog.scheduled_refresh`,
+  `gateway.connection.test`, `gateway.observability.query`) are stored with
+  `retention_class = 'diagnostic'`. Every other action is security audit (`NULL`), so a new action
+  defaults to the longer retention.
+- **Purge.** The scheduled purge removes diagnostics older than `diagnosticRetentionDays` (default
+  7, never longer than the audit retention) and everything older than the audit retention (default
+  90). Both run in the same rounds as one `DELETE`, so the cron's D1 query budget and its tests are
+  unchanged. Answers state `diagnosticRetentionDays`.
+- **Migration `0019_audit_retention_class`.** It adds the nullable column and the partial index
+  `audit_events_diagnostic_at ON audit_events (at) WHERE retention_class = 'diagnostic'`. The index
+  is needed because, without it, the diagnostics purge would scan every row newer than the audit
+  cutoff to find the few expired diagnostics in each round. With it, the purge reads only
+  diagnostic rows (checked by `EXPLAIN QUERY PLAN` in the tests). Rows written before the migration
+  stay security audit.
+
+### Budgets
+
+Audit Explorer page and poll queries cost 1 D1 query each, and nothing new runs on the scheduled
+path. The benchmark measures them against the page budget (same host and data as above, 2026-12-06):
+
+| Query                                       | p50 (ms) | p95 (ms) |
+| ------------------------------------------- | -------- | -------- |
+| audit page, 7 days, severity and error code | 3.53     | 4.88     |
+| audit page, 7 days, `connectionId`          | 2.11     | 3.89     |
+| audit page, 7 days, `tool`, no match        | 18.34    | 20.44    |
+| audit poll, backlog, 100 rows               | 1.39     | 2.69     |
 
 ## Consequences
 
