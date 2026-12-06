@@ -120,12 +120,17 @@ const MAX_PAYLOAD_ENTRIES = 1_000;
 const MAX_PAYLOAD_NODES = 5_000;
 const TRUNCATED = '[truncated]';
 
+/*
+ * Every scrubber pattern runs on attacker-influenced text on each audit write and read, so each one
+ * is linear in its input: a match may start only where no longer match could have started (the
+ * lookbehinds) or its repetitions are bounded, never an unbounded run tried from every position.
+ */
 /** Authorization-scheme credentials written into text, for example `Bearer abc...`. */
 const SCHEME_CREDENTIAL = /\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-/** JSON Web Tokens: three base64url segments, the first a JSON header. */
-const JWT_SHAPE = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g;
+/** JSON Web Tokens: three base64url segments, the first a JSON header, not inside a longer run. */
+const JWT_SHAPE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g;
 /** Absolute URLs in text, for example `https://user:pass@host/?token=...` or a database DSN. */
-const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+const URL_IN_TEXT = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>]+/gi;
 /**
  * API keys and tokens recognisable by their prefix: this gateway's own (`akgw_` verification tokens,
  * `akema_` access tokens, `akemacs_` client secrets, `akemalc_` link codes) and common vendors'
@@ -133,8 +138,12 @@ const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
  */
 const PREFIXED_KEY =
   /\b(?:(?:akgw|akema|akemacs|akemalc)_[A-Za-z0-9_-]{8,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})/g;
-/** Email addresses. */
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
+/**
+ * Email addresses: a whole local-part run (so an over-long one is still redacted whole), then a
+ * domain bounded to RFC 1035 label lengths, at most ten labels and a 24-letter top-level label.
+ */
+const EMAIL =
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g;
 
 /** A URL with userinfo or a query loses them through {@link redactUrl}; other URLs stay as written. */
 function redactUrlInText(match: string): string {

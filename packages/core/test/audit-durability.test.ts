@@ -6,6 +6,7 @@ import {
   purgeAuditBefore,
   recordWithChange,
   retentionClassOf,
+  scrubAuditText,
   sqlAuditSink,
   withoutPayloads,
 } from '../src/audit/audit.js';
@@ -214,5 +215,36 @@ describe('independent retention', () => {
     expect(resolveDiagnosticRetentionDays(30, 90)).toBe(30);
     expect(() => resolveDiagnosticRetentionDays(91, 90)).toThrow(RangeError);
     expect(() => resolveDiagnosticRetentionDays(0, 90)).toThrow(RangeError);
+  });
+});
+
+describe('audit text scrubbing cost', () => {
+  // Each pattern fails to match these 4 KiB values; an unbounded run retried from every position
+  // made the email, JWT and URL patterns quadratic here (several ms per value on every audit write).
+  const hostile = {
+    'local-part run': 'a'.repeat(4096),
+    'dotted run, no usable @': `${'a.'.repeat(2047)}@@`,
+    'numeric labels': `a@b${'.1'.repeat(2047)}`,
+    'repeated @': 'a@'.repeat(2048),
+    'JWT prefixes': 'eyJ-'.repeat(1024),
+    'scheme-like run': 'a.'.repeat(2048),
+  };
+
+  it.each(Object.entries(hostile))('stays linear on a hostile value (%s)', (_name, value) => {
+    expect(value.length).toBeGreaterThanOrEqual(4096);
+    scrubAuditText(value);
+    const runs = 20;
+    const started = performance.now();
+    for (let run = 0; run < runs; run++) scrubAuditText(value);
+    // Linear scrubbing takes well under 0.1 ms here; the quadratic patterns took 4 to 8 ms.
+    expect((performance.now() - started) / runs).toBeLessThan(1.5);
+  });
+
+  it('still redacts what the bounded patterns cover', () => {
+    const long = `${'a'.repeat(80)}@example.com`;
+    expect(scrubAuditText(`to ${long} and x.y+tag@mail.example.co.uk`)).toBe('to [redacted] and [redacted]');
+    expect(scrubAuditText('see https://user:pw@host.example/p?token=abc')).not.toContain('pw@');
+    const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJ4In0', 'c2lnbmF0dXJlLXZhbHVl'].join('.');
+    expect(scrubAuditText(`id ${jwt} end`)).toBe('id [redacted] end');
   });
 });
