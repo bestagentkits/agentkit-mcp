@@ -228,6 +228,8 @@ describe('audit text scrubbing cost', () => {
     'numeric labels': `a@b${'.1'.repeat(2047)}`,
     'repeated @': 'a@'.repeat(2048),
     'JWT prefixes': 'eyJ-'.repeat(1024),
+    'JWT prefixes after dashes': '-eyJA'.repeat(820),
+    'JWT prefixes with one dot each': '-eyJAAAA.'.repeat(456),
     'scheme-like run': 'a.'.repeat(2048),
   };
 
@@ -247,5 +249,16 @@ describe('audit text scrubbing cost', () => {
     expect(scrubAuditText('see https://user:pw@host.example/p?token=abc')).not.toContain('pw@');
     const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJ4In0', 'c2lnbmF0dXJlLXZhbHVl'].join('.');
     expect(scrubAuditText(`id ${jwt} end`)).toBe('id [redacted] end');
+  });
+
+  it('redacts credentials after a long joined prefix or a dash', () => {
+    const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJ4In0', 'c2lnbmF0dXJlLXZhbHVl'].join('.');
+    const joined = 'request-failed-for-endpoint-at-https://user:pw@host.example/?token=abc';
+    expect(scrubAuditText(joined)).not.toContain('pw@');
+    expect(scrubAuditText(joined)).not.toContain('token=abc');
+    expect(scrubAuditText(`session-${jwt} end`)).toBe('session-[redacted] end');
+    expect(scrubAuditText(`a.${jwt}.tail`)).toBe('a.[redacted].tail');
+    expect(scrubAuditText(`x${jwt}`)).toBe(`x${jwt}`);
+    expect(scrubAuditText('release-1.2.3 and eyJ.ab.cd')).toBe('release-1.2.3 and eyJ.ab.cd');
   });
 });

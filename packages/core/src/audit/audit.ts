@@ -130,14 +130,24 @@ const TRUNCATED = '[truncated]';
 /*
  * Every scrubber pattern runs on attacker-influenced text on each audit write and read, so each one
  * is linear in its input: a match may start only where no longer match could have started (the
- * lookbehinds) or its repetitions are bounded, never an unbounded run tried from every position.
+ * lookbehinds), its repetitions are bounded, or the run is matched once and searched in code, never
+ * an unbounded run tried from every position.
  */
 /** Authorization-scheme credentials written into text, for example `Bearer abc...`. */
 const SCHEME_CREDENTIAL = /\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-/** JSON Web Tokens: three base64url segments, the first a JSON header, not inside a longer run. */
-const JWT_SHAPE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g;
-/** Absolute URLs in text, for example `https://user:pass@host/?token=...` or a database DSN. */
-const URL_IN_TEXT = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>]+/gi;
+/**
+ * Maximal runs of base64url characters and dots, the only text a JSON Web Token can sit in. JWTs are
+ * found inside each run by {@link redactJwtsInRun}, which is linear where one JWT regex retried from
+ * every `-eyJ` in a long run would be quadratic.
+ */
+const TOKEN_RUN = /(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{17,}/g;
+/** Shortest JWT segment after the `eyJ` header prefix, and of the payload and signature. */
+const MIN_JWT_SEGMENT = 4;
+/**
+ * Absolute URLs in text, for example `https://user:pass@host/?token=...` or a database DSN. The
+ * scheme is bounded, so a match tried from each position of a long scheme-like run stays linear.
+ */
+const URL_IN_TEXT = /[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>]+/gi;
 /**
  * API keys and tokens recognisable by their prefix: this gateway's own (`akgw_` verification tokens,
  * `akema_` access tokens, `akemacs_` client secrets, `akemalc_` link codes) and common vendors'
@@ -150,6 +160,47 @@ const PREFIXED_KEY =
  * domain bounded to RFC 1035 label lengths, at most ten labels and a 24-letter top-level label.
  */
 const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g;
+
+/** Where a JWT header starts in one dot-free segment: at its start or after a `-`, else -1. */
+function jwtStart(segment: string): number {
+  for (let at = segment.indexOf('eyJ'); at >= 0; at = segment.indexOf('eyJ', at + 1)) {
+    if (at === 0 || segment[at - 1] === '-') {
+      // The earliest start has the longest header, so a later one cannot be long enough either.
+      return segment.length - at >= 3 + MIN_JWT_SEGMENT ? at : -1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * JSON Web Tokens inside one run: a segment holding an `eyJ` header (at its start or after a `-`,
+ * as in `session-eyJ...`) followed by two segments of at least four characters is redacted from the
+ * header on. Each segment is visited once.
+ */
+function redactJwtsInRun(run: string): string {
+  if (!run.includes('eyJ')) return run;
+  const segments = run.split('.');
+  const out: string[] = [];
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index] ?? '';
+    const payload = segments[index + 1];
+    const signature = segments[index + 2];
+    const at =
+      payload !== undefined &&
+      signature !== undefined &&
+      payload.length >= MIN_JWT_SEGMENT &&
+      signature.length >= MIN_JWT_SEGMENT
+        ? jwtStart(segment)
+        : -1;
+    if (at < 0) {
+      out.push(segment);
+      continue;
+    }
+    out.push(`${segment.slice(0, at)}${REDACTED}`);
+    index += 2;
+  }
+  return out.join('.');
+}
 
 /** A URL with userinfo or a query loses them through {@link redactUrl}; other URLs stay as written. */
 function redactUrlInText(match: string): string {
@@ -168,7 +219,7 @@ function redactUrlInText(match: string): string {
  */
 export function scrubCredentialText(text: string, secrets: readonly string[]): string {
   return stripSecrets(text, secrets)
-    .replace(JWT_SHAPE, REDACTED)
+    .replace(TOKEN_RUN, redactJwtsInRun)
     .replace(SCHEME_CREDENTIAL, (_match, scheme: string) => `${scheme} ${REDACTED}`)
     .replace(PREFIXED_KEY, REDACTED)
     .replace(URL_IN_TEXT, redactUrlInText);
