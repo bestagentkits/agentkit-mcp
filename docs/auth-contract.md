@@ -514,8 +514,10 @@ an unrecorded figure is `null` (never 0) and cost is `unknown`. `/usage/tools` p
 filters (`400 invalid_cursor` otherwise). `/usage/export` answers the same report as sanitized CSV or
 JSON text; it holds aggregates only, never records, so it needs no separate export scope.
 `/telemetry/controls` is read-only: no route or tool changes telemetry settings, and product
-analytics is reported off and absent. No usage answer carries instance-wide counts or other owners'
-data, and none exposes activity times finer than a UTC day
+analytics is reported off and absent. No usage answer carries instance-wide counts, other owners'
+data or their times, and its buckets are UTC days. `since` and `until` are the caller's to choose to
+the millisecond, so a caller may narrow the window down to individual calls of their own, which
+`observability_search_logs` already shows exactly
 ([ADR 0019](adr/0019-hybrid-observability-diagnostics.md#addendum-usage-analytics-and-telemetry-controls)).
 
 `/health/snapshot` reports liveness, readiness, a gateway-wide aggregate without counts, other

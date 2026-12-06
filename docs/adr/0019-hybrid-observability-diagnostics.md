@@ -580,8 +580,11 @@ audited write path is needed yet.
 ### Privacy
 
 Every answer is the caller's own: no instance-wide or per-process volume, no leaderboard, no
-per-record times (only the caller's window, UTC days and the moment of computation), and no
-parameter that names another owner.
+instance-wide or other-owner times, and no parameter that names another owner. Buckets are UTC
+days, and an answer states only the caller's window and the moment of computation. The window is
+the caller's to choose to the millisecond, so a caller may narrow it until it isolates individual
+calls of their own; that is their own data, which `observability_search_logs` already shows
+exactly.
 
 ### Gaps
 
