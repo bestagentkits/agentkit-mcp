@@ -475,6 +475,31 @@ cap keeps every owner query under 250 rows.
 - **Upstream `traceparent`.** With the flag on, upstreams receive a `traceparent` even without an
   OTLP endpoint (ADR 0013 addendum).
 
+## Addendum: exporter health
+
+Added with the OTLP pipeline
+([ADR 0013 addendum](0013-protocol-hardening-listen-cache-telemetry.md#addendum-otlp-pipeline-per-signal-export-logs-bounds-and-health)).
+Local diagnostics still never depend on a collector, and no tool or route can configure one.
+
+- **Status shape, additive.** `observability_get_telemetry_status` and
+  `GET /api/v1/observability/telemetry` gain `collector` (`endpointHost` and `headersConfigured`,
+  never the header values or the path, null when nothing is exported), a `logs` object beside
+  `traces` and `metrics`, and a `health` object on each signal: `scope: "process"`,
+  `lastSuccessAt`, `lastFailureAt`, `lastFailureClass` (`timeout`, `network`, `http_429`,
+  `http_4xx`, `http_5xx`, `redirect`, `blocked_destination`), `dropped` and `queuePressure` (0 to 1
+  in tenths). A signal that is not exported has `health: null`. `traces.exporting` now follows
+  `OTEL_TRACES_EXPORTER`, and the capabilities document's `telemetry` gains `logs`. Schemas are in
+  [`views.ts`](../../packages/core/src/observability/views.ts).
+- **No volume.** As with `localTraces.recording`, sent and queued counts stay internal: the
+  instance's traffic is every owner's and any `observability:read` caller reads the status. The
+  dropped count moves only while export fails or is saturated.
+- **Process scope.** Each Worker isolate or Node process answers with its own exporter's health,
+  so two calls may reach different isolates and disagree. A fresh isolate reports null times until
+  it has exported.
+- **Logs export.** The `log/v1` lines described above may also leave as OTLP log records when the
+  operator sets `OTEL_LOGS_EXPORTER=otlp`, scrubbed again and with connection ids pseudonymized.
+  The searchable diagnostics remain the database records, not the exported copy.
+
 ## Consequences
 
 - A person or their agent, signed in as that person, can diagnose failures, refusals and connection
