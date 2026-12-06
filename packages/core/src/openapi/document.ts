@@ -304,6 +304,10 @@ const profileFailures = (only: readonly (keyof typeof PROFILE_WRITE_FAILURES)[])
 
 const UPSTREAM_502 = S.UPSTREAM_CODES.filter((code) => code !== 'renewal_busy');
 
+/** The durable-audit answer of a change that commits only with its audit record. */
+const DURABLE_AUDIT =
+  'The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before).';
+const AUDIT_503 = { 503: ['audit_unavailable'] } as const;
 const EVENTS_ONLY = 'Mounted only when the instance sets `MCP_EVENTS_ENABLED=true`; otherwise answered with 404.';
 
 const OPERATIONS: readonly Operation[] = [
@@ -361,12 +365,11 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'connections',
     summary:
       "Enable or disable a connection, trust its upstream's tool annotations, or replace its credential (which re-tests it)",
-    description:
-      'Without a credential the response is `{connection}`; with one it adds the test and refresh outcome (`catalog` or `error`).',
+    description: `Without a credential the response is \`{connection}\`; with one it adds the test and refresh outcome (\`catalog\` or \`error\`). ${DURABLE_AUDIT} A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request.`,
     access: 'manage',
     body: 'ConnectionPatchRequest',
     ok: { 200: 'ConnectionSetupResult' },
-    errors: { 400: ['invalid_credential'], 403: ['principal_not_allowed'], 404: ['not_found'] },
+    errors: { 400: ['invalid_credential'], 403: ['principal_not_allowed'], 404: ['not_found'], ...AUDIT_503 },
   },
   {
     method: 'delete',
@@ -374,10 +377,10 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'deleteConnection',
     tag: 'connections',
     summary: 'Delete a connection with its credential, catalog, policies and approvals',
-    description: 'An OAuth grant is revoked at its authorization server first, best effort (RFC 7009).',
+    description: `An OAuth grant is revoked at its authorization server first, best effort (RFC 7009). ${DURABLE_AUDIT}`,
     access: 'manage',
     ok: { 204: null },
-    errors: { 404: ['not_found'] },
+    errors: { 404: ['not_found'], ...AUDIT_503 },
   },
   {
     method: 'get',
@@ -498,10 +501,11 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'updateConnectionTool',
     tag: 'tools',
     summary: 'Enable or disable a tool, or approve the fingerprint you reviewed',
+    description: DURABLE_AUDIT,
     access: 'manage',
     body: 'ToolPatchRequest',
     ok: { 200: 'ToolEnvelope' },
-    errors: { ...fromFailures(UPDATE_FAILURES), 403: ['principal_not_allowed'] },
+    errors: { ...fromFailures(UPDATE_FAILURES), 403: ['principal_not_allowed'], ...AUDIT_503 },
   },
   {
     method: 'get',
@@ -521,10 +525,11 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'approveCatalogResource',
     tag: 'resources',
     summary: 'Approve the fingerprint you reviewed for one resource or resource template, clearing its quarantine',
+    description: DURABLE_AUDIT,
     access: 'manage',
     body: 'ResourceApprovalRequest',
     ok: { 200: 'CatalogItemEnvelope' },
-    errors: { ...fromFailures(CATALOG_ITEM_FAILURES), 403: ['principal_not_allowed'] },
+    errors: { ...fromFailures(CATALOG_ITEM_FAILURES), 403: ['principal_not_allowed'], ...AUDIT_503 },
   },
   {
     method: 'get',
@@ -544,10 +549,11 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'approveCatalogPrompt',
     tag: 'prompts',
     summary: 'Approve the fingerprint you reviewed for one prompt, clearing its quarantine',
+    description: DURABLE_AUDIT,
     access: 'manage',
     body: 'PromptApprovalRequest',
     ok: { 200: 'CatalogItemEnvelope' },
-    errors: { ...fromFailures(CATALOG_ITEM_FAILURES), 403: ['principal_not_allowed'] },
+    errors: { ...fromFailures(CATALOG_ITEM_FAILURES), 403: ['principal_not_allowed'], ...AUDIT_503 },
   },
   {
     method: 'get',
@@ -579,11 +585,10 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'approvals',
     summary: 'Approve or deny one exact tool call, from a client other than the one that asked',
     access: 'manage',
-    description:
-      'The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before).',
+    description: DURABLE_AUDIT,
     body: 'ApprovalDecisionRequest',
     ok: { 200: 'ApprovalEnvelope' },
-    errors: merge(fromFailures(DECISION_FAILURES), { 503: ['audit_unavailable'] }),
+    errors: merge(fromFailures(DECISION_FAILURES), AUDIT_503),
   },
   {
     method: 'get',
@@ -601,7 +606,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'createPolicy',
     tag: 'policies',
     summary: 'Add a user, connection or tool level allow, deny or approve rule',
-    description: `At most ${MAX_POLICIES_PER_OWNER} policies per owner. A service principal may add deny and approve rules but not allow rules. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 \`audit_unavailable\` (a plain database failure here answered 500 \`internal_error\` before).`,
+    description: `At most ${MAX_POLICIES_PER_OWNER} policies per owner. A service principal may add deny and approve rules but not allow rules. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'PolicyRequest',
     ok: { 201: 'PolicyEnvelope' },
@@ -618,11 +623,10 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'deletePolicy',
     tag: 'policies',
     summary: 'Delete a policy rule',
-    description:
-      'The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before).',
+    description: DURABLE_AUDIT,
     access: 'manage',
     ok: { 204: null },
-    errors: { 404: ['not_found'], 503: ['audit_unavailable'] },
+    errors: { 404: ['not_found'], ...AUDIT_503 },
   },
   {
     method: 'get',
@@ -1216,24 +1220,29 @@ const EMA_OPERATIONS: readonly Operation[] = [
     path: '/ema/orgs/{orgId}/policies',
     operationId: 'createEmaPolicy',
     summary: "Define a role's scopes, approved upstream servers and exposure profile",
+    description: DURABLE_AUDIT,
     body: 'NewEmaPolicyRequest',
     ok: { 201: 'EmaPolicyEnvelope' },
-    errors: { 409: ['name_taken', 'limit_reached'] },
+    errors: { 409: ['name_taken', 'limit_reached'], ...AUDIT_503 },
   }),
   emaAdmin({
     method: 'patch',
     path: '/ema/orgs/{orgId}/policies/{policyId}',
     operationId: 'updateEmaPolicy',
     summary: "Change a role's policy, revoking that role's live grants",
+    description: `${DURABLE_AUDIT} The live grants are revoked first and stay revoked when the transaction fails; repeat the request.`,
     body: 'EmaPolicyPatchRequest',
     ok: { 200: 'EmaPolicyUpdate' },
+    errors: AUDIT_503,
   }),
   emaAdmin({
     method: 'delete',
     path: '/ema/orgs/{orgId}/policies/{policyId}',
     operationId: 'deleteEmaPolicy',
     summary: "Delete a role's policy; its links grant nothing until a policy exists again",
+    description: `${DURABLE_AUDIT} The role's live grants are revoked first and stay revoked when the transaction fails; repeat the request.`,
     ok: { 200: 'EmaRemoved' },
+    errors: AUDIT_503,
   }),
   emaAdmin({
     method: 'get',
