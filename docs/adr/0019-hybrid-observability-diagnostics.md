@@ -486,13 +486,14 @@ Local diagnostics still never depend on a collector, and no tool or route can co
   never the header values or the path, null when nothing is exported), a `logs` object beside
   `traces` and `metrics`, and a `health` object on each signal: `scope: "process"`,
   `lastSuccessAt`, `lastFailureAt`, `lastFailureClass` (`timeout`, `network`, `http_429`,
-  `http_4xx`, `http_5xx`, `redirect`, `blocked_destination`), `dropped` and `queuePressure` (0 to 1
+  `http_4xx`, `http_5xx`, `redirect`, `blocked_destination`), `lastDropAt`, `dropping` and `queuePressure` (0 to 1
   in tenths). A signal that is not exported has `health: null`. `traces.exporting` now follows
   `OTEL_TRACES_EXPORTER`, and the capabilities document's `telemetry` gains `logs`. Schemas are in
   [`views.ts`](../../packages/core/src/observability/views.ts).
 - **No volume.** As with `localTraces.recording`, sent and queued counts stay internal: the
-  instance's traffic is every owner's and any `observability:read` caller reads the status. The
-  dropped count moves only while export fails or is saturated.
+  instance's traffic is every owner's and any `observability:read` caller reads the status. Drops
+  are reported coarsely, as the last drop time and `dropping` (the last drop is no older than the
+  last delivery), because an exact count tracks every owner's request rate during an outage.
 - **Process scope.** Each Worker isolate or Node process answers with its own exporter's health,
   so two calls may reach different isolates and disagree. A fresh isolate reports null times until
   it has exported.

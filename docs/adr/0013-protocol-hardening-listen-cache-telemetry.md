@@ -226,7 +226,7 @@ Nothing changes for an instance that sets no endpoint.
   redirect and a refused destination drop the batch. A full queue drops the newest item. Every drop is
   counted. A request is never blocked or failed by export.
 - **Health.** The exporter keeps per-signal, per-process health (last success, last failure, a
-  fixed failure class, dropped items, queue pressure), which the telemetry status reports
+  fixed failure class, the last drop time and whether it is dropping now, queue pressure; the exact drop count stays internal), which the telemetry status reports
   ([ADR 0019 addendum](0019-hybrid-observability-diagnostics.md#addendum-exporter-health)).
 
 ### Support matrix
@@ -258,7 +258,7 @@ It is a laptop-class number, not a Workers measurement.
 ### Gaps
 
 - **Isolate lifetime.** Queues live in memory: an evicted Worker isolate or a killed Node process
-  loses what it had queued, and the dropped count does not see that loss.
+  loses what it had queued, and the drop signal does not see that loss.
 - **Workers log latency.** A Worker sends queued lines only with a later request's flush, so an
   idle isolate holds them until the next request or eviction. Lines written during a scheduled run
   are not sent in that run, to protect its subrequest budget.

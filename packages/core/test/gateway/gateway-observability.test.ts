@@ -236,7 +236,13 @@ describe('observability surface: exporter health', () => {
     }
     const res = await h.api('GET', '/observability/telemetry', bearer);
     expect(res.json.collector).toEqual({ endpointHost: 'otel.test', headersConfigured: true });
-    expect(res.json.traces.health).toMatchObject({ scope: 'process', lastFailureClass: null, dropped: 0 });
+    expect(res.json.traces.health).toMatchObject({
+      scope: 'process',
+      lastFailureClass: null,
+      lastDropAt: null,
+      dropping: false,
+    });
+    expect(res.json.traces.health).not.toHaveProperty('dropped');
     expect(res.json.traces.health.lastSuccessAt).toEqual(expect.any(String));
     expect(res.json.metrics).toMatchObject({ exporting: true, health: { scope: 'process' } });
     expect(res.json.logs).toMatchObject({ exporting: true, health: { scope: 'process' } });

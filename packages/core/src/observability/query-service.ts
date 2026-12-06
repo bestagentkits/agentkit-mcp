@@ -334,7 +334,9 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
         lastSuccessAt: iso(state.lastSuccessAt),
         lastFailureAt: iso(state.lastFailureAt),
         lastFailureClass: state.lastFailureClass,
-        dropped: state.dropped,
+        // A coarse signal only: the exact drop count tracks every owner's request rate during an outage.
+        lastDropAt: iso(state.lastDropAt),
+        dropping: state.dropping,
         queuePressure: state.queuePressure,
       };
     };

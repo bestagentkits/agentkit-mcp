@@ -634,7 +634,15 @@ describe('observability query service: telemetry status', () => {
   });
 
   it('reports per-signal exporter health without volume, and only for exported signals', async () => {
-    const quiet = { lastSuccessAt: null, lastFailureAt: null, lastFailureClass: null, dropped: 0, queuePressure: 0 };
+    const quiet = {
+      lastSuccessAt: null,
+      lastFailureAt: null,
+      lastFailureClass: null,
+      dropped: 0,
+      lastDropAt: null,
+      dropping: false,
+      queuePressure: 0,
+    };
     const health = {
       traces: { ...quiet, enabled: true, lastSuccessAt: NOW - 1_000 },
       metrics: {
@@ -642,7 +650,9 @@ describe('observability query service: telemetry status', () => {
         enabled: true,
         lastFailureAt: NOW - 500,
         lastFailureClass: 'http_5xx' as const,
-        dropped: 3,
+        dropped: 1234,
+        lastDropAt: NOW - 400,
+        dropping: true,
         queuePressure: 0.4,
       },
       logs: { ...quiet, enabled: false },
@@ -653,17 +663,20 @@ describe('observability query service: telemetry status', () => {
       lastSuccessAt: new Date(NOW - 1_000).toISOString(),
       lastFailureAt: null,
       lastFailureClass: null,
-      dropped: 0,
+      lastDropAt: null,
+      dropping: false,
       queuePressure: 0,
     });
     expect(status.metrics.health).toMatchObject({
       lastFailureAt: new Date(NOW - 500).toISOString(),
       lastFailureClass: 'http_5xx',
-      dropped: 3,
+      lastDropAt: new Date(NOW - 400).toISOString(),
+      dropping: true,
       queuePressure: 0.4,
     });
     expect(status.logs.health).toBeNull();
-    expect(JSON.stringify(status)).not.toMatch(/collector-key|sent|queued/);
+    // The exact drop count tracks every owner's request rate during an outage, so it stays internal.
+    expect(JSON.stringify(status)).not.toMatch(/collector-key|sent|queued|dropped|1234/);
   });
 });
 

@@ -10800,9 +10800,14 @@ components:
                             - blocked_destination
                         - type: "null"
                       description: "Why the last export failed; a fixed class, never the collector answer"
-                    dropped:
-                      type: integer
-                      description: "Items this process dropped since it started: queue full, oversized, or given up after retries"
+                    lastDropAt:
+                      description: "When this process last dropped an item of the signal (queue full, oversized or given up), or null"
+                      type:
+                        - string
+                        - "null"
+                    dropping:
+                      type: boolean
+                      description: "Whether export is losing data now: the last drop is no older than the last delivery"
                     queuePressure:
                       type: number
                       description: "How full the export queue is, 0 to 1 in tenths"
@@ -10811,7 +10816,8 @@ components:
                     - lastSuccessAt
                     - lastFailureAt
                     - lastFailureClass
-                    - dropped
+                    - lastDropAt
+                    - dropping
                     - queuePressure
                   additionalProperties: false
                 - type: "null"
@@ -10860,9 +10866,14 @@ components:
                             - blocked_destination
                         - type: "null"
                       description: "Why the last export failed; a fixed class, never the collector answer"
-                    dropped:
-                      type: integer
-                      description: "Items this process dropped since it started: queue full, oversized, or given up after retries"
+                    lastDropAt:
+                      description: "When this process last dropped an item of the signal (queue full, oversized or given up), or null"
+                      type:
+                        - string
+                        - "null"
+                    dropping:
+                      type: boolean
+                      description: "Whether export is losing data now: the last drop is no older than the last delivery"
                     queuePressure:
                       type: number
                       description: "How full the export queue is, 0 to 1 in tenths"
@@ -10871,7 +10882,8 @@ components:
                     - lastSuccessAt
                     - lastFailureAt
                     - lastFailureClass
-                    - dropped
+                    - lastDropAt
+                    - dropping
                     - queuePressure
                   additionalProperties: false
                 - type: "null"
@@ -10917,9 +10929,14 @@ components:
                             - blocked_destination
                         - type: "null"
                       description: "Why the last export failed; a fixed class, never the collector answer"
-                    dropped:
-                      type: integer
-                      description: "Items this process dropped since it started: queue full, oversized, or given up after retries"
+                    lastDropAt:
+                      description: "When this process last dropped an item of the signal (queue full, oversized or given up), or null"
+                      type:
+                        - string
+                        - "null"
+                    dropping:
+                      type: boolean
+                      description: "Whether export is losing data now: the last drop is no older than the last delivery"
                     queuePressure:
                       type: number
                       description: "How full the export queue is, 0 to 1 in tenths"
@@ -10928,7 +10945,8 @@ components:
                     - lastSuccessAt
                     - lastFailureAt
                     - lastFailureClass
-                    - dropped
+                    - lastDropAt
+                    - dropping
                     - queuePressure
                   additionalProperties: false
                 - type: "null"

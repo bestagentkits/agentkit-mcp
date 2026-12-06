@@ -193,18 +193,25 @@ describe('OTLP export pipeline', () => {
   });
 
   it('drops and counts what does not fit a saturated queue, never blocking the caller', async () => {
-    const clock = 0;
-    const c = fakeCollector(async () => new Response('down', { status: 503 }));
+    let clock = 0;
+    let up = false;
+    const c = fakeCollector(async () => new Response('{}', { status: up ? 200 : 503 }));
     const limits: Partial<OtlpLimits> = { maxQueueItems: 2, maxAttempts: 1 };
     const ex = exporter(c, { metricsUrl: undefined, url: undefined, now: () => clock, limits });
     ex.log(line());
     await ex.flush();
     expect(ex.health().logs).toMatchObject({ lastFailureClass: 'http_5xx', dropped: 1 });
     // Backing off now: lines queue up to the bound, the rest are dropped and counted.
+    clock = 10;
     for (let i = 0; i < 5; i++) ex.log(line({ requestId: `req-${i}` }));
     await ex.flush();
     expect(c.posts).toHaveLength(1);
-    expect(ex.health().logs).toMatchObject({ dropped: 4, queuePressure: 1 });
+    expect(ex.health().logs).toMatchObject({ dropped: 4, lastDropAt: 10, dropping: true, queuePressure: 1 });
+    // A later delivery clears the coarse signal; the drop time stays.
+    up = true;
+    clock = 120_000;
+    await ex.flush();
+    expect(ex.health().logs).toMatchObject({ lastDropAt: 10, lastSuccessAt: 120_000, dropping: false });
   });
 
   it('sends at most one bounded batch per signal per flush, draining a backlog over later flushes', async () => {

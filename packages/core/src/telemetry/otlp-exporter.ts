@@ -83,8 +83,15 @@ export interface SignalHealth {
   lastSuccessAt: number | null;
   lastFailureAt: number | null;
   lastFailureClass: ExportFailureClass | null;
-  /** Items dropped since the process started: queue full, oversized, or a batch given up on. */
+  /**
+   * Items dropped since the process started: queue full, oversized, or a batch given up on. Exact,
+   * so internal only: during an outage it tracks the instance's request rate.
+   */
   dropped: number;
+  /** When an item of this signal was last dropped, or null. */
+  lastDropAt: number | null;
+  /** Whether the last drop is no older than the last delivery: export is losing data now. */
+  dropping: boolean;
   /** How full the queue is, 0 to 1, in tenths. */
   queuePressure: number;
 }
@@ -348,6 +355,11 @@ function signalQueue<T>(options: {
     lastFailureAt: null as number | null,
     lastFailureClass: null as ExportFailureClass | null,
     dropped: 0,
+    lastDropAt: null as number | null,
+  };
+  const drop = (items: number) => {
+    health.dropped += items;
+    health.lastDropAt = now();
   };
 
   function enqueue(value: T): void {
@@ -356,7 +368,7 @@ function signalQueue<T>(options: {
     try {
       bytes = JSON.stringify(value).length;
     } catch {
-      health.dropped += 1;
+      drop(1);
       return;
     }
     if (
@@ -364,7 +376,7 @@ function signalQueue<T>(options: {
       queue.length >= limits.maxQueueItems ||
       queuedBytes + bytes > limits.maxQueueBytes
     ) {
-      health.dropped += 1;
+      drop(1);
       return;
     }
     queue.push({ value, bytes });
@@ -400,7 +412,7 @@ function signalQueue<T>(options: {
       try {
         body = JSON.stringify(await options.encode(batch.items));
       } catch {
-        health.dropped += batch.items.length;
+        drop(batch.items.length);
         continue;
       }
       const result = await options.send(target, body);
@@ -415,7 +427,7 @@ function signalQueue<T>(options: {
       failures += 1;
       retryAt = now() + Math.min(limits.maxBackoffMs, limits.baseBackoffMs * 2 ** Math.min(failures - 1, 30));
       if (result.retryable && batch.attempts < limits.maxAttempts) retry = batch;
-      else health.dropped += batch.items.length;
+      else drop(batch.items.length);
       return;
     }
   }
@@ -443,6 +455,8 @@ function signalQueue<T>(options: {
     return {
       enabled: url !== undefined,
       ...health,
+      dropping:
+        health.lastDropAt !== null && (health.lastSuccessAt === null || health.lastDropAt >= health.lastSuccessAt),
       queuePressure: Math.min(1, Math.ceil(pressure * 10) / 10),
     };
   }

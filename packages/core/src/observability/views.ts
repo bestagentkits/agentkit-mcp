@@ -187,10 +187,13 @@ const ExporterHealth = z
       .enum(EXPORT_FAILURE_CLASSES)
       .nullable()
       .describe('Why the last export failed; a fixed class, never the collector answer'),
-    dropped: z
-      .number()
-      .int()
-      .describe('Items this process dropped since it started: queue full, oversized, or given up after retries'),
+    lastDropAt: z
+      .string()
+      .nullable()
+      .describe('When this process last dropped an item of the signal (queue full, oversized or given up), or null'),
+    dropping: z
+      .boolean()
+      .describe('Whether export is losing data now: the last drop is no older than the last delivery'),
     queuePressure: z.number().describe('How full the export queue is, 0 to 1 in tenths'),
   })
   .nullable()
