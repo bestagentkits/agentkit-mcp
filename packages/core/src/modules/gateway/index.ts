@@ -10,6 +10,7 @@ import {
   type EventPurgeMode,
   eventRetentionCost,
 } from '../../events/index.js';
+import { logFailure } from '../../observability/log-line.js';
 import { ensureSchema, ensureSchemaCounted, type SqlDatabase } from '../../store/sql.js';
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
@@ -328,7 +329,7 @@ async function collectArtifacts(
     if (!artifacts) return;
     result.artifactsCollected = (await artifacts.collect(paid ? ARTIFACT_GC_PAID_LIMIT : ARTIFACT_GC_LIMIT)).collected;
   } catch (error) {
-    console.error('scheduled artifact GC failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.scheduled', 'artifact_gc_failed', error);
     result.failed.push('artifacts');
   }
 }
@@ -375,7 +376,7 @@ async function runGatewaySteps(
       result.serviceTenantsPurged = purged.purged;
       if (purged.worked) budget.charge(SERVICE_TENANT_WORK_COST);
     } catch (error) {
-      console.error('scheduled service tenant purge failed', error instanceof Error ? error.name : 'unknown');
+      logFailure('gateway.scheduled', 'service_tenant_purge_failed', error);
       result.failed.push('service_tenants');
       // It may have done any part of its work.
       budget.charge(SERVICE_TENANT_WORK_COST);
@@ -396,7 +397,7 @@ async function runGatewaySteps(
       result.refresh = await refreshStaleCatalogs(await load(services), { ...runOptions, limit: capped });
       budget.charge(units(connection, result.refresh.selected));
     } catch (error) {
-      console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
+      logFailure('gateway.scheduled', 'catalog_refresh_failed', error);
       result.failed.push('refresh');
       // It may have refreshed any of the connections it was allowed.
       budget.charge(units(connection, affordable));
@@ -429,7 +430,7 @@ async function runGatewaySteps(
     }
     if (ran) result.jobs = jobs;
   } catch (error) {
-    console.error('scheduled job upkeep failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.scheduled', 'job_upkeep_failed', error);
     result.failed.push('jobs');
   }
 
@@ -480,7 +481,7 @@ async function runEventSteps(
     result.events = await service.deliverDue({ now: run.now, limit: allowed, purge: retain ? purge : 'none' });
     budget.charge(units(EVENT_DELIVERY_COST, result.events.claimed));
   } catch (error) {
-    console.error('scheduled event delivery failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.scheduled', 'event_delivery_failed', error);
     result.failed.push('events');
     // It may have attempted any of the deliveries it was allowed.
     budget.charge(units(EVENT_DELIVERY_COST, allowed));
@@ -631,7 +632,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       try {
         budget.charge({ queries: Math.max(SCHEMA_CHECK_QUERIES, await ensureSchemaCounted(db)), fetches: 0 });
       } catch (error) {
-        console.error('scheduled schema migration failed', error instanceof Error ? error.name : 'unknown');
+        logFailure('gateway.scheduled', 'schema_migration_failed', error);
         result.failed.push('schema');
         result.budgetRemaining = budget.remaining();
         return result;
@@ -650,7 +651,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
             counterRounds,
           });
         } catch (error) {
-          console.error('scheduled gateway purge failed', error instanceof Error ? error.name : 'unknown');
+          logFailure('gateway.scheduled', 'purge_failed', error);
           result.failed.push('purge');
         }
       } else {

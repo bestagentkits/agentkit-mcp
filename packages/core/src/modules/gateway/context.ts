@@ -1,5 +1,6 @@
 import { type ArtifactService, createArtifactService, transferPrincipal } from '../../artifacts/artifact-service.js';
 import { type AuditSink, redactPayload, withoutPayloads } from '../../audit/audit.js';
+import { logFailure } from '../../observability/log-line.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { type GatewayConfig, isLoopback } from '../../config.js';
 import { createEmaStore, type EmaStore } from '../../enterprise/ema-store.js';
@@ -226,7 +227,7 @@ export function contextLoader(options: GatewayModuleOptions) {
       pending = build(services, options, rules).catch((error: unknown) => {
         cache.delete(services);
         // Never surface keyring details: the error names only that the keyring is unusable.
-        console.error('gateway keyring unavailable', error instanceof Error ? error.name : 'unknown');
+        logFailure('gateway.context', 'keyring_unavailable', error);
         throw new GatewayUnavailableError('The upstream credential keyring is unavailable; see the deployment logs');
       });
       cache.set(services, pending);
@@ -398,7 +399,7 @@ function eventHooks(events: EventsService, background: GatewayModuleOptions['bac
             const [recorded, fannedOut] = results;
             if (batchChanges(recorded) === 0 || batchChanges(fannedOut) === 0) return;
             const work = events.deliverEvents([write.eventId]).catch((error: unknown) => {
-              console.error('immediate event delivery failed', error instanceof Error ? error.name : 'unknown');
+              logFailure('gateway.events', 'immediate_delivery_failed', error);
             });
             try {
               background(work);

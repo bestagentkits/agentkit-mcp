@@ -18,6 +18,7 @@ import {
   verifyIdJag,
 } from '../../enterprise/id-jag.js';
 import { rateLimitNetwork } from '../../net/ip.js';
+import { logFailure, writeLog } from '../../observability/log-line.js';
 import { sha256Base64Url } from '../../upstream/oauth-http.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
@@ -194,7 +195,7 @@ async function admit(c: Context, gateway: GatewayContext): Promise<{ ok: true } 
     const decision = await gateway.rateLimiter.checkAndConsume(key, 'ema_token');
     return decision.ok ? { ok: true } : { ok: false, retryAfter: decision.retryAfter };
   } catch (error) {
-    console.error('ema token rate limit failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.ema', 'token_rate_limit_failed', error);
     return { ok: false, retryAfter: 60 };
   }
 }
@@ -231,7 +232,7 @@ async function auditRefusal(
       detail: { reason, ...(scope.issuerId !== undefined ? { issuer: scope.issuerId } : {}), clientId },
     });
   } catch (error) {
-    console.error('ema token refusal audit failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.ema', 'refusal_audit_failed', error);
   }
 }
 
@@ -339,7 +340,15 @@ export function registerEmaTokenRoute(
       } catch (error) {
         if (error instanceof IdJagError) return refuse(error.reason, issuerId);
         if (error instanceof IdJagKeysUnavailableError) {
-          console.warn('ema issuer keys unavailable', error.message);
+          // The class name only: the message can quote the issuer's response.
+          writeLog({
+            severity: 'warning',
+            component: 'gateway.ema',
+            event: 'issuer_keys_unavailable',
+            outcome: 'error',
+            errorCode: 'issuer_keys_unavailable',
+            error,
+          });
           return tokenError(c, 'temporarily_unavailable');
         }
         throw error;
@@ -361,7 +370,7 @@ export function registerEmaTokenRoute(
       try {
         entitled = await enterprise.checkEntitlement(link.agentkitSubject, { organizationId: trusted.org.id });
       } catch (error) {
-        console.error('ema entitlement check failed', error instanceof Error ? error.name : 'unknown');
+        logFailure('gateway.ema', 'entitlement_check_failed', error);
         return tokenError(c, 'temporarily_unavailable');
       }
       if (entitled !== true) return refuse('no_entitlement', issuerId);
@@ -421,7 +430,7 @@ export function registerEmaTokenRoute(
         scope: scopes.join(' '),
       });
     } catch (error) {
-      console.error('ema token request failed', error instanceof Error ? error.name : 'unknown');
+      logFailure('gateway.ema', 'token_request_failed', error);
       return tokenError(c, 'temporarily_unavailable');
     }
   });

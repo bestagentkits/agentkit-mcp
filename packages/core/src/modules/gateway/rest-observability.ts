@@ -2,6 +2,7 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import type * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
+import { logFailure } from '../../observability/log-line.js';
 import { ObservabilityQueryError, type ObservabilityService } from '../../observability/query-service.js';
 import { ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
 import type { ModuleServices } from '../module.js';
@@ -164,7 +165,7 @@ export function registerObservabilityRoutes(
   // Anything else under this prefix is answered here, after the gate, never by the management API.
   api.all('*', (c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
-    console.error('observability api error', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.observability', 'api_error', error);
     c.header('Cache-Control', 'no-store');
     return apiError(c, 500, 'internal_error', 'Internal error');
   });

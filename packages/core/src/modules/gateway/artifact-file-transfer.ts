@@ -8,6 +8,7 @@ import { ARTIFACT_MIME_TYPES, type ArtifactMimeType } from '../../artifacts/cont
 import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
+import { logFailure } from '../../observability/log-line.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import { toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
@@ -317,7 +318,7 @@ function uploadHandler(principal: Principal, load: () => Promise<GatewayContext>
     } catch (error) {
       if (error instanceof ProtocolError) throw error;
       if (error instanceof ArtifactError) return artifactToolError(error);
-      console.error('artifact upload failed', error instanceof Error ? error.name : 'unknown');
+      logFailure('gateway.artifact', 'upload_failed', error);
       return toolError('internal_error', 'The gateway could not complete this call');
     }
   };

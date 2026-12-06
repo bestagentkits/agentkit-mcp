@@ -1,5 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { logFailure } from '../../observability/log-line.js';
 import { toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
@@ -15,7 +16,7 @@ export async function guarded(run: () => Promise<CallToolResult>): Promise<CallT
     return await run();
   } catch (error) {
     if (error instanceof GatewayUnavailableError) return toolError('gateway_unavailable', error.message);
-    console.error('gateway tool failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.tool', 'tool_failed', error);
     return toolError('internal_error', 'The gateway could not complete this call');
   }
 }

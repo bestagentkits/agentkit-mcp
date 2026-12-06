@@ -1,5 +1,6 @@
 import { ProtocolError, ProtocolErrorCode, ResourceNotFoundError } from '@modelcontextprotocol/server';
 import type { Scope } from '../../auth/scopes.js';
+import { logFailure } from '../../observability/log-line.js';
 import { INSUFFICIENT_SCOPE_ERROR_CODE } from '../../skills/skill-provider.js';
 import { GatewayUnavailableError } from './context.js';
 
@@ -60,7 +61,7 @@ export async function guardedContent<T>(run: () => Promise<T>): Promise<T> {
     if (error instanceof GatewayUnavailableError) {
       throw gatewayError('gateway_unavailable', error.message, 'Retry later; the operator must fix the deployment.');
     }
-    console.error('gateway content request failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.content', 'request_failed', error);
     throw gatewayError('internal_error', 'The gateway could not complete this request');
   }
 }

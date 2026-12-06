@@ -248,6 +248,8 @@ describe('gateway REST API: manual refresh bookkeeping', () => {
     expect(refresh.status).toBe(200);
     expect(refresh.json.catalog).toMatchObject({ total: expect.any(Number) });
     expect(await refreshEvents()).toEqual([...before, 'success']);
-    expect(error).toHaveBeenCalledWith('catalog refresh bookkeeping failed', 'Error');
+    expect(error.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+      expect.objectContaining({ schema: 'log/v1', event: 'refresh_bookkeeping_failed', errorClass: 'Error' }),
+    );
   });
 });

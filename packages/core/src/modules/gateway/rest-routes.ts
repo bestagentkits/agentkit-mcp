@@ -2,6 +2,7 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { Hono } from 'hono';
 import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
+import { logFailure } from '../../observability/log-line.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
@@ -96,7 +97,7 @@ export function registerGatewayRoutes(
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
-    console.error('gateway api error', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.api', 'api_error', error);
     return apiError(c, 500, 'internal_error', 'Internal error');
   });
 
