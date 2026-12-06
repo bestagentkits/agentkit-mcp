@@ -286,6 +286,7 @@ describe('MCP Events: subscriptions', () => {
       'approval.required',
       'mcp.tool.schema_changed',
       'mcp.server.disconnected',
+      'attention.incident.opened',
     ]);
     const created = await s.api('POST', '/events/subscriptions', s.manager, {
       url: HOOK_URL,
@@ -951,6 +952,55 @@ describe('MCP Events: immediate delivery', () => {
     await s.requestApproval();
     expect(s.receiver.deliveries()).toEqual([]);
     expect((await s.deliveryRows())[0]).toMatchObject({ status: 'pending', attempts: 0 });
+  });
+});
+
+describe('MCP Events: attention.incident.opened', () => {
+  it('delivers a signed notice once when a read opens an incident, and nothing for unsubscribed types', async () => {
+    const s = await setup({ ...ENV, OBSERVABILITY_ENABLED: 'true' }, { background: true });
+    const sub = await s.subscribe(s.manager, HOOK_URL, ['attention.incident.opened']);
+    s.upstreamState.down = true;
+    expect(await s.testConnection()).toBe('error');
+    await s.settle();
+    expect(s.receiver.deliveries()).toEqual([]);
+
+    const reader = await s.token('observability:read');
+    const page = await s.api('GET', '/observability/incidents', reader);
+    expect(page.json.items).toHaveLength(1);
+    const incidentId = page.json.items[0].id as string;
+    await s.settle();
+    const [delivery, ...rest] = s.receiver.deliveries();
+    expect(rest).toEqual([]);
+    expect(delivery?.headers['x-mcp-subscription-id']).toBe(sub.id);
+    expect(
+      await verifyWebhook(
+        sub.secret,
+        {
+          id: delivery?.headers['webhook-id'] ?? null,
+          timestamp: delivery?.headers['webhook-timestamp'] ?? null,
+          signature: delivery?.headers['webhook-signature'] ?? null,
+        },
+        delivery?.body ?? '',
+        { nowSeconds: Math.floor(s.clock.now / 1000) },
+      ),
+    ).toEqual({ ok: true });
+    expect(JSON.parse(delivery?.body ?? '{}')).toMatchObject({
+      name: 'attention.incident.opened',
+      data: {
+        incidentId,
+        rule: 'connection_failure',
+        severity: 'error',
+        resourceType: 'connection',
+        resourceId: s.connectionId,
+        reopenCount: 0,
+      },
+      _meta: { 'best.agentkit/event': { subject: `observability/incidents/${incidentId}` } },
+    });
+    // Reading the same open incident again notifies nothing more.
+    s.clock.now += 10 * 60_000;
+    await s.api('GET', '/observability/health/snapshot', reader);
+    await s.settle();
+    expect(s.receiver.deliveries()).toHaveLength(1);
   });
 });
 

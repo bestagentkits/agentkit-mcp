@@ -1,6 +1,9 @@
 import { type AuditSink, droppedAuditRecords, recordWithChange } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
+import { DEFAULT_EVENT_TTL_MS, deriveEventId, type EventWrite, eventStatements } from '../../events/index.js';
+import type { OutboxEvent } from '../../events/outbox.js';
 import {
+  ALERT_NOTIFICATION_WINDOW_MS,
   type HealthSignal,
   type HealthSnapshot,
   INCIDENT_RESOLUTIONS,
@@ -15,6 +18,7 @@ import {
   type IncidentStatus,
   type InstanceSignalName,
   MAX_ACTIVE_INCIDENTS,
+  MAX_ALERT_NOTIFICATIONS_PER_HOUR,
   MAX_INCIDENT_WRITES,
   MAX_RESOLVED_INCIDENTS,
   OWNER_SIGNALS,
@@ -22,6 +26,7 @@ import {
   type OwnerSignalName,
   RESOLVED_INCIDENT_RETENTION_DAYS,
   RESOURCE_TYPES,
+  SAMPLED_RULES,
   type SignalStatus,
 } from '../../observability/attention-views.js';
 import type { CursorCodec, IncidentCursorFilters, IncidentPageCursor } from '../../observability/cursor.js';
@@ -30,11 +35,13 @@ import { logFailure } from '../../observability/log-line.js';
 import { ObservabilityQueryError } from '../../observability/query-service.js';
 import type { TraceStoreStats } from '../../observability/trace-store.js';
 import { DEFAULT_PAGE_SIZE } from '../../observability/views.js';
-import { batchRows, type SqlDatabase, type SqlStatement, type SqlValue } from '../../store/sql.js';
+import { type BatchExtension, batchRows, type SqlDatabase, type SqlStatement, type SqlValue } from '../../store/sql.js';
 import { OTLP_SIGNALS } from '../../telemetry/otlp-exporter.js';
+import { type RuleSettings, readRuleSettingRows, ruleSettingsOf } from './attention-settings.js';
 import {
   type CollectedSignals,
   collectSignals,
+  DEFAULT_THRESHOLDS,
   type Evidence,
   exporterSignalState,
   type Fact,
@@ -44,6 +51,7 @@ import {
   type NextStep,
   RULE_SOURCE,
   type SignalReadDeps,
+  type SignalThresholds,
 } from './attention-signals.js';
 
 /**
@@ -196,11 +204,30 @@ function changed(row: IncidentRow, finding: Finding): boolean {
 
 const SEVERITY_RANK: Record<string, number> = { error: 0, warning: 1, info: 2 };
 
+/** An incident that opens or re-opens in this evaluation, for its `attention.incident.opened` event. */
+interface Notice {
+  incidentId: string;
+  rule: IncidentRule;
+  severity: string;
+  resourceType: string;
+  resourceId: string;
+  reopenCount: number;
+}
+
 interface Plan {
   statements: SqlStatement[];
   /** The rows as they will be once the statements commit. */
   after: IncidentRow[];
   truncated: boolean;
+  /** Incidents this plan opens or re-opens whose rule notifies. */
+  notices: Notice[];
+}
+
+/** What the owner's rule settings add to an evaluation. */
+interface PlanContext {
+  settings: RuleSettings;
+  /** Since when each condition of a rule with a sustained window has held; null when unreadable. */
+  pending: Map<string, number> | null;
 }
 
 /** The writes that bring the stored incidents in line with what was observed, bounded. */
@@ -211,7 +238,9 @@ function planWrites(
   collected: CollectedSignals,
   now: number,
   ids: Map<string, string>,
+  context: PlanContext,
 ): Plan {
+  const { settings, pending } = context;
   const byFingerprint = new Map(rows.map((row) => [row.fingerprint, row]));
   const desired = new Map<string, Finding>();
   for (const source of Object.values(collected.sources)) {
@@ -219,7 +248,46 @@ function planWrites(
   }
   const unobserved = new Set(Object.values(collected.sources).flatMap((source) => source.unobserved ?? []));
   const after = new Map(rows.map((row) => [row.id, { ...row }]));
-  const ops: { rank: number; statement: SqlStatement; apply: () => void }[] = [];
+  const ops: { rank: number; statement: SqlStatement; extra?: SqlStatement[]; notice?: Notice; apply: () => void }[] =
+    [];
+  const pendingDone = new Set<string>();
+  /** Whether a condition that holds may open (or re-open) its incident now, under the rule's settings. */
+  const mayOpen = (fingerprint: string, finding: Finding, row: IncidentRow | undefined): boolean => {
+    const rule = settings[finding.rule];
+    if (rule.snoozedUntil !== null && rule.snoozedUntil > now) return false;
+    if (row?.resolved_at != null && rule.cooldownMs > 0 && now - row.resolved_at < rule.cooldownMs) return false;
+    if (rule.sustainMs === 0) return true;
+    if (pending === null) return false;
+    const since = pending.get(fingerprint);
+    if (since === undefined) {
+      pendingDone.add(fingerprint);
+      ops.push({
+        rank: 2,
+        statement: db
+          .prepare('INSERT INTO attention_pending (owner, fingerprint, since) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+          .bind(owner, fingerprint, now),
+        apply: () => undefined,
+      });
+      return false;
+    }
+    pendingDone.add(fingerprint);
+    return now - since >= rule.sustainMs;
+  };
+  const clearPending = (fingerprint: string): SqlStatement[] =>
+    pending?.has(fingerprint)
+      ? [db.prepare('DELETE FROM attention_pending WHERE owner = ? AND fingerprint = ?').bind(owner, fingerprint)]
+      : [];
+  const noticeOf = (id: string, finding: Finding, reopenCount: number): Notice | undefined =>
+    settings[finding.rule].notify
+      ? {
+          incidentId: id,
+          rule: finding.rule,
+          severity: finding.severity,
+          resourceType: finding.resourceType,
+          resourceId: finding.resourceId,
+          reopenCount,
+        }
+      : undefined;
   let active = rows.filter((row) => isActive(row.status)).length;
 
   // Conditions that cleared: only for rules whose source was read this time.
@@ -263,6 +331,7 @@ function planWrites(
     }
     const detail = JSON.stringify(detailOf(finding, collected.failures));
     if (!row || row.status === 'resolved') {
+      if (!mayOpen(fingerprint, finding, row)) continue;
       if (active >= MAX_ACTIVE_INCIDENTS) {
         truncated = true;
         continue;
@@ -309,6 +378,8 @@ function planWrites(
               now,
               now,
             ),
+          extra: clearPending(fingerprint),
+          ...withNotice(noticeOf(id, finding, 0)),
           apply: () => after.set(id, inserted),
         });
       } else {
@@ -322,6 +393,8 @@ function planWrites(
                 WHERE owner = ? AND id = ? AND status = 'resolved'`,
             )
             .bind(finding.severity, detail, now, now, owner, row.id),
+          extra: clearPending(fingerprint),
+          ...withNotice(noticeOf(row.id, finding, row.reopen_count + 1)),
           apply: () =>
             Object.assign(after.get(row.id) ?? {}, {
               status: 'open',
@@ -354,7 +427,29 @@ function planWrites(
   // Bounded: recoveries first, then re-opened and new incidents, then refreshes; the rest wait.
   const chosen = ops.sort((a, b) => a.rank - b.rank).slice(0, MAX_INCIDENT_WRITES);
   for (const op of chosen) op.apply();
-  const statements = chosen.map((op) => op.statement);
+  const statements = chosen.flatMap((op) => [op.statement, ...(op.extra ?? [])]);
+  const notices = chosen.flatMap((op) => (op.notice ? [op.notice] : []));
+
+  // Pending conditions that cleared (their source read this time) or whose rule no longer waits.
+  if (pending !== null) {
+    const stale = [...pending.keys()].filter((fingerprint) => {
+      if (pendingDone.has(fingerprint) || unobserved.has(fingerprint)) return false;
+      const finding = desired.get(fingerprint);
+      if (finding)
+        return settings[finding.rule].sustainMs === 0 || isActive(byFingerprint.get(fingerprint)?.status ?? '');
+      const rule = INCIDENT_RULES.find((name) => fingerprint.startsWith(`${name}/`));
+      return rule === undefined || collected.sources[RULE_SOURCE[rule]].state !== 'unknown';
+    });
+    if (stale.length > 0) {
+      statements.push(
+        db
+          .prepare(
+            `DELETE FROM attention_pending WHERE owner = ? AND fingerprint IN (${stale.map(() => '?').join(', ')})`,
+          )
+          .bind(owner, ...stale),
+      );
+    }
+  }
 
   const resolved = [...after.values()].filter((row) => row.status === 'resolved');
   const cutoff = now - RESOLVED_INCIDENT_RETENTION_DAYS * DAY_MS;
@@ -377,11 +472,18 @@ function planWrites(
     );
     for (const row of resolved) if (!kept.has(row.id)) after.delete(row.id);
   }
-  return { statements, after: [...after.values()], truncated };
+  return { statements, after: [...after.values()], truncated, notices };
 }
+
+const withNotice = (notice: Notice | undefined) => (notice ? { notice } : {});
 
 export interface AttentionInboxOptions extends SignalReadDeps {
   now: () => number;
+  /**
+   * Records an `attention.incident.opened` event in the evaluation's batch and attempts its
+   * deliveries after it commits; absent with MCP Events off, so nothing is ever sent.
+   */
+  outbox?: ((write: EventWrite) => BatchExtension) | undefined;
   cursors: CursorCodec<IncidentPageCursor>;
   /** The local trace recorder, whose write failures (never its volume) the instance section reports. */
   localTraces: { stats(): TraceStoreStats } | undefined;
@@ -414,6 +516,43 @@ function worst(statuses: SignalStatus[]): SignalStatus {
   return relevant.reduce((a, b) => (STATUS_RANK[a] <= STATUS_RANK[b] ? a : b));
 }
 
+/** The signal thresholds of the owner's settings. */
+function thresholdsOf(settings: RuleSettings): SignalThresholds {
+  return {
+    approvalWaitMs: (settings.approval_waiting.threshold ?? DEFAULT_THRESHOLDS.approvalWaitMs / 60_000) * 60_000,
+    authExpiryMs: (settings.auth_expiring.threshold ?? DEFAULT_THRESHOLDS.authExpiryMs / 3_600_000) * 3_600_000,
+    artifactQuotaRatio: (settings.artifact_quota.threshold ?? DEFAULT_THRESHOLDS.artifactQuotaRatio * 100) / 100,
+  };
+}
+
+/**
+ * The owner's severity overrides and minimum samples applied to what was observed: a finding with
+ * fewer items behind it than its rule requires is treated as unobserved (neither raised nor
+ * recovered), and an overridden rule's findings take its severity.
+ */
+function applyRuleSettings(collected: CollectedSignals, settings: RuleSettings): CollectedSignals {
+  const sources = Object.fromEntries(
+    Object.entries(collected.sources).map(([name, source]) => {
+      const unobserved = [...(source.unobserved ?? [])];
+      const findings: Finding[] = [];
+      for (const finding of source.findings) {
+        const rule = settings[finding.rule];
+        if (
+          SAMPLED_RULES.includes(finding.rule) &&
+          finding.samples !== undefined &&
+          finding.samples < rule.minSamples
+        ) {
+          unobserved.push(fingerprintOf(finding));
+          continue;
+        }
+        findings.push(rule.severity === null ? finding : { ...finding, severity: rule.severity });
+      }
+      return [name, { ...source, findings, unobserved }];
+    }),
+  ) as CollectedSignals['sources'];
+  return { ...collected, sources };
+}
+
 export function createAttentionInbox(options: AttentionInboxOptions): AttentionInbox {
   const { db } = options;
 
@@ -428,6 +567,53 @@ export function createAttentionInbox(options: AttentionInboxOptions): AttentionI
     return results;
   }
 
+  async function readPending(owner: string): Promise<Map<string, number>> {
+    const { results } = await db
+      .prepare('SELECT fingerprint, since FROM attention_pending WHERE owner = ? LIMIT ?')
+      .bind(owner, ROWS_READ)
+      .all<{ fingerprint: string; since: number }>();
+    return new Map(results.map((row) => [row.fingerprint, row.since]));
+  }
+
+  /**
+   * The `attention.incident.opened` events of the incidents an evaluation opens, each recorded only
+   * when its incident committed open with the expected reopen count and the owner's inbox recorded
+   * fewer than {@link MAX_ALERT_NOTIFICATIONS_PER_HOUR} such events in the last hour. The id covers
+   * the incident and its reopen count, so concurrent evaluations record one event.
+   */
+  async function noticeExtensions(owner: string, notices: readonly Notice[], now: number): Promise<BatchExtension[]> {
+    const outbox = options.outbox;
+    if (!outbox || !options.eventsEnabled || notices.length === 0) return [];
+    return Promise.all(
+      notices.map(async (notice) => {
+        const event: OutboxEvent = {
+          id: await deriveEventId('attention.incident.opened', owner, notice.incidentId, String(notice.reopenCount)),
+          owner,
+          type: 'attention.incident.opened',
+          subject: `observability/incidents/${notice.incidentId}`,
+          data: notice,
+          occurredAt: now,
+          expiresAt: now + DEFAULT_EVENT_TTL_MS,
+        };
+        return outbox({
+          eventId: event.id,
+          statements: eventStatements(db, event, {
+            sql: `EXISTS (SELECT 1 FROM attention_incidents WHERE owner = ? AND id = ? AND status = 'open' AND reopen_count = ?)
+              AND (SELECT COUNT(*) FROM event_outbox WHERE owner = ? AND type = 'attention.incident.opened' AND occurred_at > ?) < ?`,
+            values: [
+              owner,
+              notice.incidentId,
+              notice.reopenCount,
+              owner,
+              now - ALERT_NOTIFICATION_WINDOW_MS,
+              MAX_ALERT_NOTIFICATIONS_PER_HOUR,
+            ],
+          }),
+        });
+      }),
+    );
+  }
+
   async function evaluate(owner: string, now: number): Promise<Evaluation> {
     let rows: IncidentRow[];
     try {
@@ -436,8 +622,27 @@ export function createAttentionInbox(options: AttentionInboxOptions): AttentionI
       logFailure('gateway.attention', 'read_failed', error);
       return { ready: false, collected: null, rows: [], truncated: false, unevaluated: [...INCIDENT_RULES] };
     }
-    const collected = await collectSignals(options, owner, now);
+    let settings: RuleSettings;
+    try {
+      settings = ruleSettingsOf(await readRuleSettingRows(db, owner));
+    } catch (error) {
+      // Without the owner's settings an evaluation could open what they snoozed: report the
+      // signals with the defaults, change nothing, and evaluate again on the next read.
+      logFailure('gateway.attention', 'settings_read_failed', error);
+      const collected = await collectSignals(options, owner, now);
+      return { ready: true, collected, rows, truncated: false, unevaluated: [...INCIDENT_RULES] };
+    }
+    const collected = applyRuleSettings(await collectSignals(options, owner, now, thresholdsOf(settings)), settings);
     const unevaluated = INCIDENT_RULES.filter((rule) => collected.sources[RULE_SOURCE[rule]].state === 'unknown');
+    let pending: Map<string, number> | null = new Map();
+    if (INCIDENT_RULES.some((rule) => settings[rule].sustainMs > 0)) {
+      try {
+        pending = await readPending(owner);
+      } catch (error) {
+        logFailure('gateway.attention', 'pending_read_failed', error);
+        pending = null;
+      }
+    }
     const stored = new Set(rows.map((row) => row.fingerprint));
     const fresh = Object.values(collected.sources)
       .flatMap((source) => source.findings.map(fingerprintOf))
@@ -447,10 +652,21 @@ export function createAttentionInbox(options: AttentionInboxOptions): AttentionI
         fresh.map(async (fingerprint) => [fingerprint, await incidentIdFor(owner, fingerprint)] as const),
       ),
     );
-    const plan = planWrites(db, owner, rows, collected, now, ids);
+    const plan = planWrites(db, owner, rows, collected, now, ids, { settings, pending });
     if (plan.statements.length === 0) return { ready: true, collected, rows, truncated: plan.truncated, unevaluated };
+    const extensions = await noticeExtensions(owner, plan.notices, now);
+    const statements = [...plan.statements];
+    const offsets = extensions.map((extension) => {
+      const offset = statements.length;
+      statements.push(...extension.statements);
+      return offset;
+    });
     try {
-      await db.batch(plan.statements);
+      const results = await db.batch(statements);
+      extensions.forEach((extension, index) => {
+        const offset = offsets[index] ?? 0;
+        extension.afterCommit?.(results.slice(offset, offset + extension.statements.length));
+      });
       return { ready: true, collected, rows: plan.after, truncated: plan.truncated, unevaluated };
     } catch (error) {
       // The answer then shows the incidents as stored; the next read evaluates again.

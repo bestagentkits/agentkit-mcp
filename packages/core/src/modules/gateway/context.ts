@@ -197,6 +197,11 @@ export interface GatewayContext {
   enterprise: EnterpriseRuntime | undefined;
   /** MCP Events webhook delivery; present only with `MCP_EVENTS_ENABLED`. */
   events?: EventsService;
+  /**
+   * Turns an event write into statements for a producer's batch plus an immediate delivery attempt
+   * after it commits; present only with `MCP_EVENTS_ENABLED`.
+   */
+  outbox?: (write: EventWrite) => BatchExtension;
   /** Local request trace storage, present with `OBSERVABILITY_ENABLED` (its counts feed the status). */
   traceStore?: TraceStore;
   /** The OTLP exporter, when export is configured (its health feeds the status). */
@@ -372,6 +377,7 @@ async function build(
       ? enterpriseRuntime(db, now, config.ema.adminSubjects, destinationPolicy, options)
       : undefined,
     ...(events ? { events } : {}),
+    ...(outbox ? { outbox } : {}),
     ...(services.traceStore ? { traceStore: services.traceStore } : {}),
     ...(services.telemetry ? { telemetry: services.telemetry } : {}),
   };

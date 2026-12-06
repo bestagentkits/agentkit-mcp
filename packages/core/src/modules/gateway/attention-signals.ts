@@ -90,6 +90,8 @@ export interface Finding {
    * incident's resolution does not re-open it.
    */
   observedAt?: number;
+  /** How many items stand behind the finding (failed jobs, refused requests, ...), on rules that count them. */
+  samples?: number;
 }
 
 /**
@@ -119,6 +121,27 @@ export interface SignalReadDeps {
   exporter: { health(): Record<OtlpSignal, SignalHealth> } | undefined;
   /** Whether the instance configures OTLP export at all. */
   exporterConfigured: boolean;
+}
+
+/** The owner's thresholds of the rules that have one, in milliseconds or as a ratio. */
+export interface SignalThresholds {
+  approvalWaitMs: number;
+  authExpiryMs: number;
+  artifactQuotaRatio: number;
+}
+
+export const DEFAULT_THRESHOLDS: SignalThresholds = {
+  approvalWaitMs: APPROVAL_WAIT_ALERT_MS,
+  authExpiryMs: AUTH_EXPIRY_WARNING_MS,
+  artifactQuotaRatio: ARTIFACT_QUOTA_WARNING_RATIO,
+};
+
+/** A duration in words, for gateway-written reasons: `5 minutes`, `1 hour`, `2 days`. */
+export function durationText(ms: number): string {
+  const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  if (ms % 86_400_000 === 0) return unit(ms / 86_400_000, 'day');
+  if (ms % 3_600_000 === 0) return unit(ms / 3_600_000, 'hour');
+  return unit(Math.max(1, Math.round(ms / 60_000)), 'minute');
 }
 
 /** The fingerprint of a finding: unique per owner, rule and resource. */
@@ -194,7 +217,12 @@ export interface CollectedSignals {
 }
 
 /** Reads every source for one owner. Each read is independent: one failing leaves only its own signals unknown. */
-export async function collectSignals(deps: SignalReadDeps, owner: string, now: number): Promise<CollectedSignals> {
+export async function collectSignals(
+  deps: SignalReadDeps,
+  owner: string,
+  now: number,
+  thresholds: SignalThresholds = DEFAULT_THRESHOLDS,
+): Promise<CollectedSignals> {
   const { db } = deps;
   const signals = {} as Record<OwnerSignalName, OwnerSignal>;
   const sources = {} as Record<SignalSource, SourceResult>;
@@ -278,6 +306,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
           title: `Catalog refresh of ${connection.name} keeps failing`,
           summary: 'The connection answers, but the scheduled refresh of its catalog failed on its last attempts.',
           facts: { ...facts, refreshFailures: failures },
+          samples: failures,
         });
       }
     }
@@ -361,7 +390,8 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
             unobserved.push(fingerprintOf(resource));
             continue;
           }
-          if (grant.refreshable || grant.expiresAt === null || grant.expiresAt - now > AUTH_EXPIRY_WARNING_MS) continue;
+          if (grant.refreshable || grant.expiresAt === null || grant.expiresAt - now > thresholds.authExpiryMs)
+            continue;
           const past = grant.expiresAt <= now;
           if (past) expired += 1;
           else expiring += 1;
@@ -371,7 +401,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
             severity: past ? 'error' : 'warning',
             title: past
               ? `OAuth grant of ${connection.name} has expired`
-              : `OAuth grant of ${connection.name} expires within a day`,
+              : `OAuth grant of ${connection.name} expires within ${durationText(thresholds.authExpiryMs)}`,
             summary: 'The authorization server issued no refresh token, so the gateway cannot renew this grant itself.',
             facts: { expiresAt: iso(grant.expiresAt), refreshable: false },
             nextStep: {
@@ -389,7 +419,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
         } else if (expiring > 0) {
           signals.auth = ownerSignal(
             'degraded',
-            'A grant that cannot renew itself expires within a day',
+            `A grant that cannot renew itself expires within ${durationText(thresholds.authExpiryMs)}`,
             now,
             expiring,
           );
@@ -434,6 +464,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
         summary:
           'Their definitions differ from the ones you approved, so agents cannot call them until you review the change.',
         facts: { quarantinedTools: row.n },
+        samples: row.n,
         nextStep: {
           description: `Review the changed tools with GET ${connectionRoute(row.connection_id)}/tools, then approve each fingerprint you reviewed with PATCH ${connectionRoute(row.connection_id)}/tools/{name}`,
           method: 'GET',
@@ -454,7 +485,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
                 MIN(created_at) AS oldest
            FROM approvals WHERE owner = ? AND status = 'pending' AND expires_at > ?`,
       )
-      .bind(now - APPROVAL_WAIT_ALERT_MS, owner, now)
+      .bind(now - thresholds.approvalWaitMs, owner, now)
       .first<{ pending: number; waiting: number; oldest: number | null }>(),
   );
   if (approvals === null) {
@@ -464,7 +495,12 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
     const waiting = approvals?.waiting ?? 0;
     signals.approvals =
       waiting > 0
-        ? ownerSignal('degraded', 'An approval request has waited more than 5 minutes', now, waiting)
+        ? ownerSignal(
+            'degraded',
+            `An approval request has waited more than ${durationText(thresholds.approvalWaitMs)}`,
+            now,
+            waiting,
+          )
         : ownerSignal('healthy', 'No approval request is waiting long', now, 0);
     sources.approvals = {
       state: 'observed',
@@ -478,9 +514,9 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
                 resourceId: 'pending',
                 resourceName: null,
                 title: 'Approval requests are waiting for you',
-                summary:
-                  'An agent asked for approval more than 5 minutes ago; the request expires if nobody decides it.',
+                summary: `An agent asked for approval more than ${durationText(thresholds.approvalWaitMs)} ago; the request expires if nobody decides it.`,
                 facts: { waiting, pending: approvals?.pending ?? 0, oldestAt: isoOrNull(approvals?.oldest) },
+                samples: waiting,
                 nextStep: {
                   description:
                     'List them with GET /api/v1/approvals?status=pending and decide each with POST /api/v1/approvals/{id}/decision from a client other than the one that asked',
@@ -544,6 +580,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
         title: 'A background job is stuck',
         summary: 'A job has held no live lease for longer than one lease; no runtime is working on it.',
         facts: { stuck: stuckCount, sampleJobId: sample },
+        samples: stuckCount,
         nextStep: jobStep(sample),
         related: (record) => record.correlation.jobId === sample,
         logSearch: { action: 'gateway.job.*' },
@@ -560,6 +597,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
         title: 'Background jobs failed',
         summary: 'At least one background job failed in the last 24 hours.',
         facts: { failed: failedCount, sampleJobId: sample },
+        samples: failedCount,
         nextStep: jobStep(sample),
         related: (record) => record.correlation.jobId === sample,
         logSearch: { action: 'gateway.job.*', severity: 'error' },
@@ -614,6 +652,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
               ? 'Deliveries to this subscription failed every attempt and were given up in the last 24 hours.'
               : 'Deliveries to this subscription are failing and will be retried with backoff.',
           facts: { dead: row.dead, retrying: row.retrying, lastErrorCode: row.code },
+          samples: row.dead + row.retrying,
           nextStep: {
             description: `Read the delivery diagnostics with GET /api/v1/events/subscriptions/${row.id}/deliveries, then check that the endpoint answers`,
             method: 'GET',
@@ -640,7 +679,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
     } else {
       const ratio = Math.max(usage.count / MAX_ARTIFACTS_PER_OWNER, usage.bytes / MAX_ARTIFACT_BYTES_PER_OWNER);
       const full = ratio >= 1;
-      const near = ratio >= ARTIFACT_QUOTA_WARNING_RATIO;
+      const near = ratio >= thresholds.artifactQuotaRatio;
       signals.artifacts = full
         ? ownerSignal('failing', 'Your artifact storage is full; new artifacts are refused', now, usage.count)
         : near
@@ -711,6 +750,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
         title: `Rate limit ${row.bucket} is refusing requests`,
         summary: `Requests counted against ${row.bucket} are refused until ${iso(row.resets_at)}.`,
         facts: { bucket: row.bucket, refused: row.refused, resetsAt: iso(row.resets_at) },
+        samples: row.refused,
         nextStep: {
           description: `Wait until ${iso(row.resets_at)} before retrying, and slow down the client that sends these requests`,
           method: 'GET',

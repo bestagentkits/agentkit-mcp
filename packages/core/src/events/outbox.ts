@@ -1,6 +1,7 @@
 import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
 import {
   type ApprovalRequiredData,
+  type AttentionIncidentOpenedData,
   deriveEventId,
   EVENT_TYPES,
   type EventType,
@@ -23,7 +24,7 @@ export interface OutboxEvent {
   type: EventType;
   /** The resource the event is about, for example `approvals/<id>`. */
   subject: string;
-  data: ApprovalRequiredData | ToolSchemaChangedData | ServerDisconnectedData;
+  data: ApprovalRequiredData | ToolSchemaChangedData | ServerDisconnectedData | AttentionIncidentOpenedData;
   occurredAt: number;
   expiresAt: number;
 }

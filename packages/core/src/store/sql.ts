@@ -868,6 +868,37 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS attention_incidents_owner_seen ON attention_incidents (owner, last_seen_at)',
     ],
   },
+  {
+    id: '0023_attention_rule_settings',
+    // Per-owner Attention Inbox rule settings (thresholds, sustained windows, minimum samples,
+    // severity overrides, cooldown, snooze, notification), at most one row per owner and rule and
+    // changed only through an audited management request. `attention_pending` remembers since when
+    // a condition of a rule with a sustained window has held, at most one row per owner and
+    // fingerprint, deleted when the condition clears or its incident opens. Both are read and
+    // written only when an owner reads the inbox or the health snapshot, never on the scheduled
+    // path. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS attention_rule_settings (
+        owner TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        threshold REAL,
+        sustain_ms INTEGER,
+        min_samples INTEGER,
+        severity TEXT,
+        cooldown_ms INTEGER,
+        snoozed_until INTEGER,
+        notify INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, rule)
+      )`,
+      `CREATE TABLE IF NOT EXISTS attention_pending (
+        owner TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        since INTEGER NOT NULL,
+        PRIMARY KEY (owner, fingerprint)
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

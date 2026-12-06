@@ -241,3 +241,147 @@ export const IncidentPage = z.object({
 export type IncidentPage = z.infer<typeof IncidentPage>;
 
 export const IncidentEnvelope = z.object({ schema: Schema, incident: Incident });
+
+/** Longest a condition may be required to hold before its incident opens. */
+export const MAX_SUSTAIN_MINUTES = 24 * 60;
+/** Longest a resolved incident may be kept from re-opening after it resolved. */
+export const MAX_COOLDOWN_MINUTES = 7 * 24 * 60;
+/** Longest a rule may be snoozed at once. */
+export const MAX_SNOOZE_MINUTES = 30 * 24 * 60;
+/** Largest minimum sample size a rule may require. */
+export const MAX_MIN_SAMPLES = 1000;
+/** Most `attention.incident.opened` events one owner's inbox records per hour; more open silently. */
+export const MAX_ALERT_NOTIFICATIONS_PER_HOUR = 20;
+/** The window {@link MAX_ALERT_NOTIFICATIONS_PER_HOUR} counts over. */
+export const ALERT_NOTIFICATION_WINDOW_MS = 60 * 60_000;
+
+/** A rule's configurable threshold: what it measures, its default and its bounds. */
+export interface RuleThreshold {
+  unit: 'minutes' | 'hours' | 'percent';
+  default: number;
+  min: number;
+  max: number;
+  description: string;
+}
+
+/** The rules with a configurable threshold; the defaults are the constants above. */
+export const RULE_THRESHOLDS: Partial<Record<IncidentRule, RuleThreshold>> = {
+  approval_waiting: {
+    unit: 'minutes',
+    default: APPROVAL_WAIT_ALERT_MS / 60_000,
+    min: 1,
+    max: 24 * 60,
+    description: 'How long an approval request waits before it raises an incident',
+  },
+  auth_expiring: {
+    unit: 'hours',
+    default: AUTH_EXPIRY_WARNING_MS / 3_600_000,
+    min: 1,
+    max: 30 * 24,
+    description: 'How long before a grant that cannot renew itself expires it raises an incident',
+  },
+  artifact_quota: {
+    unit: 'percent',
+    default: ARTIFACT_QUOTA_WARNING_RATIO * 100,
+    min: 50,
+    max: 100,
+    description: 'Share of the artifact count or size quota that raises an incident',
+  },
+};
+
+/**
+ * The rules whose findings count the items behind them (failed jobs, refused requests, refresh
+ * failures, ...), so a minimum sample size applies; below it a finding is treated as unobserved.
+ */
+export const SAMPLED_RULES: readonly IncidentRule[] = [
+  'connection_failure',
+  'schema_drift',
+  'approval_waiting',
+  'job_stuck',
+  'job_failed',
+  'event_delivery_failure',
+  'rate_limited',
+];
+
+/** Rules never notified: their incident is about the delivery channel itself, so notifying would loop. */
+export const UNNOTIFIED_RULES: readonly IncidentRule[] = ['event_delivery_failure'];
+
+export const IncidentRuleName = z.enum(INCIDENT_RULES).describe('An Attention Inbox rule');
+
+export const AttentionRuleUpdate = z
+  .object({
+    threshold: z
+      .number()
+      .finite()
+      .nullable()
+      .optional()
+      .describe('The rule threshold in its unit (see `thresholdUnit`); null restores the default'),
+    sustainMinutes: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_SUSTAIN_MINUTES)
+      .nullable()
+      .optional()
+      .describe('Minutes a condition must hold before its incident opens; 0 or null opens at once'),
+    minSamples: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_MIN_SAMPLES)
+      .nullable()
+      .optional()
+      .describe('Fewest items behind a finding for it to count, on rules that count them; null restores 1'),
+    severity: z
+      .enum(INCIDENT_SEVERITIES)
+      .nullable()
+      .optional()
+      .describe("Severity every incident of the rule gets; null keeps the rule's own"),
+    cooldownMinutes: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_COOLDOWN_MINUTES)
+      .nullable()
+      .optional()
+      .describe('Minutes a resolved incident is kept from re-opening; 0 or null re-opens at once'),
+    snoozeMinutes: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_SNOOZE_MINUTES)
+      .nullable()
+      .optional()
+      .describe(
+        'Snooze the rule for this many minutes from now: no incident opens or re-opens and none is notified; 0 or null ends a snooze',
+      ),
+    notify: z
+      .boolean()
+      .optional()
+      .describe(
+        'Whether opening an incident of the rule records an `attention.incident.opened` event for your subscriptions',
+      ),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, { message: 'Name at least one setting to change' });
+export type AttentionRuleUpdate = z.infer<typeof AttentionRuleUpdate>;
+
+export const AttentionRuleSettings = z.object({
+  rule: z.enum(INCIDENT_RULES),
+  threshold: z.number().nullable().describe('The effective threshold; null when the rule has none'),
+  thresholdDefault: z.number().nullable(),
+  thresholdUnit: z.enum(['minutes', 'hours', 'percent']).nullable(),
+  sustainMinutes: z.number().int(),
+  minSamples: z.number().int().nullable().describe('Null when the rule counts no items'),
+  severity: z.enum(INCIDENT_SEVERITIES).nullable().describe('The severity override, or null'),
+  cooldownMinutes: z.number().int(),
+  snoozedUntil: z.string().nullable(),
+  notify: z.boolean().describe('False for a rule that is never notified, whatever is set'),
+  updatedAt: z.string().nullable().describe('When you last changed it; null while every value is the default'),
+});
+export type AttentionRuleSettings = z.infer<typeof AttentionRuleSettings>;
+
+export const AttentionRulesPage = z.object({ schema: Schema, items: z.array(AttentionRuleSettings) });
+export type AttentionRulesPage = z.infer<typeof AttentionRulesPage>;
+
+export const AttentionRuleEnvelope = z.object({ schema: Schema, rule: AttentionRuleSettings });
