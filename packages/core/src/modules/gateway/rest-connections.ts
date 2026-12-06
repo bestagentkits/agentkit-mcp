@@ -276,8 +276,10 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       statements.push(...(await gateway.connections.credentialStatements(principal.subject, id, credential)));
     }
     if (statements.length > 0) {
-      // Every change commits with its audit row (fail closed), guarded on the connection still
-      // existing, so a connection deleted meanwhile changes nothing and records nothing.
+      // Every change commits with its audit row (fail closed). The row is guarded on the connection
+      // still existing, and so is every statement (each names the owner's connection, and the
+      // credential insert checks it exists), so a connection deleted meanwhile gets no write and no
+      // row; the old grant revoked above stays revoked.
       await recordWithChange(gateway.db, gateway.audit, principal, {
         statements,
         guard: {

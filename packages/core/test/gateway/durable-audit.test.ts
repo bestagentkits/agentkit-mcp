@@ -168,6 +168,27 @@ describe('durable audit for tool and connection access changes', () => {
     ]);
   });
 
+  it('stores no credential for a connection deleted before the replacement commits', async () => {
+    const { race, wrapDb } = raceBefore('INSERT INTO upstream_credentials');
+    const { h, manager, id } = await managedConnection(wrapDb);
+    race.armed = true;
+    // The connection and its credential are deleted between the route's read and its batch.
+    race.run = async () => {
+      await h.db.prepare('DELETE FROM upstream_credentials WHERE connection_id = ?').bind(id).run();
+      await h.db.prepare('DELETE FROM upstream_connections WHERE id = ?').bind(id).run();
+    };
+    const patched = await h.api('PATCH', `/connections/${id}`, manager, { credential: CREDENTIAL });
+    expect(race.armed).toBe(false);
+    expect(patched.status).toBe(404);
+    const left = await h.db
+      .prepare('SELECT COUNT(*) AS n FROM upstream_credentials WHERE connection_id = ?')
+      .bind(id)
+      .first<{ n: number }>();
+    expect(left?.n).toBe(0);
+    // Refused as an unknown connection is: recorded as denied, never as a success.
+    expect((await auditRows(h, 'gateway.connection.update')).map((row) => row.outcome)).toEqual(['denied']);
+  });
+
   it('removes a connection only together with its audit row', async () => {
     const { h, manager, id } = await managedConnection();
     await breakAudit(h, 'gateway.connection.remove');

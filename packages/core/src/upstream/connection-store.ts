@@ -207,8 +207,8 @@ export function createConnectionStore(
 
   /**
    * The sealed writes of {@link setCredential}, for a caller that commits them in a batch with more
-   * (its audit evidence). The caller checks first that the owner has the connection, as
-   * {@link setCredential} does.
+   * (its audit evidence). Each statement writes only while the owner has the connection, so one
+   * deleted after the caller's check gets nothing.
    */
   async function credentialStatements(owner: string, id: string, input: UpstreamCredential): Promise<SqlStatement[]> {
     requireOwner(owner);
@@ -218,13 +218,15 @@ export function createConnectionStore(
     return [
       db
         .prepare(
+          // Bound to the owner's connection existing, so a connection deleted between the caller's
+          // check and this write gets no orphaned credential row.
           `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)
+           SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)
            ON CONFLICT (connection_id) DO UPDATE SET key_id = excluded.key_id, iv = excluded.iv,
              ciphertext = excluded.ciphertext, created_at = excluded.created_at, refresh_lease_until = NULL
            WHERE upstream_credentials.owner = excluded.owner`,
         )
-        .bind(id, owner, sealed.keyId, sealed.iv, sealed.ciphertext, at),
+        .bind(id, owner, sealed.keyId, sealed.iv, sealed.ciphertext, at, owner, id),
       db
         .prepare('UPDATE upstream_connections SET auth_type = ?, updated_at = ? WHERE owner = ? AND id = ?')
         .bind(credential.type, at, owner, id),
