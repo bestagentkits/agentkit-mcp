@@ -178,6 +178,175 @@ const OPERATIONS_RENDER = `
   ui.root.appendChild(ui.button('Error groups', 'observability_list_errors', {}));
 `;
 
+const APPROVALS_RENDER = `
+  var single = data.approval && typeof data.approval === 'object';
+  var cards = single ? [data.approval] : data.items;
+  if (!Array.isArray(cards)) throw new Error('unknown result');
+  var tones = { pending: 'warn', approved: 'ok', consumed: 'ok', denied: 'error', expired: 'unknown' };
+  ui.root.appendChild(ui.el('h1', single ? 'Approval' : 'Approvals: ' + ui.text(data.status) + ' (' + cards.length + ')'));
+  ui.root.appendChild(ui.el('p', 'This view cannot approve or deny. A person decides on the approval page, signed in on their own client.', 'muted'));
+  if (cards.length === 0) ui.root.appendChild(ui.el('p', 'Nothing here.', 'muted'));
+  cards.forEach(function (a) {
+    var t = a.target || {};
+    var box = ui.card(ui.text(t.connectionName || t.connectionId) + ' / ' + ui.text(t.tool));
+    box.appendChild(ui.badge(a.status, tones[a.status]));
+    var ann = (a.impact && a.impact.annotations) || {};
+    var hints = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'].filter(function (k) {
+      return Object.prototype.hasOwnProperty.call(ann, k);
+    }).map(function (k) { return k + ' ' + ui.text(ann[k]); });
+    var rev = a.revision || {};
+    var revision = rev.current === null || rev.current === undefined ? 'The tool is no longer in the catalog'
+      : ui.text(rev.current) + (rev.boundToCurrent ? ', the definition this approval binds'
+        : ', changed since the request: this approval can no longer be used');
+    var expiry = ui.when(a.expiresAt) + (a.status === 'pending' ? ' (' + ui.remaining(a.expiresAt) + ')' : '');
+    box.appendChild(ui.kv([
+      ['Approval', a.id],
+      ['Connection', ui.text(t.connectionName || 'removed') + ' (' + ui.text(t.connectionId) + ')'],
+      ['Tool', ui.text(t.tool) + (t.toolTitle ? ' - ' + ui.text(t.toolTitle) : '')],
+      ['Risk', a.impact && a.impact.risk], ['Tool state', a.impact && a.impact.state],
+      ['Declared hints', hints.length > 0 ? hints.join(', ') : 'none'],
+      ['Current revision', revision],
+      ['Tool fingerprint', a.binding && a.binding.fingerprint], ['Arguments digest', a.binding && a.binding.argsDigest],
+      ['Requested by client', a.requesterClientId], ['Requested', ui.when(a.createdAt)], ['Expires', expiry],
+      ['Decided', ui.when(a.decidedAt)], ['Used', ui.when(a.consumedAt)]
+    ]));
+    if (a.approvalUrl) box.appendChild(ui.link('Review the arguments and decide on the approval page', a.approvalUrl));
+    if (!single) box.appendChild(ui.button('Details', 'observability_get_approval', { id: a.id }));
+    ui.root.appendChild(box);
+  });
+  if (!single && typeof data.nextOffset === 'number') {
+    ui.root.appendChild(ui.button('Next page', 'observability_list_approvals', { status: data.status, offset: data.nextOffset }));
+  }
+  ui.root.appendChild(ui.button('Pending approvals', 'observability_list_approvals', {}));
+  ui.root.appendChild(ui.button('All approvals', 'observability_list_approvals', { status: 'all' }));
+`;
+
+const ATTENTION_RENDER = `
+  var tones = { healthy: 'ok', degraded: 'warn', failing: 'error', unknown: 'unknown', disabled: 'unknown',
+    critical: 'error', warning: 'warn', info: 'unknown', open: 'warn', acknowledged: 'unknown', resolved: 'ok' };
+  function signalRows(signals) {
+    return Object.keys(signals || {}).map(function (name) {
+      var s = signals[name] || {};
+      return [name, ui.badge(s.status, tones[s.status]), s.count === undefined ? '' : s.count, ui.when(s.observedAt), s.reason];
+    });
+  }
+  if (data.functional) {
+    ui.root.appendChild(ui.el('h1', 'Health'));
+    ui.root.appendChild(ui.el('p', 'Checked ' + ui.when(data.checkedAt) + ' - observed passively; no upstream was contacted', 'muted'));
+    ui.root.appendChild(ui.badge('Your functions: ' + ui.text(data.functional.status), tones[data.functional.status]));
+    ui.root.appendChild(ui.table(['Signal', 'Status', 'Items', 'Observed', 'Reason'], signalRows(data.functional.signals)));
+    ui.root.appendChild(ui.el('h2', 'This gateway'));
+    ui.root.appendChild(ui.table(['Signal', 'Status', 'Items', 'Observed', 'Reason'],
+      signalRows({ liveness: data.liveness, readiness: data.readiness })));
+    var att = data.attention || {};
+    ui.root.appendChild(ui.el('p', 'Attention Inbox: ' + ui.text(att.open) + ' open, ' + ui.text(att.acknowledged) + ' acknowledged'));
+    ui.root.appendChild(ui.button('Attention Inbox', 'observability_list_incidents', {}));
+    return;
+  }
+  if (Array.isArray(data.items)) {
+    ui.root.appendChild(ui.el('h1', 'Attention Inbox (' + data.items.length + ')'));
+    if (data.items.length === 0) ui.root.appendChild(ui.el('p', 'Nothing needs your attention.', 'muted'));
+    else ui.root.appendChild(ui.table(['Severity', 'Status', 'Incident', 'Resource', 'Last seen', ''], data.items.map(function (i) {
+      var r = i.resource || {};
+      return [ui.badge(i.severity, tones[i.severity]), ui.badge(i.status, tones[i.status]), i.title,
+        ui.text(r.type) + ' ' + ui.text(r.name || r.id), ui.when(i.lastSeenAt), ui.button('Open', 'observability_get_incident', { id: i.id })];
+    })));
+    if (typeof data.nextCursor === 'string') ui.root.appendChild(ui.button('Next page', 'observability_list_incidents', { cursor: data.nextCursor }));
+    ui.root.appendChild(ui.button('Health', 'observability_get_health_snapshot', {}));
+    return;
+  }
+  if (!data.incident) throw new Error('unknown result');
+  var i = data.incident;
+  var r = i.resource || {};
+  ui.root.appendChild(ui.el('h1', i.title));
+  ui.root.appendChild(ui.badge(i.severity, tones[i.severity]));
+  ui.root.appendChild(ui.badge(i.status, tones[i.status]));
+  ui.root.appendChild(ui.el('p', i.summary));
+  ui.root.appendChild(ui.kv([
+    ['Rule', i.rule], ['Resource', ui.text(r.type) + ' ' + ui.text(r.name || '') + ' (' + ui.text(r.id) + ')'],
+    ['First seen', ui.when(i.firstSeenAt)], ['Last seen', ui.when(i.lastSeenAt)], ['Acknowledged', ui.when(i.acknowledgedAt)],
+    ['Resolved', ui.when(i.resolvedAt)], ['Reopened', i.reopenCount]
+  ]));
+  var facts = i.facts || {};
+  if (Object.keys(facts).length > 0) {
+    ui.root.appendChild(ui.el('h2', 'Facts'));
+    ui.root.appendChild(ui.kv(Object.keys(facts).map(function (k) { return [k, facts[k]]; })));
+  }
+  var step = i.nextStep || {};
+  ui.root.appendChild(ui.el('h2', 'Next step'));
+  ui.root.appendChild(ui.el('p', step.description));
+  if (step.path) ui.root.appendChild(ui.el('p', ui.text(step.method) + ' ' + ui.text(step.path), 'muted'));
+  var ev = i.evidence || {};
+  ui.root.appendChild(ui.el('h2', 'Evidence'));
+  ui.root.appendChild(ui.kv([['Audit records', (ev.auditIds || []).join(', ')], ['Trace', ev.traceId], ['Audit search', ev.logSearch]]));
+  ui.root.appendChild(ui.button('Attention Inbox', 'observability_list_incidents', {}));
+`;
+
+const USAGE_RENDER = `
+  var range = data.window ? { since: data.window.since, until: data.window.until } : {};
+  function head(title) {
+    ui.root.appendChild(ui.el('h1', title));
+    if (data.window) {
+      var note = data.partial ? ' (partial: ' + (data.partialReasons || []).join(', ') + ')' : '';
+      ui.root.appendChild(ui.el('p', ui.when(data.window.since) + ' to ' + ui.when(data.window.until) + note, 'muted'));
+    }
+  }
+  function toolRows(items) {
+    return items.map(function (t) {
+      return [t.connectionId, t.tool, t.attempted, t.succeeded, t.toolError + t.failed, t.denied, t.approvalRequired];
+    });
+  }
+  var TOOL_HEADERS = ['Connection', 'Tool', 'Attempts', 'Succeeded', 'Errors', 'Denied', 'Approval'];
+  if (Array.isArray(data.figures)) {
+    head('Usage');
+    ui.root.appendChild(ui.table(['Measure', 'Value', 'Unit', 'Coverage'], data.figures.map(function (f) {
+      var c = f.coverage || {};
+      return [f.measure, f.value === null ? 'unknown' : f.value, f.unit, c.complete ? 'complete' : 'partial ' + (c.reasons || []).join(', ')];
+    })));
+    var tools = data.tools || {};
+    ui.root.appendChild(ui.el('h2', 'Top tools (' + ui.text(tools.distinctTools) + ' in the window)'));
+    ui.root.appendChild(ui.table(TOOL_HEADERS, toolRows(tools.items || [])));
+    if (Array.isArray(data.daily) && data.daily.length > 0) {
+      ui.root.appendChild(ui.el('h2', 'By UTC day'));
+      ui.root.appendChild(ui.table(['Day', 'Attempts', 'Succeeded', 'Tool errors', 'Failed', 'Denied'], data.daily.map(function (d) {
+        return [d.day, d.attempted, d.succeeded, d.toolError, d.failed, d.denied];
+      })));
+    }
+    ui.root.appendChild(ui.button('All tools', 'observability_list_usage_tools', range));
+    return;
+  }
+  if (!Array.isArray(data.items)) throw new Error('unknown result');
+  head('Usage by tool (' + data.items.length + ')');
+  ui.root.appendChild(ui.table(TOOL_HEADERS, toolRows(data.items)));
+  if (typeof data.nextCursor === 'string') ui.root.appendChild(ui.button('Next page', 'observability_list_usage_tools', { cursor: data.nextCursor }));
+  ui.root.appendChild(ui.button('Usage report', 'observability_get_usage', range));
+`;
+
+const ARTIFACTS_RENDER = `
+  var tones = { ready: 'ok', pending: 'unknown', quarantined: 'error' };
+  if (Array.isArray(data.artifacts)) {
+    ui.root.appendChild(ui.el('h1', 'Artifacts (' + ui.text(data.total) + ')'));
+    if (data.artifacts.length === 0) ui.root.appendChild(ui.el('p', 'This client has no artifact.', 'muted'));
+    else ui.root.appendChild(ui.table(['File', 'Type', 'Bytes', 'Status', 'Expires', ''], data.artifacts.map(function (a) {
+      return [a.filename, a.mimeType, a.size, ui.badge(a.status, tones[a.status]), ui.when(a.expiresAt),
+        ui.button('Details', 'artifact_get', { artifactId: a.id })];
+    })));
+    if (typeof data.nextOffset === 'number') ui.root.appendChild(ui.button('Next page', 'artifact_list', { offset: data.nextOffset }));
+    return;
+  }
+  if (!data.artifact) throw new Error('unknown result');
+  var a = data.artifact;
+  ui.root.appendChild(ui.el('h1', a.filename));
+  ui.root.appendChild(ui.badge(a.status, tones[a.status]));
+  ui.root.appendChild(ui.kv([
+    ['Id', a.id], ['Type', a.mimeType], ['Bytes', a.size], ['SHA-256', a.sha256], ['Quarantine reason', a.quarantineReason],
+    ['Origin', a.origin], ['Source host', a.sourceHost], ['Connection', a.connectionId], ['Created', ui.when(a.createdAt)],
+    ['Finalized', ui.when(a.finalizedAt)], ['Expires', ui.when(a.expiresAt)]
+  ]));
+  ui.root.appendChild(ui.el('p', 'Downloads are not offered here; ask for one with artifact_get and includeDownload.', 'muted'));
+  ui.root.appendChild(ui.button('All artifacts', 'artifact_list', {}));
+`;
+
 export const APP_VIEWS: readonly AppView[] = [
   {
     uri: `${APP_URI_PREFIX}capabilities`,
@@ -221,5 +390,47 @@ export const APP_VIEWS: readonly AppView[] = [
     appTools: ['observability_get_overview', 'observability_list_errors', 'observability_get_log'],
     allowed: (principal) => hasScope(principal, SCOPES.observabilityRead),
     render: OPERATIONS_RENDER,
+  },
+  {
+    uri: `${APP_URI_PREFIX}approvals`,
+    name: 'app_approvals',
+    title: 'Pending approvals',
+    description:
+      'Read-only approval cards: the exact target, impact, current revision and expiry of each approval, with a ' +
+      'hand-off to the trusted approval page. The view never approves or denies.',
+    tools: ['observability_list_approvals', 'observability_get_approval'],
+    appTools: ['observability_list_approvals', 'observability_get_approval'],
+    allowed: (principal) => hasScope(principal, SCOPES.observabilityRead),
+    render: APPROVALS_RENDER,
+  },
+  {
+    uri: `${APP_URI_PREFIX}attention`,
+    name: 'app_attention',
+    title: 'Health and Attention Inbox',
+    description: 'Read-only functional health and your Attention Inbox incidents, with their evidence and next step.',
+    tools: ['observability_get_health_snapshot', 'observability_list_incidents', 'observability_get_incident'],
+    appTools: ['observability_get_health_snapshot', 'observability_list_incidents', 'observability_get_incident'],
+    allowed: (principal) => hasScope(principal, SCOPES.observabilityRead),
+    render: ATTENTION_RENDER,
+  },
+  {
+    uri: `${APP_URI_PREFIX}usage`,
+    name: 'app_usage',
+    title: 'Usage',
+    description: 'Read-only usage report of your own gateway calls, with the per-tool drill-down.',
+    tools: ['observability_get_usage', 'observability_list_usage_tools'],
+    appTools: ['observability_get_usage', 'observability_list_usage_tools'],
+    allowed: (principal) => hasScope(principal, SCOPES.observabilityRead),
+    render: USAGE_RENDER,
+  },
+  {
+    uri: `${APP_URI_PREFIX}artifacts`,
+    name: 'app_artifacts',
+    title: 'Artifacts',
+    description: 'Read-only list of the artifacts this client created, with the metadata of each. No download.',
+    tools: ['artifact_list', 'artifact_get'],
+    appTools: ['artifact_list', 'artifact_get'],
+    allowed: (principal) => hasScope(principal, SCOPES.mcpDiscover),
+    render: ARTIFACTS_RENDER,
   },
 ];

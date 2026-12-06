@@ -18,9 +18,14 @@ declare module 'node:url' {
 
 declare const process: {
   env: Record<string, string | undefined>;
+  execPath: string;
   version: string;
   memoryUsage(): { heapUsed: number; arrayBuffers: number };
 };
+
+declare module 'node:child_process' {
+  export function execFileSync(file: string, args: string[], options?: { stdio?: 'pipe' }): unknown;
+}
 
 declare module 'node:os' {
   export function tmpdir(): string;
