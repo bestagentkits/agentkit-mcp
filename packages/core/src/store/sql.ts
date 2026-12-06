@@ -714,6 +714,19 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
+    id: '0017_observability',
+    // The server-issued id shared by every audit row of one tool invocation, in a column of its own
+    // (written by the audit sink from the event's `invocationId`), so the observability lookup is a
+    // plain indexed read and no insert depends on parsing `detail`. The partial index holds only the
+    // rows that carry one. Idempotent.
+    statements: [],
+    columns: [{ table: 'audit_events', column: 'invocation_id', definition: 'TEXT' }],
+    after: [
+      `CREATE INDEX IF NOT EXISTS audit_events_invocation
+       ON audit_events (subject, invocation_id) WHERE invocation_id IS NOT NULL`,
+    ],
+  },
+  {
     id: '0018_skill_library',
     // Each owner's skill library: one pinned SkillX release per package, with up to three earlier
     // pins for rollback. Verified manifests are shared, immutable and keyed by release digest, so

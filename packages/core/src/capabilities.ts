@@ -29,7 +29,9 @@ import {
   MAX_DIRECT_TOOLS,
   MAX_HYBRID_LIMIT,
 } from './modules/gateway/profile-store.js';
-import type { GatewayModule, ModuleServices } from './modules/module.js';
+import { enforcedScopes, type GatewayModule, type ModuleServices } from './modules/module.js';
+import { DIAGNOSTICS_SCHEMA } from './observability/envelope.js';
+import { MAX_PAGE_SIZE, MAX_WINDOW_DAYS } from './observability/views.js';
 import { PROTOCOL_ERAS, SUPPORTED_PROTOCOL_VERSIONS, UPSTREAM_PROTOCOL_VERSIONS } from './protocol/eras.js';
 import {
   EXTENSION_REGISTRY,
@@ -266,6 +268,18 @@ export const CapabilitiesDocument = z
         .describe('Whether it also exports MCP operation duration metrics (OTEL_METRICS_EXPORTER=otlp)'),
       protocol: z.literal('otlp/http-json').nullable(),
     }),
+    observability: z
+      .object({
+        schema: z.literal(DIAGNOSTICS_SCHEMA).describe('Version of the diagnostics envelope the surfaces answer with'),
+        api: z.string().describe('Path prefix of the read-only diagnostics routes'),
+        scope: z.string().describe('Scope every diagnostics route and observability tool needs'),
+        maxWindowDays: z.number().int(),
+        maxPageSize: z.number().int(),
+      })
+      .nullable()
+      .describe(
+        "Local diagnostics of the caller's own activity; null without the gateway module or with OBSERVABILITY_ENABLED off",
+      ),
   })
   .describe('What this gateway instance serves; public, no secrets');
 
@@ -372,7 +386,8 @@ function registeredTools(
  * `enterprisePrincipals: false`. Throws when the module's registration fails.
  */
 export function moduleTools(module: GatewayModule, services: ModuleServices): ToolRecord[] {
-  const subsets = scopeSubsets(module.scopes);
+  const scopes = enforcedScopes(module, services.config);
+  const subsets = scopeSubsets(scopes);
   const listed = new Map(subsets.map((subset) => [subset.join(' '), registeredTools(module, services, subset)]));
   const toolsFor = (held: readonly string[]) => listed.get(held.join(' ')) ?? new Set<string>();
   const enterprise =
@@ -380,11 +395,11 @@ export function moduleTools(module: GatewayModule, services: ModuleServices): To
       ? registeredTools(
           module,
           services,
-          module.scopes.filter((scope) => ENTERPRISE_PRINCIPAL_SCOPES.includes(scope)),
+          scopes.filter((scope) => ENTERPRISE_PRINCIPAL_SCOPES.includes(scope)),
           'enterprise',
         )
       : null;
-  return [...toolsFor(module.scopes)].map((name) => ({
+  return [...toolsFor(scopes)].map((name) => ({
     name,
     module: module.id,
     ...scopeRequirement(subsets, (held) => toolsFor(held).has(name)),
@@ -396,7 +411,8 @@ export function moduleTools(module: GatewayModule, services: ModuleServices): To
 function directToolScopes(module: GatewayModule, services: ModuleServices): ScopeRequirement | null {
   if (!module.dynamicTools) return null;
   const serves = (held: readonly string[]) => module.dynamicTools?.(services, probePrincipal(held)) !== undefined;
-  return serves(module.scopes) ? scopeRequirement(scopeSubsets(module.scopes), serves) : null;
+  const scopes = enforcedScopes(module, services.config);
+  return serves(scopes) ? scopeRequirement(scopeSubsets(scopes), serves) : null;
 }
 
 interface ModuleContribution {
@@ -584,5 +600,15 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
     telemetry: config.otlp
       ? { traces: true, metrics: config.otlp.metricsUrl !== undefined, protocol: 'otlp/http-json' }
       : { traces: false, metrics: false, protocol: null },
+    observability:
+      gateway && config.observabilityEnabled
+        ? {
+            schema: DIAGNOSTICS_SCHEMA,
+            api: '/api/v1/observability',
+            scope: SCOPES.observabilityRead,
+            maxWindowDays: MAX_WINDOW_DAYS,
+            maxPageSize: MAX_PAGE_SIZE,
+          }
+        : null,
   };
 }

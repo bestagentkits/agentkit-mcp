@@ -122,7 +122,14 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
       action: 'gateway.approval.decide',
       outcome: result.ok ? 'success' : 'denied',
       target: id,
-      detail: result.ok ? { decision: body.decision } : { decision: body.decision, reason: result.reason },
+      // A refused decision names the approval for correlation only when it exists.
+      detail: result.ok
+        ? { decision: body.decision }
+        : {
+            decision: body.decision,
+            reason: result.reason,
+            ...(result.reason === 'not_found' ? {} : { approvalId: id }),
+          },
     });
     if (result.ok) return c.json({ approval: approvalView(result.approval) });
     const [status, message] = DECISION_FAILURES[result.reason];

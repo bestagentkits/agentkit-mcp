@@ -1,0 +1,192 @@
+import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import * as z from 'zod/v4';
+import { rateLimitKey } from '../../auth/principal.js';
+import type { Principal } from '../../auth/verifier.js';
+import { sealedCursorCodec } from '../../observability/cursor.js';
+import {
+  createObservabilityService,
+  ObservabilityQueryError,
+  type ObservabilityService,
+} from '../../observability/query-service.js';
+import {
+  ErrorGroupList,
+  ErrorsQuery,
+  InvocationView,
+  LogEnvelope,
+  LogPage,
+  LogSearchQuery,
+  ObservabilityOverview,
+  RecordId,
+  TelemetryStatus,
+  WindowQuery,
+} from '../../observability/views.js';
+import { jsonResult, toolError } from '../../tools/tool-results.js';
+import type { GatewayContext } from './context.js';
+import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
+import { auditRateLimited, type RateLimitRefusal, rateLimitedToolResult } from './rate-limit.js';
+
+/** The MCP tools of the observability surface; each has a REST twin under `/api/v1/observability`. */
+export const OBSERVABILITY_TOOL_NAMES = [
+  'observability_get_overview',
+  'observability_list_errors',
+  'observability_search_logs',
+  'observability_get_log',
+  'observability_get_invocation',
+  'observability_get_telemetry_status',
+] as const;
+
+/** The audit action a refused observability query is recorded under (first refusal per window). */
+export const OBSERVABILITY_AUDIT_ACTION = 'gateway.observability.query';
+
+/** The observability service over this gateway's database, keyring (cursors) and configuration. */
+export function observabilityFor(ctx: GatewayContext, retentionDays: number): ObservabilityService {
+  return createObservabilityService({
+    db: ctx.db,
+    now: ctx.now,
+    cursors: sealedCursorCodec(ctx.vault),
+    retentionDays,
+    telemetry: ctx.config.otlp,
+    eventsEnabled: ctx.config.mcpEventsEnabled,
+  });
+}
+
+/**
+ * Charge one query to the owner's `observability_query` limit; the refusal (audited once per window)
+ * or null when the query may run.
+ */
+export async function consumeObservabilityQuery(
+  ctx: GatewayContext,
+  principal: Principal,
+): Promise<RateLimitRefusal | null> {
+  const decision = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'observability_query');
+  if (decision.ok) return null;
+  await auditRateLimited(ctx.audit, principal, OBSERVABILITY_AUDIT_ACTION, decision);
+  return decision;
+}
+
+const REMEDIATION: Record<ObservabilityQueryError['code'], string> = {
+  invalid_request: 'Fix the named argument and repeat the call.',
+  invalid_cursor: 'Repeat the search without cursor, or with the nextCursor of the previous page and the same filters.',
+  not_found: 'Find record ids with observability_search_logs or observability_list_errors.',
+};
+
+/**
+ * Observability tools; the caller already holds `observability:read`. Every answer covers only the
+ * caller's own records (its token subject), the same rows the REST routes return. Read-only: nothing
+ * here contacts an upstream or changes state beyond the query's rate limit counter.
+ */
+export function registerObservabilityTools(
+  server: McpServer,
+  principal: Principal,
+  load: () => Promise<GatewayContext>,
+  retentionDays: number,
+): void {
+  const owner = principal.subject;
+  const run = (query: (service: ObservabilityService) => Promise<CallToolResult>) =>
+    guarded(async () => {
+      const ctx = await load();
+      const limited = await consumeObservabilityQuery(ctx, principal);
+      if (limited) return rateLimitedToolResult(limited);
+      try {
+        return await query(observabilityFor(ctx, retentionDays));
+      } catch (error) {
+        if (error instanceof ObservabilityQueryError) {
+          return toolError(error.code, error.message, REMEDIATION[error.code]);
+        }
+        throw error;
+      }
+    });
+  const notFound = (what: string) => toolError('not_found', `No ${what} with this id`, REMEDIATION.not_found);
+
+  server.registerTool(
+    'observability_get_overview',
+    {
+      title: 'Diagnostics overview',
+      description:
+        'Summarize your gateway activity over a window (default the last 24 hours, at most 7 days): audit outcomes, ' +
+        'connection health, pending approvals, failed jobs, MCP Events deliveries, the latest errors and the telemetry ' +
+        'exporter status. Start an investigation here, then use observability_list_errors.',
+      inputSchema: WindowQuery,
+      outputSchema: ObservabilityOverview,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (service) => jsonResult(await service.overview(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_list_errors',
+    {
+      title: 'List error groups',
+      description:
+        'Group your failed and refused gateway operations in a window by action and error code, most frequent first, ' +
+        'each with its latest record id. Read a record with observability_get_log.',
+      inputSchema: ErrorsQuery,
+      outputSchema: ErrorGroupList,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (service) => jsonResult(await service.errors(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_search_logs',
+    {
+      title: 'Search diagnostic records',
+      description:
+        'Search your audit records (newest first) in a window of at most 7 days by action, outcome, target or ' +
+        'connection. Page with nextCursor. Records carry ids and codes, never arguments, results or credentials.',
+      inputSchema: LogSearchQuery,
+      outputSchema: LogPage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (service) => jsonResult(await service.searchLogs(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_get_log',
+    {
+      title: 'Read a diagnostic record',
+      description:
+        'Read one of your audit records by id, with its correlation ids (invocation, connection, approval, job, trace).',
+      inputSchema: z.object({ id: RecordId.describe('Record id from a search or error group') }).strict(),
+      outputSchema: LogEnvelope,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    ({ id }) =>
+      run(async (service) => {
+        const record = await service.getLog(owner, id);
+        return record ? jsonResult({ schema: record.schema, record }) : notFound('record');
+      }),
+  );
+
+  server.registerTool(
+    'observability_get_invocation',
+    {
+      title: 'Trace one tool invocation',
+      description:
+        'Read every record of one of your tool invocations (the invocationId on its records), the records linked to it ' +
+        'through an approval it requested or used, and whether its trace was exported.',
+      inputSchema: z.object({ invocationId: RecordId.describe('correlation.invocationId of a record') }).strict(),
+      outputSchema: InvocationView,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    ({ invocationId }) =>
+      run(async (service) => {
+        const view = await service.getInvocation(owner, invocationId);
+        return view ? jsonResult(view) : notFound('invocation');
+      }),
+  );
+
+  server.registerTool(
+    'observability_get_telemetry_status',
+    {
+      title: 'Telemetry exporter status',
+      description:
+        'Report whether traces and metrics are exported to an OTLP collector (its host only) and the sampling rule. ' +
+        'Local diagnostics work whether or not an exporter is configured.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: TelemetryStatus,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    () => run(async (service) => jsonResult(service.telemetryStatus())),
+  );
+}

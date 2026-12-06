@@ -115,6 +115,8 @@ export const API_ERROR_CODES = [
     'invalid_credential',
     'fingerprint_required',
     'fingerprint_mismatch',
+    'invalid_cursor',
+    'observability_disabled',
     // Limits.
     'limit_reached',
     'rate_limited',

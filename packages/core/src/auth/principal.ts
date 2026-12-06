@@ -113,12 +113,21 @@ export const SERVICE_PRINCIPAL_SCOPES: readonly string[] = [
 export const ENTERPRISE_PRINCIPAL_SCOPES: readonly string[] = [SCOPES.skillsRead, SCOPES.mcpDiscover, SCOPES.mcpInvoke];
 
 /**
+ * Scopes only a person acting directly may exercise. `observability:read` shows the person's whole
+ * audit trail across every client, so a delegated actor (an agent acting for the person) does not
+ * get it; a service or enterprise principal never does either, by the lists above.
+ */
+export const PERSON_ONLY_SCOPES: readonly string[] = [SCOPES.observabilityRead];
+
+/**
  * Effective rights: the token's scopes, narrowed to {@link SERVICE_PRINCIPAL_SCOPES} for a service
- * principal and {@link ENTERPRISE_PRINCIPAL_SCOPES} for an enterprise principal.
+ * principal and {@link ENTERPRISE_PRINCIPAL_SCOPES} for an enterprise principal, and without
+ * {@link PERSON_ONLY_SCOPES} for a delegated principal.
  */
 export function effectiveScopes(kind: PrincipalKind, tokenScopes: readonly string[]): string[] {
   const unique = [...new Set(tokenScopes)];
-  if (kind === 'user' || kind === 'delegated') return unique;
+  if (kind === 'user') return unique;
+  if (kind === 'delegated') return unique.filter((scope) => !PERSON_ONLY_SCOPES.includes(scope));
   if (kind === 'service') return unique.filter((scope) => SERVICE_PRINCIPAL_SCOPES.includes(scope));
   if (kind === 'enterprise') return unique.filter((scope) => ENTERPRISE_PRINCIPAL_SCOPES.includes(scope));
   return [];

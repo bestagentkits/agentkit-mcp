@@ -1,0 +1,251 @@
+# ADR 0019: Hybrid observability and the diagnostics envelope
+
+Status: proposed. Records a decision already implemented; the owner accepts or revises it.
+
+## Context
+
+A person or agent debugging the gateway today has three partial views: `server_health` (liveness),
+`mcp_diagnose` and `GET /api/v1/connections/{id}/health` (one connection), and, when an operator
+configured one, an OTLP collector holding traces ([ADR 0013](0013-protocol-hardening-listen-cache-telemetry.md)).
+The richest local record, the `audit_events` table, has no read surface: the gateway writes one
+row per tool call, approval, management change and refusal, but nobody can ask "what failed in
+the last hour, and why" without database access.
+
+The gateway is stateless per request ([ADR 0001](0001-portable-stateless-gateway.md)), stores
+everything in D1 or SQLite, and runs within the Workers Free budget of 50 D1 queries per
+invocation. It already keeps every fact a diagnosis needs: audit rows, connection state,
+approvals, durable jobs ([ADR 0014](0014-durable-jobs-and-mcp-tasks.md)) and MCP Events deliveries
+([ADR 0015](0015-mcp-events-webhook-gateway.md)). What is missing is a safe, owner-scoped,
+versioned way to read them.
+
+## Decision
+
+1. **Hybrid: local diagnostics plus optional export.** Local diagnostics read what the gateway
+   already stores and never depend on a collector. OTLP export stays as it is and optional. No
+   second tracer, log store or task ledger is added: the query service reads the existing tables.
+2. **Off by default, behind `OBSERVABILITY_ENABLED`.** The whole surface (the tools, the routes and
+   the `observability:read` scope in protected resource metadata and capabilities) is served only
+   when the instance sets `OBSERVABILITY_ENABLED=true` with the gateway module on. A client that
+   requests every scope in `scopes_supported` would otherwise be refused sign-in (`invalid_scope`)
+   by an authorization server that does not issue the scope yet. Off, no tool is registered, the
+   scope is neither advertised nor enforced, `capabilities.observability` is `null`, and every
+   route under `/api/v1/observability` answers `404 observability_disabled`. Only staging sets it
+   ([`wrangler.jsonc`](../../apps/worker/wrangler.jsonc)); production and self-hosted instances
+   turn it on once their authorization server issues the scope. AgentKit registers
+   `observability:read` for hosted and self-hosted gateway resources, never for service clients, in
+   bestagentkits/ak-web#961.
+3. **One versioned envelope, `diagnostics/v1`**
+   ([`envelope.ts`](../../packages/core/src/observability/envelope.ts)). A record carries event
+   and ingest time, source, severity, component, action, operational outcome, error code, target,
+   principal (kind, client, actor chain, service owner, enterprise) and correlation ids (request,
+   trace, span, invocation, connection, approval, job, event, artifact). A field the gateway did
+   not record is `null`, never inferred. Connection, job and artifact ids are read from `target`
+   only for actions whose target is that object; an approval id is read from `target` only when the
+   approval step succeeded, because a refused step's target can be an id the caller made up. A
+   refused step that resolved its approval (sealed by the gateway, or found by the lookup) records
+   `approvalId` in its detail instead. Adding a field or enum value is compatible; removing or
+   renaming one needs `v2`.
+4. **Error codes computed identically in SQL and TypeScript.** The code is the recorded `code`,
+   `tool_error` for an upstream error result (`upstreamError: true`), else the recorded `reason`,
+   else `unknown`. A `code` or `reason` names a code when it is non-empty text (cut to its first 256
+   characters) or a boolean (`true`/`false`); numbers name none, because their JSON text cannot be
+   recovered after parsing. Both read the stored detail before any display truncation, and a
+   missing, malformed or non-object detail is `unknown` without failing the query, so a group's
+   code always equals its sample record's (tested over the edge cases).
+5. **A read-only query service over existing tables**
+   ([`query-service.ts`](../../packages/core/src/observability/query-service.ts)):
+   - `overview`: audit outcomes in the window, connection health counts and the unhealthy ones,
+     pending approvals, failed jobs, MCP Events deliveries by status (null when the feature is
+     off), the latest failures and the telemetry status;
+   - `errors`: failures and refusals grouped by action, outcome and error code, most frequent
+     first, each with its latest record id;
+   - `searchLogs`: an allowlist of filters (window, exact action or `prefix.*`, outcome, target,
+     connection), newest first, paged by an opaque cursor;
+   - `getLog`, `getInvocation`, `health`, `telemetryStatus`.
+6. **Invocation correlation.** Every `mcp_call_tool` and direct tool call issues a server-side
+   `invocationId` (a random UUID) before anything else, so every audit row of the call carries it,
+   including a refusal by the tool call rate limit and the approval it consumes, next to the trace
+   and span id while trace export is on
+   ([`invoke-tool.ts`](../../packages/core/src/modules/gateway/invoke-tool.ts)). The audit sink
+   stores it in its own nullable `audit_events.invocation_id` column (migration
+   `0017_observability`) with a partial index on `(subject, invocation_id)` holding only the rows
+   that carry one; no insert depends on parsing `detail`. `getInvocation` returns those records,
+   and the records of approvals the call requested or consumed as `linked` with
+   `relation: "approval"`, never as a parent. A linked approval no longer among the owner's
+   approvals is reported as `approval_unknown` rather than guessed at.
+7. **Strict owner scope: the person's own view only (v1).** Every query binds the token subject.
+   No route or tool accepts a `userId`, `viewAs` or any unknown parameter; another owner's record
+   or invocation answers like a missing one. `observability:read` is a person-only scope: service
+   and enterprise principals have their scopes narrowed to the gateway's own set, and a delegated
+   principal (an actor in the token's `act` chain) has it narrowed away too
+   ([`principal.ts`](../../packages/core/src/auth/principal.ts) `PERSON_ONLY_SCOPES`), because the
+   audit trail covers every client of the person. Tenant (service owner, organization) and
+   operator views are out of v1 and need their own design and scope.
+8. **Scope `observability:read`**, separate from `mcp:manage` and `mcp:discover`: reading the audit
+   trail is neither managing connections nor discovering tools, and a dashboard or support agent
+   should get it without either. The tools are registered only when the scope is held, and the
+   REST routes check it themselves. There is no `observability:export` scope.
+9. **Two surfaces, one contract.** Six MCP tools and seven REST routes under
+   `/api/v1/observability` share the zod input and output schemas in
+   [`views.ts`](../../packages/core/src/observability/views.ts); the OpenAPI document is generated
+   from them. Each tool has a REST twin and answers the same JSON, and a cursor from one surface
+   pages the other.
+10. **No separate health tool.** `server_health` already answers liveness without a token, and
+    `mcp_diagnose` answers one connection's health under `mcp:discover`. The overview's
+    `connections` section adds the owner-wide counts and the unhealthy connections, and
+    `GET /api/v1/observability/health` gives liveness plus every connection's health in one REST
+    call for dashboards. An `observability_get_health` tool would duplicate both.
+11. **Bounded queries.** Windows are at most 7 days (default the last 24 hours) and never pass now;
+    pages hold at most 100 records; error groups at most 50; an invocation at most 100 records and
+    5 linked approvals of 100 records each. Each answer states `retentionDays` and `partial` with
+    `partialReasons` (`retention` when the window starts before the retention horizon,
+    `group_limit` or `record_limit` when more matched than returned, `approval_unknown` as above).
+12. **Tamper-evident cursors** ([`cursor.ts`](../../packages/core/src/observability/cursor.ts)). A
+    cursor is the last position and the query's window and filters, sealed with the instance
+    keyring (AES-GCM, the credential vault) and bound to the owner. A later page may repeat each
+    filter exactly or leave it out; a changed filter, an `until` other than the one the first page
+    was sent (or one where it named none), a foreign or another keyring's cursor is
+    `invalid_cursor`. Rotating the keyring keeps old keys, so outstanding cursors still open; only
+    removing the key that sealed them invalidates them, which costs a repeated search.
+13. **Rate limited.** Every query, REST or tool, counts against a per-owner `observability_query`
+    bucket (60 a minute, 5,000 a UTC day); a refusal is audited once per window as
+    `gateway.observability.query`. Reads themselves are not audited.
+14. **Redaction on read.** Detail is parsed defensively and reduced to scalar values; string values
+    pass through the audit text scrubber (URL userinfo and sensitive query values, bearer and basic
+    credentials, JWTs) and are cut to 256 characters; at most 32 entries are kept, and sensitive
+    keys are redacted again, so rows written before a redaction rule changed are covered. The
+    telemetry status names the collector host only, never its headers, path or query.
+    `Cache-Control: no-store` is on every answer, refusals included.
+
+## Permission matrix
+
+| Caller                                             | Tools | REST routes                               | What it sees                |
+| -------------------------------------------------- | ----- | ----------------------------------------- | --------------------------- |
+| Instance with `OBSERVABILITY_ENABLED` off          | none  | `404 observability_disabled`              | nothing                     |
+| No token                                           | none  | `401 invalid_token`                       | nothing                     |
+| Person (`user`) with `observability:read`          | all 6 | all 7                                     | own rows only, every client |
+| Person without the scope (even with `mcp:manage`)  | none  | `403 insufficient_scope`                  | nothing                     |
+| Delegated actor, service client, enterprise client | none  | `403 insufficient_scope` (scope narrowed) | nothing                     |
+| Expired token (also after its grant was revoked)   | none  | `401 invalid_token`                       | nothing                     |
+
+## Data dictionary
+
+Every surface answers with these shapes; the schemas in `views.ts` and `envelope.ts` and the
+generated [`openapi.yaml`](../openapi.yaml) are authoritative.
+
+| Field                                             | Source                                                                               |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `id`                                              | `audit_events.id`                                                                    |
+| `source`                                          | Always `audit` today                                                                 |
+| `eventTime`, `ingestTime`                         | `audit_events.at` (rows are written as the event happens)                            |
+| `severity`                                        | `error` for `error`, `warning` for `denied`, else `info`                             |
+| `component`, `action`                             | First two segments of `action`; `action`                                             |
+| `outcome`, `errorCode`                            | `audit_events.outcome`; the code rule above                                          |
+| `target`                                          | `audit_events.target`                                                                |
+| `principal.*`                                     | `principal_kind`, `client_id`, `actor_chain`, `service_owner`, `enterprise`          |
+| `correlation.invocationId`                        | `audit_events.invocation_id` (else `detail.invocationId`)                            |
+| `correlation.traceId`, `spanId`                   | `detail.traceId`, `detail.spanId`, only while trace export is on                     |
+| `correlation.connectionId`, `jobId`, `artifactId` | `detail`, else `target` for actions whose target is that object                      |
+| `correlation.approvalId`                          | `detail.approvalId` (resolved ids only), else `target` of a successful approval step |
+| `correlation.requestId`, `eventId`                | `detail`; `requestId` is never recorded today                                        |
+| `detail`                                          | Redacted, scrubbed scalar metadata (see 14)                                          |
+| Overview `connections`, `/health`                 | `upstream_connections` with `catalog_refresh_state`; never the free-text error       |
+| Overview `approvals`, `jobs`                      | Pending, unexpired `approvals`; `jobs` failed in the window                          |
+| Overview `eventDeliveries`                        | `event_deliveries` updated in the window, through the owner's `event_subscriptions`  |
+
+## Budgets
+
+D1 cost per request, beyond authentication and the rate limit counter: overview at most 6 queries,
+errors 1, a log page 1, one record 1, an invocation at most 11, health 1, telemetry 0. Nothing runs
+on the scheduled path, so the scheduled run's query budget is unchanged.
+
+Budgets the opt-in benchmark checks
+([`observability-benchmark.test.ts`](../../packages/core/test/observability/observability-benchmark.test.ts),
+`OBSERVABILITY_BENCH=1`; it fails when one is exceeded), over 100,000 audit rows spread over 7 days
+across 200 owners, one owner holding about 20,000 of them, in node:sqlite in memory, 50 runs per
+query for that busiest owner:
+
+| Budget                                                       | Limit           |
+| ------------------------------------------------------------ | --------------- |
+| p95 of an aggregate over the window (overview, error groups) | 100 ms          |
+| p95 of a log page, including a filter that matches nothing   | 100 ms          |
+| p95 of one record or one invocation by id                    | 5 ms            |
+| Invocation index storage per invoke row it holds             | 120 bytes       |
+| Issuing one invocation id per tool call                      | 20 microseconds |
+
+Measured on 2026-12-06 on a shared 4 vCPU Intel Xeon @ 2.10GHz host with 16 GiB RAM, Linux,
+Node v22.23.5, under load:
+
+| Query                                        | p50 (ms) | p95 (ms) |
+| -------------------------------------------- | -------- | -------- |
+| overview, default 24 hours                   | 2.83     | 3.04     |
+| overview, 7 days                             | 17.30    | 17.75    |
+| error groups, 7 days                         | 19.28    | 19.58    |
+| log search, 7 days, 100 rows                 | 1.02     | 1.56     |
+| log search, next page by cursor              | 1.15     | 1.76     |
+| log search, 7 days, `outcome=error`          | 1.94     | 2.68     |
+| log search, 7 days, action prefix            | 1.26     | 2.38     |
+| log search, 7 days, `connectionId`           | 1.46     | 1.57     |
+| log search, 7 days, `target`, no match       | 13.06    | 14.92    |
+| log search, 7 days, `connectionId`, no match | 18.67    | 23.06    |
+| single record                                | 0.02     | 0.06     |
+| invocation lookup                            | 0.03     | 0.11     |
+
+The invocation index took 1,372,160 bytes for 24,922 invoke rows (55.1 bytes per row) with
+UUID-shaped ids. Issuing an id cost 0.28 microseconds per call; each invoke row stores 36 more bytes
+in `invocation_id` and about 53 in `detail`.
+
+The existing `audit_events (subject, at)` index serves every windowed query. The 7-day aggregates
+and a filter that matches nothing scan the owner's rows in the window, which is the cost that
+grows with an owner's volume and the one D1 bills as rows read. D1 latency on Workers has not been
+measured; the Worker test runs every query over the schema the Worker migrates, on node:sqlite.
+
+## Operations
+
+- **Turn on:** confirm the authorization server issues `observability:read` for the instance's
+  resource (hosted: bestagentkits/ak-web#961), then set `OBSERVABILITY_ENABLED=true` (Worker var
+  or the `compose.yaml` environment) and redeploy or restart. The schema migration
+  (`0017_observability`) runs on the first request whichever way the flag is set.
+- **Check:** `GET /api/v1/capabilities` shows `observability` non-null and `auth.scopesSupported`
+  lists the scope; a token with the scope gets `200` from `GET /api/v1/observability/telemetry`.
+- **Disable:** unset `OBSERVABILITY_ENABLED` (or set it to anything but `true`) and redeploy. The
+  tools disappear, the scope leaves protected resource metadata, and every route answers
+  `404 observability_disabled`. Nothing is deleted: the `invocation_id` column and its index stay,
+  and the audit purge keeps applying the retention.
+- **Troubleshoot:** `403 insufficient_scope` means the token lacks the scope (a delegated, service or
+  enterprise token never has it); `400 invalid_cursor` means a later page changed a filter, or the
+  key that sealed the cursor was removed: repeat the search without `cursor`; `429 rate_limited`
+  carries `Retry-After`; `partial: true` names why in `partialReasons`.
+
+## Not recorded
+
+- `requestId` is not recorded on audit rows today, so it is always `null`.
+- Traces stay in the operator's collector: the gateway records only trace and span ids, and only
+  while trace export is on; `getInvocation` says `recorded`, `telemetry_disabled` or `not_recorded`
+  rather than fetching spans.
+- Only audit rows are served as records. Connection, approval, job, delivery and artifact rows feed
+  the overview's summaries; record views of their own are reserved as sources in the envelope.
+- Audit rows written before this change carry no `invocationId`.
+- A rate limit refusal is audited only for the first refusal in its window, so later refused calls
+  have no row to look up.
+
+## Later work
+
+- **CLI parity.** The `ak` CLI (bestagentkits/agentkit) gets `ak mcp gateway observability ...`
+  commands that call the REST routes with the person's own token and print the same
+  `diagnostics/v1` JSON under `--json`; no gateway change is needed.
+- **Export and sharing.** An export or share surface (for example a time-limited diagnostics bundle
+  stored as an artifact, [ADR 0017](0017-artifact-gateway.md)) gets its own scope
+  (`observability:export`) and decision; v1 serves reads only.
+- **Tenant and operator views, metrics, incidents and usage tools** need their own design.
+
+## Consequences
+
+- A person or their agent, signed in as that person, can diagnose failures, refusals and connection
+  trouble from their own data without database access or a collector, and a dashboard and the `ak`
+  CLI can build on the same envelope.
+- The audit log becomes a read surface, so what the gateway writes into audit detail is now
+  visible to the owner; detail must stay ids and codes, never arguments, results or credentials,
+  as it already is, and the scrubber on read is a second line of defense.
+- Deploy order matters: an instance may set `OBSERVABILITY_ENABLED` only after its authorization
+  server issues the scope ([auth contract open items](../auth-contract.md#open-items)).

@@ -54,7 +54,15 @@ describe('gateway: mcp_call_tool rate limit', () => {
       {
         outcome: 'denied',
         target: null,
-        detail: { reason: 'rate_limited', bucket: 'tool_call', limit: 2, windowMs: MINUTE, retryAfter: 40 },
+        detail: {
+          reason: 'rate_limited',
+          bucket: 'tool_call',
+          limit: 2,
+          windowMs: MINUTE,
+          retryAfter: 40,
+          // Refused calls still carry an invocation id, so the refusal can be looked up.
+          invocationId: expect.any(String),
+        },
       },
     ]);
 

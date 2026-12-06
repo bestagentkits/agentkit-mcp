@@ -46,6 +46,9 @@
         // Mounts the MCP Events webhook subscriptions under /api/v1/events and delivers signed
         // webhooks (ADR 0015); the native Events extension stays unadvertised.
         "MCP_EVENTS_ENABLED": "true",
+        // Serves the observability tools and /api/v1/observability and advertises observability:read
+        // (ADR 0019); staging only, since the authorization server must issue the scope first.
+        "OBSERVABILITY_ENABLED": "true",
         // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
         // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
         "ARTIFACTS_ENABLED": "true",

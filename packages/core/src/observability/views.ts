@@ -1,0 +1,228 @@
+import * as z from 'zod/v4';
+import { AUDIT_OUTCOMES, DIAGNOSTICS_SCHEMA, DiagnosticRecordSchema } from './envelope.js';
+
+/**
+ * Query inputs and answers of the observability service, shared by the REST routes, the MCP tools
+ * and the OpenAPI contract, so the three cannot drift. Every time is RFC 3339; answers are in UTC.
+ */
+
+/** Longest window one query may read. */
+export const MAX_WINDOW_DAYS = 7;
+/** Window used when the caller names no `since`. */
+export const DEFAULT_WINDOW_HOURS = 24;
+export const MAX_PAGE_SIZE = 100;
+export const DEFAULT_PAGE_SIZE = 50;
+export const MAX_ERROR_GROUPS = 50;
+export const DEFAULT_ERROR_GROUPS = 20;
+/** Records an overview carries in `recentErrors`. */
+export const OVERVIEW_RECENT_ERRORS = 5;
+/** Unhealthy connections an overview lists in `connections.attention`. */
+export const OVERVIEW_ATTENTION = 10;
+/** Records one invocation lookup returns for the invocation itself and for each linked approval. */
+export const MAX_INVOCATION_RECORDS = 100;
+/** Linked approvals one invocation lookup follows. */
+export const MAX_LINKED_APPROVALS = 5;
+
+const Timestamp = z.iso.datetime({ offset: true });
+/** The shape of an action filter: dotted lowercase segments, optionally ending in `.*`. */
+export const ACTION_FILTER_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*(\.\*)?$/;
+/** Exact action, or a prefix ending in `.*` (for example `gateway.tool.*`). */
+export const ActionFilter = z
+  .string()
+  .max(100)
+  .regex(ACTION_FILTER_PATTERN)
+  .describe('Exact action, or a dotted prefix ending in `.*`, for example `gateway.tool.*`');
+const Id = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9._:/-]+$/);
+
+const windowFields = {
+  since: Timestamp.optional().describe(
+    `Start of the window (inclusive, RFC 3339); defaults to ${DEFAULT_WINDOW_HOURS} hours before until`,
+  ),
+  until: Timestamp.optional().describe('End of the window (exclusive, RFC 3339); defaults to now and never passes now'),
+};
+
+export const WindowQuery = z.object(windowFields).strict();
+export type WindowQuery = z.infer<typeof WindowQuery>;
+
+export const ErrorsQuery = z
+  .object({
+    ...windowFields,
+    action: ActionFilter.optional(),
+    outcome: z.enum(['error', 'denied']).optional().describe('Only failures (`error`) or only refusals (`denied`)'),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_ERROR_GROUPS)
+      .optional()
+      .describe(`Groups to return (default ${DEFAULT_ERROR_GROUPS})`),
+  })
+  .strict();
+export type ErrorsQuery = z.infer<typeof ErrorsQuery>;
+
+export const LogSearchQuery = z
+  .object({
+    ...windowFields,
+    action: ActionFilter.optional(),
+    outcome: z.enum(AUDIT_OUTCOMES).optional(),
+    target: Id.optional().describe('Exact record target'),
+    connectionId: Id.optional().describe('Records about this connection'),
+    limit: z.number().int().min(1).max(MAX_PAGE_SIZE).optional().describe(`Page size (default ${DEFAULT_PAGE_SIZE})`),
+    cursor: z
+      .string()
+      .min(1)
+      .max(2048)
+      .optional()
+      .describe(
+        'nextCursor of the previous page; it carries the window and filters, which may be repeated exactly or left out, never changed',
+      ),
+  })
+  .strict();
+export type LogSearchQuery = z.infer<typeof LogSearchQuery>;
+
+/** Opaque record or invocation id as a path segment or tool argument. */
+export const RecordId = Id;
+
+export const PARTIAL_REASONS = ['retention', 'group_limit', 'record_limit', 'approval_unknown'] as const;
+export type PartialReason = (typeof PARTIAL_REASONS)[number];
+
+const Schema = z.literal(DIAGNOSTICS_SCHEMA);
+const Window = z.object({ since: z.string(), until: z.string() });
+
+/** Fields every windowed answer carries. */
+const windowed = {
+  schema: Schema,
+  window: Window,
+  retentionDays: z.number().int().describe('Days audit records are kept on this instance'),
+  partial: z.boolean().describe('True when the answer may leave out matching data; partialReasons says why'),
+  partialReasons: z
+    .array(z.enum(PARTIAL_REASONS))
+    .describe(
+      '`retention`: the window starts before the retention horizon; `group_limit`/`record_limit`: more matched than returned; `approval_unknown`: a linked approval is not among your approvals (purged since)',
+    ),
+};
+
+export const ConnectionHealthItem = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: z.string(),
+  enabled: z.boolean(),
+  healthy: z.boolean().describe('Enabled, connected and with no failing scheduled refresh'),
+  lastSuccessAt: z.string().nullable(),
+  lastErrorAt: z.string().nullable(),
+  lastErrorCode: z.string().nullable(),
+  lastRefreshedAt: z.string().nullable(),
+  staleSince: z.string().nullable(),
+  refreshFailures: z.number().int(),
+});
+export type ConnectionHealthItem = z.infer<typeof ConnectionHealthItem>;
+
+const HealthCounts = {
+  total: z.number().int(),
+  healthy: z.number().int(),
+  unhealthy: z.number().int(),
+  disabled: z.number().int(),
+};
+
+export const TelemetryStatus = z.object({
+  schema: Schema,
+  localDiagnostics: z.literal(true).describe('Local diagnostics never depend on an external collector'),
+  traces: z.object({
+    exporting: z.boolean(),
+    protocol: z.string().nullable(),
+    endpointHost: z.string().nullable().describe('Host of the OTLP collector; never its headers or path'),
+    unauthenticatedSampleRatio: z
+      .number()
+      .nullable()
+      .describe('Share of unauthenticated requests exported; authenticated requests and errors are always exported'),
+  }),
+  metrics: z.object({ exporting: z.boolean() }),
+});
+export type TelemetryStatus = z.infer<typeof TelemetryStatus>;
+
+export const ObservabilityOverview = z.object({
+  ...windowed,
+  outcomes: z
+    .object({
+      total: z.number().int(),
+      success: z.number().int(),
+      allowed: z.number().int(),
+      approval_required: z.number().int(),
+      denied: z.number().int(),
+      error: z.number().int(),
+    })
+    .describe('Audit records in the window by outcome'),
+  connections: z.object({ ...HealthCounts, attention: z.array(ConnectionHealthItem) }),
+  approvals: z.object({ pending: z.number().int() }),
+  jobs: z.object({ failed: z.number().int().describe('Jobs that failed in the window and are still kept') }),
+  eventDeliveries: z
+    .record(z.string(), z.number().int())
+    .nullable()
+    .describe('MCP Events deliveries updated in the window, by status; null when MCP Events are off'),
+  recentErrors: z.array(DiagnosticRecordSchema),
+  telemetry: TelemetryStatus,
+});
+export type ObservabilityOverview = z.infer<typeof ObservabilityOverview>;
+
+export const ErrorGroup = z.object({
+  action: z.string(),
+  component: z.string(),
+  outcome: z.enum(['error', 'denied']),
+  errorCode: z.string(),
+  count: z.number().int(),
+  lastSeen: z.string(),
+  sampleId: z.string().describe('The latest record of the group; read it with the log route or tool'),
+});
+
+export const ErrorGroupList = z.object({ ...windowed, groups: z.array(ErrorGroup) });
+export type ErrorGroupList = z.infer<typeof ErrorGroupList>;
+
+export const LogPage = z.object({
+  ...windowed,
+  items: z.array(DiagnosticRecordSchema),
+  nextCursor: z.string().nullable(),
+});
+export type LogPage = z.infer<typeof LogPage>;
+
+export const LogEnvelope = z.object({ schema: Schema, record: DiagnosticRecordSchema });
+
+export const TRACE_AVAILABILITY = ['recorded', 'telemetry_disabled', 'not_recorded'] as const;
+
+export const InvocationView = z.object({
+  schema: Schema,
+  invocationId: z.string(),
+  records: z.array(DiagnosticRecordSchema).describe('Records of this invocation, oldest first'),
+  trace: z.object({
+    traceId: z.string().nullable(),
+    availability: z
+      .enum(TRACE_AVAILABILITY)
+      .describe(
+        '`recorded`: the trace id was recorded and the trace went to the configured collector; `telemetry_disabled`: no exporter is configured; `not_recorded`: no trace id was recorded for this invocation',
+      ),
+  }),
+  linked: z
+    .array(
+      z.object({
+        relation: z.literal('approval').describe('Linked through an approval, never asserted as a parent'),
+        approvalId: z.string(),
+        status: z.string().nullable(),
+        records: z.array(DiagnosticRecordSchema),
+      }),
+    )
+    .describe('Records linked to the invocation by an approval it requested or consumed, oldest first'),
+  partial: z.boolean(),
+  partialReasons: z.array(z.enum(PARTIAL_REASONS)),
+});
+export type InvocationView = z.infer<typeof InvocationView>;
+
+export const ObservabilityHealth = z.object({
+  schema: Schema,
+  checkedAt: z.string(),
+  server: z.object({ status: z.literal('ok') }),
+  connections: z.object({ ...HealthCounts, items: z.array(ConnectionHealthItem) }),
+});
+export type ObservabilityHealth = z.infer<typeof ObservabilityHealth>;

@@ -173,6 +173,7 @@ export {
 } from './modules/module.js';
 export { DEFAULT_MODULES } from './modules/registry.js';
 export * from './net/index.js';
+export * from './observability/index.js';
 export * from './policy/index.js';
 export { type BridgeRule, type BridgeTreatment, PROTOCOL_BRIDGE } from './protocol/bridge.js';
 export {

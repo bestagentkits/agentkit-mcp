@@ -132,13 +132,21 @@ describe('OpenAPI contract', () => {
       EMA_ENABLED: 'true',
       EMA_ADMIN_SUBJECTS: 'admin-1',
       MCP_EVENTS_ENABLED: 'true',
+      OBSERVABILITY_ENABLED: 'true',
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
   });
 
+  it('mounts no observability route with OBSERVABILITY_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'a' });
+    const observability = documentedOperations().filter((op) => op.includes(' /observability/'));
+    expect(observability.length).toBe(7);
+    expect(observability.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
   it('mounts no enterprise route with Enterprise-Managed Authorization off', async () => {
-    // MCP Events stay on, so the enterprise routes are the only difference.
-    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true' });
+    // MCP Events and observability stay on, so the enterprise routes are the only difference.
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
     expect(enterprise.length).toBeGreaterThan(10);
     expect(enterprise.filter((op) => mounted.has(op))).toEqual([]);
@@ -149,7 +157,7 @@ describe('OpenAPI contract', () => {
     );
   });
 
-  it('declares bearer auth with mcp:manage on every management operation and none on public ones', () => {
+  it('declares bearer auth with mcp:manage (observability:read for diagnostics) on every gated operation and none on public ones', () => {
     const doc = buildOpenApiDocument();
     for (const [path, item] of Object.entries(doc.paths)) {
       for (const [method, op] of Object.entries(item) as [string, Record<string, unknown>][]) {
@@ -163,7 +171,10 @@ describe('OpenAPI contract', () => {
           expect(op.security, `${method} ${path}`).toEqual([]);
           continue;
         }
-        expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: ['mcp:manage'] }]);
+        // The diagnostics routes have their own read-only gate and change nothing.
+        const required = tags.includes('observability') ? 'observability:read' : 'mcp:manage';
+        expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: [required] }]);
+        expect(op['x-required-scopes'], `${method} ${path}`).toEqual([required]);
         const shared = doc.components.responses as Record<string, { 'x-error-codes'?: string[] }>;
         const responses = Object.fromEntries(
           Object.entries(op.responses as Record<string, { $ref?: string; 'x-error-codes'?: string[] }>).map(
