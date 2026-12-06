@@ -61,6 +61,14 @@ import {
 } from '../modules/gateway/rest-skills.js';
 import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import {
+  APPROVAL_CARD_STATUSES,
+  ApprovalCard,
+  ApprovalCardEnvelope,
+  ApprovalCardPage,
+  DEFAULT_APPROVAL_CARDS,
+  MAX_APPROVAL_CARDS,
+} from '../observability/approval-views.js';
+import {
   APPROVAL_WAIT_ALERT_MS,
   AttentionRuleEnvelope,
   AttentionRuleSettings,
@@ -335,6 +343,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   AttentionRuleSettings,
   AttentionRulesPage,
   AttentionRuleEnvelope,
+  ApprovalCard,
+  ApprovalCardPage,
+  ApprovalCardEnvelope,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -1741,11 +1752,40 @@ const ATTENTION_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+/** Approval cards: read-only, behind observability:read; deciding stays on the approval page. */
+const APPROVAL_CARD =
+  'A card names the exact target (connection, tool, tool fingerprint and argument digest), the tool risk, state and annotations as the catalog has them now, its current revision and whether the approval still binds it, and the expiry; a pending card also names `approvalUrl`, the trusted approval page. Never the arguments: the approval page reads those through `GET /approvals/{id}` with a management token, and each read is audited. Nothing here decides an approval.';
+const APPROVAL_CARD_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/observability/approvals',
+    operationId: 'listApprovalCards',
+    tag: 'observability',
+    summary: "List the caller's approvals as read-only cards, newest first",
+    description: `${APPROVAL_CARD} Page with \`nextOffset\`. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_list_approvals\`.`,
+    access: 'observability',
+    query: ['approvalCardStatus', 'approvalCardLimit', 'offset'],
+    ok: { 200: 'ApprovalCardPage' },
+  },
+  {
+    method: 'get',
+    path: '/observability/approvals/{id}',
+    operationId: 'getApprovalCard',
+    tag: 'observability',
+    summary: "Read one of the caller's approvals as a read-only card",
+    description: `${APPROVAL_CARD} Another owner's approval answers 404 like a missing one. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_approval\`.`,
+    access: 'observability',
+    ok: { 200: 'ApprovalCardEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+];
+
 const ALL_OPERATIONS: readonly Operation[] = [
   ...OPERATIONS,
   ...EMA_OPERATIONS,
   ...OBSERVABILITY_OPERATIONS,
   ...ATTENTION_OPERATIONS,
+  ...APPROVAL_CARD_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
@@ -1918,6 +1958,19 @@ const QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: '`active` (default): open and acknowledged; or one status; or `all`',
     schema: { type: 'string', enum: [...INCIDENT_FILTER_STATUSES], default: 'active' },
+  },
+  approvalCardStatus: {
+    name: 'status',
+    in: 'query',
+    required: false,
+    description: '`pending` (default), one other status, or `all`',
+    schema: { type: 'string', enum: [...APPROVAL_CARD_STATUSES, 'all'], default: 'pending' },
+  },
+  approvalCardLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: MAX_APPROVAL_CARDS, default: DEFAULT_APPROVAL_CARDS },
   },
   incidentSeverity: {
     name: 'severity',
