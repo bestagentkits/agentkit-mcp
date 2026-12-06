@@ -515,9 +515,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     // observability:read is enforced and advertised only with OBSERVABILITY_ENABLED, so an instance
     // never advertises a scope its authorization server may not issue yet.
     scopesFor: (config) =>
-      config.observabilityEnabled
-        ? [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage, SCOPES.observabilityRead]
-        : [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage],
+      module.scopes.filter((scope) => scope !== SCOPES.observabilityRead || config.observabilityEnabled),
     // A service principal works in its own tenant (its client ID), never its owner's rows, and the
     // invocation path refuses it human approval; see invokeTool and the approval service.
     servicePrincipals: true,
