@@ -142,8 +142,7 @@ const PREFIXED_KEY =
  * Email addresses: a whole local-part run (so an over-long one is still redacted whole), then a
  * domain bounded to RFC 1035 label lengths, at most ten labels and a 24-letter top-level label.
  */
-const EMAIL =
-  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g;
+const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g;
 
 /** A URL with userinfo or a query loses them through {@link redactUrl}; other URLs stay as written. */
 function redactUrlInText(match: string): string {

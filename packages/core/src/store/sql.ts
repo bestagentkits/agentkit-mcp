@@ -32,6 +32,13 @@ export interface BatchExtension {
   afterCommit?: (results: readonly unknown[]) => void;
 }
 
+/** Rows a batched `RETURNING` statement returned: D1 and the `node:sqlite` adapter both report `results`. */
+export function batchRows<T>(result: unknown): T[] {
+  if (result === null || typeof result !== 'object') return [];
+  const { results } = result as { results?: unknown };
+  return Array.isArray(results) ? (results as T[]) : [];
+}
+
 /** Rows changed by one batched statement: D1 reports `meta.changes`, `node:sqlite` `changes`. */
 export function batchChanges(result: unknown): number {
   if (result === null || typeof result !== 'object') return 0;

@@ -5,6 +5,9 @@ import type { SqlDatabase, SqlRunResult, SqlStatement, SqlValue } from './sql.js
  * `SqlDatabase` over Node's built-in SQLite, for the Node/Docker adapter and tests. Not exported
  * from the package root, so Worker bundles never import `node:sqlite`.
  */
+/** A statement that returns the rows it changed. */
+const RETURNING = /\bRETURNING\b/i;
+
 export function openNodeSqlite(path = ':memory:'): SqlDatabase & { close(): void } {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
@@ -30,8 +33,13 @@ export function openNodeSqlite(path = ':memory:'): SqlDatabase & { close(): void
       const result = db.prepare(this.sql).run(...this.params());
       return { meta: { changes: Number(result.changes) } };
     }
+    /** One batched statement's result: `changes`, plus the `results` rows of a `RETURNING` statement, as D1 reports. */
     runSync(): unknown {
-      return db.prepare(this.sql).run(...this.params());
+      const statement = db.prepare(this.sql);
+      if (!RETURNING.test(this.sql)) return statement.run(...this.params());
+      const results = statement.all(...this.params());
+      const { changes } = db.prepare('SELECT changes() AS changes').get() as { changes: number };
+      return { results, changes };
     }
   }
 
