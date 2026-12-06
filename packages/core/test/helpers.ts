@@ -34,7 +34,7 @@ export async function createTestApp(
   overrides: Record<string, string> = {},
   deps: Pick<
     GatewayAppDeps,
-    'db' | 'modules' | 'audit' | 'trackWork' | 'otlpFetch' | 'listen' | 'artifactStorage'
+    'db' | 'modules' | 'audit' | 'trackWork' | 'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient'
   > = {},
 ) {
   const config: GatewayConfig = parseConfig(

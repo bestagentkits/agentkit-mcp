@@ -12,6 +12,8 @@ const base = {
   OAUTH_ISSUER: 'https://staging.agentkit.best',
 };
 
+const KEYRING_FOR_LIBRARY = JSON.stringify({ k1: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))) });
+
 describe('parseConfig', () => {
   it('parses a valid environment and defaults to required auth', () => {
     const config = parseConfig(base, { version: '1.0.0' });
@@ -185,7 +187,22 @@ describe('parseConfig SkillX settings', () => {
 
   it('refuses a registry URL without packages', () => {
     expect(() => parseConfig({ ...base, SKILLX_BASE_URL: 'https://registry.example' }, { version: '1' })).toThrow(
-      /SKILLX_PACKAGES is empty/,
+      /neither SKILLX_PACKAGES nor SKILL_LIBRARY_ENABLED uses it/,
+    );
+  });
+
+  it('enables the skill library with the gateway module, on the configured registry', () => {
+    const gateway = { ...base, MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING_FOR_LIBRARY };
+    expect(parseConfig(gateway, { version: '1' }).skillLibrary).toBeUndefined();
+    expect(parseConfig({ ...gateway, SKILL_LIBRARY_ENABLED: 'true' }, { version: '1' }).skillLibrary).toEqual({
+      baseUrl: 'https://skillx.sh',
+    });
+    const custom = { ...gateway, SKILL_LIBRARY_ENABLED: 'true', SKILLX_BASE_URL: 'https://registry.example/' };
+    const parsed = parseConfig(custom, { version: '1' });
+    expect(parsed.skillLibrary).toEqual({ baseUrl: 'https://registry.example' });
+    expect(parsed.skillx).toBeUndefined();
+    expect(() => parseConfig({ ...base, SKILL_LIBRARY_ENABLED: 'true' }, { version: '1' })).toThrow(
+      /needs the gateway module/,
     );
   });
 

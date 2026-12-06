@@ -18,6 +18,7 @@ import type { Scope } from '../auth/scopes.js';
 import type { Principal } from '../auth/verifier.js';
 import type { GatewayConfig } from '../config.js';
 import type { ModuleExtensionDeps } from '../protocol/extensions.js';
+import type { SkillLibrary } from '../skills/skill-library.js';
 import type { SqlDatabase } from '../store/sql.js';
 
 /** Shared services a module receives. `db` is present only when the runtime binds a database. */
@@ -36,6 +37,11 @@ export interface ModuleServices {
    * runtime binds none, which leaves the artifact feature unavailable whatever `ARTIFACTS_ENABLED` says.
    */
   artifactStorage?: ArtifactStorage | undefined;
+  /**
+   * Each owner's installed SkillX skills (`SKILL_LIBRARY_ENABLED`). Absent when the library is off or
+   * the runtime binds no database; its management routes are then not mounted.
+   */
+  skillLibrary?: SkillLibrary | undefined;
 }
 
 /**

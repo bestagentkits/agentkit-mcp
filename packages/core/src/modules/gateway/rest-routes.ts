@@ -17,6 +17,7 @@ import { registerImportRoutes } from './rest-import.js';
 import { registerJobRoutes } from './rest-jobs.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerProfileRoutes } from './rest-profiles.js';
+import { registerSkillLibraryRoutes } from './rest-skills.js';
 import { registerToolRoutes } from './rest-tools.js';
 import { touchServiceTenant } from './service-tenants.js';
 
@@ -86,6 +87,7 @@ export function registerGatewayRoutes(
   registerProfileRoutes(api);
   registerJobRoutes(api);
   registerArtifactRoutes(api);
+  registerSkillLibraryRoutes(api, services);
   if (services.config.ema) registerEmaRoutes(api, services.config.ema);
   // MCP Events stay unmounted (404) unless the operator turns them on.
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);

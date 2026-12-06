@@ -49,6 +49,9 @@
         // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
         // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
         "ARTIFACTS_ENABLED": "true",
+        // Each person's library of public SkillX releases (ADR 0020); verified bytes are kept in
+        // the ARTIFACTS bucket so installed skills keep serving while SkillX is down.
+        "SKILL_LIBRARY_ENABLED": "true",
         // The confidential client the authorization server registers for RFC 8693 token exchange.
         // Its secret is the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET Worker secret.
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",

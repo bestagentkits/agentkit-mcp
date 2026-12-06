@@ -143,14 +143,24 @@ export async function createGatewayHarness(
   // answers outbound requests it recognizes (for example a fake IdP's JWKS) before the upstream.
   // `extraModules` are served next to the gateway (MODULES must name them).
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
-    Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage'> & {
+    Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient'> & {
       wrapDb?: (db: SqlDatabase) => SqlDatabase;
       intercept?: (request: Request) => Response | undefined | Promise<Response | undefined>;
       extraModules?: GatewayModule[];
     } = {},
 ) {
-  const { otlpFetch, wrapDb, listen, intercept, artifactStorage, extraModules = [], ...upstreamOptions } = extra;
-  const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage'> = {
+  const {
+    otlpFetch,
+    wrapDb,
+    listen,
+    intercept,
+    artifactStorage,
+    skillxClient,
+    extraModules = [],
+    ...upstreamOptions
+  } = extra;
+  const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient'> = {
+    ...(skillxClient ? { skillxClient } : {}),
     ...(otlpFetch ? { otlpFetch } : {}),
     ...(listen ? { listen } : {}),
     ...(artifactStorage ? { artifactStorage } : {}),

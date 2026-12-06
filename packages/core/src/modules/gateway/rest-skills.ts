@@ -1,0 +1,158 @@
+import type { Hono } from 'hono';
+import * as z from 'zod/v4';
+import {
+  type InstallationView,
+  installationView,
+  type SkillLibrary,
+  SkillLibraryError,
+} from '../../skills/skill-library.js';
+import type { ModuleServices } from '../module.js';
+import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, readBody } from './rest-helpers.js';
+
+const Identity = z
+  .string()
+  .min(3)
+  .max(130)
+  .regex(/^@[^@/\s]+\/[^@/\s]+$/)
+  .describe('The SkillX package, `@publisher/slug`');
+const Version = z.string().min(1).max(64).describe('An exact SemVer version; omitted, the latest stable release');
+const Revision = z
+  .number()
+  .int()
+  .min(1)
+  .describe('The revision last read; the change is refused with 409 `conflict` when the package changed since');
+
+export const InstallSkillBody = z.object({ identity: Identity, version: Version.optional() }).strict();
+export const SkillPatchBody = z.object({ enabled: z.boolean(), revision: Revision.optional() }).strict();
+export const SkillUpdateBody = z.object({ version: Version.optional(), revision: Revision.optional() }).strict();
+export const SkillRollbackBody = z.object({ revision: Revision.optional() }).strict();
+
+/** Error codes the library routes answer with besides the shared gate errors. */
+export const SKILL_LIBRARY_CODES = [
+  'skill_library_unavailable',
+  'conflict',
+  'entitlement_required',
+  'registry_unavailable',
+  'release_unusable',
+] as const;
+
+/** `@publisher/slug` from the two path segments; the leading `@` may be given or left out. */
+function identityOf(c: ApiContext): string {
+  const publisher = (c.req.param('publisher') ?? '').replace(/^@/, '');
+  return `@${publisher}/${c.req.param('slug') ?? ''}`;
+}
+
+/**
+ * The owner's skill library: SkillX releases served to the token subject's own MCP sessions next to
+ * the instance's skills. Mounted behind the `mcp:manage` gate; changes need a token without
+ * `mcp:invoke`. Every route answers 404 `skill_library_unavailable` while SKILL_LIBRARY_ENABLED is off.
+ */
+export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleServices): void {
+  const base = '/skills/library';
+  const item = `${base}/:publisher/:slug`;
+
+  async function run(
+    c: ApiContext,
+    action: string | null,
+    work: (library: SkillLibrary, owner: string) => Promise<Response>,
+  ): Promise<Response> {
+    const library = services.skillLibrary;
+    if (!library) {
+      return apiError(c, 404, 'skill_library_unavailable', 'The skill library is not enabled on this instance');
+    }
+    const { gateway, principal } = c.var;
+    try {
+      return await work(library, principal.subject);
+    } catch (error) {
+      if (!(error instanceof SkillLibraryError)) throw error;
+      if (action) {
+        await gateway.audit.record(principal, {
+          action,
+          outcome: 'denied',
+          target: identityOf(c),
+          detail: { reason: error.code },
+        });
+      }
+      return apiError(c, error.status, error.code, error.message);
+    }
+  }
+
+  async function audited(c: ApiContext, action: string, view: InstallationView) {
+    await c.var.gateway.audit.record(c.var.principal, {
+      action,
+      outcome: 'success',
+      target: view.identity,
+      detail: { version: view.version, releaseDigest: view.releaseDigest },
+    });
+  }
+
+  api.get(base, async (c) => {
+    const page = pageParams(c);
+    if (page instanceof Response) return page;
+    return run(c, null, async (library, owner) =>
+      c.json(paginate((await library.list(owner)).map(installationView), page)),
+    );
+  });
+
+  api.post(base, async (c) => {
+    const body = await readBody(c, InstallSkillBody);
+    if (body instanceof Response) return body;
+    return run(c, 'gateway.skill.install', async (library, owner) => {
+      const { installation, changed } = await library.install(owner, body.identity, body.version);
+      const view = installationView(installation);
+      if (changed) await audited(c, 'gateway.skill.install', view);
+      return c.json({ skill: view }, changed ? 201 : 200);
+    });
+  });
+
+  api.get(item, (c) =>
+    run(c, null, async (library, owner) =>
+      c.json({ skill: installationView(await library.get(owner, identityOf(c))) }),
+    ),
+  );
+
+  api.patch(item, async (c) => {
+    const body = await readBody(c, SkillPatchBody);
+    if (body instanceof Response) return body;
+    const action = body.enabled ? 'gateway.skill.enable' : 'gateway.skill.disable';
+    return run(c, action, async (library, owner) => {
+      const view = installationView(await library.setEnabled(owner, identityOf(c), body.enabled, body.revision));
+      await audited(c, action, view);
+      return c.json({ skill: view });
+    });
+  });
+
+  api.post(`${item}/update`, async (c) => {
+    const body = await readBody(c, SkillUpdateBody);
+    if (body instanceof Response) return body;
+    return run(c, 'gateway.skill.update', async (library, owner) => {
+      const view = installationView(await library.update(owner, identityOf(c), body.version, body.revision));
+      await audited(c, 'gateway.skill.update', view);
+      return c.json({ skill: view });
+    });
+  });
+
+  api.post(`${item}/rollback`, async (c) => {
+    const body = await readBody(c, SkillRollbackBody);
+    if (body instanceof Response) return body;
+    return run(c, 'gateway.skill.rollback', async (library, owner) => {
+      const view = installationView(await library.rollback(owner, identityOf(c), body.revision));
+      await audited(c, 'gateway.skill.rollback', view);
+      return c.json({ skill: view });
+    });
+  });
+
+  api.delete(item, async (c) => {
+    const raw = c.req.query('revision');
+    if (raw !== undefined && !/^[1-9]\d{0,8}$/.test(raw)) {
+      return apiError(c, 400, 'invalid_request', 'revision must be a positive integer');
+    }
+    return run(c, 'gateway.skill.uninstall', async (library, owner) => {
+      const view = installationView(
+        await library.uninstall(owner, identityOf(c), raw === undefined ? undefined : Number(raw)),
+      );
+      await audited(c, 'gateway.skill.uninstall', view);
+      return c.body(null, 204);
+    });
+  });
+}
