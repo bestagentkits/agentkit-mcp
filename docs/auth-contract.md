@@ -482,7 +482,9 @@ minute, 5,000 a day); a refusal is `429 rate_limited` with `Retry-After`, audite
 `/audit` also polls: every answer carries a sealed `pollCursor` and `pollIntervalSeconds`, and
 `after=<pollCursor>` (never with `cursor`, `since` or `until`) returns newer records oldest first,
 at most `limit` per answer with `more` while a backlog remains. Records of the last 5 seconds are
-left for the next poll, so delivery is at least once: deduplicate by `id`. A poll cursor bound to
+left for the next poll, so delivery is at least once for records committed within 5 seconds of
+their timestamp: deduplicate by `id`. A record committed later than that, or stamped by a clock more
+than 5 seconds behind, can be missed by polling; a windowed search still returns it. A poll cursor bound to
 other filters or older than 7 days is `400 invalid_cursor`.
 
 Delegated, service and enterprise principals never hold `observability:read` (it is narrowed away

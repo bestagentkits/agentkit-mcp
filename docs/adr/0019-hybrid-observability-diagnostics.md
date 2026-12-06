@@ -263,7 +263,11 @@ envelope; no new service, and no existing tool or route changed shape.
   as `after` (never with `cursor`, `since` or `until`) returns records newer than it, oldest first,
   at most `limit` (100) per answer, with `more` when a full batch was returned. A poll never reads
   the last 5 seconds, which may still be being written, so a record committed late within that
-  settle window is still delivered; delivery is at least once and a reader deduplicates by `id`. The
+  settle window is still delivered and a reader deduplicates by `id`. Delivery is at least once
+  only for records committed within 5 seconds of their timestamp: a record whose write took longer
+  (a slow D1 batch) or that was stamped by an isolate clock more than 5 seconds behind falls before
+  the position a poll already passed and is never polled, though a windowed search still finds it.
+  Polling is a convenience feed, not a complete export. The
   recommended interval is 15 seconds, or 1 second while `more` is true. A poll cursor older than the
   7-day window cap is `invalid_cursor`, so a poll never walks more than one window. Each poll counts
   against the `observability_query` limit like any query.

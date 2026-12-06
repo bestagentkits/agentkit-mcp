@@ -251,7 +251,7 @@ export const AuditPage = z.object({
   pollCursor: z
     .string()
     .describe(
-      'Pass as `after` to receive only records newer than this answer. A poll may repeat records of the last few seconds; deduplicate by id',
+      'Pass as `after` to receive only records newer than this answer. A poll may repeat records of the last few seconds (deduplicate by id), and delivers a record only if it was committed within 5 seconds of its timestamp',
     ),
   more: z.boolean().describe('A poll filled its batch and more newer records are waiting; poll again soon'),
   pollIntervalSeconds: z.number().int().describe('Seconds to wait before the next poll'),

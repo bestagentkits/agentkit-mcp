@@ -161,7 +161,9 @@ export function registerObservabilityTools(
         'Search your audit records (newest first) in a window of at most 7 days by action, outcome, severity, error ' +
         'code, client, actor, connection or tool, and page with nextCursor. To follow new records, pass the ' +
         'pollCursor of an answer as after and wait pollIntervalSeconds between polls; each poll returns only newer ' +
-        'records, oldest first. Records carry ids and codes, never arguments, results or credentials.',
+        'records, oldest first, and may repeat a few (deduplicate by id). Polling delivers a record committed within ' +
+        '5 seconds of its timestamp; one committed later, or stamped by a clock more than 5 seconds behind, can be ' +
+        'missed, so search a window to reconcile. Records carry ids and codes, never arguments, results or credentials.',
       inputSchema: AuditSearchQuery,
       outputSchema: AuditPage,
       annotations: DISCOVERY_ANNOTATIONS,
