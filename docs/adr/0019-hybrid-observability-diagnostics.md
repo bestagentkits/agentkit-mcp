@@ -447,8 +447,10 @@ no existing tool or route changed shape. The spans it stores are those of the ex
 - **Best effort.** The write runs after the response (Workers `waitUntil`; Node's background drain),
   never fails or delays the request, and a failure is counted per process and logged as a
   `log/v1` `trace_write_failed` line at most once a minute. The telemetry status
-  (`observability_get_telemetry_status`, `/telemetry`) reports the recorder's per-process counts in
-  `localTraces.recording`: stored, sampled out, skipped, failed, and the last failure time. Listen streams are not stored.
+  (`observability_get_telemetry_status`, `/telemetry`) reports the recorder's per-process health in
+  `localTraces.recording`: failed writes and the last failure time. Stored and sampled-out counts
+  stay internal, because they include other owners' requests and would reveal the instance's
+  traffic to any `observability:read` caller. Listen streams are not stored.
 
 ### Budgets
 

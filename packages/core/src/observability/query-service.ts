@@ -111,16 +111,17 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const byTime = (a: AuditRow, b: AuditRow) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms));
 
-/** The trace recorder's per-process counts as the telemetry status reports them; null when off. */
+/**
+ * The trace recorder's per-process health as the telemetry status reports it; null when off. Only
+ * write failures are shown: the volume counts include other owners' requests and would reveal the
+ * instance's traffic to any `observability:read` caller.
+ */
 function localTraceRecording(store: { stats(): TraceStoreStats } | undefined) {
   if (!store) return null;
   const stats = store.stats();
   return {
     scope: 'process' as const,
     since: iso(stats.since),
-    stored: stats.stored,
-    sampledOut: stats.sampledOut,
-    skipped: stats.skipped,
     failed: stats.failed,
     lastFailureAt: isoOrNull(stats.lastFailureAt),
   };

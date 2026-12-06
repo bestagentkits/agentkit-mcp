@@ -202,7 +202,8 @@ describe('trace explorer', () => {
       expect(await countRows(h, "SELECT COUNT(*) AS n FROM trace_summaries WHERE name = 'POST /mcp'")).toBe(0);
       // The status reports the failed writes, not just that storage is on.
       const status = await h.api('GET', '/observability/telemetry', await h.token(READ));
-      expect(status.json.localTraces).toMatchObject({ storing: true, recording: { scope: 'process', stored: 0 } });
+      expect(status.json.localTraces).toMatchObject({ storing: true, recording: { scope: 'process' } });
+      expect(status.json.localTraces.recording).not.toHaveProperty('stored');
       expect(status.json.localTraces.recording.failed).toBeGreaterThanOrEqual(1);
       expect(status.json.localTraces.recording.lastFailureAt).toEqual(expect.any(String));
     }

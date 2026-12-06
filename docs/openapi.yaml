@@ -10780,15 +10780,6 @@ components:
                     since:
                       type: string
                       description: "When this process started counting"
-                    stored:
-                      type: integer
-                      description: "Traces written"
-                    sampledOut:
-                      type: integer
-                      description: "Successful, fast, unrefused traces the sample left out"
-                    skipped:
-                      type: integer
-                      description: "Traces never stored (listen streams, traces without a valid id)"
                     failed:
                       type: integer
                       description: "Trace writes that failed; the requests themselves were unaffected"
@@ -10800,9 +10791,6 @@ components:
                   required:
                     - scope
                     - since
-                    - stored
-                    - sampledOut
-                    - skipped
                     - failed
                     - lastFailureAt
                   additionalProperties: false
