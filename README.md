@@ -795,7 +795,8 @@ only what the code in this repository does today.
   - Pages: Overview (server status, version and environment, connection health with when it was
     last checked, enabled capabilities, pending approvals, recent audit records, open incidents),
     Audit Explorer, Traces with a waterfall, Telemetry exporter health, Health (snapshot and
-    Attention Inbox when the gateway serves them, else shown as unavailable), and Connections with
+    Attention Inbox, read through the console's typed API contract; with observability off they answer
+    503 and the page shows them as unavailable), and Connections with
     their tools, plus the connection test and catalog refresh. Unknown, offline, stale and denied
     states are shown as such, never filled in; every view is a deep link.
   - Sign-in: a person pastes their own access token. It must be a user token for this gateway with

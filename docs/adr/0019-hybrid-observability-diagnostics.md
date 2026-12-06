@@ -642,11 +642,15 @@ without contacting an upstream or calling a tool.
   unreadable catalog refresh state leaves refresh-failure incidents alone and reports
   `connections` as `unknown`. The exporter is process-wide and kept in memory, so only a process
   whose own latest export outcome is at most 5 minutes old opens, keeps or recovers its incident,
-  and an outcome no newer than what the incident records (its failure time, or its resolution)
-  neither recovers nor reopens it: isolates holding different outcomes do not flap it.
+  and an outcome no newer than what the incident records (its failure time, or for a resolved
+  incident the time the clear that resolved it was observed, kept in its detail) neither recovers
+  nor reopens it: isolates holding different outcomes do not flap it, and a failure newer than that
+  clear re-opens the incident even when it is read after the resolution.
 - **Bounds.** At most 40 rows written per evaluation (recoveries first, refreshes of `lastSeenAt`
   every 5 minutes last), 100 active incidents per owner (`truncated` reports more), and 100
-  resolved incidents kept for 30 days, pruned in the same batch. The scheduled path gains no
+  resolved incidents kept for 30 days, pruned in the same batch. Every statement of an evaluation
+  binds well under D1's 100 parameters: pending conditions that cleared are deleted in chunks of 49
+  fingerprints, and a test asserts the bound. The scheduled path gains no
   query: the cron budget constants and `SCHEDULED_CONNECTION_QUERIES` are unchanged, and a test
   asserts that a scheduled run never touches the table.
 - **Cursor purpose.** Inbox page cursors are sealed under `observability.incidents.page`, bound to
@@ -726,20 +730,26 @@ shape; three routes, one tool and one event type were added.
   receive it, signed, retried, dead-lettered and diagnosed like every event, with an immediate
   attempt after the commit. No broker, queue or delivery path is added. The data is identifiers and
   types only (incident id, rule, severity, resource type and id, reopen count), never titles or
-  facts. The event id covers the incident and its reopen count, and the event's guard requires the
-  incident to have committed open with that count, so concurrent evaluations record it once and a
-  later read of the same open incident records nothing.
+  facts. The event id covers the incident, the generation of its row (when it was first seen) and
+  its reopen count, and the event's guard requires the incident to have committed open with that
+  generation and count, so concurrent evaluations record it once, a later read of the same open
+  incident records nothing, and an incident pruned and raised again (same derived id, reopen count
+  0) gets a new event id instead of repeating one a receiver has already seen.
 - **Volume and loops.** The guard also requires fewer than 20 such events of the owner in the last
-  hour; more incidents still open, silently. The existing per-subscription pending cap applies on
+  hour; more incidents still open, silently. Migration `0024_observability_indexes` adds the
+  `event_outbox (owner, type, occurred_at)` index that this count reads, so it covers only the
+  owner's own events. The existing per-subscription pending cap applies on
   top. `event_delivery_failure` is never notified (`notify` cannot be turned on for it): a failing
   endpoint would otherwise raise an incident whose notice fails at the same endpoint. Cooldown and
   snooze also bound how often one condition can notify.
 - **Disabled means silent.** With MCP Events off no outbox hook is installed: nothing is recorded or
   sent, whatever the settings say.
 - **No cron query.** Settings, pending rows and notices are read and written only on the owner's
-  read. The scheduled delivery run drains the new event with its existing claim and load queries;
-  the cron budget constants are unchanged and a test asserts that a scheduled run touches none of
-  the three tables.
+  read. The scheduled delivery run drains the new event with its existing claim and load queries,
+  and the load query checks that an `attention.incident.opened` subject is still visible by reading
+  `attention_incidents` inside that same query. A scheduled run therefore adds no query: the cron
+  budget constants are unchanged, and a test asserts that a run reads no Attention Inbox table
+  outside that load query, and that a due delivery costs the same number of queries as before.
 
 ### Gaps
 

@@ -34,6 +34,12 @@ A page the session may not open is shown as locked with the scope it needs. A fe
 does not serve is shown as off or unavailable. Data that could not be read is shown as unknown,
 offline or stale, with when it was last read, and is never filled in.
 
+The connection test and catalog refresh are the only changes the console makes. The gateway's
+proxy replays reads and those two `POST` routes only; any other change sent through
+`/console/api/v1` answers `405 method_not_allowed` without reaching the API. A new write workflow
+must add its route to `CONSOLE_CHANGES` in
+[`console/routes.ts`](../packages/core/src/console/routes.ts).
+
 ## Building
 
 `pnpm --filter @agentkit-mcp/console build` writes the generated module. The Worker's

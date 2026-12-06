@@ -66,11 +66,18 @@ with pnpm. It must also keep browser authority apart from agent authority
    `/console/api/v1/<path>`. The gateway opens the cookie and replays the request internally to
    `/api/v1/<path>` with the session's token as the bearer, so the existing scope checks, rate
    limits, owner binding and audit apply unchanged. The UI hides what a session may not open, but
-   the server enforces it. Changes (connection test and catalog refresh) also need the CSRF token
+   the server enforces it. The proxy replays reads, and of the changes only the connection test and
+   catalog refresh (`POST /connections/{id}/test` and `/refresh`); any other change answers
+   `405 method_not_allowed` without reaching the API, so a script in the page cannot use the rest of
+   the token's management authority. Those two changes also need the CSRF token
    in `x-console-csrf`, which the page keeps in memory only. Session and API requests must be
    same-origin: a foreign `Origin` or a `Sec-Fetch-Site` other than `same-origin` is refused, and
    a change without `Origin` is refused too. A 401 from the API clears the cookie.
-   Sign-in, refused sign-in and sign-out are audited as `console.session.*`.
+   Sign-in, refused sign-in and sign-out are audited as `console.session.*`. A successful sign-in
+   fails closed: no cookie is set unless its record is stored (`503 audit_unavailable`). A refused
+   sign-in and sign-out are recorded best effort, because a refusal grants nothing and signing out
+   must always work. Every sign-in attempt of a verified token is charged to the person's
+   `api_mutation` limit.
 6. **Typed against the contract.** The client's route list maps each `METHOD /path` to a response
    type derived from the zod schemas that generate `docs/openapi.yaml`, exported type-only through
    `@agentkit-mcp/core/console-api`. A test fails when the client calls a route the document does

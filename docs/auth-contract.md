@@ -603,26 +603,35 @@ a browser; it has no scope or authority of its own
 (signature, issuer, audience, expiry, owner pin). Then the principal must be a `user` (service,
 delegated and enterprise principals are refused with `403 principal_not_allowed`), must not hold
 `mcp:invoke` (`403 separation_of_duties`), and must hold `mcp:manage`, `observability:read` or both
-(`403 insufficient_scope`). These three refusals are audited as `console.session.create` with
-outcome `denied`; a token that does not verify is `401 invalid_token` and is not audited.
+(`403 insufficient_scope`). These three refusals are recorded as `console.session.create` with
+outcome `denied`, best effort: a refusal grants nothing, so a lost record never changes the answer.
+A token that does not verify is `401 invalid_token` and is not audited. A successful sign-in fails
+closed: its `console.session.create` record is stored before the cookie is set, and when it cannot
+be stored the answer is `503 audit_unavailable` with no cookie. Every sign-in attempt of a verified
+token, refused or not, is charged to the person's `api_mutation` limit (`429 rate_limited` with
+`Retry-After`), so a valid token cannot grow the audit log without bound.
 
 **The session.** The token, a random CSRF token and the expiry are sealed into one cookie,
 `__Host-akmcp_console` (`akmcp_console` on loopback HTTP): HttpOnly, `SameSite=Strict`, `Path=/`,
 `Secure` over HTTPS. It expires with the token, or after 8 hours, whichever is first.
 
-| Route                                                     | Purpose                                                                                                                                                                                                                                                        |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /console/session`                                   | Sign in with `{"token": "..."}` (`application/json`, at most 8 KiB, token at most 2,400 characters). Needs a same-origin `Origin`. Answers `201` with the session view (subject, client, scopes, expiry, CSRF token) and sets the cookie                       |
-| `GET /console/session`                                    | The session view, or `401 no_session`                                                                                                                                                                                                                          |
-| `DELETE /console/session`                                 | Sign out: needs `x-console-csrf`; clears the cookie and audits `console.session.end`                                                                                                                                                                           |
-| `GET`, `POST`, `PATCH`, `DELETE` `/console/api/v1/{path}` | Replayed to `/api/v1/{path}` with the session's token as the bearer, so the route's own scope, separation-of-duties, owner and rate-limit checks apply unchanged. Anything but `GET` and `HEAD` needs `x-console-csrf`. A `401` from the API clears the cookie |
-| `GET /console`, `GET /console/{page}`                     | The app shell (`no-store`); `503` when this build has no console bundle                                                                                                                                                                                        |
-| `GET /console/assets/{name}`                              | Content-hashed script and style files (`immutable`)                                                                                                                                                                                                            |
+| Route                                                       | Purpose                                                                                                                                                                                                                                  |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /console/session`                                     | Sign in with `{"token": "..."}` (`application/json`, at most 8 KiB, token at most 2,400 characters). Needs a same-origin `Origin`. Answers `201` with the session view (subject, client, scopes, expiry, CSRF token) and sets the cookie |
+| `GET /console/session`                                      | The session view, or `401 no_session`                                                                                                                                                                                                    |
+| `DELETE /console/session`                                   | Sign out: needs `x-console-csrf`; clears the cookie and records `console.session.end` best effort (the cookie is cleared even when the record cannot be stored, so signing out always works)                                             |
+| `GET`, `HEAD` `/console/api/v1/{path}`                      | Replayed to `/api/v1/{path}` with the session's token as the bearer, so the route's own scope, separation-of-duties, owner and rate-limit checks apply unchanged. A `401` from the API clears the cookie                                 |
+| `POST /console/api/v1/connections/{id}/test` and `/refresh` | Replayed the same way; the only changes the console replays. Needs `x-console-csrf`. Any other method or path answers `405 method_not_allowed` with `Allow`, without reaching the API                                                    |
+| `GET /console`, `GET /console/{page}`                       | The app shell (`no-store`); `503` when this build has no console bundle                                                                                                                                                                  |
+| `GET /console/assets/{name}`                                | Content-hashed script and style files (`immutable`)                                                                                                                                                                                      |
 
 Session and API requests with a foreign `Origin` or a `Sec-Fetch-Site` other than `same-origin`
 answer `403 forbidden_origin`. Console-only error codes: `401 no_session` (no or expired session),
 `403 csrf_failed` (missing or wrong `x-console-csrf`), `400 token_too_large`,
-`415 unsupported_media_type` and `503 temporarily_unavailable` (token verification is down). Every
+`405 method_not_allowed` (a change the console does not replay), `415 unsupported_media_type`,
+`429 rate_limited` (sign-in attempts over the `api_mutation` limit), `503 audit_unavailable` (the
+sign-in could not be recorded, no session opened) and `503 temporarily_unavailable` (token
+verification or the rate limit check is down). Every
 console answer carries the console CSP, `X-Frame-Options: DENY`, `nosniff` and
 `Referrer-Policy: no-referrer`.
 
