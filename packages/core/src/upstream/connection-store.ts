@@ -1,3 +1,4 @@
+import type { Principal } from '../auth/verifier.js';
 import { type OwnerScope, ownerScope } from '../store/owner-scope.js';
 import {
   type BatchExtension,
@@ -75,6 +76,12 @@ export interface ConnectionStoreOptions {
   revokeOAuth?: (grant: OAuthGrant) => Promise<boolean>;
   /** Most connections one owner scope may hold; enforced atomically inside {@link ConnectionStore.add}. */
   maxConnections?: number;
+  /**
+   * Called after this runtime stored a renewed OAuth grant (the audit's `gateway.connection.renew`),
+   * with the principal whose request caused it when there was one. Best effort: a failure here never
+   * fails the renewal or the request that needed it.
+   */
+  onRenewed?: (owner: string, connectionId: string, by: Principal | undefined) => Promise<void>;
   /** Waits between checks of a renewal another runtime holds the lease for; tests inject their own. */
   sleep?: (ms: number) => Promise<void>;
   /**
@@ -334,16 +341,18 @@ export function createConnectionStore(
     return openRow(owner, id, latest);
   }
 
+  /** Renew once per connection at a time in this runtime; `by` is the first caller's principal. */
   function refreshOnce(
     owner: string,
     id: string,
     row: CredentialRow,
     credential: UpstreamCredential,
+    by: Principal | undefined,
   ): Promise<UpstreamCredential> {
     const key = `${owner}\n${id}`;
     let pending = refreshing.get(key);
     if (!pending) {
-      pending = refreshGrant(owner, id, row, credential).finally(() => refreshing.delete(key));
+      pending = refreshGrant(owner, id, row, credential, by).finally(() => refreshing.delete(key));
       refreshing.set(key, pending);
     }
     return pending;
@@ -379,10 +388,14 @@ export function createConnectionStore(
     row: CredentialRow,
     from: OAuthGrant,
     next: UpstreamCredential,
+    by: Principal | undefined,
   ): Promise<UpstreamCredential> {
     let expected = row;
     for (let attempt = 0; attempt < STORE_ATTEMPTS; attempt += 1) {
-      if (await reseal(owner, id, expected, next)) return next;
+      if (await reseal(owner, id, expected, next)) {
+        await options.onRenewed?.(owner, id, by).catch(() => undefined);
+        return next;
+      }
       const latestRow = await readCredentialRow(owner, id);
       if (!latestRow) {
         // The connection was deleted meanwhile. Deletion revoked the grant it found, not this
@@ -418,6 +431,7 @@ export function createConnectionStore(
     id: string,
     row: CredentialRow,
     credential: UpstreamCredential,
+    by: Principal | undefined,
   ): Promise<UpstreamCredential> {
     let expected = row;
     let current = credential;
@@ -425,7 +439,7 @@ export function createConnectionStore(
       const lease = await acquireLease(owner, id, expected);
       if (lease !== null) {
         try {
-          return await renewUnderLease(owner, id, expected, current, lease);
+          return await renewUnderLease(owner, id, expected, current, lease, by);
         } catch (error) {
           // The gateway's own failures have already stored, released or lost the lease with the
           // row. Anything else (a storage or sealing error while re-sealing, say) gives it back
@@ -475,6 +489,7 @@ export function createConnectionStore(
     row: CredentialRow,
     credential: UpstreamCredential,
     lease: number,
+    by: Principal | undefined,
   ): Promise<UpstreamCredential> {
     const grant = credential.oauth as OAuthGrant;
     const refresh = options.refreshOAuth as OAuthRefresher;
@@ -495,7 +510,7 @@ export function createConnectionStore(
       const reason = error instanceof OAuthFlowError ? error.message : 'the authorization server failed';
       throw new UpstreamError('transport_error', `Could not renew the upstream access token: ${reason}`);
     }
-    return storeRenewed(owner, id, row, grant, parseStoredCredential({ type: 'oauth', oauth: renewed }));
+    return storeRenewed(owner, id, row, grant, parseStoredCredential({ type: 'oauth', oauth: renewed }), by);
   }
 
   /**
@@ -710,7 +725,7 @@ export function createConnectionStore(
     async getCredential(
       owner: string,
       id: string,
-      read: { reseal?: boolean } = {},
+      read: { reseal?: boolean; by?: Principal } = {},
     ): Promise<UpstreamCredential | null> {
       requireOwner(owner);
       const row = await readCredentialRow(owner, id);
@@ -718,7 +733,7 @@ export function createConnectionStore(
       const envelope = envelopeOf(row);
       const credential = await openRow(owner, id, row);
       if (credential.oauth && options.refreshOAuth && needsRefresh(credential.oauth, row)) {
-        return refreshOnce(owner, id, row, credential);
+        return refreshOnce(owner, id, row, credential, read.by);
       }
       if (read.reseal !== false && vault.needsRotation(envelope)) {
         await reseal(owner, id, row, credential, { endsRenewal: false });
@@ -740,7 +755,7 @@ export function createConnectionStore(
      * false when the connection has no refreshable grant or the renewal failed; the failure is left
      * for the next upstream call to report.
      */
-    async refreshOAuth(owner: string, id: string): Promise<OAuthRenewal> {
+    async refreshOAuth(owner: string, id: string, by?: Principal): Promise<OAuthRenewal> {
       requireOwner(owner);
       if (!options.refreshOAuth) return { renewed: false };
       const row = await readCredentialRow(owner, id);
@@ -748,7 +763,7 @@ export function createConnectionStore(
       const credential = await openRow(owner, id, row);
       if (!credential.oauth?.refreshToken) return { renewed: false };
       try {
-        const renewed = await refreshOnce(owner, id, row, credential);
+        const renewed = await refreshOnce(owner, id, row, credential, by);
         return { renewed: renewed.oauth?.accessToken !== credential.oauth.accessToken };
       } catch (error) {
         if (error instanceof UpstreamError) return { renewed: false, failure: error };

@@ -721,7 +721,41 @@ describe('upstream OAuth: refresh and revocation', () => {
     const retried = await agent.callTool({ name: 'mcp_call_tool', arguments: { server: 'secure', tool: 'whoami' } });
     expect(retried.content).toEqual([{ type: 'text', text: 'oauth-user' }]);
     expect(h.as.tokenRequests.filter((form) => form.get('grant_type') === 'refresh_token')).toHaveLength(2);
+    // Each renewal is recorded once, as the request that caused it: the console's test, then the
+    // agent's call.
+    const renewals = await h.db
+      .prepare("SELECT client_id, target FROM audit_events WHERE action = 'gateway.connection.renew' ORDER BY at")
+      .all<{ client_id: string; target: string }>();
+    expect(renewals.results).toEqual([
+      { client_id: 'client-1', target: id },
+      { client_id: 'agent', target: id },
+    ]);
     await h.expectNoTokenLeak();
+  });
+
+  it('keeps a renewed grant and serves the call when its audit row cannot be written', async () => {
+    const h = await setup();
+    await h.authorized();
+    await h.db
+      .prepare(
+        `CREATE TRIGGER fail_renew BEFORE INSERT ON audit_events
+         WHEN NEW.action = 'gateway.connection.renew' BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`,
+      )
+      .run();
+    h.as.expireAccessTokens();
+    const agent = await connectClient(h.fetchApp, await h.token('mcp:discover mcp:invoke', 'user-1', 'agent'));
+    const call = () => agent.callTool({ name: 'mcp_call_tool', arguments: { server: 'secure', tool: 'whoami' } });
+    expect(payload(await call()).error.code).toBe('auth_required');
+    h.clock.now += 61_000;
+    expect((await call()).content).toEqual([{ type: 'text', text: 'oauth-user' }]);
+    // The renewal stands without its row, so the next call reuses it instead of renewing again.
+    h.clock.now += 61_000;
+    expect((await call()).content).toEqual([{ type: 'text', text: 'oauth-user' }]);
+    expect(h.as.tokenRequests.filter((form) => form.get('grant_type') === 'refresh_token')).toHaveLength(1);
+    const rows = await h.db
+      .prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action = 'gateway.connection.renew'")
+      .first<{ n: number }>();
+    expect(rows?.n).toBe(0);
   });
 
   it('renews a rejected grant once, then serves calls with the renewed one and reports the connection healthy', async () => {

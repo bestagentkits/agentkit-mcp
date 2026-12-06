@@ -36,6 +36,7 @@ import {
   SCHEDULED_CONNECTION_QUERIES,
   SCHEDULED_EVENT_QUERIES,
   SCHEDULED_REFRESH_DEFAULTS,
+  SCHEDULER_CLIENT_ID,
   scheduledConnectionCost,
 } from '../../src/modules/gateway/scheduled-refresh.js';
 import {
@@ -528,10 +529,10 @@ describe('scheduled maintenance budget', () => {
 
     expectWithinFreeLimits(counter, fetches, result);
     expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2, failed: 0 });
-    // The renewal costs the lease, the write storing the renewed grant (which releases the lease)
-    // and one token request with its two DNS lookups.
+    // The renewal costs the lease, the write storing the renewed grant (which releases the lease),
+    // its audit row and one token request with its two DNS lookups.
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 11 + 7 * 2 + 2,
+      d1: 11 + 7 * 2 + 3,
       upstream: 4 * 2 + 1,
       doh: 2 * (4 * 2 + 1),
     });
@@ -549,6 +550,20 @@ describe('scheduled maintenance budget', () => {
         .map(async ([id]) => (await setup.connections.peekCredential('owner-0', id))?.oauth?.expiresAt ?? 0),
     );
     expect(expiries.filter((expiry) => expiry > NOW)).toHaveLength(1);
+    // The renewal is recorded as the scheduler's, with security retention.
+    const { results: renewals } = await raw
+      .prepare(
+        "SELECT subject, client_id, target, outcome, retention_class FROM audit_events WHERE action = 'gateway.connection.renew'",
+      )
+      .all<Record<string, string | null>>();
+    expect(renewals).toHaveLength(1);
+    expect(renewals[0]).toMatchObject({
+      subject: 'owner-0',
+      client_id: SCHEDULER_CLIENT_ID,
+      outcome: 'success',
+      retention_class: null,
+    });
+    expect(ids.get(renewals[0]?.target ?? '')).toBe('owner-0');
   });
 
   it('waits for a refresh lease another runtime holds, then renews, within the budget', async () => {
@@ -560,8 +575,9 @@ describe('scheduled maintenance budget', () => {
     expectWithinFreeLimits(counter, fetches, result);
     expect(result.refresh).toMatchObject({ selected: 2, refreshed: 2, failed: 0 });
     expect(pauses()).toBe(2 * OAUTH_LEASE_WAITS);
-    // Per connection: each wait is a refused lease and a re-read, then the lease and the write.
-    const renewal = 2 * OAUTH_LEASE_WAITS + 2;
+    // Per connection: each wait is a refused lease and a re-read, then the lease, the write and the
+    // renewal's audit row.
+    const renewal = 2 * OAUTH_LEASE_WAITS + 3;
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
       d1: 11 + 2 * (7 + renewal),
       upstream: 2 * (4 + 1),
@@ -569,8 +585,9 @@ describe('scheduled maintenance budget', () => {
     });
     expect(oauth.tokenRequests.map((form) => form.get('grant_type'))).toEqual(['refresh_token', 'refresh_token']);
     // The documented worst case adds the store's lost compare-and-swap rounds (two writes, two
-    // reads and a final read, instead of one write): 7 + 4 + 1 + 5 = 17 queries per connection.
-    expect(counter.calls + 2 * 4).toBe(RUN_QUERIES + 2 * CONNECTION_QUERIES);
+    // reads and a final read, instead of one write and the audit row a stored renewal writes):
+    // 7 + 4 + 1 + 5 = 17 queries per connection.
+    expect(counter.calls + 2 * 3).toBe(RUN_QUERIES + 2 * CONNECTION_QUERIES);
     // Two connections at worst fit; a run with idle tenant work refreshes one connection fewer.
     expect(RUN_QUERIES + 2 * CONNECTION_QUERIES).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
     expect(RUN_QUERIES + TENANT_QUERIES + CONNECTION_QUERIES).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);

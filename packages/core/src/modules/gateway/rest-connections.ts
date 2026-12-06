@@ -115,25 +115,18 @@ async function noteFailure(gateway: GatewayContext, connection: UpstreamConnecti
  * grant once and retry. A 401 is answered before the upstream acts, so retrying is safe. When the
  * authorization server refuses the renewal for good, its reason replaces the upstream's 401.
  *
- * With `auditRenewalFor`, a renewal also writes its own `gateway.connection.renew` row (security
- * retention), for a caller whose own audit action is a diagnostic one kept only briefly.
+ * `by` is whose request this is: the store records a renewal it causes as `gateway.connection.renew`
+ * (security retention), apart from the caller's own audit row.
  */
 export async function withRenewal<T extends TestOutcome | RefreshOutcome>(
   gateway: GatewayContext,
   connection: UpstreamConnection,
   run: (connection: UpstreamConnection) => Promise<T>,
-  auditRenewalFor?: Principal,
+  by?: Principal,
 ): Promise<T> {
   let outcome = await run(connection);
   if (!outcome.ok && outcome.error.code === 'auth_required' && connection.authType === 'oauth') {
-    const renewal = await gateway.connections.refreshOAuth(connection.owner, connection.id);
-    if (renewal.renewed && auditRenewalFor) {
-      await gateway.audit.record(auditRenewalFor, {
-        action: 'gateway.connection.renew',
-        outcome: 'success',
-        target: connection.id,
-      });
-    }
+    const renewal = await gateway.connections.refreshOAuth(connection.owner, connection.id, by);
     if (renewal.renewed) outcome = await run(outcome.connection);
     else if (renewal.failure?.code === 'auth_required' || renewal.failure?.code === 'renewal_busy') {
       outcome = { ...outcome, error: describeFailure(renewal.failure) };
@@ -159,9 +152,14 @@ async function testAndRefresh(c: ApiContext, connection: UpstreamConnection) {
   const { gateway, principal } = c.var;
   const trace = traceOf(c.req.raw);
   const warnings = connectionWarnings(gateway, connection);
-  const test = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current, trace));
+  const test = await withRenewal(
+    gateway,
+    connection,
+    (current) => testUpstream(gateway, current, trace, principal),
+    principal,
+  );
   if (!test.ok) return { connection: connectionView(test.connection), error: test.error, ...warnings };
-  const refreshed = await refreshConnection(gateway, test.connection, { trace });
+  const refreshed = await refreshConnection(gateway, test.connection, { trace, renewedBy: principal });
   await auditRefresh(gateway, principal, refreshed);
   return refreshed.ok
     ? { connection: connectionView(refreshed.connection), catalog: refreshed.summary, ...warnings }
@@ -350,11 +348,11 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const startedAt = gateway.now();
     const trace = traceOf(c.req.raw);
     // The test's own row is diagnostic (kept briefly); a credential renewal it causes is recorded
-    // apart, with security retention.
+    // apart by the store, with security retention.
     const outcome = await withRenewal(
       gateway,
       connection,
-      (current) => testUpstream(gateway, current, trace),
+      (current) => testUpstream(gateway, current, trace, principal),
       principal,
     );
     await gateway.audit.record(principal, {
@@ -375,8 +373,11 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
   api.post('/connections/:id/refresh', async (c) => {
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
-    const outcome = await withRenewal(c.var.gateway, connection, (current) =>
-      refreshConnection(c.var.gateway, current, { trace: traceOf(c.req.raw) }),
+    const outcome = await withRenewal(
+      c.var.gateway,
+      connection,
+      (current) => refreshConnection(c.var.gateway, current, { trace: traceOf(c.req.raw), renewedBy: c.var.principal }),
+      c.var.principal,
     );
     await auditRefresh(c.var.gateway, c.var.principal, outcome);
     if (outcome.ok) {

@@ -414,7 +414,7 @@ async function governed<T, R>(
   // (restoring the connection, shaping the answer) is the audit's to record, not the span's.
   let answered = false;
   try {
-    upstream = await targetFor(ctx, connection, budget);
+    upstream = await targetFor(ctx, connection, budget, principal);
     const result = await op.run(
       { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
       {
