@@ -74,11 +74,12 @@ with pnpm. It must also keep browser authority apart from agent authority
 6. **Typed against the contract.** The client's route list maps each `METHOD /path` to a response
    type derived from the zod schemas that generate `docs/openapi.yaml`, exported type-only through
    `@agentkit-mcp/core/console-api`. A test fails when the client calls a route the document does
-   not describe. Routes a newer gateway may add (the health snapshot and incidents) are probed and
-   shown as "unavailable" when absent.
+   not describe. The health snapshot and Attention Inbox routes are part of that list; when the
+   observability surface is off they answer 503 and the page shows "unavailable".
 7. **Shared design tokens.** `packages/console/src/styles/tokens.css` defines `--ak-*` colour,
-   type, spacing, radius and focus tokens for light, dark and system themes. MCP Apps (#65) reuse
-   them so gateway UI looks the same everywhere.
+   type, spacing, radius and focus tokens for light, dark and system themes. The MCP Apps views
+   (ADR 0024) do not link them yet: each view ships its own hash-pinned style that reads the
+   host's theme variables. Moving those views onto these tokens is a follow-up.
 
 ## Consequences
 

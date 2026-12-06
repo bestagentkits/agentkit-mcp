@@ -48,8 +48,9 @@ violation or page error. It needs the `playwright` package with Chromium install
 ## Design tokens
 
 [`packages/console/src/styles/tokens.css`](../packages/console/src/styles/tokens.css) holds the
-custom properties every console style reads. MCP Apps (#65) and any other gateway page should link
-the same file instead of choosing their own values, so all gateway UI matches.
+custom properties every console style reads. A new gateway page should link the same file instead of
+choosing its own values. The MCP Apps views (ADR 0024) do not use it yet; they ship their own
+hash-pinned style that follows the host's theme.
 
 | Group           | Tokens                                                                                                                                               |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
