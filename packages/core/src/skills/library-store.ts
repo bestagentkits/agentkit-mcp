@@ -93,7 +93,10 @@ export async function countInstallations(db: SqlDatabase, owner: string): Promis
   return Number(row?.n ?? 0);
 }
 
-/** Keep a verified manifest; the first copy of a release digest wins (manifests are immutable). */
+/**
+ * Keep a verified manifest, keyed by package, version and release digest: the digest covers only the
+ * file list, so two packages with identical files share it. The first copy wins (releases are immutable).
+ */
 export async function storeManifest(
   db: SqlDatabase,
   manifest: Pin & { identity: string; document: string },
@@ -101,21 +104,25 @@ export async function storeManifest(
 ): Promise<void> {
   await db
     .prepare(
-      'INSERT INTO skill_manifests (release_digest, identity, version, document, stored_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (release_digest) DO NOTHING',
+      'INSERT INTO skill_manifests (identity, version, release_digest, document, stored_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (identity, version, release_digest) DO NOTHING',
     )
-    .bind(manifest.releaseDigest, manifest.identity, manifest.version, manifest.document, at)
+    .bind(manifest.identity, manifest.version, manifest.releaseDigest, manifest.document, at)
     .run();
 }
 
-export async function readManifest(db: SqlDatabase, releaseDigest: string): Promise<string | null> {
+export async function readManifest(db: SqlDatabase, identity: string, pin: Pin): Promise<string | null> {
   const row = await db
-    .prepare('SELECT document FROM skill_manifests WHERE release_digest = ?')
-    .bind(releaseDigest)
+    .prepare('SELECT document FROM skill_manifests WHERE identity = ? AND version = ? AND release_digest = ?')
+    .bind(identity, pin.version, pin.releaseDigest)
     .first<{ document: string }>();
   return row?.document ?? null;
 }
 
-/** Insert a new installation; false when the owner already has this package (a concurrent install won). */
+/**
+ * Insert a new installation in one statement that also enforces the per-owner cap, so concurrent
+ * installs cannot overshoot it. False when the owner already has this package or the library is full;
+ * the caller re-reads to tell which.
+ */
 export async function insertInstallation(
   db: SqlDatabase,
   owner: string,
@@ -126,9 +133,11 @@ export async function insertInstallation(
   const result = await db
     .prepare(
       `INSERT INTO skill_installations (owner, identity, version, release_digest, enabled, previous, revision, installed_at, updated_at)
-       VALUES (?, ?, ?, ?, 1, '[]', 1, ?, ?) ON CONFLICT (owner, identity) DO NOTHING`,
+       SELECT ?, ?, ?, ?, 1, '[]', 1, ?, ?
+       WHERE (SELECT COUNT(*) FROM skill_installations WHERE owner = ?) < ?
+       ON CONFLICT (owner, identity) DO NOTHING`,
     )
-    .bind(owner, identity, pin.version, pin.releaseDigest, at, at)
+    .bind(owner, identity, pin.version, pin.releaseDigest, at, at, owner, MAX_LIBRARY_PACKAGES)
     .run();
   return result.meta.changes === 1;
 }

@@ -93,7 +93,8 @@ describe('skill library API', () => {
     expect((await h.api('POST', '/skills/library', h.manager, { identity: 'notes' })).status).toBe(400);
     expect((await h.api('POST', '/skills/library', h.manager, { identity: PACKAGE, extra: 1 })).status).toBe(400);
     const reserved = await h.api('POST', '/skills/library', h.manager, { identity: '@agentkit/engineer' });
-    expect(reserved.status).toBe(400);
+    expect(reserved.status).toBe(403);
+    expect(reserved.json.error).toBe('entitlement_required');
     expect((await h.api('DELETE', `${ITEM}?revision=abc`, h.manager)).status).toBe(400);
     h.registry.state.offline = true;
     const offline = await h.api('POST', '/skills/library', h.manager, { identity: PACKAGE });

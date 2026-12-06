@@ -39,7 +39,7 @@ export interface ModuleServices {
   artifactStorage?: ArtifactStorage | undefined;
   /**
    * Each owner's installed SkillX skills (`SKILL_LIBRARY_ENABLED`). Absent when the library is off or
-   * the runtime binds no database; its management routes are then not mounted.
+   * the runtime binds no database; its management routes then answer 404 `skill_library_unavailable`.
    */
   skillLibrary?: SkillLibrary | undefined;
 }

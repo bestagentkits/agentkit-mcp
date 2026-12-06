@@ -19,13 +19,14 @@ interface FakeRelease {
 export async function createLibraryRegistry(versions: readonly string[] = ['1.0.0', '1.1.0', '1.2.0', '1.3.0']) {
   const signer = await createTestSigner();
   const releases = new Map<string, FakeRelease>();
-  const state = { offline: false };
+  const state = { offline: false, quarantined: new Set<string>() };
 
-  async function publish(identity: string, version: string, channel = 'stable'): Promise<FakeRelease> {
+  /** `content` names the version the files describe, so two releases can carry identical files. */
+  async function publish(identity: string, version: string, content = version): Promise<FakeRelease> {
     const slug = identity.split('/')[1] ?? '';
     const contents: Record<string, Uint8Array> = {
-      'SKILL.md': encoder.encode(`---\nname: ${slug}\ndescription: Notes skill ${version}.\n---\n# Notes ${version}\n`),
-      'references/guide.md': encoder.encode(`Guide for ${version}\n`),
+      'SKILL.md': encoder.encode(`---\nname: ${slug}\ndescription: Notes skill ${content}.\n---\n# Notes ${content}\n`),
+      'references/guide.md': encoder.encode(`Guide for ${content}\n`),
     };
     const files = await Promise.all(
       Object.entries(contents).map(async ([path, bytes]) => ({
@@ -41,7 +42,7 @@ export async function createLibraryRegistry(versions: readonly string[] = ['1.0.
       schemaVersion: 'skillx.release/v1',
       identity,
       version,
-      channel,
+      channel: 'stable',
       kind: 'skill',
       releaseDigest,
       artifactDigest: `sha256:${'c'.repeat(64)}`,
@@ -93,8 +94,14 @@ export async function createLibraryRegistry(versions: readonly string[] = ['1.0.
     }
     const byDigest = /^\/api\/v1\/releases\/(sha256:[0-9a-f]{64})\/(manifest|files\/(.+))$/s.exec(path);
     if (byDigest) {
-      const release = [...releases.values()].find((r) => r.releaseDigest === byDigest[1]);
-      if (release && byDigest[2] === 'manifest') return new Response(release.document);
+      const version = url.searchParams.get('version');
+      const release = [...releases.values()].find((r) => r.releaseDigest === byDigest[1] && r.version === version);
+      if (release && byDigest[2] === 'manifest') {
+        const quarantined = state.quarantined.has(release.releaseDigest);
+        return new Response(release.document, {
+          headers: quarantined ? { 'x-skillx-release-state': 'quarantined' } : {},
+        });
+      }
       const bytes = byDigest[3] ? release?.files.get(byDigest[3]) : undefined;
       if (bytes) return new Response(bytes.slice());
     }

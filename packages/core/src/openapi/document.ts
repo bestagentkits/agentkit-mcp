@@ -647,6 +647,7 @@ const OPERATIONS: readonly Operation[] = [
     body: 'InstallSkillRequest',
     ok: { 200: 'SkillInstallationEnvelope', 201: 'SkillInstallationEnvelope' },
     errors: {
+      400: ['invalid_request'],
       403: ['entitlement_required'],
       404: ['not_found', 'skill_library_unavailable'],
       409: ['conflict', 'limit_reached'],
@@ -662,7 +663,11 @@ const OPERATIONS: readonly Operation[] = [
     summary: 'Read one installed package',
     access: 'manage',
     ok: { 200: 'SkillInstallationEnvelope' },
-    errors: { 404: ['not_found', 'skill_library_unavailable'] },
+    errors: {
+      400: ['invalid_request'],
+      403: ['entitlement_required'],
+      404: ['not_found', 'skill_library_unavailable'],
+    },
   },
   {
     method: 'patch',
@@ -673,7 +678,12 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'SkillPatchRequest',
     ok: { 200: 'SkillInstallationEnvelope' },
-    errors: { 404: ['not_found', 'skill_library_unavailable'], 409: ['conflict'] },
+    errors: {
+      400: ['invalid_request'],
+      403: ['entitlement_required'],
+      404: ['not_found', 'skill_library_unavailable'],
+      409: ['conflict'],
+    },
   },
   {
     method: 'post',
@@ -686,6 +696,7 @@ const OPERATIONS: readonly Operation[] = [
     body: 'SkillUpdateRequest',
     ok: { 200: 'SkillInstallationEnvelope' },
     errors: {
+      400: ['invalid_request'],
       403: ['entitlement_required'],
       404: ['not_found', 'skill_library_unavailable'],
       409: ['conflict'],
@@ -703,6 +714,8 @@ const OPERATIONS: readonly Operation[] = [
     body: 'SkillRollbackRequest',
     ok: { 200: 'SkillInstallationEnvelope' },
     errors: {
+      400: ['invalid_request'],
+      403: ['entitlement_required'],
       404: ['not_found', 'skill_library_unavailable'],
       409: ['conflict'],
       422: ['release_unusable'],
@@ -719,7 +732,12 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     query: ['revision'],
     ok: { 204: null },
-    errors: { 404: ['not_found', 'skill_library_unavailable'], 409: ['conflict'] },
+    errors: {
+      400: ['invalid_request'],
+      403: ['entitlement_required'],
+      404: ['not_found', 'skill_library_unavailable'],
+      409: ['conflict'],
+    },
   },
   {
     method: 'get',

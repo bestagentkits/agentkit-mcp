@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { ArtifactStorage } from '../../src/artifacts/storage.js';
 import type { Principal } from '../../src/auth/verifier.js';
-import { MAX_LIBRARY_PACKAGES } from '../../src/skills/library-store.js';
-import { createSkillLibrary, SkillLibraryError } from '../../src/skills/skill-library.js';
+import { countInstallations, MAX_LIBRARY_PACKAGES } from '../../src/skills/library-store.js';
+import {
+  createSkillLibrary,
+  LIBRARY_COLD_BUILDS_PER_LIST,
+  LIBRARY_REVERIFY_MS,
+  SkillLibraryError,
+} from '../../src/skills/skill-library.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
 import { createLibraryRegistry, PACKAGE } from './library-registry.js';
@@ -40,9 +45,9 @@ async function setup(versions?: string[]) {
   const db = openNodeSqlite();
   await ensureSchema(db);
   const storage = memoryStorage();
-  let clock = 1_000_000;
-  const library = createSkillLibrary({ db, client: registry.client, storage, now: () => clock++ });
-  return { registry, db, storage, library };
+  const clock = { at: 1_000_000 };
+  const library = createSkillLibrary({ db, client: registry.client, storage, now: () => clock.at });
+  return { registry, db, storage, library, clock };
 }
 
 async function expectRefusal(promise: Promise<unknown>, code: SkillLibraryError['code']) {
@@ -89,7 +94,7 @@ describe('skill library', () => {
     const { library, registry } = await setup(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0']);
     await library.install('user-1', PACKAGE, '1.0.0');
     for (const version of ['1.1.0', '1.2.0', '1.3.0']) await library.update('user-1', PACKAGE, version);
-    const latest = await library.update('user-1', PACKAGE);
+    const { installation: latest } = await library.update('user-1', PACKAGE);
     expect(latest.version).toBe('1.4.0');
     expect(latest.previous.map((p) => p.version)).toEqual(['1.3.0', '1.2.0', '1.1.0']);
 
@@ -114,7 +119,8 @@ describe('skill library', () => {
     const { library } = await setup();
     await library.install('user-1', PACKAGE);
     const disabled = await library.setEnabled('user-1', PACKAGE, false);
-    expect(disabled.enabled).toBe(false);
+    expect(disabled).toMatchObject({ changed: true, installation: { enabled: false } });
+    expect((await library.setEnabled('user-1', PACKAGE, false)).changed).toBe(false);
     expect(await library.provider.list(principal('user-1'))).toEqual([]);
     expect(await library.provider.read(GUIDE, principal('user-1'))).toBeUndefined();
     await library.setEnabled('user-1', PACKAGE, true);
@@ -126,7 +132,7 @@ describe('skill library', () => {
 
   it('refuses reserved and malformed identities, unknown packages and non-SemVer versions', async () => {
     const { library } = await setup();
-    await expectRefusal(library.install('user-1', '@agentkit/engineer'), 'invalid_request');
+    await expectRefusal(library.install('user-1', '@agentkit/engineer'), 'entitlement_required');
     await expectRefusal(library.install('user-1', 'acme/notes'), 'invalid_request');
     await expectRefusal(library.install('user-1', PACKAGE, 'latest'), 'invalid_request');
     await expectRefusal(library.install('user-1', PACKAGE, '9.9.9'), 'not_found');
@@ -174,5 +180,74 @@ describe('skill library', () => {
     }
     await expectRefusal(library.install('user-1', PACKAGE), 'limit_reached');
     expect((await library.install('user-2', PACKAGE)).changed).toBe(true);
+  });
+  it('keeps two packages with identical files apart', async () => {
+    const { library, registry } = await setup(['1.0.0']);
+    // Same files, so the same release digest, under another package and version.
+    const twin = await registry.publish('@other/notes', '2.0.0', '1.0.0');
+    expect(twin.releaseDigest).toBe(registry.release('1.0.0')?.releaseDigest);
+    await library.install('user-a', PACKAGE, '1.0.0');
+    await library.install('user-b', '@other/notes', '2.0.0');
+    expect((await library.provider.list(principal('user-a'))).map((e) => e.uri)).toEqual([SKILL]);
+    expect((await library.provider.list(principal('user-b'))).map((e) => e.uri)).toEqual([
+      'skill://other/notes/SKILL.md',
+    ]);
+    expect(await library.provider.read(GUIDE, principal('user-b'))).toBeUndefined();
+  });
+
+  it('treats a release with identical files but another version as a change', async () => {
+    const { library, registry } = await setup(['1.0.0']);
+    await registry.publish(PACKAGE, '1.0.1', '1.0.0');
+    await library.install('user-1', PACKAGE, '1.0.0');
+    const moved = await library.update('user-1', PACKAGE, '1.0.1');
+    expect(moved).toMatchObject({
+      changed: true,
+      installation: { version: '1.0.1', previous: [{ version: '1.0.0' }] },
+    });
+    expect((await library.update('user-1', PACKAGE, '1.0.1')).changed).toBe(false);
+  });
+
+  it('stops serving a release SkillX quarantines, within the re-verification interval', async () => {
+    const { library, registry, clock } = await setup(['1.0.0']);
+    await library.install('user-1', PACKAGE, '1.0.0');
+    expect(await library.provider.list(principal('user-1'))).toHaveLength(1);
+    registry.state.quarantined.add(registry.release('1.0.0')?.releaseDigest ?? '');
+    expect(await library.provider.list(principal('user-1'))).toHaveLength(1);
+    clock.at += LIBRARY_REVERIFY_MS;
+    expect(await library.provider.list(principal('user-1'))).toEqual([]);
+    expect(await library.provider.read(GUIDE, principal('user-1'))).toBeUndefined();
+  });
+
+  it('never lets concurrent installs overshoot the cap', async () => {
+    const { db, library, registry } = await setup(['1.0.0']);
+    for (const slug of ['a', 'b', 'c']) await registry.publish(`@acme/${slug}`, '1.0.0');
+    const now = Date.now();
+    for (let i = 0; i < MAX_LIBRARY_PACKAGES - 1; i++) {
+      await db
+        .prepare(
+          `INSERT INTO skill_installations (owner, identity, version, release_digest, enabled, previous, revision, installed_at, updated_at)
+           VALUES ('user-1', ?, '1.0.0', ?, 0, '[]', 1, ?, ?)`,
+        )
+        .bind(`@filler/p${i}`, `sha256:${'0'.repeat(64)}`, now, now)
+        .run();
+    }
+    const results = await Promise.allSettled(['a', 'b', 'c'].map((slug) => library.install('user-1', `@acme/${slug}`)));
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected').map((r) => (r as PromiseRejectedResult).reason.code)).toEqual(
+      ['limit_reached', 'limit_reached'],
+    );
+    expect(await countInstallations(db, 'user-1')).toBe(MAX_LIBRARY_PACKAGES);
+  });
+
+  it('builds a bounded number of cold releases per listing and serves the rest on later ones', async () => {
+    const { db, registry, library, storage } = await setup(['1.0.0']);
+    const slugs = Array.from({ length: LIBRARY_COLD_BUILDS_PER_LIST + 3 }, (_, i) => `s${i}`);
+    for (const slug of slugs) {
+      await registry.publish(`@acme/${slug}`, '1.0.0');
+      await library.install('user-1', `@acme/${slug}`);
+    }
+    const restarted = createSkillLibrary({ db, client: registry.client, storage });
+    expect(await restarted.provider.list(principal('user-1'))).toHaveLength(LIBRARY_COLD_BUILDS_PER_LIST);
+    expect(await restarted.provider.list(principal('user-1'))).toHaveLength(slugs.length);
   });
 });

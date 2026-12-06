@@ -26,8 +26,8 @@ an operator and without seeing anyone else's choices.
    library. Every change is audited as `gateway.skill.<action>` with the package, version and
    release digest, and every refusal is audited as denied with its reason. No new authorization
    server scope is needed.
-3. **Changes are safe to retry and to race.** Installing a release the package is already pinned to
-   answers 200 without a change. Every other change accepts the revision last read and answers 409
+3. **Changes are safe to retry and to race.** Installing or updating to the release the package is already pinned to
+   (same version and digest) answers 200 without a change and without an audit record. Every other change accepts the revision last read and answers 409
    `conflict` when it no longer matches. The store updates with `WHERE revision = ?`, so two
    concurrent changes cannot both apply.
 4. **Only verified, servable releases are pinned.** An install or update resolves the release, verifies its
@@ -40,20 +40,36 @@ an operator and without seeing anyone else's choices.
    principal's enabled installations and nothing else. It is composed after the instance's own
    skills, so built-in and operator-pinned skills win every URI collision
    ([`composite-skill-provider.ts`](../../packages/core/src/skills/composite-skill-provider.ts)).
-6. **Installed skills keep serving while SkillX is down.** The verified manifest is kept in the
-   database. When the instance binds object storage (R2 on Workers, a directory on Node), verified
-   file bytes are kept there too, under a key derived from the file digest. Every read re-verifies
-   the manifest signature and each file's sha256 and size, so tampered storage is never served.
+6. **Revocation reaches installed skills; outages do not.** A built release is served for at most
+   60 s before SkillX is asked again. That request also learns revoked keys, so a quarantined
+   release or one signed by a revoked key stops serving within a minute, like the operator pins in
+   ADR 0012. The verified manifest is kept in the database, keyed by package, version and release
+   digest. The digest covers only the file list, so two packages with identical files never share
+   an entry. It is used only while SkillX is unreachable. When the instance binds object storage
+   (R2 on Workers, a directory on Node), verified file bytes are kept there too, under a namespaced
+   key derived from the file digest. Every read re-verifies the stored manifest signature and each
+   file's sha256 and size, so tampered storage is never served.
 7. **Paid content is refused for now.** AgentKit kit releases, the reserved `@agentkit` publisher
    and releases SkillX withholds for lack of an entitlement answer 403 `entitlement_required`.
    Serving them needs a per-caller entitlement lease. That is the next step: ak-web already issues
    leases that the gateway can verify.
-8. **Bounded.** At most 200 packages per owner, and a stored manifest of at most 1 MiB. Built
-   skills are cached in memory by release digest, at most 256 of them, and verified bytes are
-   cached up to 32 MiB.
+8. **Bounded.** A library holds at most 200 packages per owner. The insert checks the count in
+   the same statement, so concurrent installs cannot overshoot the cap. A stored manifest is at
+   most 1 MiB. Built releases are cached in memory by package, version and digest, with the cache
+   bounded at 16 MiB by manifest size, and verified bytes are cached up to 32 MiB.
+
+   One listing builds at most 8 releases it has not seen and waits at most 3 s for them. Later
+   listings serve the rest, so a large cold library stays inside a Worker request's budget and
+   never trips the composite provider's timeout, which every owner shares. A release that failed
+   to build is skipped for 60 s. `skills/get` and `resources/read` look up only the package the
+   URI names, with one D1 query.
 9. **Opt-in.** `SKILL_LIBRARY_ENABLED=true` turns the library on. It needs the gateway module and a
    database, and uses `SKILLX_BASE_URL` (default `https://skillx.sh`). While it is off, every
    library route answers 404 `skill_library_unavailable`.
+10. **Stored copies outlive an uninstall.** Manifests and file blobs are immutable and shared
+    between owners who install the same release, so removing an installation leaves them in place.
+    They grow only with the distinct releases installed on the instance. Reclaiming unreferenced
+    copies is left to a later sweep.
 
 Tests: [`skill-library.test.ts`](../../packages/core/test/skills/skill-library.test.ts),
 [`gateway-skill-library.test.ts`](../../packages/core/test/gateway/gateway-skill-library.test.ts),

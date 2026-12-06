@@ -1,17 +1,17 @@
 /**
  * Each owner's skill library: SkillX releases an owner installed, pinned to one verified release
- * digest each, served next to the built-in skills to that owner only. Installing, updating, rolling
- * back and removing are management changes (see the REST routes); reading is gated by `skills:read`
- * like every other skill. Verified manifests are kept in the database and verified bytes in the
- * instance's object storage when one is bound, so installed public skills keep serving while the
- * registry is unreachable. Paid kit content is refused until per-caller entitlement leases gate it.
+ * each, served next to the built-in skills to that owner only. Installing, updating, rolling back and
+ * removing are management changes (see the REST routes); reading is gated by `skills:read` like every
+ * other skill. Verified manifests are kept in the database and verified bytes in the instance's
+ * object storage when one is bound, so installed public skills keep serving while the registry is
+ * unreachable. Paid kit content is refused until per-caller entitlement leases gate it.
  */
 import type { ArtifactStorage } from '../artifacts/storage.js';
 import type { Principal } from '../auth/verifier.js';
 import type { SkillxClient } from '../skillx/client.js';
 import { DigestCache } from '../skillx/digest-cache.js';
 import { SkillxError } from '../skillx/errors.js';
-import { checkPublisher, checkReservedAlias } from '../skillx/identity.js';
+import { checkPublisher, checkReservedAlias, RESERVED_PUBLISHER } from '../skillx/identity.js';
 import { isValidVersion } from '../skillx/schema-fields.js';
 import type { TreeFile } from '../skillx/skill-tree.js';
 import { sha256Hex } from '../skillx/skill-tree.js';
@@ -33,7 +33,17 @@ import {
   storeManifest,
   updateInstallation,
 } from './library-store.js';
-import { mimeTypeFor, type SkillEntry, type SkillFileContent, type SkillProvider } from './skill-provider.js';
+import { mimeTypeFor, type SkillFileContent, type SkillProvider } from './skill-provider.js';
+
+/** How long a verified release is served before SkillX is asked again whether it was revoked. */
+export const LIBRARY_REVERIFY_MS = 60_000;
+/** Longest one listing waits for releases it has not built yet; the rest are served on a later listing. */
+export const LIBRARY_LIST_BUDGET_MS = 3_000;
+/** Most releases one listing builds from scratch, so a cold library stays inside a Worker request's budget. */
+export const LIBRARY_COLD_BUILDS_PER_LIST = 8;
+/** Bound of the built-release cache, by the size of the manifests it holds. */
+const BUILT_CACHE_BYTES = 16 * 1024 * 1024;
+const SLOT_OVERHEAD_BYTES = 4096;
 
 /** A refusal the management API and tools answer with a stable code and an actionable message. */
 export class SkillLibraryError extends Error {
@@ -93,17 +103,54 @@ export function installationView(installation: Installation): InstallationView {
   };
 }
 
+/** The installation after a change, and whether anything changed (a retry changes nothing). */
+export interface Change {
+  installation: Installation;
+  changed: boolean;
+}
+
+export interface SkillLibrary {
+  /** The provider serving each owner's enabled installations. */
+  provider: SkillProvider;
+  list(owner: string): Promise<Installation[]>;
+  get(owner: string, identity: string): Promise<Installation>;
+  /** Install (or, when already installed at another release, move to) a release; idempotent per release. */
+  install(owner: string, identity: string, version?: string): Promise<Change>;
+  update(owner: string, identity: string, version?: string, expectedRevision?: number): Promise<Change>;
+  rollback(owner: string, identity: string, expectedRevision?: number): Promise<Installation>;
+  setEnabled(owner: string, identity: string, enabled: boolean, expectedRevision?: number): Promise<Change>;
+  uninstall(owner: string, identity: string, expectedRevision?: number): Promise<Installation>;
+}
+
 /** Durable blob key for a verified file: namespaced so it can never equal an artifact's random key. */
 async function blobKey(sha256: string): Promise<string> {
   return sha256Hex(new TextEncoder().encode(`agentkit-mcp/skill-file/${sha256}`));
 }
 
 function checkIdentity(identity: string): void {
+  if (identity.startsWith(`@${RESERVED_PUBLISHER}/`)) {
+    throw new SkillLibraryError(
+      'entitlement_required',
+      'AgentKit kit packages need a per-caller entitlement lease, which the library does not support yet',
+      403,
+    );
+  }
   try {
     checkPublisher(identity, 'skillx');
     checkReservedAlias(identity);
   } catch {
     throw new SkillLibraryError('invalid_request', 'Name the package as @publisher/slug', 400);
+  }
+}
+
+/** The package a `skill://<publisher>/<slug>/...` URI belongs to, or undefined for another URI. */
+function identityOfUri(uri: string): string | undefined {
+  const match = /^skill:\/\/([^/]+)\/([^/]+)\//.exec(uri);
+  if (!match?.[1] || !match[2]) return undefined;
+  try {
+    return `@${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}`;
+  } catch {
+    return undefined;
   }
 }
 
@@ -131,26 +178,38 @@ function registryFailure(error: unknown): SkillLibraryError {
   return new SkillLibraryError('registry_unavailable', 'SkillX is unreachable; try again in a few minutes', 503);
 }
 
-export interface SkillLibrary {
-  /** The provider serving each owner's enabled installations. */
-  provider: SkillProvider;
-  list(owner: string): Promise<Installation[]>;
-  get(owner: string, identity: string): Promise<Installation>;
-  /** Install (or, when already installed at another release, update to) a release; idempotent per release. */
-  install(owner: string, identity: string, version?: string): Promise<{ installation: Installation; changed: boolean }>;
-  update(owner: string, identity: string, version?: string, expectedRevision?: number): Promise<Installation>;
-  rollback(owner: string, identity: string, expectedRevision?: number): Promise<Installation>;
-  setEnabled(owner: string, identity: string, enabled: boolean, expectedRevision?: number): Promise<Installation>;
-  uninstall(owner: string, identity: string, expectedRevision?: number): Promise<Installation>;
+const samePin = (a: Pin, b: Pin) => a.version === b.version && a.releaseDigest === b.releaseDigest;
+
+function limitReached(): SkillLibraryError {
+  return new SkillLibraryError(
+    'limit_reached',
+    `A library holds at most ${MAX_LIBRARY_PACKAGES} packages; remove one first`,
+    409,
+  );
+}
+
+interface Built {
+  release: VerifiedRelease;
+  skill: ReleaseSkill;
+}
+
+interface CacheSlot {
+  promise: Promise<Built>;
+  /** When the release was last verified against SkillX (or found unreachable). */
+  at: number;
+  bytes: number;
+  /** Set when building failed; the failure is remembered until {@link LIBRARY_REVERIFY_MS} passes. */
+  failed: boolean;
 }
 
 export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
   const { db, client, storage } = options;
   const now = options.now ?? Date.now;
   const cache = new DigestCache(options.cacheMaxBytes ?? 32 * 1024 * 1024);
-  /** Built skills by release digest; releases are immutable, so an entry never goes stale. */
-  const skills = new Map<string, Promise<{ release: VerifiedRelease; skill: ReleaseSkill }>>();
-  const MAX_BUILT = 256;
+  /** Built releases by package, version and digest: the digest alone covers only the file list. */
+  const slots = new Map<string, CacheSlot>();
+  let slotBytes = 0;
+  const slotKey = (identity: string, pin: Pin) => `${identity}@${pin.version}@${pin.releaseDigest}`;
 
   async function readVerified(release: VerifiedRelease, file: TreeFile): Promise<Uint8Array> {
     const cached = cache.get(file.sha256);
@@ -166,23 +225,6 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
     const { value } = await client.readFile(release, file.path, { locked: true });
     cache.set(file.sha256, value);
     if (storage && key) await storage.put(key, value, await sha256Hex(value)).catch(() => undefined);
-    return value;
-  }
-
-  /** The verified release behind a pin, from the stored manifest (re-verified against current trust). */
-  async function pinnedRelease(identity: string, pin: Pin): Promise<VerifiedRelease> {
-    const document = await readManifest(db, pin.releaseDigest);
-    if (document !== null) {
-      const release = await verifyReleaseManifest(new TextEncoder().encode(document), client.trust());
-      if (release.identity === identity && release.version === pin.version) return release;
-    }
-    const { value } = await client.getManifest({
-      identity,
-      version: pin.version,
-      digest: pin.releaseDigest,
-      locked: true,
-    });
-    await keepManifest(value);
     return value;
   }
 
@@ -202,21 +244,70 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
     );
   }
 
-  function built(identity: string, pin: Pin): Promise<{ release: VerifiedRelease; skill: ReleaseSkill }> {
-    let entry = skills.get(pin.releaseDigest);
-    if (!entry) {
-      entry = (async () => {
+  /**
+   * The verified release behind a pin. SkillX is asked first, which also learns revoked keys and
+   * refuses a quarantined release; the stored manifest (re-verified against the current trust set,
+   * and matched to the package, version and digest) is used only while SkillX is unreachable.
+   */
+  async function pinnedRelease(identity: string, pin: Pin): Promise<VerifiedRelease> {
+    try {
+      const request = { identity, version: pin.version, digest: pin.releaseDigest, locked: true };
+      return (await client.getManifest(request)).value;
+    } catch (error) {
+      if (!(error instanceof SkillxError && error.fallback)) throw error;
+      const document = await readManifest(db, identity, pin);
+      if (document === null) throw error;
+      const release = await verifyReleaseManifest(new TextEncoder().encode(document), client.trust());
+      if (release.identity !== identity || !samePin(release, pin)) throw error;
+      return release;
+    }
+  }
+
+  function evict(key: string): void {
+    const slot = slots.get(key);
+    if (!slot) return;
+    slots.delete(key);
+    slotBytes -= slot.bytes;
+  }
+
+  function resize(key: string, slot: CacheSlot, bytes: number): void {
+    if (slots.get(key) !== slot) return;
+    slotBytes += bytes - slot.bytes;
+    slot.bytes = bytes;
+    while (slotBytes > BUILT_CACHE_BYTES && slots.size > 1) {
+      const oldest = slots.keys().next().value;
+      if (oldest === undefined || oldest === key) break;
+      evict(oldest);
+    }
+  }
+
+  /**
+   * Build (or reuse) a release. A build older than {@link LIBRARY_REVERIFY_MS} is verified again, so a
+   * revoked or quarantined release stops serving within that time; `fresh` always verifies again.
+   */
+  function built(identity: string, pin: Pin, fresh = false): Promise<Built> {
+    const key = slotKey(identity, pin);
+    const existing = slots.get(key);
+    if (existing && !fresh && now() - existing.at < LIBRARY_REVERIFY_MS) return existing.promise;
+    evict(key);
+    const slot: CacheSlot = {
+      at: now(),
+      bytes: SLOT_OVERHEAD_BYTES,
+      failed: false,
+      promise: (async () => {
         const release = await pinnedRelease(identity, pin);
         return { release, skill: await buildReleaseSkill(release, (file) => readVerified(release, file)) };
-      })();
-      entry.catch(() => skills.delete(pin.releaseDigest));
-      if (skills.size >= MAX_BUILT) {
-        const oldest = skills.keys().next().value;
-        if (oldest !== undefined) skills.delete(oldest);
-      }
-      skills.set(pin.releaseDigest, entry);
-    }
-    return entry;
+      })(),
+    };
+    slots.set(key, slot);
+    slotBytes += slot.bytes;
+    slot.promise.then(
+      ({ release }) => resize(key, slot, release.document.length * 3 + SLOT_OVERHEAD_BYTES),
+      () => {
+        slot.failed = true;
+      },
+    );
+    return slot.promise;
   }
 
   /** Resolve, verify and keep a release, refusing what the library cannot serve. */
@@ -240,7 +331,7 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
     await keepManifest(release);
     try {
       // Building reads and verifies SKILL.md, so an unservable release is refused before it is pinned.
-      await built(identity, { version: release.version, releaseDigest: release.releaseDigest });
+      await built(identity, release, true);
     } catch (error) {
       throw registryFailure(error);
     }
@@ -267,49 +358,72 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
     return current(owner, identity);
   }
 
-  async function moveTo(owner: string, installation: Installation, release: VerifiedRelease): Promise<Installation> {
-    if (installation.releaseDigest === release.releaseDigest) return installation;
+  async function moveTo(owner: string, installation: Installation, release: VerifiedRelease): Promise<Change> {
+    if (samePin(installation, release)) return { installation, changed: false };
     const previous = [
       { version: installation.version, releaseDigest: installation.releaseDigest },
-      ...installation.previous.filter((p) => p.releaseDigest !== release.releaseDigest),
+      ...installation.previous.filter((p) => !samePin(p, release)),
     ].slice(0, LIBRARY_RETAINED_VERSIONS);
     const pin = { version: release.version, releaseDigest: release.releaseDigest };
-    return applied(
-      owner,
-      installation.identity,
-      await updateInstallation(db, owner, installation, { pin, previous }, now()),
-    );
+    const ok = await updateInstallation(db, owner, installation, { pin, previous }, now());
+    return { installation: await applied(owner, installation.identity, ok), changed: true };
+  }
+
+  /**
+   * The owner's enabled skills that can be served now. Warm releases are served at once; at most
+   * {@link LIBRARY_COLD_BUILDS_PER_LIST} cold ones are built per listing, within
+   * {@link LIBRARY_LIST_BUDGET_MS}, and the rest keep building for a later listing. A release that
+   * failed is skipped until it is due again, so one owner's slow or broken library never stalls the
+   * listing that every owner's skill sources share.
+   */
+  async function servable(principal: Principal): Promise<Built[]> {
+    const installations = await listInstallations(db, principal.subject, { enabledOnly: true });
+    const pending: Promise<Built | undefined>[] = [];
+    let cold = 0;
+    for (const installation of installations) {
+      const slot = slots.get(slotKey(installation.identity, installation));
+      if (slot?.failed && now() - slot.at < LIBRARY_REVERIFY_MS) continue;
+      if (!slot) {
+        if (cold >= LIBRARY_COLD_BUILDS_PER_LIST) continue;
+        cold++;
+      }
+      pending.push(built(installation.identity, installation).catch(() => undefined));
+    }
+    if (pending.length === 0) return [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), LIBRARY_LIST_BUDGET_MS);
+    });
+    try {
+      const results = await Promise.all(pending.map((p) => Promise.race([p, deadline])));
+      return results.filter((r): r is Built => r !== undefined);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** The caller's enabled installation a skill URI belongs to, built; one D1 query, never a listing. */
+  async function owning(uri: string, principal: Principal | undefined): Promise<Built | undefined> {
+    const identity = principal ? identityOfUri(uri) : undefined;
+    if (!principal || !identity) return undefined;
+    const installation = await findInstallation(db, principal.subject, identity);
+    if (!installation?.enabled) return undefined;
+    return built(identity, installation).catch(() => undefined);
   }
 
   const provider: SkillProvider = {
-    async list(principal: Principal | undefined): Promise<SkillEntry[]> {
-      if (!principal) return [];
-      const out: SkillEntry[] = [];
-      for (const installation of await listInstallations(db, principal.subject, { enabledOnly: true })) {
-        try {
-          out.push((await built(installation.identity, installation)).skill.entry);
-        } catch {
-          // An installation that cannot be verified or read right now is left out, never served unverified.
-        }
-      }
-      return out;
+    async list(principal) {
+      return principal ? (await servable(principal)).map((b) => b.skill.entry) : [];
     },
     async get(uri, principal) {
-      return (await provider.list(principal)).find((entry) => entry.uri === uri);
+      const state = await owning(uri, principal);
+      return state?.skill.entry.uri === uri ? state.skill.entry : undefined;
     },
     async read(uri, principal): Promise<SkillFileContent | undefined> {
-      if (!principal) return undefined;
-      for (const installation of await listInstallations(db, principal.subject, { enabledOnly: true })) {
-        let state: { release: VerifiedRelease; skill: ReleaseSkill };
-        try {
-          state = await built(installation.identity, installation);
-        } catch {
-          continue;
-        }
-        const file = state.skill.files.get(uri);
-        if (file) return { bytes: await readVerified(state.release, file), mimeType: mimeTypeFor(file.path) };
-      }
-      return undefined;
+      const state = await owning(uri, principal);
+      const file = state?.skill.files.get(uri);
+      if (!state || !file) return undefined;
+      return { bytes: await readVerified(state.release, file), mimeType: mimeTypeFor(file.path) };
     },
   };
 
@@ -320,22 +434,15 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
     async install(owner, identity, version) {
       checkIdentity(identity);
       const existing = await findInstallation(db, owner, identity);
-      if (!existing && (await countInstallations(db, owner)) >= MAX_LIBRARY_PACKAGES) {
-        throw new SkillLibraryError(
-          'limit_reached',
-          `A library holds at most ${MAX_LIBRARY_PACKAGES} packages; remove one first`,
-          409,
-        );
-      }
+      if (!existing && (await countInstallations(db, owner)) >= MAX_LIBRARY_PACKAGES) throw limitReached();
       const release = await fetchRelease(identity, version);
-      if (existing) {
-        if (existing.releaseDigest === release.releaseDigest) return { installation: existing, changed: false };
-        return { installation: await moveTo(owner, existing, release), changed: true };
-      }
+      if (existing) return moveTo(owner, existing, release);
       const pin = { version: release.version, releaseDigest: release.releaseDigest };
       if (!(await insertInstallation(db, owner, identity, pin, now()))) {
-        const raced = await current(owner, identity);
-        if (raced.releaseDigest === release.releaseDigest) return { installation: raced, changed: false };
+        // Either a concurrent install of this package won, or concurrent installs filled the library.
+        const raced = await findInstallation(db, owner, identity);
+        if (!raced) throw limitReached();
+        if (samePin(raced, pin)) return { installation: raced, changed: false };
         throw new SkillLibraryError('conflict', `${identity} was installed by another request; read it again`, 409);
       }
       return { installation: await current(owner, identity), changed: true };
@@ -349,21 +456,19 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
       const [target, ...rest] = installation.previous;
       if (!target) throw new SkillLibraryError('conflict', `${identity} has no earlier version to roll back to`, 409);
       try {
-        await built(identity, target);
+        await built(identity, target, true);
       } catch (error) {
         throw registryFailure(error);
       }
       const previous = [{ version: installation.version, releaseDigest: installation.releaseDigest }, ...rest];
-      return applied(
-        owner,
-        identity,
-        await updateInstallation(db, owner, installation, { pin: target, previous }, now()),
-      );
+      const ok = await updateInstallation(db, owner, installation, { pin: target, previous }, now());
+      return applied(owner, identity, ok);
     },
     async setEnabled(owner, identity, enabled, expectedRevision) {
       const installation = await current(owner, identity, expectedRevision);
-      if (installation.enabled === enabled) return installation;
-      return applied(owner, identity, await updateInstallation(db, owner, installation, { enabled }, now()));
+      if (installation.enabled === enabled) return { installation, changed: false };
+      const ok = await updateInstallation(db, owner, installation, { enabled }, now());
+      return { installation: await applied(owner, identity, ok), changed: true };
     },
     async uninstall(owner, identity, expectedRevision) {
       const installation = await current(owner, identity, expectedRevision);

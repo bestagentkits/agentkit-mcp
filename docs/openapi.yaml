@@ -2405,10 +2405,18 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/SkillInstallationEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          description: "Forbidden: `entitlement_required`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -2421,6 +2429,7 @@ paths:
                   - "$ref": "#/components/schemas/ErrorEnvelope"
                   - "$ref": "#/components/schemas/GatewayErrorBody"
           x-error-codes:
+            - entitlement_required
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
@@ -2482,7 +2491,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `entitlement_required`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -2495,6 +2504,7 @@ paths:
                   - "$ref": "#/components/schemas/ErrorEnvelope"
                   - "$ref": "#/components/schemas/GatewayErrorBody"
           x-error-codes:
+            - entitlement_required
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
@@ -2571,7 +2581,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `entitlement_required`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -2584,6 +2594,7 @@ paths:
                   - "$ref": "#/components/schemas/ErrorEnvelope"
                   - "$ref": "#/components/schemas/GatewayErrorBody"
           x-error-codes:
+            - entitlement_required
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
@@ -2780,7 +2791,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `entitlement_required`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -2793,6 +2804,7 @@ paths:
                   - "$ref": "#/components/schemas/ErrorEnvelope"
                   - "$ref": "#/components/schemas/GatewayErrorBody"
           x-error-codes:
+            - entitlement_required
             - forbidden_host
             - forbidden_origin
             - insufficient_scope

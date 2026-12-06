@@ -116,8 +116,9 @@ export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleSe
     if (body instanceof Response) return body;
     const action = body.enabled ? 'gateway.skill.enable' : 'gateway.skill.disable';
     return run(c, action, async (library, owner) => {
-      const view = installationView(await library.setEnabled(owner, identityOf(c), body.enabled, body.revision));
-      await audited(c, action, view);
+      const { installation, changed } = await library.setEnabled(owner, identityOf(c), body.enabled, body.revision);
+      const view = installationView(installation);
+      if (changed) await audited(c, action, view);
       return c.json({ skill: view });
     });
   });
@@ -126,8 +127,10 @@ export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleSe
     const body = await readBody(c, SkillUpdateBody);
     if (body instanceof Response) return body;
     return run(c, 'gateway.skill.update', async (library, owner) => {
-      const view = installationView(await library.update(owner, identityOf(c), body.version, body.revision));
-      await audited(c, 'gateway.skill.update', view);
+      const { installation, changed } = await library.update(owner, identityOf(c), body.version, body.revision);
+      const view = installationView(installation);
+      // An update to the release already pinned changes nothing and records nothing.
+      if (changed) await audited(c, 'gateway.skill.update', view);
       return c.json({ skill: view });
     });
   });

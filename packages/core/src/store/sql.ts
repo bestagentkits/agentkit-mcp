@@ -732,11 +732,12 @@ export const MIGRATIONS: readonly Migration[] = [
         PRIMARY KEY (owner, identity)
       )`,
       `CREATE TABLE IF NOT EXISTS skill_manifests (
-        release_digest TEXT PRIMARY KEY,
         identity TEXT NOT NULL,
         version TEXT NOT NULL,
+        release_digest TEXT NOT NULL,
         document TEXT NOT NULL,
-        stored_at INTEGER NOT NULL
+        stored_at INTEGER NOT NULL,
+        PRIMARY KEY (identity, version, release_digest)
       )`,
     ],
   },
