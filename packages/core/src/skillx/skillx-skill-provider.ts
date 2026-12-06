@@ -76,6 +76,50 @@ export function parsePackageRef(ref: SkillxPackageRef): ParsedRef {
   return parsed;
 }
 
+/** A verified release as a servable skill: its entry (signed digests and sizes) and files by URI. */
+export interface ReleaseSkill {
+  entry: SkillEntry;
+  files: Map<string, TreeFile>;
+}
+
+/**
+ * Turn one verified release into a skill entry served at `skill://<publisher>/<slug>/...`. Only
+ * readable files are listed (never declared scripts or executables); SKILL.md is read through
+ * `readSkillMd` (checked against the manifest by the caller) and validated by the Skills extension,
+ * while every other file keeps the signed manifest's digest and size and is fetched on read only.
+ */
+export async function buildReleaseSkill(
+  release: VerifiedRelease,
+  readFile: (file: TreeFile) => Promise<Uint8Array>,
+): Promise<ReleaseSkill> {
+  const readable = release.files.filter((f) => isReadable(release, f));
+  const skillMd = readable.find((f) => f.path === 'SKILL.md');
+  if (!skillMd) throw new SkillxError('source.unsupported', `${release.identity} has no readable SKILL.md`);
+  const total = readable.reduce((n, f) => n + f.size, 0);
+  if (readable.length > SKILL_LIMITS.files || total > SKILL_LIMITS.bytes) {
+    throw new SkillxError('source.unsupported', `${release.identity} exceeds the Skills over MCP size limits`);
+  }
+  const skillBytes = await readFile(skillMd);
+  const { publisher, slug } = splitIdentity(release.identity);
+  // skillEntry validates SKILL.md and derives the URIs; the other files are placeholders whose digest
+  // and size are replaced below by the signed manifest values, so their bytes are fetched on read only.
+  const inputs: Record<string, Uint8Array> = {};
+  for (const f of readable) inputs[f.path] = f === skillMd ? skillBytes : new Uint8Array(0);
+  const entry = await skillEntry(`${publisher}/${slug}`, inputs);
+  const base = entry.uri.slice(0, -'SKILL.md'.length);
+  const byPath = new Map(readable.map((f) => [f.path, f]));
+  const files = new Map<string, TreeFile>();
+  if (entry.resources === 'dynamic') throw new SkillxError('source.unsupported', 'unexpected dynamic resources');
+  const resources = entry.resources.map((r) => {
+    const path = r.uri.slice(base.length).split('/').map(decodeURIComponent).join('/');
+    const file = byPath.get(path);
+    if (!r.uri.startsWith(base) || !file) throw new SkillxError('source.untrusted', `unmapped resource ${r.uri}`);
+    files.set(r.uri, file);
+    return { ...r, digest: `sha256:${file.sha256}`, size: file.size };
+  });
+  return { entry: { ...entry, resources }, files };
+}
+
 export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): SkillProvider {
   const { client } = options;
   const refs = options.packages.map(parsePackageRef);
@@ -111,33 +155,9 @@ export function createSkillxSkillProvider(options: SkillxSkillProviderOptions): 
     const locked = ref.digest !== undefined;
     const request = { identity: ref.identity, version, locked, ...(ref.digest ? { digest: ref.digest } : {}) };
     const { value: release } = await client.getManifest(request);
-    const readable = release.files.filter((f) => isReadable(release, f));
-    const skillMd = readable.find((f) => f.path === 'SKILL.md');
-    if (!skillMd) throw new SkillxError('source.unsupported', `${release.identity} has no readable SKILL.md`);
-    const total = readable.reduce((n, f) => n + f.size, 0);
-    if (readable.length > SKILL_LIMITS.files || total > SKILL_LIMITS.bytes) {
-      throw new SkillxError('source.unsupported', `${release.identity} exceeds the Skills over MCP size limits`);
-    }
     const pinned: Pinned = { identity: ref.identity, release, locked };
-    const skillBytes = await readVerified(pinned, skillMd);
-    const { publisher, slug } = splitIdentity(release.identity);
-    // skillEntry validates SKILL.md and derives the URIs; the other files are placeholders whose digest
-    // and size are replaced below by the signed manifest values, so their bytes are fetched on read only.
-    const inputs: Record<string, Uint8Array> = {};
-    for (const f of readable) inputs[f.path] = f === skillMd ? skillBytes : new Uint8Array(0);
-    const entry = await skillEntry(`${publisher}/${slug}`, inputs);
-    const base = entry.uri.slice(0, -'SKILL.md'.length);
-    const byPath = new Map(readable.map((f) => [f.path, f]));
-    const files = new Map<string, TreeFile>();
-    if (entry.resources === 'dynamic') throw new SkillxError('source.unsupported', 'unexpected dynamic resources');
-    const resources = entry.resources.map((r) => {
-      const path = r.uri.slice(base.length).split('/').map(decodeURIComponent).join('/');
-      const file = byPath.get(path);
-      if (!r.uri.startsWith(base) || !file) throw new SkillxError('source.untrusted', `unmapped resource ${r.uri}`);
-      files.set(r.uri, file);
-      return { ...r, digest: `sha256:${file.sha256}`, size: file.size };
-    });
-    return { ...pinned, entry: { ...entry, resources }, files, loadedAt: now() };
+    const skill = await buildReleaseSkill(release, (file) => readVerified(pinned, file));
+    return { ...pinned, ...skill, loadedAt: now() };
   }
 
   /** When each package last failed, so an outage is retried once per `refreshMs`, not per request. */

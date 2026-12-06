@@ -21,6 +21,7 @@ import { buildOpenApiDocument, documentedOperations } from '../src/openapi/docum
 import type * as S from '../src/openapi/schemas.js';
 import { API_ERROR_CODES } from '../src/openapi/schemas.js';
 import { toYaml } from '../src/openapi/yaml.js';
+import type { InstallationView } from '../src/skills/skill-library.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
 import { KEYRING } from './gateway/gateway-harness.js';
 import { createTestApp } from './helpers.js';
@@ -63,7 +64,11 @@ const viewChecks: [
   Assignable<ArtifactView, z.infer<typeof S.ArtifactView>>,
   SameKeys<TransferTarget, z.infer<typeof S.TransferTarget>>,
   Assignable<TransferTarget, z.infer<typeof S.TransferTarget>>,
+  SameKeys<InstallationView, z.infer<typeof S.SkillInstallationView>>,
+  Assignable<InstallationView, z.infer<typeof S.SkillInstallationView>>,
 ] = [
+  true,
+  true,
   true,
   true,
   true,

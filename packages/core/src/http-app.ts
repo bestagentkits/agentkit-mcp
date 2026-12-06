@@ -49,6 +49,10 @@ import {
   moduleServes,
 } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
+import { createCompositeSkillProvider } from './skills/composite-skill-provider.js';
+import { createSkillLibrary } from './skills/skill-library.js';
+import { SKILLX_TIMEOUT_MS } from './skills/skillx-skills.js';
+import { SkillxClient } from './skillx/client.js';
 import { ensureSchemaCounted, type SqlDatabase } from './store/sql.js';
 import { bindBackground } from './tasks/mcp-tasks.js';
 import {
@@ -72,6 +76,15 @@ export interface GatewayAppDeps extends ServerDeps {
   audit?: AuditSink;
   /** Object storage for artifacts; without it the artifact feature is unavailable. */
   artifactStorage?: ArtifactStorage;
+  /**
+   * Fetch for SkillX registry requests made by the skill library; defaults to the global fetch. The
+   * Node adapter passes one that pins each connection to a public address.
+   */
+  skillxFetch?: (input: string, init: RequestInit) => Promise<Response>;
+  /** Override the SkillX client the skill library uses (tests); `skillxFetch` is then unused. */
+  skillxClient?: SkillxClient;
+  /** Keeps skill-library work that outlives its request alive (Workers: `waitUntil`). */
+  skillLibraryBackground?: (work: Promise<unknown>) => void;
   /**
    * Every module this build ships; defaults to {@link DEFAULT_MODULES}. Each runs only when listed
    * in `MODULES` and available.
@@ -106,6 +119,20 @@ export function resolveRuntime(
     authenticate,
     ...(deps.artifactStorage ? { artifactStorage: deps.artifactStorage } : {}),
   };
+  if (config.skillLibrary && deps.db) {
+    services.skillLibrary = createSkillLibrary({
+      db: deps.db,
+      client:
+        deps.skillxClient ??
+        new SkillxClient({
+          baseUrl: config.skillLibrary.baseUrl,
+          timeoutMs: SKILLX_TIMEOUT_MS,
+          ...(deps.skillxFetch ? { fetch: deps.skillxFetch } : {}),
+        }),
+      ...(deps.artifactStorage ? { storage: deps.artifactStorage } : {}),
+      ...(deps.skillLibraryBackground ? { background: deps.skillLibraryBackground } : {}),
+    });
+  }
   const modules: ModuleState[] = registry.map((module) => {
     if (!config.enabledModules.includes(module.id)) {
       return { module, enabled: false, status: 'not enabled on this instance' };
@@ -329,8 +356,13 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       m.enabled ? { ...m, enabled: false, status: 'unavailable: storage is not ready' } : m,
     ),
   };
+  // Installed library skills are served after the instance's own skills, which win URI collisions.
+  const library = runtime.services.skillLibrary;
+  const serverDeps: GatewayAppDeps = library
+    ? { ...deps, skills: createCompositeSkillProvider({ providers: [deps.skills, library.provider] }) }
+    : deps;
   const factoryFor = (resolved: ResolvedRuntime) => (ctx: McpRequestContext | undefined) =>
-    buildMcpServer(deps, resolved, { authInfo: ctx?.authInfo, era: ctx?.era });
+    buildMcpServer(serverDeps, resolved, { authInfo: ctx?.authInfo, era: ctx?.era });
   const handlerFor = (resolved: ResolvedRuntime) =>
     createMcpHandler(factoryFor(resolved), { legacy: 'stateless', maxRequestBodySize: MCP_MAX_REQUEST_BYTES });
   const handler = handlerFor(runtime);

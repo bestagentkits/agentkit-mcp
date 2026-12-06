@@ -122,6 +122,7 @@ export async function createNodeGateway(
     const app = createGatewayApp({
       config,
       skills,
+      skillxFetch: registryEgress.fetch,
       db,
       modules,
       ...(artifactStorage ? { artifactStorage } : {}),

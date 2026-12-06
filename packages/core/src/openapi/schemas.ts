@@ -2,6 +2,7 @@ import * as z from 'zod/v4';
 import type { ArtifactErrorCode } from '../artifacts/artifact-service.js';
 import { ARTIFACT_MIME_TYPES } from '../artifacts/content-inspection.js';
 import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
+import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
 import { JOB_STATUSES } from '../tasks/job-store.js';
 import type { ConnectionStoreErrorCode } from '../upstream/connection-model.js';
@@ -133,6 +134,8 @@ export const API_ERROR_CODES = [
     'idempotency_conflict',
     'job_expired',
     'job_finished',
+    // Skill library.
+    ...SKILL_LIBRARY_CODES,
     // Artifacts.
     'artifacts_unavailable',
     ...ARTIFACT_CODES,
@@ -593,6 +596,24 @@ export const ArtifactList = z.object({
   usage: ArtifactUsage,
 });
 export const ArtifactEnvelope = z.object({ artifact: ArtifactView });
+
+const SkillPin = z.object({
+  version: z.string(),
+  releaseDigest: z.string().describe('The verified SkillX release digest, `sha256:<hex>`'),
+});
+export const SkillInstallationView = z.object({
+  identity: z.string().describe('The SkillX package, `@publisher/slug`'),
+  version: z.string(),
+  releaseDigest: z.string().describe('The verified release digest the package is pinned to'),
+  enabled: z.boolean().describe("Whether the owner's MCP sessions are served this skill"),
+  previous: z.array(SkillPin).describe('Earlier pins kept for rollback, newest first'),
+  revision: z.number().int().describe('Bumped by every change; send it back to refuse a change on a stale read'),
+  installedAt: timestamp(),
+  updatedAt: timestamp(),
+  uri: z.string().describe("The skill's SKILL.md URI, `skill://<publisher>/<slug>/SKILL.md`"),
+});
+export const SkillInstallationList = z.object({ items: z.array(SkillInstallationView), nextOffset: nextOffset() });
+export const SkillInstallationEnvelope = z.object({ skill: SkillInstallationView });
 export const ArtifactUploadResult = z.object({ artifact: ArtifactView, upload: TransferTarget });
 export const ArtifactFinalizeResult = z.object({
   artifact: ArtifactView,

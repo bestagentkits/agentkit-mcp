@@ -713,6 +713,34 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS approvals_sealed_expiry ON approvals (expires_at) WHERE args_sealed IS NOT NULL',
     ],
   },
+  {
+    id: '0018_skill_library',
+    // Each owner's skill library: one pinned SkillX release per package, with up to three earlier
+    // pins for rollback. Verified manifests are shared, immutable and keyed by release digest, so
+    // the library keeps serving installed skills while the registry is unreachable.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS skill_installations (
+        owner TEXT NOT NULL,
+        identity TEXT NOT NULL,
+        version TEXT NOT NULL,
+        release_digest TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        previous TEXT NOT NULL DEFAULT '[]',
+        revision INTEGER NOT NULL DEFAULT 1,
+        installed_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, identity)
+      )`,
+      `CREATE TABLE IF NOT EXISTS skill_manifests (
+        identity TEXT NOT NULL,
+        version TEXT NOT NULL,
+        release_digest TEXT NOT NULL,
+        document TEXT NOT NULL,
+        stored_at INTEGER NOT NULL,
+        PRIMARY KEY (identity, version, release_digest)
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

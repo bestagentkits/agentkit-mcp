@@ -90,6 +90,12 @@ export interface GatewayConfig {
    */
   skillx?: SkillxConfig;
   /**
+   * `SKILL_LIBRARY_ENABLED`: each owner may install, update, roll back, enable, disable and remove
+   * public SkillX releases in a personal library (management API, `mcp:manage`). Absent when off.
+   * Needs the gateway module and a database.
+   */
+  skillLibrary?: SkillLibraryConfig;
+  /**
    * `SCHEDULED_REFRESH_LIMIT`: most upstream catalogs one scheduled run refreshes. Absent means the
    * gateway default, which fits the Workers Free per-invocation budget. The scheduled run's budget
    * ({@link scheduledRunBudget}) may refresh fewer.
@@ -208,6 +214,11 @@ export type ScheduledRunBudgetPlan = (typeof SCHEDULED_RUN_BUDGET_PLANS)[number]
 /** Upper bound of `SCHEDULED_REFRESH_LIMIT` (and of the scheduled refresh `limit` option). */
 export const MAX_SCHEDULED_REFRESH_LIMIT = 100;
 
+export interface SkillLibraryConfig {
+  /** Bare HTTPS origin of the SkillX registry releases are installed from (`SKILLX_BASE_URL`). */
+  baseUrl: string;
+}
+
 export interface SkillxConfig {
   /** Bare HTTPS origin of the SkillX registry; defaults to https://skillx.sh. */
   baseUrl: string;
@@ -320,6 +331,12 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   }
   const skillx = parseSkillx(env);
   if (skillx) config.skillx = skillx;
+  if (parseBoolean(env, 'SKILL_LIBRARY_ENABLED')) {
+    if (!config.enabledModules.includes('gateway')) {
+      throw new Error('SKILL_LIBRARY_ENABLED needs the gateway module: add gateway to MODULES or unset it');
+    }
+    config.skillLibrary = { baseUrl: skillxBaseUrl(env) };
+  }
   const refreshLimit = parseScheduledRefreshLimit(env.SCHEDULED_REFRESH_LIMIT);
   if (refreshLimit !== undefined) config.scheduledRefreshLimit = refreshLimit;
   const runBudget = parseScheduledRunBudget(env.SCHEDULED_RUN_BUDGET);
@@ -391,15 +408,12 @@ function parseSkillx(env: Record<string, string | undefined>): SkillxConfig | un
   }
   const refs = [...new Set(csv(env.SKILLX_PACKAGES))];
   if (refs.length === 0) {
-    if (env.SKILLX_BASE_URL) throw new Error('SKILLX_BASE_URL is set but SKILLX_PACKAGES is empty');
+    if (env.SKILLX_BASE_URL && !parseBoolean(env, 'SKILL_LIBRARY_ENABLED')) {
+      throw new Error('SKILLX_BASE_URL is set but neither SKILLX_PACKAGES nor SKILL_LIBRARY_ENABLED uses it');
+    }
     return undefined;
   }
-  let baseUrl: string;
-  try {
-    baseUrl = normalizeBaseUrl(env.SKILLX_BASE_URL || SKILLX_DEFAULT_BASE_URL).origin;
-  } catch (error) {
-    throw new Error(`SKILLX_BASE_URL is invalid: ${error instanceof SkillxError ? error.message : 'not a URL'}`);
-  }
+  const baseUrl = skillxBaseUrl(env);
   const identities = new Set<string>();
   for (const [position, ref] of refs.entries()) {
     // Errors name an entry by its 1-based position, never its value, so startup logs can carry them.
@@ -677,6 +691,15 @@ function parsePositiveInteger(
     throw new Error(`${key} must be a whole number of bytes from 1 to ${max}`);
   }
   return n;
+}
+
+/** The SkillX registry origin (`SKILLX_BASE_URL`, default https://skillx.sh), validated. */
+function skillxBaseUrl(env: Record<string, string | undefined>): string {
+  try {
+    return normalizeBaseUrl(env.SKILLX_BASE_URL || SKILLX_DEFAULT_BASE_URL).origin;
+  } catch (error) {
+    throw new Error(`SKILLX_BASE_URL is invalid: ${error instanceof SkillxError ? error.message : 'not a URL'}`);
+  }
 }
 
 function parseBoolean(env: Record<string, string | undefined>, key: string): boolean {

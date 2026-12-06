@@ -45,6 +45,7 @@ services:
       UPSTREAM_ALLOW_PRIVATE_NETWORKS: ${UPSTREAM_ALLOW_PRIVATE_NETWORKS:-}
       SKILLX_PACKAGES: ${SKILLX_PACKAGES:-}
       SKILLX_BASE_URL: ${SKILLX_BASE_URL:-}
+      SKILL_LIBRARY_ENABLED: ${SKILL_LIBRARY_ENABLED:-}
       APP_VERSION: ${APP_VERSION:-}
       APP_COMMIT: ${APP_COMMIT:-}
     # To read the keyring from a Docker secret, uncomment and set

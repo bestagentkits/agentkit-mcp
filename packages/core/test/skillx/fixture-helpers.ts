@@ -59,7 +59,7 @@ export interface RecordedCall {
   authorization: string | null;
 }
 
-export type Route = (url: URL) => Response | Promise<Response>;
+export type Route = (url: URL, init?: RequestInit) => Response | Promise<Response>;
 
 /** A fetch stub that records every call and answers through `route`. No real network is reached. */
 export function stubFetch(route: Route) {
@@ -68,7 +68,7 @@ export function stubFetch(route: Route) {
     const headers = new Headers(init.headers);
     calls.push({ url: input, authorization: headers.get('authorization') });
     if (init.redirect !== 'manual') throw new Error('the client must not follow redirects');
-    return route(new URL(input));
+    return route(new URL(input), init);
   };
   return { fetch, calls };
 }
