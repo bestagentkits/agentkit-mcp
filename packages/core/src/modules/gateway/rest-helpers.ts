@@ -1,10 +1,13 @@
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type * as z from 'zod/v4';
+import { AuditWriteError } from '../../audit/audit.js';
+import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayContext } from './context.js';
 import { REFUSAL_AUDIT_WINDOW_MS } from './limits.js';
+import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 
 /** Hono environment of the management API: the authenticated principal and the gateway context. */
 export interface ApiEnv {
@@ -108,7 +111,11 @@ export async function readBody<T extends z.ZodType>(c: Context, schema: T): Prom
  * subject, client, HTTP method and minute is audited.
  * Returns null when the caller may proceed.
  */
-export async function refuseIfInvoker(c: ApiContext, action: string, target?: string): Promise<Response | null> {
+export async function refuseIfInvoker<E extends ApiEnv>(
+  c: Context<E>,
+  action: string,
+  target?: string,
+): Promise<Response | null> {
   const { gateway, principal } = c.var;
   if (!hasScope(principal, SCOPES.mcpInvoke)) return null;
   // Audited once per client, method and window: a token that keeps retrying cannot flood the audit table.
@@ -134,12 +141,43 @@ export async function refuseIfInvoker(c: ApiContext, action: string, target?: st
 }
 
 /**
+ * Charge a management change to the owner's `api_mutation` limit. Returns the 429 answer (the first
+ * refusal per window audited) or null when the change may proceed.
+ */
+export async function refuseIfMutationLimited<E extends ApiEnv>(c: Context<E>): Promise<Response | null> {
+  const { gateway, principal } = c.var;
+  const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'api_mutation');
+  if (limited.ok) return null;
+  const action = `gateway.api.${c.req.method.toLowerCase()}`;
+  await auditRateLimited(gateway.audit, principal, action, limited, new URL(c.req.url).pathname);
+  c.header('Retry-After', String(limited.retryAfter));
+  return c.json({ error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter }, 429);
+}
+
+/**
+ * The 503 answer to a change that needed durable audit evidence and could not commit it (already
+ * logged by the audit path), or null for any other error. The batch cannot tell which statement
+ * failed, so the answer blames neither.
+ */
+export function auditUnavailable(c: Context, error: unknown): Response | null {
+  if (!(error instanceof AuditWriteError)) return null;
+  return apiError(
+    c,
+    503,
+    'audit_unavailable',
+    error.applied
+      ? 'The change was applied, but its audit record could not be stored; do not repeat it'
+      : 'The change and its audit record could not be committed together, so nothing was applied; try again later',
+  );
+}
+
+/**
  * Refuse a human-review gate to a service principal: it owns its whole tenant and can mint a
  * manage-only token beside its invoke token, so separation of duties cannot stop it vouching for
  * the upstreams it chose itself. The refusal is audited with the reason only, never submitted values.
  */
-export async function refuseServicePrincipal(
-  c: ApiContext,
+export async function refuseServicePrincipal<E extends ApiEnv>(
+  c: Context<E>,
   action: string,
   message: string,
   audit: { target?: string; detail?: Record<string, unknown> } = {},

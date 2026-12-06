@@ -2,29 +2,50 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import type * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
+import { IncidentId, IncidentQuery } from '../../observability/attention-views.js';
+import { DIAGNOSTICS_SCHEMA } from '../../observability/envelope.js';
 import { logFailure } from '../../observability/log-line.js';
 import { ObservabilityQueryError, type ObservabilityService } from '../../observability/query-service.js';
 import type { TraceQueryService } from '../../observability/trace-query.js';
 import { TraceId, TraceSearchQuery } from '../../observability/trace-views.js';
 import { AuditSearchQuery, ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
 import type { ModuleServices } from '../module.js';
+import { type AttentionInbox, type IncidentTransition, transitionIncident } from './attention-inbox.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import {
+  attentionFor,
   consumeObservabilityQuery,
   observabilityFor,
   type RetentionWindows,
   tracesFor,
 } from './observability-tools.js';
 import { rateLimitMessage } from './rate-limit.js';
-import { type ApiEnv, apiError } from './rest-helpers.js';
+import {
+  type ApiEnv,
+  apiError,
+  auditUnavailable,
+  refuseIfInvoker,
+  refuseIfMutationLimited,
+  refuseServicePrincipal,
+} from './rest-helpers.js';
+import { touchServiceTenant } from './service-tenants.js';
 
 /** The management API's variables plus the caller's observability service. */
 interface ObservabilityEnv {
-  Variables: ApiEnv['Variables'] & { observability: ObservabilityService; traces: TraceQueryService };
+  Variables: ApiEnv['Variables'] & {
+    observability: ObservabilityService;
+    traces: TraceQueryService;
+    attention: AttentionInbox;
+  };
 }
 
 /** Query parameters that are numbers on the wire; everything else is validated as text. */
 const NUMERIC = new Set(['limit', 'minDurationMs']);
+/** The audit action of each incident transition. */
+const TRANSITION_ACTION: Record<IncidentTransition, string> = {
+  acknowledge: 'gateway.observability.incident.acknowledge',
+  resolve: 'gateway.observability.incident.resolve',
+};
 /** Query parameters that are booleans on the wire (`true` or `false`). */
 const BOOLEAN = new Set(['error']);
 
@@ -77,9 +98,11 @@ async function answer(c: Context, query: () => Promise<unknown>): Promise<Respon
 }
 
 /**
- * The read-only diagnostics API under `/api/v1/observability`. It is mounted ahead of the management
- * API with its own gate: a bearer token for this resource holding `observability:read` (no
- * `mcp:manage` needed, and holding `mcp:invoke` changes nothing, since nothing here changes state).
+ * The diagnostics API under `/api/v1/observability`. It is mounted ahead of the management API with
+ * its own gate: reads need a bearer token for this resource holding `observability:read` (no
+ * `mcp:manage` needed, and holding `mcp:invoke` changes nothing, since reads change no setting).
+ * The two changes, acknowledging and resolving an Attention Inbox incident, are management changes:
+ * `mcp:manage` without `mcp:invoke`, charged to `api_mutation` and committed with durable audit.
  * Every route answers only the token subject's own records and is charged to its
  * `observability_query` rate limit. A record or invocation of another owner is `404 not_found`,
  * exactly like one that does not exist.
@@ -114,9 +137,13 @@ export function registerObservabilityRoutes(
       throw error;
     }
     if (auth instanceof Response) return withNoStore(auth);
-    if (!hasScope(auth, SCOPES.observabilityRead)) {
-      c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${SCOPES.observabilityRead}"`);
-      return apiError(c, 403, 'insufficient_scope', `This API requires the ${SCOPES.observabilityRead} scope`);
+    // Reads need observability:read; the only changes here (acknowledging and resolving incidents)
+    // are management changes, gated like the management API: mcp:manage without mcp:invoke.
+    const write = c.req.method !== 'GET' && c.req.method !== 'HEAD';
+    const required = write ? SCOPES.mcpManage : SCOPES.observabilityRead;
+    if (!hasScope(auth, required)) {
+      c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${required}"`);
+      return apiError(c, 403, 'insufficient_scope', `This ${write ? 'change' : 'API'} requires the ${required} scope`);
     }
     let gateway: GatewayContext;
     try {
@@ -127,6 +154,19 @@ export function registerObservabilityRoutes(
     }
     c.set('gateway', gateway);
     c.set('principal', auth);
+    if (write) {
+      await touchServiceTenant(gateway.db, auth, gateway.now());
+      const refused = await refuseIfInvoker(
+        c,
+        `gateway.api.${c.req.method.toLowerCase()}`,
+        new URL(c.req.url).pathname,
+      );
+      if (refused) return refused;
+      const limited = await refuseIfMutationLimited(c);
+      if (limited) return limited;
+      await next();
+      return;
+    }
     const limited = await consumeObservabilityQuery(gateway, auth);
     if (limited) {
       c.header('Retry-After', String(limited.retryAfter));
@@ -134,6 +174,7 @@ export function registerObservabilityRoutes(
     }
     c.set('observability', observabilityFor(gateway, retention));
     c.set('traces', tracesFor(gateway));
+    c.set('attention', attentionFor(gateway));
     await next();
   });
 
@@ -191,13 +232,64 @@ export function registerObservabilityRoutes(
 
   api.get('/health', (c) => answer(c, () => c.var.observability.health(c.var.principal.subject)));
 
+  api.get('/health/snapshot', (c) => answer(c, () => c.var.attention.snapshot(c.var.principal.subject)));
+
+  api.get('/incidents', async (c) => {
+    const input = parseQuery(c, IncidentQuery);
+    if (input instanceof Response) return input;
+    return answer(c, () => c.var.attention.listIncidents(c.var.principal.subject, input));
+  });
+
+  api.get('/incidents/:id', async (c) => {
+    const id = IncidentId.safeParse(c.req.param('id'));
+    if (!id.success) return apiError(c, 404, 'not_found', 'No such incident');
+    return answer(c, async () => {
+      const incident = await c.var.attention.getIncident(c.var.principal.subject, id.data);
+      return incident ? { schema: DIAGNOSTICS_SCHEMA, incident } : null;
+    });
+  });
+
+  /**
+   * Acknowledge or resolve an incident. Only a person signed in directly may: the inbox is read with
+   * observability:read, which no other principal holds, so no other principal has incidents, and an
+   * agent acting for the person must not silence the alerts about its own calls.
+   */
+  const transition = (kind: IncidentTransition) => async (c: Context<ObservabilityEnv>) => {
+    const { gateway, principal } = c.var;
+    const id = IncidentId.safeParse(c.req.param('id'));
+    if (!id.success) return apiError(c, 404, 'not_found', 'No such incident');
+    if (principal.kind !== 'user') {
+      return refuseServicePrincipal(
+        c,
+        TRANSITION_ACTION[kind],
+        'Only a person signed in directly can acknowledge or resolve incidents; a service principal or delegated actor cannot',
+        { target: id.data },
+      );
+    }
+    const result = await transitionIncident(gateway.db, gateway.audit, principal, id.data, kind, gateway.now());
+    if (result.ok) return c.json({ schema: DIAGNOSTICS_SCHEMA, incident: result.incident });
+    if (result.error === 'not_found') return apiError(c, 404, 'not_found', 'No such incident');
+    return apiError(
+      c,
+      409,
+      'invalid_transition',
+      kind === 'acknowledge'
+        ? `The incident is ${result.status}; only an open incident can be acknowledged`
+        : 'The incident is already resolved',
+    );
+  };
+  api.post('/incidents/:id/acknowledge', transition('acknowledge'));
+  api.post('/incidents/:id/resolve', transition('resolve'));
+
   api.get('/telemetry', (c) => answer(c, async () => c.var.observability.telemetryStatus()));
 
   // Anything else under this prefix is answered here, after the gate, never by the management API.
   api.all('*', (c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
-    logFailure('gateway.observability', 'api_error', error);
     c.header('Cache-Control', 'no-store');
+    const unavailable = auditUnavailable(c, error);
+    if (unavailable) return unavailable;
+    logFailure('gateway.observability', 'api_error', error);
     return apiError(c, 500, 'internal_error', 'Internal error');
   });
 

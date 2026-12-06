@@ -2,7 +2,20 @@ import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
-import { sealedAuditCursorCodecs, sealedCursorCodec, sealedTraceCursorCodec } from '../../observability/cursor.js';
+import {
+  HealthSnapshot,
+  IncidentEnvelope,
+  IncidentId,
+  IncidentPage,
+  IncidentQuery,
+} from '../../observability/attention-views.js';
+import {
+  sealedAuditCursorCodecs,
+  sealedCursorCodec,
+  sealedIncidentCursorCodec,
+  sealedTraceCursorCodec,
+} from '../../observability/cursor.js';
+import { DIAGNOSTICS_SCHEMA } from '../../observability/envelope.js';
 import {
   createObservabilityService,
   ObservabilityQueryError,
@@ -25,6 +38,7 @@ import {
   WindowQuery,
 } from '../../observability/views.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { type AttentionInbox, createAttentionInbox } from './attention-inbox.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { auditRateLimited, type RateLimitRefusal, rateLimitedToolResult } from './rate-limit.js';
@@ -40,6 +54,9 @@ export const OBSERVABILITY_TOOL_NAMES = [
   'observability_get_telemetry_status',
   'observability_search_traces',
   'observability_get_trace',
+  'observability_get_health_snapshot',
+  'observability_list_incidents',
+  'observability_get_incident',
 ] as const;
 
 /** The audit action a refused observability query is recorded under (first refusal per window). */
@@ -73,6 +90,24 @@ export function tracesFor(ctx: GatewayContext): TraceQueryService {
 }
 
 /**
+ * The health snapshot and Attention Inbox over this gateway's database, connections and exporter,
+ * with inbox cursors sealed by its keyring.
+ */
+export function attentionFor(ctx: GatewayContext): AttentionInbox {
+  return createAttentionInbox({
+    db: ctx.db,
+    now: ctx.now,
+    connections: ctx.connections,
+    cursors: sealedIncidentCursorCodec(ctx.vault),
+    eventsEnabled: ctx.config.mcpEventsEnabled,
+    artifacts: ctx.config.artifactsEnabled ? ctx.artifacts : undefined,
+    exporter: ctx.telemetry,
+    exporterConfigured: ctx.config.otlp !== undefined,
+    localTraces: ctx.traceStore,
+  });
+}
+
+/**
  * Charge one query to the owner's `observability_query` limit; the refusal (audited once per window)
  * or null when the query may run.
  */
@@ -93,6 +128,8 @@ const REMEDIATION: Record<ObservabilityQueryError['code'], string> = {
   not_found: 'Find record ids with observability_search_logs or observability_list_errors.',
 };
 
+const INCIDENT_NOT_FOUND = 'Find your incidents with observability_list_incidents (status all includes resolved ones).';
+
 const TRACE_NOT_FOUND =
   'Find stored traces with observability_search_traces. Traces are sampled and capped, so a request may not have been stored.';
 
@@ -108,13 +145,15 @@ export function registerObservabilityTools(
   retention: RetentionWindows,
 ): void {
   const owner = principal.subject;
-  const run = (query: (service: ObservabilityService, traces: TraceQueryService) => Promise<CallToolResult>) =>
+  const run = (
+    query: (service: ObservabilityService, traces: TraceQueryService, inbox: AttentionInbox) => Promise<CallToolResult>,
+  ) =>
     guarded(async () => {
       const ctx = await load();
       const limited = await consumeObservabilityQuery(ctx, principal);
       if (limited) return rateLimitedToolResult(limited);
       try {
-        return await query(observabilityFor(ctx, retention), tracesFor(ctx));
+        return await query(observabilityFor(ctx, retention), tracesFor(ctx), attentionFor(ctx));
       } catch (error) {
         if (error instanceof ObservabilityQueryError) {
           return toolError(error.code, error.message, REMEDIATION[error.code]);
@@ -268,6 +307,60 @@ export function registerObservabilityTools(
       run(async (_service, traces) => {
         const view = await traces.getTrace(owner, traceId);
         return view ? jsonResult(view) : toolError('not_found', 'No stored trace with this id', TRACE_NOT_FOUND);
+      }),
+  );
+
+  server.registerTool(
+    'observability_get_health_snapshot',
+    {
+      title: 'Functional health snapshot',
+      description:
+        'Report liveness, readiness, a gateway-wide aggregate (no counts, no other users) and the health of your own ' +
+        'gateway functions: connections, auth, catalog drift and refresh, approvals, jobs, MCP Events, artifacts and ' +
+        'rate limits. Each signal is healthy, degraded, failing, unknown or disabled; unknown and disabled are never ' +
+        'healthy. Observed passively: no upstream is contacted and no tool called. Also updates your Attention Inbox; ' +
+        'list it with observability_list_incidents.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: HealthSnapshot,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    () => run(async (_service, _traces, inbox) => jsonResult(await inbox.snapshot(owner))),
+  );
+
+  server.registerTool(
+    'observability_list_incidents',
+    {
+      title: 'Attention Inbox',
+      description:
+        'List your incidents (most recently seen first): conditions such as a failing connection, expiring auth, ' +
+        'quarantined tools, approvals waiting, stuck or failed jobs, failing event deliveries, a full artifact quota, ' +
+        'rate limit refusals or a failing exporter. Each names the affected resource, evidence (audit ids, trace id, ' +
+        'audit search filters) and a suggested next step. Incidents resolve themselves when the condition clears and ' +
+        'reopen when it recurs. Default status active (open and acknowledged); page with nextCursor.',
+      inputSchema: IncidentQuery,
+      outputSchema: IncidentPage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (_service, _traces, inbox) => jsonResult(await inbox.listIncidents(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_get_incident',
+    {
+      title: 'Read an incident',
+      description:
+        'Read one of your incidents by id. Acknowledging or resolving it is a management change: use ' +
+        'POST /api/v1/observability/incidents/{id}/acknowledge or /resolve with a management token.',
+      inputSchema: z.object({ id: IncidentId }).strict(),
+      outputSchema: IncidentEnvelope,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    ({ id }) =>
+      run(async (_service, _traces, inbox) => {
+        const incident = await inbox.getIncident(owner, id);
+        return incident
+          ? jsonResult({ schema: DIAGNOSTICS_SCHEMA, incident })
+          : toolError('not_found', 'No incident with this id', INCIDENT_NOT_FOUND);
       }),
   );
 }
