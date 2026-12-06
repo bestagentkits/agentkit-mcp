@@ -534,7 +534,8 @@ without contacting an upstream or calling a tool.
 - **Migration `0021_attention_incidents`** adds `attention_incidents`: one row per condition,
   unique per owner and fingerprint (rule, resource type and resource id), with severity, status
   (`open`, `acknowledged`, `resolved`), first and last seen, acknowledgement, resolution
-  (`recovered`, `manual`, `disabled`) and a reopen count. `detail` holds gateway-written text,
+  (`recovered`, `manual`, `disabled`, `resource_removed`) and a reopen count. An incident's id is
+  derived from its owner and fingerprint, so two evaluations that insert it concurrently agree. `detail` holds gateway-written text,
   evidence (the owner's related audit record ids, a trace id and Audit Explorer filters) and a
   suggested next step: a link or command naming an existing route or tool, never run by the
   gateway. No upstream text, argument or credential is stored. Index `(owner, last_seen_at)`.
@@ -549,10 +550,14 @@ without contacting an upstream or calling a tool.
   (`GET /api/v1/observability/incidents`) evaluate the owner's inbox: one read of the stored
   incidents, about ten bounded owner-filtered reads, then one batch of only the changes. A
   condition that holds opens its incident or reopens a resolved one; one that cleared resolves as
-  `recovered`; a feature turned off resolves its incidents as `disabled`; a source that could not
-  be read leaves its incidents as they are and is listed in `attention.unevaluated`. The exporter
-  is process-wide and kept in memory, so only a process that has observed a signal opens or
-  recovers its incident.
+  `recovered`; a feature turned off resolves its incidents as `disabled`, a connection the owner
+  disabled as `disabled` and one the owner deleted as `resource_removed`; a source that could not
+  be read leaves its incidents as they are and is listed in `attention.unevaluated`, and an
+  unreadable catalog refresh state leaves refresh-failure incidents alone and reports
+  `connections` as `unknown`. The exporter is process-wide and kept in memory, so only a process
+  whose own latest export outcome is at most 5 minutes old opens, keeps or recovers its incident,
+  and an outcome no newer than what the incident records (its failure time, or its resolution)
+  neither recovers nor reopens it: isolates holding different outcomes do not flap it.
 - **Bounds.** At most 40 rows written per evaluation (recoveries first, refreshes of `lastSeenAt`
   every 5 minutes last), 100 active incidents per owner (`truncated` reports more), and 100
   resolved incidents kept for 30 days, pruned in the same batch. The scheduled path gains no
@@ -575,10 +580,11 @@ it reopens at the next evaluation if the condition still holds.
   `principal_not_allowed` and audited. Only such a person holds `observability:read`, so no other
   principal has incidents, and a delegated actor is the agent the alerts may be about.
 - **Durable audit.** Each change commits with its `gateway.observability.incident.acknowledge` or
-  `.resolve` record through `recordWithChange`, guarded on the incident's status before the change;
-  when they cannot commit together nothing changes and the answer is `503 audit_unavailable`. A
-  change out of order (acknowledging an acknowledged incident, resolving a resolved one) is
-  `409 invalid_transition`.
+  `.resolve` record through `recordWithChange`, guarded on the exact status read before the change,
+  so the audited `from` is the state the change left; when they cannot commit together nothing
+  changes and the answer is `503 audit_unavailable`. The answer is the row as written. A
+  concurrent change that moved the incident first, or a change out of order (acknowledging an
+  acknowledged incident, resolving a resolved one), is `409 invalid_transition`.
 - **No MCP write tool.** The tools only read; no MCP tool manages the gateway, and
   `observability_get_incident` names the REST change instead.
 
