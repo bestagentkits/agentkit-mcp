@@ -568,6 +568,41 @@ describe('usage isolation and caps', () => {
   });
 });
 
+describe('usage report indexes', () => {
+  it('range-scans the owner jobs and deliveries of a window through owner-first indexes', async () => {
+    const { db } = await setup();
+    const plan = async (sql: string, ...values: (string | number)[]) =>
+      (
+        await db
+          .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .bind(...values)
+          .all<{ detail: string }>()
+      ).results
+        .map((row) => row.detail)
+        .join('\n');
+    expect(
+      await plan(
+        'SELECT status, COUNT(*) AS n FROM jobs WHERE owner = ? AND created_at >= ? AND created_at < ? GROUP BY status',
+        'user-1',
+        0,
+        NOW,
+      ),
+    ).toContain('jobs_owner_created_at (owner=? AND created_at>? AND created_at<?)');
+    expect(
+      await plan(
+        `SELECT d.status, COUNT(*) AS n
+           FROM event_subscriptions s JOIN event_deliveries d ON d.subscription_id = s.id
+          WHERE s.owner = ? AND d.owner = ? AND d.updated_at >= ? AND d.updated_at < ?
+          GROUP BY d.status`,
+        'user-1',
+        'user-1',
+        0,
+        NOW,
+      ),
+    ).toContain('event_deliveries_owner_updated_at (owner=? AND updated_at>? AND updated_at<?)');
+  });
+});
+
 describe('usage report charge', () => {
   it('costs units per started week of the window and of the comparison', () => {
     const window = (days: number, compare?: 'previous') => ({

@@ -531,8 +531,11 @@ no existing tool or route changed shape. This increment is backend only.
   refusal), `trace_summaries` (sampled requests, searches and inspections), `jobs`,
   `event_deliveries` (MCP Events on) and `artifacts` (count and declared bytes), all bound to the
   owner and the window ([`usage-query.ts`](../../packages/core/src/observability/usage-query.ts)). No
-  migration, no rollup table, no write on any request, nothing on the scheduled path: the D1 budget
-  constants and the scheduled run are unchanged. Day buckets are UTC days.
+  rollup table, no write on any request, nothing on the scheduled path: the D1 budget constants and
+  the scheduled run are unchanged. Day buckets are UTC days. Migration `0024_observability_indexes`
+  adds owner-first indexes for the jobs and deliveries counts, `jobs (owner, created_at, status)`
+  and `event_deliveries (owner, updated_at)`, so a 31-day window range-scans the owner's rows instead
+  of walking every job or delivery the owner keeps.
 - **Bounded.** Windows are at most 31 days (default 7); `compare=previous` reads the window of the
   same length before for the headline counts. A report is at most 8 statements, a drilldown page
   one. The headline counts, the top tools and the daily counts come from one pass over the owner's
@@ -747,8 +750,8 @@ shape; three routes, one tool and one event type were added.
   incident records nothing, and an incident pruned and raised again (same derived id, reopen count
   0) gets a new event id instead of repeating one a receiver has already seen.
 - **Volume and loops.** The guard also requires fewer than 20 such events of the owner in the last
-  hour; more incidents still open, silently. Migration `0024_observability_indexes` adds the
-  `event_outbox (owner, type, occurred_at)` index that this count reads, so it covers only the
+  hour; more incidents still open, silently. Migration `0024_observability_indexes` adds (among
+  its owner-first indexes) the `event_outbox (owner, type, occurred_at)` index that this count reads, so it covers only the
   owner's own events. The existing per-subscription pending cap applies on
   top. `event_delivery_failure` is never notified (`notify` cannot be turned on for it): a failing
   endpoint would otherwise raise an incident whose notice fails at the same endpoint. Cooldown and

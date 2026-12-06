@@ -901,11 +901,19 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     id: '0024_observability_indexes',
-    // The hourly cap on `attention.incident.opened` notices counts one owner's events of one type
-    // since a time. `(owner, type, occurred_at)` serves that count from the owner's own rows instead
-    // of scanning the last hour of every owner's events through `event_outbox_occurred_at`.
-    // Idempotent.
-    statements: ['CREATE INDEX IF NOT EXISTS event_outbox_owner_type_at ON event_outbox (owner, type, occurred_at)'],
+    // Owner-first indexes for observability reads over a time range. The hourly cap on
+    // `attention.incident.opened` notices counts one owner's events of one type since a time:
+    // `(owner, type, occurred_at)` serves it from the owner's own rows instead of the last hour of
+    // every owner's events. The usage report counts one owner's jobs by `created_at` and deliveries
+    // by `updated_at` over up to 31 days: `(owner, created_at)` and `(owner, updated_at)` range-scan
+    // them, where the existing `(owner, status, created_at)` and `(subscription_id, status)` indexes
+    // would walk every job or delivery the owner keeps. The jobs index also carries `status`, which
+    // the count groups by, so it covers that read and the planner prefers it. Idempotent.
+    statements: [
+      'CREATE INDEX IF NOT EXISTS event_outbox_owner_type_at ON event_outbox (owner, type, occurred_at)',
+      'CREATE INDEX IF NOT EXISTS jobs_owner_created_at ON jobs (owner, created_at, status)',
+      'CREATE INDEX IF NOT EXISTS event_deliveries_owner_updated_at ON event_deliveries (owner, updated_at)',
+    ],
   },
 ];
 
