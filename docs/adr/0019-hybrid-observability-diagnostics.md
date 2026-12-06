@@ -435,16 +435,20 @@ no existing tool or route changed shape. The spans it stores are those of the ex
   cut to the span attribute limit after it); attribute keys must have the gateway's dotted lowercase
   shape and sensitive keys are redacted. On read, every string is scrubbed again and neutralized as
   in the Audit Explorer.
-- **Sampling.** A failed request (an error, a tool error, a JSON-RPC error, an unknown outcome, or
-  any span ending as an error) is stored first, then a refusal or a request of at least 2 seconds,
-  then about 10% of the rest, drawn per request.
+- **Sampling.** A failed request is stored first, then a refusal or a request of at least 2
+  seconds, then about 10% of the rest, drawn per request. Failure is read from the request outcome
+  (an error, a tool error, a JSON-RPC error or an unknown outcome); only when no step set an outcome
+  does a span ending as an error count. A request that succeeded after a failed upstream attempt is
+  therefore not a failure.
 - **Quota and retention, on write.** Each write is one D1 batch of three statements: the insert,
   the owner's cap (250 rows: past it the lowest priority, then oldest, go) and 7-day retention, and
   a sweep of at most 25 expired rows of any owner. Nothing runs on the scheduled path, so
   `SCHEDULED_CONNECTION_QUERIES` and the scheduled budgets are unchanged.
 - **Best effort.** The write runs after the response (Workers `waitUntil`; Node's background drain),
   never fails or delays the request, and a failure is counted per process and logged as a
-  `log/v1` `trace_write_failed` line at most once a minute. Listen streams are not stored.
+  `log/v1` `trace_write_failed` line at most once a minute. The telemetry status
+  (`observability_get_telemetry_status`, `/telemetry`) reports the recorder's per-process counts in
+  `localTraces.recording`: stored, sampled out, skipped, failed, and the last failure time. Listen streams are not stored.
 
 ### Budgets
 
