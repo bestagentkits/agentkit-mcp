@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
 import { auditRows, CREDENTIAL, createGatewayHarness } from './gateway-harness.js';
 
 /**
@@ -33,8 +34,27 @@ function expectRefused(response: { status: number; json: { error?: string; messa
   expect(response.json.message).toContain('nothing was applied');
 }
 
-async function managedConnection() {
-  const h = await createGatewayHarness({}, {}, { content: { calls: [] } });
+/** Runs `race.run` just before the app commits a batch with a statement starting with `prefix`. */
+function raceBefore(prefix: string) {
+  const race = { armed: false, run: async () => {} };
+  const wrapDb = (db: SqlDatabase): SqlDatabase => ({
+    prepare: (sql) => db.prepare(sql),
+    batch: async (statements) => {
+      const hit = statements.some((statement) =>
+        String((statement as SqlStatement & { sql?: string }).sql).startsWith(prefix),
+      );
+      if (race.armed && hit) {
+        race.armed = false;
+        await race.run();
+      }
+      return db.batch(statements);
+    },
+  });
+  return { race, wrapDb };
+}
+
+async function managedConnection(wrapDb?: (db: SqlDatabase) => SqlDatabase) {
+  const h = await createGatewayHarness({}, {}, { content: { calls: [] }, ...(wrapDb ? { wrapDb } : {}) });
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const added = await h.addConnection(manager);
   expect(added.status).toBe(201);
@@ -69,6 +89,35 @@ describe('durable audit for tool and connection access changes', () => {
     // An unknown tool changes nothing and records no success.
     expect((await h.api('PATCH', `/connections/${id}/tools/nope`, manager, { enabled: true })).status).toBe(404);
     expect(await auditRows(h, 'gateway.tool.update')).toHaveLength(1);
+  });
+
+  it('changes neither the flag nor the approval of a tool a refresh changed before the commit', async () => {
+    const { race, wrapDb } = raceBefore('UPDATE catalog_tools SET');
+    const { h, manager, id } = await managedConnection(wrapDb);
+    const row = () =>
+      h.db
+        .prepare(
+          "SELECT enabled, fingerprint, approved_fingerprint FROM catalog_tools WHERE connection_id = ? AND name = 'echo'",
+        )
+        .bind(id)
+        .first<{ enabled: number; fingerprint: string; approved_fingerprint: string | null }>();
+    const before = await row();
+    race.armed = true;
+    race.run = async () => {
+      await h.db
+        .prepare("UPDATE catalog_tools SET fingerprint = 'sha256:changed' WHERE connection_id = ? AND name = 'echo'")
+        .bind(id)
+        .run();
+    };
+    const patched = await h.api('PATCH', `/connections/${id}/tools/echo`, manager, {
+      enabled: false,
+      approve: true,
+      fingerprint: before?.fingerprint,
+    });
+    expect(race.armed).toBe(false);
+    expect(patched).toMatchObject({ status: 409, json: { error: 'fingerprint_mismatch' } });
+    expect(await row()).toEqual({ ...before, fingerprint: 'sha256:changed' });
+    expect(await auditRows(h, 'gateway.tool.update')).toEqual([]);
   });
 
   it('updates a connection only together with its audit row', async () => {
