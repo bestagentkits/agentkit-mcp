@@ -552,6 +552,41 @@ configuration, not by this gateway: it is the residual risk of separation of dut
 
 The 2025-11-25 `-32042` URL elicitation error is not used: its retry carries no approval id.
 
+### Web console (`/console`, `CONSOLE_ENABLED`)
+
+Mounted only with `CONSOLE_ENABLED=true` (it needs the gateway module and `DATA_ENCRYPTION_KEYS`);
+otherwise every `/console` path is `404`. The console is a management client that a person runs in
+a browser; it has no scope or authority of its own
+([ADR 0023](adr/0023-web-console-framework-and-session.md),
+[`console/routes.ts`](../packages/core/src/console/routes.ts)).
+
+**Who may sign in.** The pasted token passes the same acceptance rules as any bearer token
+(signature, issuer, audience, expiry, owner pin). Then the principal must be a `user` (service,
+delegated and enterprise principals are refused with `403 principal_not_allowed`), must not hold
+`mcp:invoke` (`403 separation_of_duties`), and must hold `mcp:manage`, `observability:read` or both
+(`403 insufficient_scope`). These three refusals are audited as `console.session.create` with
+outcome `denied`; a token that does not verify is `401 invalid_token` and is not audited.
+
+**The session.** The token, a random CSRF token and the expiry are sealed into one cookie,
+`__Host-akmcp_console` (`akmcp_console` on loopback HTTP): HttpOnly, `SameSite=Strict`, `Path=/`,
+`Secure` over HTTPS. It expires with the token, or after 8 hours, whichever is first.
+
+| Route                                                     | Purpose                                                                                                                                                                                                                                                        |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /console/session`                                   | Sign in with `{"token": "..."}` (`application/json`, at most 8 KiB, token at most 2,400 characters). Needs a same-origin `Origin`. Answers `201` with the session view (subject, client, scopes, expiry, CSRF token) and sets the cookie                       |
+| `GET /console/session`                                    | The session view, or `401 no_session`                                                                                                                                                                                                                          |
+| `DELETE /console/session`                                 | Sign out: needs `x-console-csrf`; clears the cookie and audits `console.session.end`                                                                                                                                                                           |
+| `GET`, `POST`, `PATCH`, `DELETE` `/console/api/v1/{path}` | Replayed to `/api/v1/{path}` with the session's token as the bearer, so the route's own scope, separation-of-duties, owner and rate-limit checks apply unchanged. Anything but `GET` and `HEAD` needs `x-console-csrf`. A `401` from the API clears the cookie |
+| `GET /console`, `GET /console/{page}`                     | The app shell (`no-store`); `503` when this build has no console bundle                                                                                                                                                                                        |
+| `GET /console/assets/{name}`                              | Content-hashed script and style files (`immutable`)                                                                                                                                                                                                            |
+
+Session and API requests with a foreign `Origin` or a `Sec-Fetch-Site` other than `same-origin`
+answer `403 forbidden_origin`. Console-only error codes: `401 no_session` (no or expired session),
+`403 csrf_failed` (missing or wrong `x-console-csrf`), `400 token_too_large`,
+`415 unsupported_media_type` and `503 temporarily_unavailable` (token verification is down). Every
+console answer carries the console CSP, `X-Frame-Options: DENY`, `nosniff` and
+`Referrer-Policy: no-referrer`.
+
 ### Public routes
 
 With `EMA_ENABLED=true`, the EMA authorization server metadata and `POST /api/v1/ema/token`
