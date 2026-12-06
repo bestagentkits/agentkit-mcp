@@ -12666,7 +12666,9 @@ components:
                 - recovered
                 - manual
                 - disabled
+                - resource_removed
             - type: "null"
+          description: "`recovered`: the condition cleared; `manual`: resolved by you; `disabled`: its feature or connection was turned off; `resource_removed`: its connection was deleted"
         reopenCount:
           type: integer
           description: "Times the condition came back after the incident was resolved"

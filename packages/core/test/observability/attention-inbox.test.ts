@@ -5,10 +5,13 @@ import type { Principal } from '../../src/auth/verifier.js';
 import {
   type AttentionInboxOptions,
   createAttentionInbox,
+  incidentIdFor,
   transitionIncident,
 } from '../../src/modules/gateway/attention-inbox.js';
 import {
+  EXPORTER_OBSERVATION_FRESH_MS,
   INCIDENT_SEEN_REFRESH_MS,
+  IncidentId,
   MAX_ACTIVE_INCIDENTS,
   MAX_INCIDENT_WRITES,
   MAX_RESOLVED_INCIDENTS,
@@ -265,6 +268,30 @@ describe('Attention Inbox rules', () => {
     expect(again.items[0]?.facts.lastErrorCode).toBe('transport_error');
   });
 
+  it('leaves refresh-failure incidents alone and reports connections unknown when the refresh state is unreadable', async () => {
+    w.connections.push(connection());
+    await run(
+      w.db,
+      "INSERT INTO catalog_refresh_state (connection_id, owner, failures) VALUES ('conn-1', ?, 2)",
+      OWNER,
+    );
+    await w.inbox().snapshot(OWNER);
+    expect((await incidents(w.db))[0]).toMatchObject({ status: 'open' });
+    const failing: SqlDatabase = {
+      ...w.db,
+      prepare: (sql) => {
+        if (sql.includes('FROM catalog_refresh_state')) throw new Error('storage unavailable');
+        return w.db.prepare(sql);
+      },
+      batch: (statements) => w.db.batch(statements),
+    };
+    w.clock.now += MINUTE;
+    const snapshot = await w.inbox({ db: failing }).snapshot(OWNER);
+    expect(snapshot.functional.signals.connections).toMatchObject({ status: 'unknown', count: 1 });
+    expect(snapshot.functional.signals.catalogRefresh.status).toBe('unknown');
+    expect((await incidents(w.db))[0]).toMatchObject({ status: 'open', reopen_count: 0 });
+  });
+
   it('reports stale auth and a failing catalog refresh as their own incidents', async () => {
     w.connections.push(
       connection({
@@ -439,6 +466,46 @@ describe('Attention Inbox rules', () => {
     expect((await incidents(w.db))[0]).toMatchObject({ status: 'resolved', resolution: 'recovered' });
   });
 
+  it('acts on fresh export outcomes only, so processes holding older ones do not flap the incident', async () => {
+    const only = (traces: SignalHealth) => ({
+      health: () => ({ traces, metrics: signalHealth({ enabled: false }), logs: signalHealth({ enabled: false }) }),
+    });
+    // Process A saw the collector fail; it has not exported since.
+    const a = w.inbox({
+      exporter: only(signalHealth({ lastSuccessAt: NOW - HOUR, lastFailureAt: NOW - MINUTE })),
+      exporterConfigured: true,
+    });
+    await a.snapshot(OWNER);
+    expect((await incidents(w.db))[0]).toMatchObject({ status: 'open' });
+    // Process B exported successfully after that failure: the collector is back.
+    w.clock.now += MINUTE;
+    const b = w.inbox({
+      exporter: only(signalHealth({ lastSuccessAt: NOW + 30_000, lastFailureAt: NOW - HOUR })),
+      exporterConfigured: true,
+    });
+    await b.snapshot(OWNER);
+    expect((await incidents(w.db))[0]).toMatchObject({ status: 'resolved', resolution: 'recovered' });
+    // A still holds its older failure: it does not re-open the incident.
+    w.clock.now += MINUTE;
+    await a.snapshot(OWNER);
+    expect((await incidents(w.db))[0]).toMatchObject({ status: 'resolved', reopen_count: 0 });
+
+    // A success older than the failure the incident records does not recover it.
+    await run(w.db, 'DELETE FROM attention_incidents');
+    w.clock.now = NOW;
+    await a.snapshot(OWNER);
+    w.clock.now += MINUTE;
+    await w
+      .inbox({ exporter: only(signalHealth({ lastSuccessAt: NOW - 2 * MINUTE })), exporterConfigured: true })
+      .snapshot(OWNER);
+    expect((await incidents(w.db))[0]).toMatchObject({ status: 'open' });
+    // Past the freshness window, A's failure is unobserved: it neither keeps nor raises anything new.
+    w.clock.now = NOW + EXPORTER_OBSERVATION_FRESH_MS + MINUTE;
+    await run(w.db, 'DELETE FROM attention_incidents');
+    await a.snapshot(OWNER);
+    expect(await incidents(w.db)).toEqual([]);
+  });
+
   it('raises approvals waiting too long and rate limits refusing requests', async () => {
     await run(
       w.db,
@@ -478,6 +545,98 @@ describe('Attention Inbox rules', () => {
 
 describe('Attention Inbox lifecycle', () => {
   const failing = () => connection({ status: 'error', lastErrorCode: 'timeout' });
+
+  it('refuses a transition that lost a race, auditing nothing, and answers the row as written', async () => {
+    w.connections.push(failing());
+    const [incident] = (await w.inbox().listIncidents(OWNER, {})).items;
+    const id = incident?.id ?? '';
+    // An acknowledge commits between the resolve's read and its write.
+    const racing: SqlDatabase = {
+      ...w.db,
+      prepare: (sql) => w.db.prepare(sql),
+      batch: async (statements) => {
+        await run(
+          w.db,
+          "UPDATE attention_incidents SET status = 'acknowledged', acknowledged_at = ? WHERE id = ?",
+          NOW + 1,
+          id,
+        );
+        return w.db.batch(statements);
+      },
+    };
+    const audit = sqlAuditSink(w.db);
+    expect(await transitionIncident(racing, audit, person(), id, 'resolve', NOW + 2)).toEqual({
+      ok: false,
+      error: 'invalid_transition',
+      status: 'acknowledged',
+    });
+    const { results } = await w.db
+      .prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action = 'gateway.observability.incident.resolve'")
+      .all<{ n: number }>();
+    expect(results[0]?.n).toBe(0);
+    // Without a race, the answer is the stored row, the earlier acknowledgement included.
+    const resolved = await transitionIncident(w.db, audit, person(), id, 'resolve', NOW + 3);
+    expect(resolved).toMatchObject({
+      ok: true,
+      incident: {
+        status: 'resolved',
+        resolution: 'manual',
+        acknowledgedAt: new Date(NOW + 1).toISOString(),
+        resolvedAt: new Date(NOW + 3).toISOString(),
+      },
+    });
+  });
+
+  it('gives concurrent first evaluations the same incident id', async () => {
+    w.connections.push(failing());
+    // Both evaluations read before either writes.
+    let release: () => void = () => undefined;
+    const bothRead = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let waiting = 0;
+    const gated: SqlDatabase = {
+      ...w.db,
+      prepare: (sql) => w.db.prepare(sql),
+      batch: async (statements) => {
+        waiting += 1;
+        if (waiting === 2) release();
+        await bothRead;
+        return w.db.batch(statements);
+      },
+    };
+    const answers = await Promise.all([
+      w.inbox({ db: gated }).listIncidents(OWNER, {}),
+      w.inbox({ db: gated }).listIncidents(OWNER, {}),
+    ]);
+    const stored = await incidents(w.db);
+    expect(stored).toHaveLength(1);
+    for (const answer of answers) expect(answer.items.map((item) => item.id)).toEqual([stored[0]?.id]);
+    // Each evaluation planned the id derived from owner and fingerprint, so the losing insert named the same row.
+    const derived = await incidentIdFor(OWNER, 'connection_failure/connection/conn-1');
+    expect(stored[0]?.id).toBe(derived);
+    expect(IncidentId.safeParse(derived).success).toBe(true);
+    expect(await incidentIdFor(OWNER, 'connection_failure/connection/conn-1')).toBe(derived);
+    expect(await incidentIdFor('user-2', 'connection_failure/connection/conn-1')).not.toBe(derived);
+    expect(await w.inbox().getIncident(OWNER, stored[0]?.id ?? '')).not.toBeNull();
+  });
+
+  it('closes the incidents of a connection the owner disabled or deleted as such, not as recovered', async () => {
+    w.connections.push(failing(), { ...failing(), id: 'conn-2', name: 'other' }, { ...failing(), id: 'conn-3' });
+    await w.inbox().snapshot(OWNER);
+    expect(await incidents(w.db)).toHaveLength(3);
+    w.connections.splice(0, 3, { ...failing(), enabled: false }, { ...failing(), id: 'conn-3', status: 'connected' });
+    w.clock.now += MINUTE;
+    await w.inbox().snapshot(OWNER);
+    expect((await incidents(w.db)).map((row) => [row.fingerprint, row.status, row.resolution])).toEqual([
+      ['connection_failure/connection/conn-1', 'resolved', 'disabled'],
+      ['connection_failure/connection/conn-2', 'resolved', 'resource_removed'],
+      ['connection_failure/connection/conn-3', 'resolved', 'recovered'],
+    ]);
+    expect((await w.inbox().getIncident(OWNER, (await incidents(w.db))[1]?.id ?? ''))?.resolution).toBe(
+      'resource_removed',
+    );
+  });
 
   it('keeps owners apart', async () => {
     w.connections.push(failing(), { ...failing(), id: 'conn-2', owner: 'user-2', name: 'theirs' });

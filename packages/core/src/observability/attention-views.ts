@@ -27,6 +27,11 @@ export const ARTIFACT_QUOTA_WARNING_RATIO = 0.9;
 export const FAILURE_LOOKBACK_MS = 24 * 60 * 60_000;
 /** A catalog marked stale for longer than this means the scheduled refresh has not caught up. */
 export const REFRESH_STALE_ALERT_MS = 60 * 60_000;
+/**
+ * How recent a process's own export outcome must be to open, keep or recover an `exporter_failure`
+ * incident. Export health is kept in memory per process, so an older outcome is treated as unobserved.
+ */
+export const EXPORTER_OBSERVATION_FRESH_MS = 5 * 60_000;
 
 /** How a signal stands. `unknown` and `disabled` are never healthy. */
 export const SIGNAL_STATUSES = ['healthy', 'degraded', 'failing', 'unknown', 'disabled'] as const;
@@ -54,8 +59,11 @@ export type IncidentSeverity = (typeof INCIDENT_SEVERITIES)[number];
 export const INCIDENT_STATUSES = ['open', 'acknowledged', 'resolved'] as const;
 export type IncidentStatus = (typeof INCIDENT_STATUSES)[number];
 
-/** `recovered`: the condition cleared; `manual`: resolved by the owner; `disabled`: its feature was turned off. */
-export const INCIDENT_RESOLUTIONS = ['recovered', 'manual', 'disabled'] as const;
+/**
+ * `recovered`: the condition cleared; `manual`: resolved by the owner; `disabled`: its feature or its
+ * resource (a connection) was turned off; `resource_removed`: its resource (a connection) was deleted.
+ */
+export const INCIDENT_RESOLUTIONS = ['recovered', 'manual', 'disabled', 'resource_removed'] as const;
 export type IncidentResolution = (typeof INCIDENT_RESOLUTIONS)[number];
 
 export const RESOURCE_TYPES = [
@@ -212,7 +220,12 @@ export const Incident = z.object({
   lastSeenAt: z.string(),
   acknowledgedAt: z.string().nullable(),
   resolvedAt: z.string().nullable(),
-  resolution: z.enum(INCIDENT_RESOLUTIONS).nullable(),
+  resolution: z
+    .enum(INCIDENT_RESOLUTIONS)
+    .nullable()
+    .describe(
+      '`recovered`: the condition cleared; `manual`: resolved by you; `disabled`: its feature or connection was turned off; `resource_removed`: its connection was deleted',
+    ),
   reopenCount: z.number().int().describe('Times the condition came back after the incident was resolved'),
 });
 export type Incident = z.infer<typeof Incident>;

@@ -3,7 +3,9 @@ import {
   APPROVAL_WAIT_ALERT_MS,
   ARTIFACT_QUOTA_WARNING_RATIO,
   AUTH_EXPIRY_WARNING_MS,
+  EXPORTER_OBSERVATION_FRESH_MS,
   FAILURE_LOOKBACK_MS,
+  type IncidentResolution,
   type IncidentRule,
   type IncidentSeverity,
   type OwnerSignal,
@@ -82,6 +84,12 @@ export interface Finding {
   /** Which of the owner's recent failure records relate to it, and how to search for more. */
   related: (record: DiagnosticRecord) => boolean;
   logSearch: Record<string, string>;
+  /**
+   * When the condition was last observed, for a source whose observation can be older than what an
+   * incident already records (export health kept per process): an observation no newer than the
+   * incident's resolution does not re-open it.
+   */
+  observedAt?: number;
 }
 
 /**
@@ -93,6 +101,11 @@ export interface SourceResult {
   state: 'observed' | 'disabled' | 'unknown';
   findings: Finding[];
   unobserved?: string[];
+  /**
+   * When each fingerprint was last observed clear, for a source whose findings carry `observedAt`:
+   * an incident recovers only on a clear observation newer than the condition it records.
+   */
+  clearedAt?: Record<string, number>;
 }
 
 export interface SignalReadDeps {
@@ -172,6 +185,12 @@ export interface CollectedSignals {
   sources: Record<SignalSource, SourceResult>;
   /** The owner's failure records of the lookback window, newest first, for evidence; empty when unreadable. */
   failures: DiagnosticRecord[];
+  /**
+   * Why an incident's resource stopped producing findings when the owner turned it off rather than
+   * it recovering: `disabled` for a disabled connection, `resource_removed` for a deleted one, null
+   * otherwise or when the connections could not be read.
+   */
+  retired: (resource: { resourceType: string; resourceId: string }) => IncidentResolution | null;
 }
 
 /** Reads every source for one owner. Each read is independent: one failing leaves only its own signals unknown. */
@@ -201,8 +220,10 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
     const enabled = list.filter((connection) => connection.enabled);
     const observedAt = max(enabled.flatMap((c) => [c.lastSuccessAt, c.lastErrorAt]));
     const findings: Finding[] = [];
+    const unobserved: string[] = [];
     let failing = 0;
     let degraded = 0;
+    let unread = 0;
     for (const connection of enabled) {
       const failures = refresh?.get(connection.id)?.failures ?? 0;
       const base = {
@@ -242,6 +263,12 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
         });
       } else if (connection.status === 'pending') {
         degraded += 1;
+      } else if (refresh === null) {
+        // Its refresh failures could not be read: neither raised nor recovered this time.
+        unread += 1;
+        unobserved.push(
+          fingerprintOf({ rule: 'connection_failure', resourceType: 'connection', resourceId: connection.id }),
+        );
       } else if (failures > 0) {
         degraded += 1;
         findings.push({
@@ -271,8 +298,10 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
         observedAt,
         degraded,
       );
+    } else if (unread > 0) {
+      signals.connections = ownerSignal('unknown', 'The catalog refresh state could not be read', observedAt, unread);
     } else signals.connections = ownerSignal('healthy', 'Every enabled connection is connected', observedAt, 0);
-    sources.connections = { state: 'observed', findings };
+    sources.connections = { state: 'observed', findings, unobserved };
 
     // The scheduled refresh: the gateway keeps no run log, so freshness is read from what each run
     // leaves on the owner's own connections.
@@ -694,7 +723,7 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
     };
   }
 
-  sources.exporter = exporterSource(deps);
+  sources.exporter = exporterSource(deps, now);
 
   // Evidence: the owner's latest failures of the lookback window, matched to findings in memory.
   const failures =
@@ -710,7 +739,14 @@ export async function collectSignals(deps: SignalReadDeps, owner: string, now: n
       return results.map(auditRecord);
     })) ?? [];
 
-  return { signals, sources, failures };
+  const enabledById = list === null ? null : new Map(list.map((connection) => [connection.id, connection.enabled]));
+  const retired = ({ resourceType, resourceId }: { resourceType: string; resourceId: string }) => {
+    if (enabledById === null || resourceType !== 'connection') return null;
+    const enabled = enabledById.get(resourceId);
+    if (enabled === undefined) return 'resource_removed';
+    return enabled ? null : 'disabled';
+  };
+  return { signals, sources, failures, retired };
 }
 
 /** The state of one exported signal in this process, or null when it has observed nothing yet. */
@@ -724,25 +760,32 @@ export function exporterSignalState(state: SignalHealth): 'failing' | 'degraded'
 
 /**
  * Export failures: the exporter is gateway-wide and kept in memory per process, so only a process
- * that has observed a signal opens or recovers its incident; one that has exported nothing leaves
- * it as it is.
+ * whose own latest export outcome is at most {@link EXPORTER_OBSERVATION_FRESH_MS} old opens, keeps
+ * or recovers its incident; one that has exported nothing lately leaves it as it is. Each finding
+ * and clear outcome carries its time, so a process holding an older outcome than the incident
+ * records neither re-opens nor recovers it.
  */
-function exporterSource(deps: SignalReadDeps): SourceResult {
+function exporterSource(deps: SignalReadDeps, now: number): SourceResult {
   if (!deps.exporterConfigured) return { state: 'disabled', findings: [] };
   if (!deps.exporter) return { state: 'unknown', findings: [] };
   const health = deps.exporter.health();
   const findings: Finding[] = [];
   const unobserved: string[] = [];
+  const clearedAt: Record<string, number> = {};
   for (const signal of OTLP_SIGNALS) {
     const state = health[signal];
     if (!state.enabled) continue;
     const resource = { rule: 'exporter_failure' as const, resourceType: 'exporter' as const, resourceId: signal };
     const status = exporterSignalState(state);
-    if (status === null) {
+    const latest = max([state.lastSuccessAt, state.lastFailureAt, state.lastDropAt]);
+    if (status === null || latest === null || now - latest > EXPORTER_OBSERVATION_FRESH_MS) {
       unobserved.push(fingerprintOf(resource));
       continue;
     }
-    if (status === 'healthy') continue;
+    if (status === 'healthy') {
+      clearedAt[fingerprintOf(resource)] = state.lastSuccessAt ?? latest;
+      continue;
+    }
     findings.push({
       ...resource,
       resourceName: signal,
@@ -760,7 +803,8 @@ function exporterSource(deps: SignalReadDeps): SourceResult {
       },
       related: () => false,
       logSearch: {},
+      observedAt: max([state.lastFailureAt, status === 'failing' ? state.lastDropAt : null]) ?? latest,
     });
   }
-  return { state: 'observed', findings, unobserved };
+  return { state: 'observed', findings, unobserved, clearedAt };
 }

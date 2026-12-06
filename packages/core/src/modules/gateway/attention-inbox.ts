@@ -30,7 +30,7 @@ import { logFailure } from '../../observability/log-line.js';
 import { ObservabilityQueryError } from '../../observability/query-service.js';
 import type { TraceStoreStats } from '../../observability/trace-store.js';
 import { DEFAULT_PAGE_SIZE } from '../../observability/views.js';
-import { batchChanges, type SqlDatabase, type SqlStatement, type SqlValue } from '../../store/sql.js';
+import { batchRows, type SqlDatabase, type SqlStatement, type SqlValue } from '../../store/sql.js';
 import { OTLP_SIGNALS } from '../../telemetry/otlp-exporter.js';
 import {
   type CollectedSignals,
@@ -50,7 +50,8 @@ import {
  * The Attention Inbox: owner-bound incidents raised from the passive signals of
  * {@link collectSignals}. The inbox is evaluated when its owner reads it or the health snapshot,
  * never on the scheduled path: a condition that holds opens (or re-opens) its one incident, a
- * condition that cleared resolves it as `recovered`, and nothing is retried, revealed or changed
+ * condition that cleared resolves it as `recovered` (as `disabled` or `resource_removed` when the
+ * owner disabled or deleted its connection), and nothing is retried, revealed or changed
  * beyond these rows. Each evaluation writes at most {@link MAX_INCIDENT_WRITES} rows, keeps at most
  * {@link MAX_ACTIVE_INCIDENTS} active and {@link MAX_RESOLVED_INCIDENTS} resolved incidents per
  * owner, and prunes resolved ones after {@link RESOLVED_INCIDENT_RETENTION_DAYS} days.
@@ -94,6 +95,8 @@ interface IncidentDetail {
   facts: Record<string, Fact>;
   evidence: Evidence;
   nextStep: NextStep;
+  /** When the condition was last observed, for a source whose findings carry it; never shown. */
+  observedAt?: number | null;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -147,9 +150,26 @@ export function incidentView(row: IncidentRow): Incident {
   };
 }
 
+/**
+ * The id of the owner's incident for a fingerprint: derived, so two evaluations that insert the same
+ * new incident concurrently agree on it, whichever insert wins. Formatted as a UUID (version 8).
+ */
+export async function incidentIdFor(owner: string, fingerprint: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`attention-incident\n${owner}\n${fingerprint}`),
+  );
+  const bytes = new Uint8Array(digest).slice(0, 16);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 function detailOf(finding: Finding, failures: CollectedSignals['failures']): IncidentDetail {
   const related = failures.filter(finding.related);
   return {
+    ...(finding.observedAt === undefined ? {} : { observedAt: finding.observedAt }),
     resourceName: finding.resourceName,
     title: finding.title,
     summary: finding.summary,
@@ -190,6 +210,7 @@ function planWrites(
   rows: IncidentRow[],
   collected: CollectedSignals,
   now: number,
+  ids: Map<string, string>,
 ): Plan {
   const byFingerprint = new Map(rows.map((row) => [row.fingerprint, row]));
   const desired = new Map<string, Finding>();
@@ -206,9 +227,15 @@ function planWrites(
     if (!isActive(row.status) || desired.has(row.fingerprint) || unobserved.has(row.fingerprint)) continue;
     const rule = (INCIDENT_RULES as readonly string[]).includes(row.rule) ? (row.rule as IncidentRule) : null;
     if (rule === null) continue;
-    const state = collected.sources[RULE_SOURCE[rule]].state;
-    if (state === 'unknown') continue;
-    const resolution: IncidentResolution = state === 'disabled' ? 'disabled' : 'recovered';
+    const source = collected.sources[RULE_SOURCE[rule]];
+    if (source.state === 'unknown') continue;
+    // A condition recorded with its time recovers only on a clear observation newer than it.
+    const recorded = parseDetail(row.detail).observedAt;
+    if (typeof recorded === 'number' && !((source.clearedAt?.[row.fingerprint] ?? -1) > recorded)) continue;
+    const resolution: IncidentResolution =
+      source.state === 'disabled'
+        ? 'disabled'
+        : (collected.retired({ resourceType: row.resource_type, resourceId: row.resource_id }) ?? 'recovered');
     // The active count is not lowered here: a recovery the write cap defers must not make room.
     ops.push({
       rank: 0,
@@ -229,6 +256,11 @@ function planWrites(
   );
   for (const [fingerprint, finding] of holding) {
     const row = byFingerprint.get(fingerprint);
+    // An observation older than what the incident already records changes nothing.
+    if (row && finding.observedAt !== undefined) {
+      const recorded = row.status === 'resolved' ? row.resolved_at : parseDetail(row.detail).observedAt;
+      if (typeof recorded === 'number' && finding.observedAt <= recorded) continue;
+    }
     const detail = JSON.stringify(detailOf(finding, collected.failures));
     if (!row || row.status === 'resolved') {
       if (active >= MAX_ACTIVE_INCIDENTS) {
@@ -237,7 +269,8 @@ function planWrites(
       }
       active += 1;
       if (!row) {
-        const id = crypto.randomUUID();
+        const id = ids.get(fingerprint);
+        if (id === undefined) continue;
         const inserted: IncidentRow = {
           id,
           owner,
@@ -405,7 +438,16 @@ export function createAttentionInbox(options: AttentionInboxOptions): AttentionI
     }
     const collected = await collectSignals(options, owner, now);
     const unevaluated = INCIDENT_RULES.filter((rule) => collected.sources[RULE_SOURCE[rule]].state === 'unknown');
-    const plan = planWrites(db, owner, rows, collected, now);
+    const stored = new Set(rows.map((row) => row.fingerprint));
+    const fresh = Object.values(collected.sources)
+      .flatMap((source) => source.findings.map(fingerprintOf))
+      .filter((fingerprint) => !stored.has(fingerprint));
+    const ids = new Map(
+      await Promise.all(
+        fresh.map(async (fingerprint) => [fingerprint, await incidentIdFor(owner, fingerprint)] as const),
+      ),
+    );
+    const plan = planWrites(db, owner, rows, collected, now, ids);
     if (plan.statements.length === 0) return { ready: true, collected, rows, truncated: plan.truncated, unevaluated };
     try {
       await db.batch(plan.statements);
@@ -627,7 +669,8 @@ export async function transitionIncident(
   const from = FROM[kind];
   if (!from.includes(row.status as IncidentStatus))
     return { ok: false, error: 'invalid_transition', status: row.status };
-  const marks = from.map(() => '?').join(', ');
+  // Guarded on the exact status read, so the audited `from` is the state the change left; a
+  // concurrent transition that moved it first makes this one answer invalid_transition.
   const set =
     kind === 'acknowledge'
       ? "status = 'acknowledged', acknowledged_at = ?, updated_at = ?"
@@ -635,8 +678,8 @@ export async function transitionIncident(
   const [result] = await recordWithChange(db, audit, principal, {
     statements: [
       db
-        .prepare(`UPDATE attention_incidents SET ${set} WHERE owner = ? AND id = ? AND status IN (${marks})`)
-        .bind(now, now, owner, id, ...from),
+        .prepare(`UPDATE attention_incidents SET ${set} WHERE owner = ? AND id = ? AND status = ? RETURNING ${COLUMNS}`)
+        .bind(now, now, owner, id, row.status),
     ],
     event: {
       action: `gateway.observability.incident.${kind}`,
@@ -645,21 +688,19 @@ export async function transitionIncident(
       detail: { rule: row.rule, from: row.status },
     },
     guard: {
-      sql: `EXISTS (SELECT 1 FROM attention_incidents WHERE owner = ? AND id = ? AND status IN (${marks}))`,
-      params: [owner, id, ...from],
+      sql: 'EXISTS (SELECT 1 FROM attention_incidents WHERE owner = ? AND id = ? AND status = ?)',
+      params: [owner, id, row.status],
     },
     before: true,
-    applied: (results) => batchChanges(results[0]) > 0,
+    applied: (results) => batchRows(results[0]).length > 0,
   });
-  if (batchChanges(result) === 0) {
+  // The incident as written, read back by the update itself.
+  const [updated] = batchRows<IncidentRow>(result);
+  if (!updated) {
     const current = await readIncident(db, owner, id);
     return current
       ? { ok: false, error: 'invalid_transition', status: current.status }
       : { ok: false, error: 'not_found' };
   }
-  const updated: IncidentRow =
-    kind === 'acknowledge'
-      ? { ...row, status: 'acknowledged', acknowledged_at: now, updated_at: now }
-      : { ...row, status: 'resolved', resolution: 'manual', resolved_at: now, updated_at: now };
   return { ok: true, incident: incidentView(updated) };
 }
