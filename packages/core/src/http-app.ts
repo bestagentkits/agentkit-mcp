@@ -9,7 +9,7 @@ import { type Context, Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { COMPOSED_HANDLER } from 'hono/utils/constants';
 import type { ArtifactStorage } from './artifacts/storage.js';
-import { type AuditSink, logAuditSink, sqlAuditSink } from './audit/audit.js';
+import { type AuditSink, AuditWriteError, logAuditSink, recordDurably, sqlAuditSink } from './audit/audit.js';
 import { rateLimitKey } from './auth/principal.js';
 import { SCOPES } from './auth/scopes.js';
 import {
@@ -692,12 +692,28 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       // audit record and trace of /api/v1 applies to it unchanged.
       dispatch: (request, c) => Promise.resolve(app.fetch(request, c.env, executionContextOf(c))),
       audit: async (principal, event) => {
-        if (!audit || !(await schemaReady())) return;
+        if (!(await schemaReady())) return;
         try {
           await audit.record(principal, event);
         } catch (error) {
           logFailure('console', 'audit_failed', error);
         }
+      },
+      recordSignIn: async (principal, event) => {
+        if (!db || !(await schemaReady())) throw new AuditWriteError(false);
+        await recordDurably(db, audit, principal, event);
+      },
+      chargeSignIn: async (principal) => {
+        if (!(await schemaReady())) throw new Error('storage is not ready');
+        for (const state of runtime.modules) {
+          if (!state.enabled || !state.module.chargeManagementChange) continue;
+          return state.module.chargeManagementChange(
+            routeServices(runtime.services, state.module),
+            principal,
+            'console.session.create',
+          );
+        }
+        return { ok: true };
       },
       ...(deps.consoleNow ? { now: deps.consoleNow } : {}),
     });

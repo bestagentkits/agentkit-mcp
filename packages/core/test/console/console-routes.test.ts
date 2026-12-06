@@ -28,8 +28,24 @@ const READ = 'observability:read';
 
 type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
 
-async function harness(extra: Parameters<typeof createGatewayHarness>[2] = {}) {
-  return createGatewayHarness(ON, {}, { consoleAssets: ASSETS, ...extra });
+async function harness(
+  extra: Parameters<typeof createGatewayHarness>[2] = {},
+  moduleOptions: Parameters<typeof createGatewayHarness>[1] = {},
+) {
+  return createGatewayHarness(ON, moduleOptions, { consoleAssets: ASSETS, ...extra });
+}
+
+/** Make inserting an audit row of `action` fail, as a storage outage on that table would. */
+async function breakAudit(h: Harness, action: string) {
+  // Any module route prepares the schema first.
+  expect((await h.api('GET', '/connections', await h.token(MANAGE))).status).toBe(200);
+  await h.db
+    .prepare(
+      `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events
+       WHEN NEW.action = '${action}' BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`,
+    )
+    .run();
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
 }
 
 function req(h: Harness, method: string, path: string, init: { headers?: Record<string, string>; body?: string } = {}) {
@@ -250,6 +266,55 @@ describe('console session', () => {
     expect((await auditRows(h, 'console.session.end')).map((row) => row.outcome)).toEqual(['success']);
   });
 
+  it('opens no session when the sign-in cannot be audited', async () => {
+    const h = await harness();
+    await breakAudit(h, 'console.session.create');
+    const { res, json, setCookie } = await signIn(h, await h.token(MANAGE));
+    expect(res.status).toBe(503);
+    expect(json.error).toBe('audit_unavailable');
+    expect(setCookie).toBe('');
+    expect(await auditRows(h, 'console.session.create')).toEqual([]);
+  });
+
+  it('keeps refused sign-ins best effort: the refusal answers the same when its record is lost', async () => {
+    const h = await harness();
+    await breakAudit(h, 'console.session.create');
+    const { res, json } = await signIn(h, await h.token(`${MANAGE} mcp:invoke`));
+    expect(res.status).toBe(403);
+    expect(json.error).toBe('separation_of_duties');
+  });
+
+  it('signs out even when the sign-out cannot be audited', async () => {
+    const h = await harness();
+    const { cookie, csrf } = await signIn(h, await h.token(MANAGE));
+    await breakAudit(h, 'console.session.end');
+    const res = await req(h, 'DELETE', '/console/session', {
+      headers: { cookie, origin: ORIGIN, 'x-console-csrf': csrf },
+    });
+    expect(res.status).toBe(204);
+    expect(res.headers.get('set-cookie')).toMatch(/Max-Age=0/);
+  });
+
+  it('charges each sign-in of a verified token, refused ones included, to the management limit', async () => {
+    const h = await harness({}, { rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 2 }] } });
+    expect((await signIn(h, await h.token(MANAGE))).res.status).toBe(201);
+    expect((await signIn(h, await h.token(`${MANAGE} mcp:invoke`))).res.status).toBe(403);
+    const limited = await signIn(h, await h.token(MANAGE));
+    expect(limited.res.status).toBe(429);
+    expect(limited.json.error).toBe('rate_limited');
+    expect(Number(limited.res.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(limited.setCookie).toBe('');
+    // An invalid token costs nothing: it names no one to charge and writes nothing.
+    expect((await signIn(h, 'not-a-jwt')).res.status).toBe(401);
+    expect((await auditRows(h, 'console.session.create')).map((row) => [row.outcome, row.detail.reason])).toEqual([
+      ['success', undefined],
+      ['denied', 'separation_of_duties'],
+      ['denied', 'rate_limited'],
+    ]);
+    // Another person has their own limit.
+    expect((await signIn(h, await h.token(MANAGE, 'user-2'))).res.status).toBe(201);
+  });
+
   it('binds the sealed session to the instance', async () => {
     const now = Math.floor(Date.now() / 1000);
     const session = {
@@ -330,6 +395,34 @@ describe('console API proxy', () => {
     const ok = await req(h, 'POST', path, { headers: { cookie, origin: ORIGIN, 'x-console-csrf': csrf } });
     expect(ok.status).toBe(200);
     expect(((await ok.json()) as { ok: boolean }).ok).toBe(true);
+  });
+
+  it('replays only the connection test and refresh as changes; any other change is refused', async () => {
+    const h = await harness();
+    const manage = await h.token(MANAGE, 'user-1', 'ak-cli');
+    expect((await h.addConnection(manage)).status).toBe(201);
+    const id = (await h.api('GET', '/connections', manage)).json.items[0].id as string;
+    const { cookie, csrf } = await signIn(h, manage);
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const refused: [string, string, string][] = [
+      ['DELETE', `/connections/${id}`, 'GET, HEAD'],
+      ['PATCH', `/connections/${id}`, 'GET, HEAD'],
+      ['POST', '/connections', 'GET, HEAD'],
+      ['PATCH', '/observability/attention/rules/connection_failure', 'GET, HEAD'],
+      ['PUT', `/connections/${id}/test`, 'POST'],
+      ['DELETE', `/connections/${id}/refresh`, 'POST'],
+    ];
+    for (const [method, path, allow] of refused) {
+      const res = await req(h, method, `/console/api/v1${path}`, { headers, body: '{}' });
+      expect(res.status, `${method} ${path}`).toBe(405);
+      expect(res.headers.get('allow')).toBe(allow);
+      expect(((await res.json()) as { error: string }).error).toBe('method_not_allowed');
+    }
+    // Nothing reached the API: the connection is still there, and no change was audited.
+    expect((await h.api('GET', `/connections/${id}`, manage)).status).toBe(200);
+    expect(await auditRows(h, 'gateway.api.delete')).toEqual([]);
+    const refresh = await req(h, 'POST', `/console/api/v1/connections/${id}/refresh`, { headers, body: '{}' });
+    expect(refresh.status).not.toBe(405);
   });
 
   it('never reaches outside /api/v1', async () => {

@@ -1,4 +1,5 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
+import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { enterpriseScopedContext } from '../../enterprise/ema-scope.js';
@@ -41,7 +42,13 @@ import { registerCallTool } from './meta-call-tool.js';
 import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { registerObservabilityTools } from './observability-tools.js';
-import { createRateLimiter, purgeExpiredRateLimits, resolveRateLimitRules } from './rate-limit.js';
+import {
+  auditRateLimited,
+  createRateLimiter,
+  purgeExpiredRateLimits,
+  rateLimitMessage,
+  resolveRateLimitRules,
+} from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
   affordableUnits,
@@ -624,6 +631,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     scopeChallenge: gatewayScopeChallenge,
     registerRoutes(app, services) {
       registerGatewayRoutes(app, services, load, retention);
+    },
+    async chargeManagementChange(services, principal, action) {
+      const { db } = services;
+      if (!db) return { ok: true };
+      const limiter = createRateLimiter(db, { now: options.now ?? Date.now, rules: rateLimitRules });
+      const limited = await limiter.checkAndConsume(rateLimitKey(principal), 'api_mutation');
+      if (limited.ok) return { ok: true };
+      await auditRateLimited(services.audit, principal, action, limited);
+      return { ok: false, retryAfter: limited.retryAfter, message: rateLimitMessage(limited) };
     },
     purgeExpired(db) {
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), ...retention });

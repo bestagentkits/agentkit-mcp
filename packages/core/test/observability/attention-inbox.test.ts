@@ -506,6 +506,26 @@ describe('Attention Inbox rules', () => {
     expect(await incidents(w.db)).toEqual([]);
   });
 
+  it('re-opens an exporter incident on a failure newer than the clear, even when observed after the resolution', async () => {
+    const only = (traces: SignalHealth) => ({
+      health: () => ({ traces, metrics: signalHealth({ enabled: false }), logs: signalHealth({ enabled: false }) }),
+    });
+    await w
+      .inbox({ exporter: only(signalHealth({ lastFailureAt: NOW - MINUTE })), exporterConfigured: true })
+      .snapshot(OWNER);
+    expect((await incidents(w.db))[0]).toMatchObject({ status: 'open' });
+    // B exported successfully at +10 s; A then failed at +20 s; B's read resolves the incident at +1 min.
+    const b = w.inbox({ exporter: only(signalHealth({ lastSuccessAt: NOW + 10_000 })), exporterConfigured: true });
+    const a = w.inbox({ exporter: only(signalHealth({ lastFailureAt: NOW + 20_000 })), exporterConfigured: true });
+    w.clock.now = NOW + MINUTE;
+    await b.snapshot(OWNER);
+    expect((await incidents(w.db))[0]).toMatchObject({ status: 'resolved', resolution: 'recovered' });
+    // A's failure is older than the resolution but newer than the clear it was based on.
+    w.clock.now = NOW + 2 * MINUTE;
+    await a.snapshot(OWNER);
+    expect((await incidents(w.db))[0]).toMatchObject({ status: 'open', reopen_count: 1 });
+  });
+
   it('raises approvals waiting too long and rate limits refusing requests', async () => {
     await run(
       w.db,

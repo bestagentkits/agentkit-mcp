@@ -899,6 +899,14 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0024_observability_indexes',
+    // The hourly cap on `attention.incident.opened` notices counts one owner's events of one type
+    // since a time. `(owner, type, occurred_at)` serves that count from the owner's own rows instead
+    // of scanning the last hour of every owner's events through `event_outbox_occurred_at`.
+    // Idempotent.
+    statements: ['CREATE INDEX IF NOT EXISTS event_outbox_owner_type_at ON event_outbox (owner, type, occurred_at)'],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

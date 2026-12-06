@@ -93,11 +93,16 @@ export interface HealthzView {
 /** The session as `/console/session` reports it. */
 export type SessionView = T.ConsoleSessionView;
 
-/** Fill `{name}` placeholders (encoded as one path segment each) and append the query. */
+/**
+ * Fill `{name}` placeholders (encoded as one path segment each) and append the query. A missing,
+ * empty, `.` or `..` parameter throws.
+ */
 export function buildPath(template: string, params: Readonly<Record<string, string>> = {}, query: Query = {}): string {
   const path = template.replace(/\{([A-Za-z]+)\}/g, (_, name: string) => {
     const value = params[name];
     if (value === undefined || value === '') throw new Error(`Missing path parameter ${name}`);
+    // encodeURIComponent leaves dots alone, so the browser would resolve these to another path.
+    if (value === '.' || value === '..') throw new Error(`Invalid path parameter ${name}`);
     return encodeURIComponent(value);
   });
   const search = new URLSearchParams();

@@ -68,6 +68,11 @@ import {
 const DAY_MS = 86_400_000;
 /** Related audit records an incident links to. */
 const EVIDENCE_RECORDS = 5;
+/**
+ * Fingerprints one pending-cleanup statement binds, with the owner: well within D1's 100 bound
+ * parameters per statement, which a single statement over every stale row could exceed.
+ */
+const PENDING_DELETE_CHUNK = 49;
 /** Rows one evaluation reads: every row the bounds allow, plus one evaluation's inserts. */
 const ROWS_READ = MAX_ACTIVE_INCIDENTS + MAX_RESOLVED_INCIDENTS + MAX_INCIDENT_WRITES;
 /** A trace store write failure this recent marks local trace recording degraded. */
@@ -105,6 +110,11 @@ interface IncidentDetail {
   nextStep: NextStep;
   /** When the condition was last observed, for a source whose findings carry it; never shown. */
   observedAt?: number | null;
+  /**
+   * When the clear that resolved the incident was observed, for a source whose clear outcomes carry
+   * it; a later finding re-opens the incident only when it is newer than this. Never shown.
+   */
+  clearedAt?: number | null;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -212,6 +222,11 @@ interface Notice {
   resourceType: string;
   resourceId: string;
   reopenCount: number;
+  /**
+   * When the incident row was first seen: its generation. A pruned incident that returns keeps its
+   * derived id but starts a new generation, so its event id never repeats an earlier one.
+   */
+  firstSeenAt: number;
 }
 
 interface Plan {
@@ -277,7 +292,7 @@ function planWrites(
     pending?.has(fingerprint)
       ? [db.prepare('DELETE FROM attention_pending WHERE owner = ? AND fingerprint = ?').bind(owner, fingerprint)]
       : [];
-  const noticeOf = (id: string, finding: Finding, reopenCount: number): Notice | undefined =>
+  const noticeOf = (id: string, finding: Finding, reopenCount: number, firstSeenAt: number): Notice | undefined =>
     settings[finding.rule].notify
       ? {
           incidentId: id,
@@ -286,6 +301,7 @@ function planWrites(
           resourceType: finding.resourceType,
           resourceId: finding.resourceId,
           reopenCount,
+          firstSeenAt,
         }
       : undefined;
   let active = rows.filter((row) => isActive(row.status)).length;
@@ -304,16 +320,19 @@ function planWrites(
       source.state === 'disabled'
         ? 'disabled'
         : (collected.retired({ resourceType: row.resource_type, resourceId: row.resource_id }) ?? 'recovered');
+    // The time the clear was observed, kept so a later re-open compares with it, not with now.
+    const clearedAt = source.clearedAt?.[row.fingerprint];
+    const detail = clearedAt === undefined ? row.detail : JSON.stringify({ ...parseDetail(row.detail), clearedAt });
     // The active count is not lowered here: a recovery the write cap defers must not make room.
     ops.push({
       rank: 0,
       statement: db
         .prepare(
-          `UPDATE attention_incidents SET status = 'resolved', resolution = ?, resolved_at = ?, updated_at = ?
+          `UPDATE attention_incidents SET status = 'resolved', resolution = ?, resolved_at = ?, detail = ?, updated_at = ?
             WHERE owner = ? AND id = ? AND status IN ('open', 'acknowledged')`,
         )
-        .bind(resolution, now, now, owner, row.id),
-      apply: () => Object.assign(after.get(row.id) ?? {}, { status: 'resolved', resolution, resolved_at: now }),
+        .bind(resolution, now, detail, now, owner, row.id),
+      apply: () => Object.assign(after.get(row.id) ?? {}, { status: 'resolved', resolution, resolved_at: now, detail }),
     });
   }
 
@@ -324,9 +343,11 @@ function planWrites(
   );
   for (const [fingerprint, finding] of holding) {
     const row = byFingerprint.get(fingerprint);
-    // An observation older than what the incident already records changes nothing.
+    // An observation older than what the incident already records (the condition, or the clear
+    // that resolved it) changes nothing.
     if (row && finding.observedAt !== undefined) {
-      const recorded = row.status === 'resolved' ? row.resolved_at : parseDetail(row.detail).observedAt;
+      const stored = parseDetail(row.detail);
+      const recorded = row.status === 'resolved' ? (stored.clearedAt ?? row.resolved_at) : stored.observedAt;
       if (typeof recorded === 'number' && finding.observedAt <= recorded) continue;
     }
     const detail = JSON.stringify(detailOf(finding, collected.failures));
@@ -379,7 +400,7 @@ function planWrites(
               now,
             ),
           extra: clearPending(fingerprint),
-          ...withNotice(noticeOf(id, finding, 0)),
+          ...withNotice(noticeOf(id, finding, 0, now)),
           apply: () => after.set(id, inserted),
         });
       } else {
@@ -394,7 +415,7 @@ function planWrites(
             )
             .bind(finding.severity, detail, now, now, owner, row.id),
           extra: clearPending(fingerprint),
-          ...withNotice(noticeOf(row.id, finding, row.reopen_count + 1)),
+          ...withNotice(noticeOf(row.id, finding, row.reopen_count + 1, row.first_seen_at)),
           apply: () =>
             Object.assign(after.get(row.id) ?? {}, {
               status: 'open',
@@ -440,13 +461,14 @@ function planWrites(
       const rule = INCIDENT_RULES.find((name) => fingerprint.startsWith(`${name}/`));
       return rule === undefined || collected.sources[RULE_SOURCE[rule]].state !== 'unknown';
     });
-    if (stale.length > 0) {
+    for (let start = 0; start < stale.length; start += PENDING_DELETE_CHUNK) {
+      const chunk = stale.slice(start, start + PENDING_DELETE_CHUNK);
       statements.push(
         db
           .prepare(
-            `DELETE FROM attention_pending WHERE owner = ? AND fingerprint IN (${stale.map(() => '?').join(', ')})`,
+            `DELETE FROM attention_pending WHERE owner = ? AND fingerprint IN (${chunk.map(() => '?').join(', ')})`,
           )
-          .bind(owner, ...stale),
+          .bind(owner, ...chunk),
       );
     }
   }
@@ -577,17 +599,25 @@ export function createAttentionInbox(options: AttentionInboxOptions): AttentionI
 
   /**
    * The `attention.incident.opened` events of the incidents an evaluation opens, each recorded only
-   * when its incident committed open with the expected reopen count and the owner's inbox recorded
+   * when its incident committed open with the expected generation and reopen count and the owner's inbox recorded
    * fewer than {@link MAX_ALERT_NOTIFICATIONS_PER_HOUR} such events in the last hour. The id covers
-   * the incident and its reopen count, so concurrent evaluations record one event.
+   * the incident, the generation of its row (when it was first seen) and its reopen count, so
+   * concurrent evaluations record one event, and an incident pruned and raised again never repeats
+   * an earlier event id.
    */
   async function noticeExtensions(owner: string, notices: readonly Notice[], now: number): Promise<BatchExtension[]> {
     const outbox = options.outbox;
     if (!outbox || !options.eventsEnabled || notices.length === 0) return [];
     return Promise.all(
-      notices.map(async (notice) => {
+      notices.map(async ({ firstSeenAt, ...notice }) => {
         const event: OutboxEvent = {
-          id: await deriveEventId('attention.incident.opened', owner, notice.incidentId, String(notice.reopenCount)),
+          id: await deriveEventId(
+            'attention.incident.opened',
+            owner,
+            notice.incidentId,
+            String(firstSeenAt),
+            String(notice.reopenCount),
+          ),
           owner,
           type: 'attention.incident.opened',
           subject: `observability/incidents/${notice.incidentId}`,
@@ -598,11 +628,13 @@ export function createAttentionInbox(options: AttentionInboxOptions): AttentionI
         return outbox({
           eventId: event.id,
           statements: eventStatements(db, event, {
-            sql: `EXISTS (SELECT 1 FROM attention_incidents WHERE owner = ? AND id = ? AND status = 'open' AND reopen_count = ?)
+            sql: `EXISTS (SELECT 1 FROM attention_incidents WHERE owner = ? AND id = ? AND status = 'open'
+                AND first_seen_at = ? AND reopen_count = ?)
               AND (SELECT COUNT(*) FROM event_outbox WHERE owner = ? AND type = 'attention.incident.opened' AND occurred_at > ?) < ?`,
             values: [
               owner,
               notice.incidentId,
+              firstSeenAt,
               notice.reopenCount,
               owner,
               now - ALERT_NOTIFICATION_WINDOW_MS,

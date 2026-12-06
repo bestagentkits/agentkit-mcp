@@ -419,6 +419,29 @@ export async function recordWithChange(
 }
 
 /**
+ * Record an event that is itself the grant it describes (a console sign-in, whose session is issued
+ * only once its record is stored). Unlike {@link AuditSink.record}, which drops a failed write, this
+ * throws {@link AuditWriteError} when the record cannot be stored, so the caller can refuse the grant.
+ * With a batching sink the record is committed as its own batch; with any other sink it is recorded
+ * through `record`, which must throw to report a failure.
+ */
+export async function recordDurably(
+  db: SqlDatabase,
+  sink: AuditSink,
+  principal: Principal | undefined,
+  event: AuditEvent,
+): Promise<void> {
+  const evidence = sink.evidence?.(principal, event);
+  try {
+    if (evidence) await db.batch(evidence);
+    else await sink.record(principal, event);
+  } catch (error) {
+    writeLog({ severity: 'error', component: 'gateway.audit', event: 'durable_write_failed', outcome: 'error', error });
+    throw new AuditWriteError(false);
+  }
+}
+
+/**
  * A {@link ChangeCommit} that commits each change with `event` as its durable evidence
  * ({@link recordWithChange}); the store's facts add the guard and the detail it knows. A change the
  * guard says did not apply records nothing, and one whose evidence cannot be committed is not

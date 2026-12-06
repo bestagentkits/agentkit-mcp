@@ -21,6 +21,18 @@ describe('parseRoute', () => {
     }
   });
 
+  it('treats a dot segment parameter, encoded or not, as not found', () => {
+    for (const path of [
+      '/console/connections/%2E%2E',
+      '/console/connections/%2e',
+      '/console/connections/..',
+      '/console/observability/traces/%2E%2E',
+    ]) {
+      expect(parseRoute(path), path).toEqual({ page: 'not_found' });
+    }
+    expect(parseRoute('/console/connections/a..b')).toEqual({ page: 'connection', id: 'a..b' });
+  });
+
   it('round-trips encoded identifiers', () => {
     const id = 'conn id/ü';
     expect(parseRoute(href(`/connections/${segment(id)}`))).toEqual({ page: 'connection', id });

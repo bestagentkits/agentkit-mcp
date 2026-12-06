@@ -29,6 +29,8 @@ export function parseRoute(pathname: string): Route {
         return '';
       }
     });
+  // A `.` or `..` parameter would be normalized away by the browser once it is put back in a URL.
+  if (parts.some((part) => part === '.' || part === '..')) return { page: 'not_found' };
   const [first, second, third] = parts;
   if (first === 'observability') {
     if (second === 'audit' && parts.length === 2) return { page: 'audit' };

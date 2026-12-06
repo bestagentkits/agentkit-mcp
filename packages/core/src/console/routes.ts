@@ -2,11 +2,13 @@ import type { AuthInfo } from '@modelcontextprotocol/server';
 import type { Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
-import type { AuditEvent } from '../audit/audit.js';
+import { type AuditEvent, AuditWriteError } from '../audit/audit.js';
 import { SCOPES } from '../auth/scopes.js';
 import { type Principal, principalOf } from '../auth/verifier.js';
 import type { GatewayConfig } from '../config.js';
 import { MAX_BODY_BYTES, readCappedText } from '../modules/gateway/rest-helpers.js';
+import type { ManagementChargeDecision } from '../modules/module.js';
+import { logFailure } from '../observability/log-line.js';
 import { CONSOLE_ASSET_NAME, type ConsoleAssets } from './assets.js';
 import {
   CONSOLE_CSRF_HEADER,
@@ -58,6 +60,13 @@ const IMMUTABLE = 'public, max-age=31536000, immutable';
 const MAX_SESSION_BODY_BYTES = 8 * 1024;
 const API_PREFIX = `${CONSOLE_PATH}/api/v1`;
 
+/**
+ * The only changes the console replays: the connection test and the catalog refresh its pages offer.
+ * The console is read-only otherwise, so a script running in it cannot use the rest of the token's
+ * management authority through the proxy. Widen this list as write workflows land in the console.
+ */
+const CONSOLE_CHANGES: readonly RegExp[] = [/^\/api\/v1\/connections\/[^/]+\/(?:test|refresh)$/];
+
 const SessionBody = z.object({ token: z.string().min(1) }).strict();
 
 export interface ConsoleRouteDeps {
@@ -68,8 +77,18 @@ export interface ConsoleRouteDeps {
   authenticate: (request: Request) => Promise<AuthInfo | Response>;
   /** Serves a request through the gateway app itself, as if it had arrived over the network. */
   dispatch: (request: Request, c: Context) => Promise<Response>;
-  /** Best-effort audit of sign-in and sign-out; never throws. */
+  /**
+   * Best-effort audit of a refused sign-in of a verified token and of sign-out; never throws. A
+   * refusal grants nothing, and sign-out must always work, so neither waits on its record.
+   */
   audit: (principal: Principal, event: AuditEvent) => Promise<void>;
+  /**
+   * Durable audit of a successful sign-in: throws {@link AuditWriteError} when the record cannot be
+   * stored, and the console then issues no session.
+   */
+  recordSignIn: (principal: Principal, event: AuditEvent) => Promise<void>;
+  /** Charges a sign-in attempt of a verified token to the person's management rate limit. */
+  chargeSignIn: (principal: Principal) => Promise<ManagementChargeDecision>;
   /** Unix seconds; tests pin it. */
   now?: () => number;
 }
@@ -114,9 +133,10 @@ export function consoleOrigins(resourceUrl: string): string[] {
 
 /**
  * The web console under `/console`: the static shell and assets, the browser session (sign in with
- * the person's own access token, sign out) and `/console/api/v1/*`, which replays a request to
- * `/api/v1/*` with the session's sealed token as its bearer. Every check of the management and
- * diagnostics API therefore applies unchanged; the console adds no authority of its own.
+ * the person's own access token, sign out) and `/console/api/v1/*`, which replays a read, or one of
+ * the {@link CONSOLE_CHANGES}, to `/api/v1/*` with the session's sealed token as its bearer. Every
+ * check of the management and diagnostics API therefore applies unchanged; the console adds no
+ * authority of its own.
  */
 export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
   const { config } = deps;
@@ -209,6 +229,21 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     }
     const principal = principalOf(auth);
     if (!principal) return fail(c, 401, 'invalid_token', 'The token names no principal');
+    // Every attempt with a verified token costs one management change, refused or not, so a valid
+    // token cannot grow the audit log without bound by signing in over and over.
+    let charge: ManagementChargeDecision;
+    try {
+      charge = await deps.chargeSignIn(principal);
+    } catch (error) {
+      logFailure('console', 'rate_limit_failed', error);
+      c.header('Retry-After', '5');
+      return fail(c, 503, 'temporarily_unavailable', 'The sign-in cannot be checked right now; try again shortly');
+    }
+    if (!charge.ok) {
+      secure(c, NO_STORE);
+      c.header('Retry-After', String(charge.retryAfter));
+      return c.json({ error: 'rate_limited', message: charge.message, retryAfter: charge.retryAfter }, 429);
+    }
     const refuse = async (error: string, message: string) => {
       await deps.audit(principal, {
         action: 'console.session.create',
@@ -249,11 +284,22 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     };
     if (session.expiresAt <= issuedAt) return fail(c, 401, 'invalid_token', 'The token has expired');
     const sealed = await sealer.seal(session);
-    await deps.audit(principal, {
-      action: 'console.session.create',
-      outcome: 'success',
-      detail: { expiresAt: session.expiresAt },
-    });
+    // The session is the grant: it is issued only once its audit record is stored.
+    try {
+      await deps.recordSignIn(principal, {
+        action: 'console.session.create',
+        outcome: 'success',
+        detail: { expiresAt: session.expiresAt },
+      });
+    } catch (error) {
+      if (!(error instanceof AuditWriteError)) throw error;
+      return fail(
+        c,
+        503,
+        'audit_unavailable',
+        'The sign-in could not be recorded in the audit log, so no session was opened; try again later',
+      );
+    }
     secure(c, NO_STORE);
     c.header('Set-Cookie', consoleCookie(config.resourceUrl, sealed, session.expiresAt - issuedAt));
     return c.json({ session: sessionView(session) }, 201);
@@ -274,6 +320,8 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
 
   // Sign out clears the cookie. A session cannot be revoked server-side before it expires (nothing
   // is stored); the cookie is gone from this browser, and the token's own expiry bounds a copy.
+  // Its audit record is best effort: signing out must always work, so the cookie is cleared even
+  // when the record cannot be stored.
   app.delete(`${CONSOLE_PATH}/session`, async (c) => {
     const refused = crossSite(c, true);
     if (refused) return refused;
@@ -310,6 +358,18 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     // The URL parser already resolved dot segments; anything outside /api/v1/ is refused anyway.
     if (!target.pathname.startsWith('/api/v1/') || /%2e/i.test(incoming.pathname)) {
       return fail(c, 404, 'not_found', 'No such route');
+    }
+    if (mutating(method)) {
+      const allowed = CONSOLE_CHANGES.some((pattern) => pattern.test(target.pathname));
+      if (method !== 'POST' || !allowed) {
+        c.header('Allow', allowed ? 'POST' : 'GET, HEAD');
+        return fail(
+          c,
+          405,
+          'method_not_allowed',
+          'The console only reads, apart from testing and refreshing a connection; make other changes through the management API',
+        );
+      }
     }
     const headers = new Headers({ authorization: `Bearer ${session.token}`, accept: 'application/json' });
     const contentType = c.req.header('content-type');

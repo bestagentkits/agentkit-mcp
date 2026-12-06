@@ -24,6 +24,11 @@ describe('buildPath', () => {
     expect(() => buildPath('/connections/{id}', {})).toThrow(/id/);
     expect(() => buildPath('/connections/{id}', { id: '' })).toThrow(/id/);
   });
+
+  it('refuses a dot segment the browser would normalize to another route', () => {
+    for (const id of ['.', '..']) expect(() => buildPath('/connections/{id}/tools', { id })).toThrow(/id/);
+    expect(buildPath('/connections/{id}', { id: '...' })).toBe('/connections/...');
+  });
 });
 
 describe('classifyFailure', () => {

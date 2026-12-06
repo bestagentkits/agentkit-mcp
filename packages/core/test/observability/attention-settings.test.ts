@@ -378,4 +378,89 @@ describe('Attention Inbox notifications', () => {
     expect(hook.writes.length).toBe(before);
     expect(await count('event_outbox')).toBe(0);
   });
+
+  it('gives an incident raised again after it was pruned a new event id', async () => {
+    const hook = fakeOutbox();
+    connections.push(connection());
+    await inbox({ outbox: hook.outbox }).snapshot(OWNER);
+    connections.splice(0, 1, connection({ status: 'connected' }));
+    clock.now += MINUTE;
+    await inbox({ outbox: hook.outbox }).snapshot(OWNER);
+    expect(await incidents()).toMatchObject([{ status: 'resolved' }]);
+    // Pruned as resolved, then the condition returns: the same derived incident id, reopen count 0.
+    await run('DELETE FROM attention_incidents');
+    connections.splice(0, 1, connection({ lastErrorAt: clock.now }));
+    clock.now += MINUTE;
+    await inbox({ outbox: hook.outbox }).snapshot(OWNER);
+    expect(await incidents()).toMatchObject([{ status: 'open', reopen_count: 0 }]);
+    const { results } = await db
+      .prepare("SELECT id, data FROM event_outbox WHERE type = 'attention.incident.opened' ORDER BY occurred_at")
+      .all<{ id: string; data: string }>();
+    expect(results).toHaveLength(2);
+    expect(new Set(results.map((row) => row.id)).size).toBe(2);
+    // The generation only shapes the id; the event data stays the documented fields.
+    expect(Object.keys(JSON.parse(results[1]?.data ?? '{}')).sort()).toEqual([
+      'incidentId',
+      'reopenCount',
+      'resourceId',
+      'resourceType',
+      'rule',
+      'severity',
+    ]);
+  });
+
+  it('counts the hourly cap from the owner and type index', async () => {
+    const { results } = await db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT COUNT(*) FROM event_outbox
+          WHERE owner = ? AND type = 'attention.incident.opened' AND occurred_at > ?`,
+      )
+      .bind(OWNER, NOW - HOUR)
+      .all<{ detail: string }>();
+    expect(results.map((row) => row.detail).join('\n')).toContain('event_outbox_owner_type_at');
+  });
+});
+
+describe('Attention Inbox statement size', () => {
+  it('binds at most 100 values in any statement, however many pending conditions cleared', async () => {
+    let largest = 0;
+    const measured: SqlDatabase = {
+      prepare: (sql) => {
+        const statement = db.prepare(sql);
+        const bind = statement.bind.bind(statement);
+        statement.bind = (...values) => {
+          largest = Math.max(largest, values.length);
+          return bind(...values);
+        };
+        return statement;
+      },
+      batch: (statements: SqlStatement[]) => db.batch(statements),
+    };
+    const hook = fakeOutbox();
+    for (let i = 0; i < 40; i += 1) connections.push(connection({ id: `conn-${i}`, name: `c${i}` }));
+    await set('connection_failure', { sustainMinutes: 10 });
+    await set('auth_expiring', { sustainMinutes: 10 });
+    // Conditions of deleted connections that were held for a sustained window: all stale at once.
+    const stale = 180;
+    await db.batch(
+      Array.from({ length: stale }, (_, i) =>
+        db
+          .prepare('INSERT INTO attention_pending (owner, fingerprint, since) VALUES (?, ?, ?)')
+          .bind(OWNER, `${i % 2 ? 'auth_expiring' : 'connection_failure'}/connection/gone-${i}`, NOW - HOUR),
+      ),
+    );
+    await inbox({ db: measured, outbox: hook.outbox }).snapshot(OWNER);
+    expect(largest).toBeGreaterThan(0);
+    expect(largest).toBeLessThanOrEqual(100);
+    // The cleanup committed with the rest of the evaluation.
+    expect(await count("attention_pending WHERE fingerprint LIKE '%/gone-%'")).toBe(0);
+    expect(await count('attention_pending')).toBe(40);
+
+    // Past the window every held condition opens in the same bounded batch, with its notice.
+    clock.now += 10 * MINUTE;
+    largest = 0;
+    await inbox({ db: measured, outbox: hook.outbox }).snapshot(OWNER);
+    expect(await count("attention_incidents WHERE status = 'open'")).toBe(40);
+    expect(largest).toBeLessThanOrEqual(100);
+  });
 });

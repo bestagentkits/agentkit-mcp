@@ -162,7 +162,7 @@ describe('health snapshot and Attention Inbox', () => {
 
   it('adds no query to the scheduled path', async () => {
     const h = await createGatewayHarness(ON);
-    await openIncident(h);
+    const { incident } = await openIncident(h);
     const { db, counter } = countingDatabase(h.db);
     const config = parseConfig(
       {
@@ -194,6 +194,57 @@ describe('health snapshot and Attention Inbox', () => {
       { now: Date.now() },
     );
     expect(fresh.counter.statements.filter((sql) => attention(sql) && !sql.startsWith('CREATE'))).toEqual([]);
+
+    // With a delivery due, the existing delivery load reads the incident to check its subject is
+    // still visible: inside that one query, so the run issues no query more than the events step's own.
+    const scheduled = async () => {
+      const run = countingDatabase(h.db);
+      await createGatewayModule().runScheduled(
+        {
+          config,
+          db: run.db,
+          audit: sqlAuditSink(run.db),
+          authenticate: async () => new Response(null, { status: 401 }),
+        },
+        { now: Date.now() },
+      );
+      return run.counter;
+    };
+    const idle = await scheduled();
+    const at = Date.now();
+    await h.db.batch([
+      h.db
+        .prepare(
+          `INSERT INTO event_subscriptions (id, owner, created_by_client_id, url, types, status, key_id, iv, ciphertext, created_at, updated_at, verified_at)
+           VALUES ('sub-1', 'user-1', 'console', 'https://hooks.example.com/x', '["attention.incident.opened"]', 'paused', 'k', 'iv', 'c', ?, ?, ?)`,
+        )
+        .bind(at, at, at),
+      h.db
+        .prepare(
+          `INSERT INTO event_outbox (id, owner, type, version, subject, data, occurred_at, expires_at)
+           VALUES ('evt_1', 'user-1', 'attention.incident.opened', 1, ?, ?, ?, ?)`,
+        )
+        .bind(
+          `observability/incidents/${incident.id}`,
+          JSON.stringify({ incidentId: incident.id }),
+          at,
+          at + 3_600_000,
+        ),
+      h.db
+        .prepare(
+          `INSERT INTO event_deliveries (id, event_id, subscription_id, owner, status, attempts, next_attempt_at, created_at, updated_at, expires_at)
+           VALUES ('msg_1', 'evt_1', 'sub-1', 'user-1', 'pending', 0, ?, ?, ?, ?)`,
+        )
+        .bind(at - 1, at, at, at + 3_600_000),
+    ]);
+    const due = await scheduled();
+    expect(due.statements.filter(attention)).toEqual([expect.stringMatching(/^SELECT d\.id, d\.event_id\b/)]);
+    // The claim runs either way; a due delivery adds the load and one outcome batch, nothing else.
+    expect(idle.statements.some((sql) => sql.startsWith('UPDATE event_deliveries SET lease_until'))).toBe(true);
+    expect(due.calls - idle.calls).toBe(2);
+    expect(await h.db.prepare("SELECT status FROM event_deliveries WHERE id = 'msg_1'").first()).toEqual({
+      status: 'cancelled',
+    });
   });
 
   it('reads rule settings on observability:read and changes them only as an audited management change', async () => {
