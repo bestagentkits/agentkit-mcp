@@ -288,17 +288,20 @@ describe('MCP Apps through the gateway', () => {
 
     expect(Object.keys(apps.getServerCapabilities()?.extensions ?? {})).toContain(APPS_EXTENSION_ID);
     const linked = await linkedViews(apps);
-    expect(linked).toMatchObject({
+    // Exactly these tools link a view; mcp_call_tool and upstream tools never do.
+    expect(linked).toEqual({
       server_info: VIEW('capabilities'),
+      skills_list_available: VIEW('capabilities'),
       skills_search: VIEW('capabilities'),
       mcp_list_servers: VIEW('connections'),
       mcp_diagnose: VIEW('connections'),
+      mcp_list_tools: VIEW('tool-review'),
+      mcp_search_tools: VIEW('tool-review'),
       mcp_get_tool: VIEW('tool-review'),
       observability_get_overview: VIEW('operations'),
       observability_list_errors: VIEW('operations'),
+      observability_get_log: VIEW('operations'),
     });
-    expect(linked).not.toHaveProperty('mcp_call_tool');
-    expect(linked).not.toHaveProperty('upstream__echo');
     // No tool is added and nothing else in the list changes.
     const withApps = (await apps.listTools()).tools;
     const without = (await plain.listTools()).tools;
@@ -320,11 +323,25 @@ describe('MCP Apps through the gateway', () => {
     const listed = (await apps.listResources()).resources.map((resource) => resource.uri);
     expect(listed.some((uri) => uri.startsWith('ui://'))).toBe(false);
 
-    // Tool results are the same for both clients: a host without MCP Apps keeps working.
-    const viaApps = await apps.callTool({ name: 'mcp_list_servers', arguments: {} });
-    const viaPlain = await plain.callTool({ name: 'mcp_list_servers', arguments: {} });
-    expect(viaApps).toEqual(viaPlain);
-    expect(payload(viaApps).servers).toEqual([expect.objectContaining({ name: 'upstream' })]);
+    // Tool results are the same for both clients, for a tool of every view: a host without MCP Apps
+    // keeps working.
+    // A fixed window, so both answers name the same one.
+    const window = { since: new Date(Date.now() - 3_600_000).toISOString(), until: new Date().toISOString() };
+    const sampled: [string, string, Record<string, unknown>][] = [
+      ['capabilities', 'skills_list_available', {}],
+      ['connections', 'mcp_list_servers', {}],
+      ['tool-review', 'mcp_get_tool', { server: 'upstream', tool: 'echo' }],
+      ['operations', 'observability_list_errors', window],
+    ];
+    expect(new Set(sampled.map(([view]) => VIEW(view)))).toEqual(new Set(Object.values(linked)));
+    for (const [view, name, args] of sampled) {
+      const viaApps = await apps.callTool({ name, arguments: args });
+      const viaPlain = await plain.callTool({ name, arguments: args });
+      expect(viaApps.isError, `${view} ${name}`).toBeFalsy();
+      expect(viaApps, `${view} ${name}`).toEqual(viaPlain);
+    }
+    const servers = await apps.callTool({ name: 'mcp_list_servers', arguments: {} });
+    expect(payload(servers).servers).toEqual([expect.objectContaining({ name: 'upstream' })]);
 
     // A client that did not declare the extension cannot read a view.
     await expect(plain.readResource({ uri: VIEW('connections') })).rejects.toThrow();
