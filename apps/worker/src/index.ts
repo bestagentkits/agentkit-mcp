@@ -81,6 +81,10 @@ export interface Env {
   OTEL_UNAUTHENTICATED_SAMPLE_RATIO?: string;
   /** `otlp` to also export request duration metrics to the same endpoint; defaults to `none`. */
   OTEL_METRICS_EXPORTER?: string;
+  /** `none` to stop exporting traces while metrics or logs still go to the endpoint; defaults to `otlp`. */
+  OTEL_TRACES_EXPORTER?: string;
+  /** `otlp` to also export the scrubbed `log/v1` lines to the same endpoint; defaults to `none`. */
+  OTEL_LOGS_EXPORTER?: string;
   /** The gateway's OAuth client for RFC 8693 token exchange (needed by the build_with_ak, account and contributor modules). */
   AGENTKIT_MCP_GATEWAY_CLIENT_ID?: string;
   /** Secret: the token-exchange client secret. Never logged. */
@@ -178,6 +182,8 @@ function appFor(env: Env): Promise<App> {
     env.OTEL_EXPORTER_OTLP_HEADERS,
     env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO,
     env.OTEL_METRICS_EXPORTER,
+    env.OTEL_TRACES_EXPORTER,
+    env.OTEL_LOGS_EXPORTER,
     // Kept in memory only, like the keyring, so a rotated secret rebuilds the app.
     env.AGENTKIT_MCP_GATEWAY_CLIENT_ID,
     env.AGENTKIT_MCP_GATEWAY_CLIENT_SECRET,

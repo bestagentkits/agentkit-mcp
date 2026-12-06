@@ -2,6 +2,7 @@ import { closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, read
 import { dirname } from 'node:path';
 import {
   BUILTIN_SKILL_FILES,
+  collectorPolicyOf,
   createGatewayApp,
   createGatewayModule,
   createStaticSkillProvider,
@@ -99,6 +100,12 @@ export async function createNodeGateway(
   // private addresses: their destinations are public only, so the upstream private-network opt-in
   // must not reach them.
   const publicEgress = createPinnedFetch({}, lookupOption(options));
+  // OTLP export pins every connection under the collector policy: public addresses, or the loopback
+  // collector the operator configured.
+  const telemetryEgress = createPinnedFetch(
+    { allowPrivateNetworks: collectorPolicyOf(config).allowPrivateNetworks === true },
+    lookupOption(options),
+  );
   // A committed event's deliveries are attempted right after the commit; the process outlives the
   // request, and the tracker (when given) lets shutdown wait for the attempt.
   const gatewayModule = createGatewayModule({
@@ -116,6 +123,7 @@ export async function createNodeGateway(
     egress.close().catch(() => undefined);
     publicEgress.close().catch(() => undefined);
     registryEgress.close().catch(() => undefined);
+    telemetryEgress.close().catch(() => undefined);
   };
   try {
     if (databasePath !== ':memory:') restrictSidecarFiles(databasePath);
@@ -123,6 +131,7 @@ export async function createNodeGateway(
       config,
       skills,
       skillxFetch: registryEgress.fetch,
+      otlpFetch: telemetryEgress.fetch,
       db,
       modules,
       ...(artifactStorage ? { artifactStorage } : {}),
