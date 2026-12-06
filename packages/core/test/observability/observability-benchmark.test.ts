@@ -1,6 +1,6 @@
 import { cpus } from 'node:os';
 import { describe, expect, it } from 'vitest';
-import { sealedCursorCodec } from '../../src/observability/cursor.js';
+import { sealedAuditCursorCodecs, sealedCursorCodec } from '../../src/observability/cursor.js';
 import { createObservabilityService } from '../../src/observability/query-service.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
@@ -99,10 +99,12 @@ describe.skipIf(!ENABLED)('observability query benchmark', () => {
       await db.batch(statements);
     }
 
+    const vault = createCredentialVault(await parseKeyring(KEYRING));
     const service = createObservabilityService({
       db,
       now: () => NOW,
-      cursors: sealedCursorCodec(createCredentialVault(await parseKeyring(KEYRING))),
+      cursors: sealedCursorCodec(vault),
+      auditCursors: sealedAuditCursorCodecs(vault),
       retentionDays: 90,
       telemetry: undefined,
       eventsEnabled: false,
@@ -112,6 +114,14 @@ describe.skipIf(!ENABLED)('observability query benchmark', () => {
     const firstPage = await service.searchLogs(owner, { ...week, limit: 100 });
     expect(firstPage.items).toHaveLength(100);
     const cursor = firstPage.nextCursor as string;
+    // A poll position a week back, so each poll reads a full batch of backlog.
+    const oldPage = await service.searchAudit(owner, {
+      ...week,
+      until: new Date(NOW - SPAN + 60 * 60 * 1000).toISOString(),
+      limit: 1,
+    });
+    const pollCursor = oldPage.pollCursor;
+    expect(await service.searchAudit(owner, { after: pollCursor, limit: 100 })).toMatchObject({ more: true });
 
     type Budget = keyof typeof BUDGET_MS;
     const queries: Record<string, [Budget, (run: number) => Promise<unknown>]> = {
@@ -141,6 +151,19 @@ describe.skipIf(!ENABLED)('observability query benchmark', () => {
         'page',
         () => service.searchLogs(owner, { ...week, connectionId: 'no-such-connection', limit: 100 }),
       ],
+      'audit page (7d, severity+errorCode)': [
+        'page',
+        () => service.searchAudit(owner, { ...week, severity: 'error', errorCode: 'timeout', limit: 100 }),
+      ],
+      'audit page (7d, connectionId)': [
+        'page',
+        () => service.searchAudit(owner, { ...week, connectionId: 'conn-3', limit: 100 }),
+      ],
+      'audit page (7d, tool, no match)': [
+        'page',
+        () => service.searchAudit(owner, { ...week, tool: 'no-such-tool', limit: 100 }),
+      ],
+      'audit poll (backlog, 100 rows)': ['page', () => service.searchAudit(owner, { after: pollCursor, limit: 100 })],
       'get log': ['point', (run) => service.getLog(owner, firstPage.items[run % 100]?.id as string)],
       'get invocation': [
         'point',

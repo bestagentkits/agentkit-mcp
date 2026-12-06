@@ -31,6 +31,7 @@ import { directToolSource } from './direct-tools.js';
 import {
   DAY_MS,
   DEFAULT_AUDIT_RETENTION_DAYS,
+  DEFAULT_DIAGNOSTIC_RETENTION_DAYS,
   MAX_AUDIT_RETENTION_DAYS,
   MIN_AUDIT_RETENTION_DAYS,
   PURGE_AUDIT_ROUNDS,
@@ -79,6 +80,7 @@ export {
   API_MUTATIONS_PER_DAY,
   API_MUTATIONS_PER_MINUTE,
   DEFAULT_AUDIT_RETENTION_DAYS,
+  DEFAULT_DIAGNOSTIC_RETENTION_DAYS,
   MAX_CONNECTIONS_PER_OWNER,
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
@@ -125,8 +127,9 @@ export {
 } from './scheduled-refresh.js';
 
 /**
- * Purge rounds in one scheduled run: 2 audit rounds (two statements each, up to 500 events and 500
- * payloads per round) and 1 counter round (up to 500 counters). Small enough to leave the default
+ * Purge rounds in one scheduled run: 2 audit rounds (two statements each, up to 500 events past the
+ * audit retention plus 500 diagnostic events past the diagnostics retention, and 500 payloads per
+ * round) and 1 counter round (up to 500 counters). Small enough to leave the default
  * catalog refresh inside the Workers Free per-invocation budget; at the 15-minute cron that still
  * removes up to 96,000 events and 48,000 counters a day, and a larger backlog continues next run.
  */
@@ -144,6 +147,20 @@ export function resolveAuditRetentionDays(days: number | undefined): number {
   return days;
 }
 
+/**
+ * A configured diagnostics retention in whole days, or the default, never longer than the audit
+ * retention (diagnostic rows are audit rows, so the audit purge removes them by then anyway).
+ */
+export function resolveDiagnosticRetentionDays(days: number | undefined, auditRetentionDays: number): number {
+  if (days === undefined) return Math.min(DEFAULT_DIAGNOSTIC_RETENTION_DAYS, auditRetentionDays);
+  if (!Number.isSafeInteger(days) || days < MIN_AUDIT_RETENTION_DAYS || days > auditRetentionDays) {
+    throw new RangeError(
+      `diagnosticRetentionDays must be an integer from ${MIN_AUDIT_RETENTION_DAYS} to the audit retention (${auditRetentionDays})`,
+    );
+  }
+  return days;
+}
+
 export interface GatewayPurgeResult extends AuditPurgeResult {
   /** Rate limit counters whose window had ended. */
   rateLimitCountersDeleted: number;
@@ -151,7 +168,8 @@ export interface GatewayPurgeResult extends AuditPurgeResult {
 
 /**
  * Housekeeping for a scheduled job (for example a Workers cron trigger): deletes audit events and
- * recorded payloads older than the retention, and rate limit counters whose window has ended.
+ * recorded payloads older than the audit retention, diagnostic events older than the (shorter,
+ * independent) diagnostics retention, and rate limit counters whose window has ended.
  * One run issues at most 2 schema-check queries, 2 × `auditRounds` audit deletes and
  * `counterRounds` counter deletes (PURGE_AUDIT_ROUNDS and PURGE_COUNTER_ROUNDS, 37 in total, by
  * default), inside the 50-query D1 Free plan budget. Idempotent; when `complete` is false a
@@ -159,12 +177,24 @@ export interface GatewayPurgeResult extends AuditPurgeResult {
  */
 export async function purgeExpiredGatewayData(
   db: SqlDatabase,
-  options: { now?: number; auditRetentionDays?: number; auditRounds?: number; counterRounds?: number } = {},
+  options: {
+    now?: number;
+    auditRetentionDays?: number;
+    diagnosticRetentionDays?: number;
+    auditRounds?: number;
+    counterRounds?: number;
+  } = {},
 ): Promise<GatewayPurgeResult> {
   const retentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
+  const diagnosticDays = resolveDiagnosticRetentionDays(options.diagnosticRetentionDays, retentionDays);
   const now = options.now ?? Date.now();
   await ensureSchema(db);
-  const audit = await purgeAuditBefore(db, now - retentionDays * DAY_MS, options.auditRounds ?? PURGE_AUDIT_ROUNDS);
+  const audit = await purgeAuditBefore(
+    db,
+    now - retentionDays * DAY_MS,
+    options.auditRounds ?? PURGE_AUDIT_ROUNDS,
+    now - diagnosticDays * DAY_MS,
+  );
   const counters = await purgeExpiredRateLimits(db, now, options.counterRounds ?? PURGE_COUNTER_ROUNDS);
   return { ...audit, rateLimitCountersDeleted: counters.deleted, complete: audit.complete && counters.complete };
 }
@@ -172,7 +202,8 @@ export async function purgeExpiredGatewayData(
 /** Options of one scheduled maintenance run: the catalog refresh options plus the purge size. */
 export interface GatewayMaintenanceOptions extends ScheduledRefreshOptions {
   /**
-   * Audit purge rounds (two statements each, up to 500 events and 500 payloads per round). Defaults
+   * Audit purge rounds (two statements each: up to 500 events and 500 diagnostic events, then 500
+   * payloads per round). Defaults
    * to {@link SCHEDULED_PURGE_AUDIT_ROUNDS}, sized for Workers Free; a runtime without a
    * per-invocation query limit (Node) passes `PURGE_AUDIT_ROUNDS`.
    */
@@ -497,6 +528,8 @@ async function runEventSteps(
  */
 export function createGatewayModule(options: GatewayModuleOptions = {}): GatewayModuleWithMaintenance {
   const auditRetentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
+  const diagnosticRetentionDays = resolveDiagnosticRetentionDays(options.diagnosticRetentionDays, auditRetentionDays);
+  const retention = { auditRetentionDays, diagnosticRetentionDays };
   const load = contextLoader(options);
   const rateLimitRules = resolveRateLimitRules(options.rateLimits);
   /**
@@ -540,7 +573,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {
-        registerObservabilityTools(server, principal, context, auditRetentionDays);
+        registerObservabilityTools(server, principal, context, retention);
       }
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
@@ -588,10 +621,10 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     },
     scopeChallenge: gatewayScopeChallenge,
     registerRoutes(app, services) {
-      registerGatewayRoutes(app, services, load, auditRetentionDays);
+      registerGatewayRoutes(app, services, load, retention);
     },
     purgeExpired(db) {
-      return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), auditRetentionDays });
+      return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), ...retention });
     },
     async runScheduled(services, maintenance = {}) {
       const { purgeAuditRounds, purgeCounterRounds, runBudget, eventDeliveryLimit, eventPurge, ...runOptions } =
@@ -646,7 +679,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         try {
           result.purge = await purgeExpiredGatewayData(db, {
             now,
-            auditRetentionDays,
+            ...retention,
             auditRounds,
             counterRounds,
           });

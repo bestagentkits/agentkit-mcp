@@ -4,10 +4,10 @@ import type * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
 import { ObservabilityQueryError, type ObservabilityService } from '../../observability/query-service.js';
-import { ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
+import { AuditSearchQuery, ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
-import { consumeObservabilityQuery, observabilityFor } from './observability-tools.js';
+import { consumeObservabilityQuery, observabilityFor, type RetentionWindows } from './observability-tools.js';
 import { rateLimitMessage } from './rate-limit.js';
 import { type ApiEnv, apiError } from './rest-helpers.js';
 
@@ -77,7 +77,7 @@ export function registerObservabilityRoutes(
   app: Hono,
   services: ModuleServices,
   load: (services: ModuleServices) => Promise<GatewayContext>,
-  retentionDays: number,
+  retention: RetentionWindows,
 ): void {
   const api = new Hono<ObservabilityEnv>();
 
@@ -121,7 +121,7 @@ export function registerObservabilityRoutes(
       c.header('Retry-After', String(limited.retryAfter));
       return c.json({ error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter }, 429);
     }
-    c.set('observability', observabilityFor(gateway, retentionDays));
+    c.set('observability', observabilityFor(gateway, retention));
     await next();
   });
 
@@ -141,6 +141,12 @@ export function registerObservabilityRoutes(
     const input = parseQuery(c, LogSearchQuery);
     if (input instanceof Response) return input;
     return answer(c, () => c.var.observability.searchLogs(c.var.principal.subject, input));
+  });
+
+  api.get('/audit', async (c) => {
+    const input = parseQuery(c, AuditSearchQuery);
+    if (input instanceof Response) return input;
+    return answer(c, () => c.var.observability.searchAudit(c.var.principal.subject, input));
   });
 
   api.get('/logs/:id', async (c) => {

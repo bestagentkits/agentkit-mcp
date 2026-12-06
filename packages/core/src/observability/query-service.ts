@@ -1,6 +1,7 @@
+import { droppedAuditRecords } from '../audit/audit.js';
 import type { OtlpConfig } from '../config.js';
 import type { SqlDatabase, SqlValue } from '../store/sql.js';
-import type { CursorCodec, CursorQuery } from './cursor.js';
+import type { AuditCursorCodecs, AuditCursorFilters, CursorCodec, CursorQuery } from './cursor.js';
 import {
   AUDIT_COLUMNS,
   type AuditRow,
@@ -10,8 +11,14 @@ import {
   type DiagnosticRecord,
   detailFieldSql,
   ERROR_CODE_SQL,
+  neutralizeText,
 } from './envelope.js';
 import {
+  AUDIT_POLL_BACKLOG_SECONDS,
+  AUDIT_POLL_INTERVAL_SECONDS,
+  AUDIT_POLL_SETTLE_MS,
+  type AuditPage,
+  type AuditSearchQuery,
   type ConnectionHealthItem,
   DEFAULT_ERROR_GROUPS,
   DEFAULT_PAGE_SIZE,
@@ -53,8 +60,12 @@ export interface ObservabilityServiceOptions {
   db: SqlDatabase;
   now: () => number;
   cursors: CursorCodec;
+  /** Seals the Audit Explorer's page and poll cursors. */
+  auditCursors: AuditCursorCodecs;
   /** Days the audit purge keeps records; reported, and used to flag windows reaching past it. */
   retentionDays: number;
+  /** Days diagnostic records are kept; reported. Defaults to 7, never more than `retentionDays`. */
+  diagnosticRetentionDays?: number;
   /** The OTLP exporter configuration, when trace export is on. Only its host is ever reported. */
   telemetry: OtlpConfig | undefined;
   /** Whether MCP Events are on, so the overview reports their deliveries. */
@@ -73,6 +84,11 @@ export interface ObservabilityService {
   overview(owner: string, input: WindowQuery): Promise<ObservabilityOverview>;
   errors(owner: string, input: ErrorsQuery): Promise<ErrorGroupList>;
   searchLogs(owner: string, input: LogSearchQuery): Promise<LogPage>;
+  /**
+   * The Audit Explorer: the owner's audit records by allowlisted filters, newest first in pages, or,
+   * with `after`, only the records newer than an earlier answer, oldest first, in a capped batch.
+   */
+  searchAudit(owner: string, input: AuditSearchQuery): Promise<AuditPage>;
   /** One record, or null when the owner has none with this id. */
   getLog(owner: string, id: string): Promise<DiagnosticRecord | null>;
   /** The records of one tool invocation and those linked to it, or null when the owner has none. */
@@ -161,8 +177,90 @@ function healthCounts(items: readonly ConnectionHealthItem[]) {
   return { total: items.length, healthy, unhealthy: items.length - healthy - disabled, disabled };
 }
 
+const FILTER_NAMES = [
+  'action',
+  'outcome',
+  'severity',
+  'errorCode',
+  'clientId',
+  'actor',
+  'connectionId',
+  'tool',
+] as const;
+
+/** The filters of an Audit Explorer query; absent ones are null. */
+function auditFilters(input: AuditSearchQuery): AuditCursorFilters {
+  return {
+    action: input.action ?? null,
+    outcome: input.outcome ?? null,
+    severity: input.severity ?? null,
+    errorCode: input.errorCode ?? null,
+    clientId: input.clientId ?? null,
+    actor: input.actor ?? null,
+    connectionId: input.connectionId ?? null,
+    tool: input.tool ?? null,
+  };
+}
+
+type Filters = AuditCursorFilters;
+
+/** Whether a later request changed a filter its cursor carries; leaving one out is not a change. */
+function filtersChanged(input: AuditSearchQuery, carried: Filters): boolean {
+  return FILTER_NAMES.some((name) => input[name] !== undefined && input[name] !== carried[name]);
+}
+
+/** The WHERE clauses (after the owner and time) for Audit Explorer filters. Every value is bound. */
+function auditFilterSql(filters: Filters): { sql: string; params: SqlValue[] } {
+  const action = actionClause(filters.action);
+  const clauses: string[] = [];
+  const params: SqlValue[] = [...action.params];
+  if (filters.outcome !== null) {
+    clauses.push('outcome = ?');
+    params.push(filters.outcome);
+  }
+  if (filters.severity === 'error') clauses.push("outcome = 'error'");
+  else if (filters.severity === 'warning') clauses.push("outcome = 'denied'");
+  else if (filters.severity === 'info') clauses.push("outcome NOT IN ('error', 'denied')");
+  if (filters.errorCode !== null) {
+    clauses.push(`outcome IN ('error', 'denied') AND ${ERROR_CODE_SQL} = ?`);
+    params.push(filters.errorCode);
+  }
+  if (filters.clientId !== null) {
+    clauses.push('client_id = ?');
+    params.push(filters.clientId);
+  }
+  if (filters.actor !== null) {
+    clauses.push(
+      'actor_chain IS NOT NULL AND json_valid(actor_chain) AND EXISTS (SELECT 1 FROM json_each(actor_chain) WHERE value = ?)',
+    );
+    params.push(filters.actor);
+  }
+  if (filters.connectionId !== null) {
+    clauses.push(`(${detailFieldSql('$.connectionId')} = ? OR target = ?)`);
+    params.push(filters.connectionId, filters.connectionId);
+  }
+  if (filters.tool !== null) {
+    clauses.push(`${detailFieldSql('$.tool')} = ?`);
+    params.push(filters.tool);
+  }
+  return { sql: action.sql + clauses.map((clause) => ` AND ${clause}`).join(''), params };
+}
+
+interface Position {
+  at: number;
+  id: string;
+}
+
+/**
+ * A poll position: every record before it (by time, then id) was delivered. `(at, '')` covers
+ * everything before `at` (Unix ms) and nothing at it.
+ */
+const positionBefore = (at: number): Position => ({ at, id: '' });
+const laterOf = (a: Position, b: Position): Position => (a.at > b.at || (a.at === b.at && a.id >= b.id) ? a : b);
+
 export function createObservabilityService(options: ObservabilityServiceOptions): ObservabilityService {
   const { db, cursors, retentionDays } = options;
+  const diagnosticRetentionDays = Math.min(options.diagnosticRetentionDays ?? 7, retentionDays);
 
   const meta = (window: Window, reasons: PartialReason[]) => {
     if (window.since < options.now() - retentionDays * DAY_MS) reasons.unshift('retention');
@@ -315,7 +413,8 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
           action: row.action,
           component: componentOf(row.action),
           outcome: row.outcome,
-          errorCode: row.error_code,
+          // Rendered exactly as a record's errorCode, so a group names the same code as its sample.
+          errorCode: neutralizeText(row.error_code),
           count: row.n,
           lastSeen: iso(row.last_at),
           sampleId: row.sample_id,
@@ -398,6 +497,143 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
         items: page.map(auditRecord),
         nextCursor,
       };
+    },
+
+    async searchAudit(owner, input) {
+      const limit = input.limit ?? DEFAULT_PAGE_SIZE;
+      const now = options.now();
+      // A poll never reads the last few seconds, which may still be being written.
+      const horizon = now - AUDIT_POLL_SETTLE_MS;
+      const select = (where: string, params: SqlValue[], order: 'ASC' | 'DESC') =>
+        db
+          .prepare(
+            `SELECT ${AUDIT_COLUMNS} FROM audit_events WHERE subject = ? ${where}
+              ORDER BY at ${order}, id ${order} LIMIT ?`,
+          )
+          .bind(owner, ...params, limit + 1)
+          .all<AuditRow>();
+      const answer = async (
+        mode: 'page' | 'poll',
+        window: Window,
+        items: AuditRow[],
+        poll: Position,
+        filters: Filters,
+        more: boolean,
+        nextCursor: string | null,
+      ): Promise<AuditPage> => ({
+        ...meta(window, []),
+        diagnosticRetentionDays,
+        mode,
+        items: items.map(auditRecord),
+        nextCursor,
+        pollCursor: await options.auditCursors.poll.seal(owner, { ...poll, filters }),
+        more,
+        pollIntervalSeconds: more ? AUDIT_POLL_BACKLOG_SECONDS : AUDIT_POLL_INTERVAL_SECONDS,
+      });
+
+      if (input.after !== undefined) {
+        if (input.cursor !== undefined || input.since !== undefined || input.until !== undefined) {
+          throw new ObservabilityQueryError(
+            'invalid_request',
+            'after polls for newer records and carries its own position; leave out cursor, since and until',
+          );
+        }
+        const cursor = await options.auditCursors.poll.open(owner, input.after);
+        if (!cursor) {
+          throw new ObservabilityQueryError('invalid_cursor', 'The poll cursor is invalid; start again without after');
+        }
+        const filters = cursor.filters;
+        if (filtersChanged(input, filters)) {
+          throw new ObservabilityQueryError(
+            'invalid_cursor',
+            'The poll cursor belongs to different filters; repeat them unchanged or start again without after',
+          );
+        }
+        if (cursor.at < now - MAX_WINDOW_DAYS * DAY_MS) {
+          throw new ObservabilityQueryError(
+            'invalid_cursor',
+            `The poll cursor is older than ${MAX_WINDOW_DAYS} days; start again without after`,
+          );
+        }
+        const where = auditFilterSql(filters);
+        // Bounded by the cursor (at most MAX_WINDOW_DAYS back) and the horizon, on the (subject, at) index.
+        const { results } = await select(
+          `AND (at > ? OR (at = ? AND id > ?)) AND at <= ?${where.sql}`,
+          [cursor.at, cursor.at, cursor.id, horizon, ...where.params],
+          'ASC',
+        );
+        const more = results.length > limit;
+        const items = results.slice(0, limit);
+        const last = items.at(-1);
+        // A full batch continues after its last record; otherwise everything up to the horizon was
+        // delivered, so the next poll starts there even when nothing new arrived.
+        const position =
+          more && last
+            ? { at: last.at, id: last.id }
+            : laterOf({ at: cursor.at, id: cursor.id }, positionBefore(horizon + 1));
+        return answer(
+          'poll',
+          { since: cursor.at, until: Math.max(cursor.at + 1, horizon + 1) },
+          items,
+          position,
+          filters,
+          more,
+          null,
+        );
+      }
+
+      let window: Window;
+      let requestedUntil: number | null;
+      let filters: Filters;
+      let after: Position | null = null;
+      if (input.cursor !== undefined) {
+        const cursor = await options.auditCursors.page.open(owner, input.cursor);
+        if (!cursor) {
+          throw new ObservabilityQueryError('invalid_cursor', 'The cursor is invalid; start again without cursor');
+        }
+        filters = cursor.filters;
+        const mismatch =
+          (input.since !== undefined && Date.parse(input.since) !== cursor.since) ||
+          (input.until !== undefined && Date.parse(input.until) !== cursor.requestedUntil) ||
+          filtersChanged(input, filters);
+        if (mismatch) {
+          throw new ObservabilityQueryError(
+            'invalid_cursor',
+            'The cursor belongs to a different query; repeat its filters unchanged or start again without cursor',
+          );
+        }
+        window = { since: cursor.since, until: cursor.until };
+        requestedUntil = cursor.requestedUntil;
+        after = { at: cursor.at, id: cursor.id };
+      } else {
+        window = resolveWindow(input, now);
+        requestedUntil = input.until === undefined ? null : Date.parse(input.until);
+        filters = auditFilters(input);
+      }
+      const where = auditFilterSql(filters);
+      const position = after ? ' AND (at < ? OR (at = ? AND id < ?))' : '';
+      const { results } = await select(
+        `AND at >= ? AND at < ?${where.sql}${position}`,
+        [window.since, window.until, ...where.params, ...(after ? [after.at, after.at, after.id] : [])],
+        'DESC',
+      );
+      const items = results.slice(0, limit);
+      const last = items.at(-1);
+      const nextCursor =
+        results.length > limit && last
+          ? await options.auditCursors.page.seal(owner, {
+              at: last.at,
+              id: last.id,
+              since: window.since,
+              until: window.until,
+              requestedUntil,
+              filters,
+            })
+          : null;
+      // Polling continues after this page's window, from no later than the horizon; it may repeat
+      // records of the last few seconds, which a reader deduplicates by id.
+      const poll = positionBefore(Math.min(window.until, horizon + 1));
+      return answer('page', window, items, poll, filters, false, nextCursor);
     },
 
     async getLog(owner, id) {
@@ -493,6 +729,17 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
         schema: DIAGNOSTICS_SCHEMA,
         checkedAt: iso(options.now()),
         server: { status: 'ok' },
+        recording: (() => {
+          const dropped = droppedAuditRecords();
+          return {
+            scope: 'process' as const,
+            since: dropped.since,
+            droppedSecurityRecords: dropped.security,
+            droppedDiagnosticRecords: dropped.diagnostic,
+            auditRetentionDays: retentionDays,
+            diagnosticRetentionDays,
+          };
+        })(),
         connections: { ...healthCounts(items), items },
       };
     },

@@ -1,5 +1,5 @@
 import * as z from 'zod/v4';
-import { AUDIT_OUTCOMES, DIAGNOSTICS_SCHEMA, DiagnosticRecordSchema } from './envelope.js';
+import { AUDIT_OUTCOMES, DIAGNOSTIC_SEVERITIES, DIAGNOSTICS_SCHEMA, DiagnosticRecordSchema } from './envelope.js';
 
 /**
  * Query inputs and answers of the observability service, shared by the REST routes, the MCP tools
@@ -22,6 +22,16 @@ export const OVERVIEW_ATTENTION = 10;
 export const MAX_INVOCATION_RECORDS = 100;
 /** Linked approvals one invocation lookup follows. */
 export const MAX_LINKED_APPROVALS = 5;
+/** Poll interval the Audit Explorer recommends while a poll returned everything new. */
+export const AUDIT_POLL_INTERVAL_SECONDS = 15;
+/** Poll interval it recommends after a full batch, when more records are waiting. */
+export const AUDIT_POLL_BACKLOG_SECONDS = 1;
+/**
+ * How far behind now a poll reads. A record is stored with the time its request saw, so one still
+ * being written can carry a time a little earlier than one already stored; a poll leaves the last
+ * few seconds for the next poll instead of stepping past such a record.
+ */
+export const AUDIT_POLL_SETTLE_MS = 5_000;
 
 const Timestamp = z.iso.datetime({ offset: true });
 /** The shape of an action filter: dotted lowercase segments, optionally ending in `.*`. */
@@ -86,6 +96,45 @@ export type LogSearchQuery = z.infer<typeof LogSearchQuery>;
 
 /** Opaque record or invocation id as a path segment or tool argument. */
 export const RecordId = Id;
+
+const Cursor = z.string().min(1).max(2048);
+
+export const AuditSearchQuery = z
+  .object({
+    ...windowFields,
+    action: ActionFilter.optional(),
+    outcome: z.enum(AUDIT_OUTCOMES).optional(),
+    severity: z
+      .enum(DIAGNOSTIC_SEVERITIES)
+      .optional()
+      .describe('`error` (failures), `warning` (refusals) or `info` (everything else)'),
+    errorCode: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[A-Za-z0-9_.:-]+$/)
+      .optional()
+      .describe('Failures and refusals with this error code, as observability_list_errors groups them'),
+    clientId: Id.optional().describe('Records made through this OAuth client'),
+    actor: Id.optional().describe('Records whose delegated actor chain names this actor'),
+    connectionId: Id.optional().describe('Records about this connection'),
+    tool: Id.optional().describe('Records whose detail names this upstream tool (tool calls and their approvals)'),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_PAGE_SIZE)
+      .optional()
+      .describe(`Page or poll batch size (default ${DEFAULT_PAGE_SIZE})`),
+    cursor: Cursor.optional().describe(
+      'nextCursor of the previous page; it carries the window and filters, which may be repeated exactly or left out, never changed',
+    ),
+    after: Cursor.optional().describe(
+      'pollCursor of a previous answer: return only records newer than it, oldest first, with the filters it carries. Not combined with cursor, since or until',
+    ),
+  })
+  .strict();
+export type AuditSearchQuery = z.infer<typeof AuditSearchQuery>;
 
 export const PARTIAL_REASONS = ['retention', 'group_limit', 'record_limit', 'approval_unknown'] as const;
 export type PartialReason = (typeof PARTIAL_REASONS)[number];
@@ -188,6 +237,27 @@ export const LogPage = z.object({
 });
 export type LogPage = z.infer<typeof LogPage>;
 
+export const AuditPage = z.object({
+  ...windowed,
+  diagnosticRetentionDays: z
+    .number()
+    .int()
+    .describe('Days diagnostic records (operational checks that decide nothing) are kept on this instance'),
+  mode: z
+    .enum(['page', 'poll'])
+    .describe('`page`: newest first, older pages by nextCursor; `poll`: newer records, oldest first'),
+  items: z.array(DiagnosticRecordSchema),
+  nextCursor: z.string().nullable().describe('The next older page, or null; always null for a poll'),
+  pollCursor: z
+    .string()
+    .describe(
+      'Pass as `after` to receive only records newer than this answer. A poll may repeat records of the last few seconds; deduplicate by id',
+    ),
+  more: z.boolean().describe('A poll filled its batch and more newer records are waiting; poll again soon'),
+  pollIntervalSeconds: z.number().int().describe('Seconds to wait before the next poll'),
+});
+export type AuditPage = z.infer<typeof AuditPage>;
+
 export const LogEnvelope = z.object({ schema: Schema, record: DiagnosticRecordSchema });
 
 export const TRACE_AVAILABILITY = ['recorded', 'telemetry_disabled', 'not_recorded'] as const;
@@ -219,10 +289,27 @@ export const InvocationView = z.object({
 });
 export type InvocationView = z.infer<typeof InvocationView>;
 
+export const RecordingHealth = z
+  .object({
+    scope: z.literal('process').describe('Counted in memory by the answering Worker isolate or Node process'),
+    since: z.string().describe('When this process started counting'),
+    droppedSecurityRecords: z
+      .number()
+      .int()
+      .describe(
+        'Best-effort security audit writes that failed; changes that need durable evidence are refused instead',
+      ),
+    droppedDiagnosticRecords: z.number().int().describe('Diagnostic audit writes that failed'),
+    auditRetentionDays: z.number().int(),
+    diagnosticRetentionDays: z.number().int(),
+  })
+  .describe('Audit recording health of this gateway instance; not specific to your records');
+
 export const ObservabilityHealth = z.object({
   schema: Schema,
   checkedAt: z.string(),
   server: z.object({ status: z.literal('ok') }),
+  recording: RecordingHealth,
   connections: z.object({ ...HealthCounts, items: z.array(ConnectionHealthItem) }),
 });
 export type ObservabilityHealth = z.infer<typeof ObservabilityHealth>;

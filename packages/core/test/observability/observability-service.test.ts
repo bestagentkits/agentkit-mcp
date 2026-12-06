@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import type { Principal } from '../../src/auth/principal.js';
 import type { OtlpConfig } from '../../src/config.js';
-import { sealedCursorCodec } from '../../src/observability/cursor.js';
+import { sealedAuditCursorCodecs, sealedCursorCodec } from '../../src/observability/cursor.js';
 import { auditRecord, errorCodeOf } from '../../src/observability/envelope.js';
 import {
   createObservabilityService,
@@ -73,6 +73,7 @@ async function setup(overrides: Partial<ObservabilityServiceOptions> = {}) {
     db,
     now: () => NOW,
     cursors: sealedCursorCodec(vault),
+    auditCursors: sealedAuditCursorCodecs(vault),
     retentionDays: 90,
     telemetry: undefined,
     eventsEnabled: false,

@@ -24,15 +24,52 @@ export interface CursorQuery {
 }
 
 /** Seals and opens cursors for one owner. `open` returns null for anything it did not seal for them. */
-export interface CursorCodec {
-  seal(owner: string, cursor: LogCursor): Promise<string>;
-  open(owner: string, token: string): Promise<LogCursor | null>;
+export interface CursorCodec<T = LogCursor> {
+  seal(owner: string, cursor: T): Promise<string>;
+  open(owner: string, token: string): Promise<T | null>;
+}
+
+/** Audit Explorer filters a cursor is bound to; absent filters are null. */
+export interface AuditCursorFilters {
+  action: string | null;
+  outcome: string | null;
+  severity: string | null;
+  errorCode: string | null;
+  clientId: string | null;
+  actor: string | null;
+  connectionId: string | null;
+  tool: string | null;
+}
+
+/** Where an Audit Explorer page stopped (newest first), with its window and filters. */
+export interface AuditPageCursor {
+  at: number;
+  id: string;
+  since: number;
+  until: number;
+  requestedUntil: number | null;
+  filters: AuditCursorFilters;
+}
+
+/** The newest record a poll has delivered, with the filters it polls; the next poll reads after it. */
+export interface AuditPollCursor {
+  at: number;
+  id: string;
+  filters: AuditCursorFilters;
+}
+
+/** The cursors of the Audit Explorer: pages and polls are sealed apart, so one never opens as the other. */
+export interface AuditCursorCodecs {
+  page: CursorCodec<AuditPageCursor>;
+  poll: CursorCodec<AuditPollCursor>;
 }
 
 /** Longest cursor accepted; a sealed cursor is far shorter. */
 export const MAX_CURSOR_LENGTH = 2048;
 
 const PURPOSE = 'observability.cursor';
+const AUDIT_PAGE_PURPOSE = 'observability.audit.page';
+const AUDIT_POLL_PURPOSE = 'observability.audit.poll';
 /** The binding's second half: cursors are bound to the owner and to this fixed label. */
 const BINDING_LABEL = 'observability';
 
@@ -55,6 +92,44 @@ function fromBase64Url(token: string): string | null {
 
 const nullableString = (value: unknown): value is string | null => value === null || typeof value === 'string';
 
+const FILTER_KEYS = [
+  'action',
+  'outcome',
+  'severity',
+  'errorCode',
+  'clientId',
+  'actor',
+  'connectionId',
+  'tool',
+] as const;
+
+function isFilters(value: unknown): value is AuditCursorFilters {
+  if (value === null || typeof value !== 'object') return false;
+  const filters = value as Record<string, unknown>;
+  return FILTER_KEYS.every((key) => nullableString(filters[key]));
+}
+
+function isPosition(value: unknown): value is { at: number; id: string } {
+  if (value === null || typeof value !== 'object') return false;
+  const { at, id } = value as { at?: unknown; id?: unknown };
+  return Number.isSafeInteger(at) && typeof id === 'string';
+}
+
+function isAuditPageCursor(value: unknown): value is AuditPageCursor {
+  if (!isPosition(value)) return false;
+  const cursor = value as Partial<AuditPageCursor>;
+  return (
+    Number.isSafeInteger(cursor.since) &&
+    Number.isSafeInteger(cursor.until) &&
+    (cursor.requestedUntil === null || Number.isSafeInteger(cursor.requestedUntil)) &&
+    isFilters(cursor.filters)
+  );
+}
+
+function isAuditPollCursor(value: unknown): value is AuditPollCursor {
+  return isPosition(value) && isFilters((value as Partial<AuditPollCursor>).filters);
+}
+
 function isCursor(value: unknown): value is LogCursor {
   if (value === null || typeof value !== 'object') return false;
   const { at, id, query } = value as Partial<LogCursor>;
@@ -72,15 +147,19 @@ function isCursor(value: unknown): value is LogCursor {
 }
 
 /**
- * Cursors sealed with the gateway keyring (AES-256-GCM through {@link CredentialVault.sealData}),
- * bound to the owner and a fixed purpose: opaque to the caller, and any change to one, or one sealed
- * for another owner, fails authentication and is refused. Every page still filters by the owner, so
- * even a cursor that opened could never read another owner's rows.
+ * A codec over the gateway keyring (AES-256-GCM through {@link CredentialVault.sealData}) whose
+ * tokens are bound to the owner and to `purpose`: opaque to the caller, and any change to one, one
+ * sealed for another owner or for another purpose, fails authentication and is refused, as is a
+ * token that opens to the wrong shape.
  */
-export function sealedCursorCodec(vault: CredentialVault): CursorCodec {
+function sealedCodec<T>(
+  vault: CredentialVault,
+  purpose: string,
+  valid: (value: unknown) => value is T,
+): CursorCodec<T> {
   return {
     async seal(owner, cursor) {
-      const envelope = await vault.sealData(cursor, { owner, connectionId: BINDING_LABEL }, PURPOSE);
+      const envelope = await vault.sealData(cursor, { owner, connectionId: BINDING_LABEL }, purpose);
       return toBase64Url(JSON.stringify([envelope.keyId, envelope.iv, envelope.ciphertext]));
     },
     async open(owner, token) {
@@ -96,11 +175,28 @@ export function sealedCursorCodec(vault: CredentialVault): CursorCodec {
       if (!Array.isArray(parts) || parts.length !== 3 || !parts.every((part) => typeof part === 'string')) return null;
       const [keyId, iv, ciphertext] = parts as [string, string, string];
       try {
-        const opened = await vault.openData({ keyId, iv, ciphertext }, { owner, connectionId: BINDING_LABEL }, PURPOSE);
-        return isCursor(opened) ? opened : null;
+        const opened = await vault.openData({ keyId, iv, ciphertext }, { owner, connectionId: BINDING_LABEL }, purpose);
+        return valid(opened) ? opened : null;
       } catch {
         return null;
       }
     },
+  };
+}
+
+/**
+ * Log search cursors, sealed with the gateway keyring and bound to the owner and a fixed purpose.
+ * Every page still filters by the owner, so even a cursor that opened could never read another
+ * owner's rows.
+ */
+export function sealedCursorCodec(vault: CredentialVault): CursorCodec {
+  return sealedCodec(vault, PURPOSE, isCursor);
+}
+
+/** The Audit Explorer's page and poll cursors, each under its own purpose. */
+export function sealedAuditCursorCodecs(vault: CredentialVault): AuditCursorCodecs {
+  return {
+    page: sealedCodec(vault, AUDIT_PAGE_PURPOSE, isAuditPageCursor),
+    poll: sealedCodec(vault, AUDIT_POLL_PURPOSE, isAuditPollCursor),
   };
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { effectiveScopes } from '../../src/auth/principal.js';
 import { OBSERVABILITY_TOOL_NAMES } from '../../src/modules/gateway/observability-tools.js';
 import { auditRows, createGatewayHarness, payload } from './gateway-harness.js';
@@ -26,6 +26,8 @@ async function setup(moduleOptions: Parameters<typeof createGatewayHarness>[1] =
   }
   return h;
 }
+
+afterEach(() => vi.restoreAllMocks());
 
 const toolNames = async (h: Harness, scope: string) =>
   (await (await h.mcp(await h.token(scope))).listTools()).tools.map((tool) => tool.name);
@@ -322,5 +324,159 @@ describe('observability surface: correlation', () => {
     );
     expect(restNext.status).toBe(200);
     expect(restNext.json.items[0].id).toBe(toolNext.items[0].id);
+  });
+});
+
+describe('observability surface: audit explorer', () => {
+  it('answers the REST route and the tool with the same data, and polls for newer records', async () => {
+    const h = await setup();
+    const bearer = await h.token(READ);
+    const client = await h.mcp(bearer);
+    const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const until = new Date().toISOString();
+    const qs = `since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}&action=gateway.tool.invoke`;
+    const rest = await h.api('GET', `/observability/audit?${qs}&tool=echo&severity=info`, bearer);
+    expect(rest.status).toBe(200);
+    expect(rest.headers.get('cache-control')).toBe('no-store');
+    expect(rest.json).toMatchObject({ schema: 'diagnostics/v1', mode: 'page', pollIntervalSeconds: 15 });
+    expect(rest.json.items.length).toBeGreaterThan(0);
+    for (const item of rest.json.items) expect(item.action).toBe('gateway.tool.invoke');
+    const { pollCursor: _restPoll, ...restBody } = rest.json;
+    const tool = payload(
+      await client.callTool({
+        name: 'observability_search_audit',
+        arguments: { since, until, action: 'gateway.tool.invoke', tool: 'echo', severity: 'info' },
+      }),
+    );
+    const { pollCursor: _toolPoll, ...toolBody } = tool;
+    // Same data; each answer seals its own poll cursor.
+    expect(toolBody).toEqual(restBody);
+
+    // A poll from the REST answer through the tool returns nothing older than that answer.
+    const poll = payload(
+      await client.callTool({ name: 'observability_search_audit', arguments: { after: rest.json.pollCursor } }),
+    );
+    expect(poll).toMatchObject({ mode: 'poll', nextCursor: null });
+    const firstIds = new Set(rest.json.items.map((item: { id: string }) => item.id));
+    for (const item of poll.items) expect(firstIds.has(item.id)).toBe(false);
+  });
+
+  it('answers another owner’s records, cursors and poll cursors like missing or invalid ones', async () => {
+    const h = await setup();
+    const theirs = await h.api('GET', '/observability/audit?limit=1', await h.token(READ, 'user-2'));
+    expect(theirs.json.items).toHaveLength(1);
+    const bearer = await h.token(READ, 'user-1');
+    const mine = await h.api('GET', '/observability/audit?limit=100', bearer);
+    const mineIds = mine.json.items.map((item: { id: string }) => item.id);
+    expect(mineIds).not.toContain(theirs.json.items[0].id);
+    for (const query of [
+      `cursor=${encodeURIComponent(theirs.json.nextCursor)}`,
+      `after=${encodeURIComponent(theirs.json.pollCursor)}`,
+      `cursor=${encodeURIComponent(mine.json.pollCursor)}`,
+      'after=forged',
+    ]) {
+      const res = await h.api('GET', `/observability/audit?${query}`, bearer);
+      expect(res.status, query).toBe(400);
+      expect(res.json.error, query).toBe('invalid_cursor');
+    }
+    const mixed = await h.api(
+      'GET',
+      `/observability/audit?after=${encodeURIComponent(mine.json.pollCursor)}&since=${encodeURIComponent(new Date(Date.now() - 1000).toISOString())}`,
+      bearer,
+    );
+    expect(mixed.status).toBe(400);
+    expect(mixed.json.error).toBe('invalid_request');
+    for (const query of ['severity=fatal', 'errorCode=has%20space', 'clientId=', 'tool=a%3Cb', 'regex=.*']) {
+      const res = await h.api('GET', `/observability/audit?${query}`, bearer);
+      expect(res.status, query).toBe(400);
+      expect(res.json.error, query).toBe('invalid_request');
+    }
+  });
+
+  it('reports audit recording health with both retentions', async () => {
+    const h = await createGatewayHarness(ON, { diagnosticRetentionDays: 5 });
+    const health = await h.api('GET', '/observability/health', await h.token(READ));
+    expect(health.status).toBe(200);
+    expect(health.json.recording).toMatchObject({
+      scope: 'process',
+      droppedSecurityRecords: expect.any(Number),
+      droppedDiagnosticRecords: expect.any(Number),
+      auditRetentionDays: 90,
+      diagnosticRetentionDays: 5,
+    });
+  });
+
+  it('answers the route with observability_disabled when the flag is off', async () => {
+    const h = await createGatewayHarness();
+    const res = await h.api('GET', '/observability/audit', await h.token(READ));
+    expect(res.status).toBe(404);
+    expect(res.json.error).toBe('observability_disabled');
+  });
+});
+
+describe('durable audit evidence for approvals and policies', () => {
+  /** Fail every audit insert of `action`, as a storage outage on the audit table would. */
+  async function breakAudit(h: Harness, action: string) {
+    await h.db
+      .prepare(
+        `CREATE TRIGGER fail_audit_${action.replace(/\./g, '_')} BEFORE INSERT ON audit_events
+         WHEN NEW.action = '${action}' BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`,
+      )
+      .run();
+  }
+
+  it('refuses an approval decision whose audit record cannot be stored, leaving it pending', async () => {
+    const h = await createGatewayHarness(ON);
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    expect((await h.addConnection(manager)).status).toBe(201);
+    const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent'));
+    const pending = payload(
+      await agent.callTool({ name: 'mcp_call_tool', arguments: { server: 'upstream', tool: 'fails', arguments: {} } }),
+    );
+    expect(pending.status).toBe('approval_required');
+    await breakAudit(h, 'gateway.approval.decide');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const refused = await h.api('POST', `/approvals/${pending.approvalId}/decision`, manager, { decision: 'approved' });
+    expect(refused.status).toBe(503);
+    expect(refused.json.error).toBe('audit_unavailable');
+    const approval = await h.api('GET', `/approvals/${pending.approvalId}`, manager);
+    expect(approval.json.approval.status).toBe('pending');
+
+    await h.db.prepare('DROP TRIGGER fail_audit_gateway_approval_decide').run();
+    const decided = await h.api('POST', `/approvals/${pending.approvalId}/decision`, manager, { decision: 'approved' });
+    expect(decided.status).toBe(200);
+    const rows = await auditRows(h, 'gateway.approval.decide');
+    expect(rows).toEqual([{ outcome: 'success', target: pending.approvalId, detail: { decision: 'approved' } }]);
+    // A second decision is refused and recorded as a refusal, never as a second success.
+    const again = await h.api('POST', `/approvals/${pending.approvalId}/decision`, manager, { decision: 'denied' });
+    expect(again.status).toBe(409);
+    expect((await auditRows(h, 'gateway.approval.decide')).map((row) => row.outcome)).toEqual(['success', 'denied']);
+  });
+
+  it('refuses a policy change whose audit record cannot be stored, changing nothing', async () => {
+    const h = await createGatewayHarness(ON);
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const policies = async () => (await h.api('GET', '/policies', manager)).json.items as { id: string }[];
+
+    // The first request migrates the schema.
+    expect(await policies()).toEqual([]);
+    await breakAudit(h, 'gateway.policy.add');
+    const add = await h.api('POST', '/policies', manager, { action: 'invoke', effect: 'approve' });
+    expect(add.status).toBe(503);
+    expect(add.json.error).toBe('audit_unavailable');
+    expect(await policies()).toEqual([]);
+    await h.db.prepare('DROP TRIGGER fail_audit_gateway_policy_add').run();
+    const added = await h.api('POST', '/policies', manager, { action: 'invoke', effect: 'approve' });
+    expect(added.status).toBe(201);
+
+    await breakAudit(h, 'gateway.policy.remove');
+    const remove = await h.api('DELETE', `/policies/${added.json.policy.id}`, manager);
+    expect(remove.status).toBe(503);
+    expect(await policies()).toHaveLength(1);
+    await h.db.prepare('DROP TRIGGER fail_audit_gateway_policy_remove').run();
+    expect((await h.api('DELETE', `/policies/${added.json.policy.id}`, manager)).status).toBe(204);
+    expect((await h.api('DELETE', `/policies/${added.json.policy.id}`, manager)).status).toBe(404);
+    expect((await auditRows(h, 'gateway.policy.remove')).map((row) => row.outcome)).toEqual(['success']);
   });
 });

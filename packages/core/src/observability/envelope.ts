@@ -1,5 +1,5 @@
 import * as z from 'zod/v4';
-import { type AuditEvent, redactDetail, scrubCredentialText } from '../audit/audit.js';
+import { type AuditEvent, redactDetail, scrubAuditText } from '../audit/audit.js';
 
 /**
  * The versioned diagnostics envelope (`diagnostics/v1`) every observability surface answers with:
@@ -94,6 +94,37 @@ export const AUDIT_COLUMNS =
 
 type Detail = Record<string, string | number | boolean | null>;
 
+/** C0 and C1 controls, DEL, and the line and paragraph separators. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: neutralizing control characters is the point.
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+/** Bidirectional formatting characters (embeddings, overrides, isolates and marks). */
+const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+/** Characters with a meaning in HTML or Markdown code spans, mapped to their fullwidth forms. */
+const HTML_SIGNIFICANT: Readonly<Record<string, string>> = {
+  '<': '\uff1c',
+  '>': '\uff1e',
+  '&': '\uff06',
+  '"': '\uff02',
+  "'": '\uff07',
+  '`': '\uff40',
+};
+
+/**
+ * Text from a stored record made safe to render anywhere: controls and bidirectional formatting
+ * characters become U+FFFD (visible, so a reader sees something was there), and `<`, `>`, `&`,
+ * quotes and backticks become their fullwidth forms, so the text cannot open markup, an attribute
+ * or a code span even where a consumer forgets to escape it. One character in, one out, so lengths
+ * and truncation are unchanged. Gateway codes and ids never contain these characters.
+ */
+export function neutralizeText(text: string): string {
+  return text
+    .replace(CONTROL, '\ufffd')
+    .replace(BIDI, '\ufffd')
+    .replace(/[<>&"'`]/g, (char) => HTML_SIGNIFICANT[char] ?? char);
+}
+
+const neutralOrNull = (value: string | null): string | null => (value === null ? null : neutralizeText(value));
+
 /** The stored detail as a JSON object, or null when it is absent, malformed or not an object. */
 function parseDetailObject(raw: string | null): Record<string, unknown> | null {
   if (raw === null) return null;
@@ -110,10 +141,11 @@ function parseDetailObject(raw: string | null): Record<string, unknown> | null {
 
 /**
  * The stored detail made safe to return: parsed defensively (a malformed row yields `{}`), only
- * scalar values kept, credential-shaped text scrubbed out of strings (URL userinfo and sensitive
- * query values, bearer and basic credentials, JWTs), strings cut to {@link MAX_DETAIL_VALUE_LENGTH},
- * at most {@link MAX_DETAIL_ENTRIES} entries, and sensitive keys redacted again on read (rows written
- * before a redaction rule changed are covered too).
+ * scalar values kept, credential-shaped text and email addresses scrubbed out of strings (URL
+ * userinfo and sensitive query values, bearer and basic credentials, JWTs, prefixed API keys),
+ * strings cut to {@link MAX_DETAIL_VALUE_LENGTH} and neutralized for rendering
+ * ({@link neutralizeText}), at most {@link MAX_DETAIL_ENTRIES} entries, and sensitive keys redacted
+ * again on read (rows written before a redaction rule changed are covered too).
  */
 export function readDetail(raw: string | null): Detail {
   const parsed = parseDetailObject(raw);
@@ -126,8 +158,10 @@ export function readDetail(raw: string | null): Detail {
       out[key] = value;
     } else if (typeof value === 'string') {
       // Bounded before the scrub, so a huge stored value costs bounded work.
-      const scrubbed = scrubCredentialText(value.slice(0, MAX_DETAIL_VALUE_LENGTH * 4), []);
-      out[key] = scrubbed.length > MAX_DETAIL_VALUE_LENGTH ? scrubbed.slice(0, MAX_DETAIL_VALUE_LENGTH) : scrubbed;
+      const scrubbed = scrubAuditText(value.slice(0, MAX_DETAIL_VALUE_LENGTH * 4));
+      out[key] = neutralizeText(
+        scrubbed.length > MAX_DETAIL_VALUE_LENGTH ? scrubbed.slice(0, MAX_DETAIL_VALUE_LENGTH) : scrubbed,
+      );
     } else {
       continue;
     }
@@ -232,11 +266,16 @@ function parseActors(raw: string | null): string[] | null {
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
+/** A stored target or principal field as rendered: scrubbed like detail, then neutralized. */
+const safeField = (value: string | null): string | null =>
+  value === null ? null : neutralizeText(scrubAuditText(value.slice(0, MAX_DETAIL_VALUE_LENGTH * 4)));
+
 /** One audit row as a `diagnostics/v1` record. */
 export function auditRecord(row: AuditRow): DiagnosticRecord {
   const detail = readDetail(row.detail);
   const kind = targetIdKind(row.action, row.outcome);
-  const fromTarget = (wanted: typeof kind) => (kind === wanted ? text(row.target) : null);
+  const target = safeField(row.target);
+  const fromTarget = (wanted: typeof kind) => (kind === wanted ? text(target) : null);
   const outcome = (AUDIT_OUTCOMES as readonly string[]).includes(row.outcome) ? (row.outcome as AuditOutcome) : 'error';
   return {
     schema: DIAGNOSTICS_SCHEMA,
@@ -248,20 +287,20 @@ export function auditRecord(row: AuditRow): DiagnosticRecord {
     component: componentOf(row.action),
     action: row.action,
     outcome,
-    errorCode: errorCodeOf(row.outcome, row.detail),
-    target: row.target,
+    errorCode: neutralOrNull(errorCodeOf(row.outcome, row.detail)),
+    target,
     principal: {
-      kind: row.principal_kind,
-      clientId: row.client_id,
-      actorChain: parseActors(row.actor_chain),
-      serviceOwner: row.service_owner,
-      enterprise: row.enterprise,
+      kind: neutralOrNull(row.principal_kind),
+      clientId: safeField(row.client_id),
+      actorChain: parseActors(row.actor_chain)?.map(neutralizeText) ?? null,
+      serviceOwner: neutralOrNull(row.service_owner),
+      enterprise: neutralOrNull(row.enterprise),
     },
     correlation: {
       requestId: text(detail.requestId),
       traceId: text(detail.traceId),
       spanId: text(detail.spanId),
-      invocationId: text(row.invocation_id) ?? text(detail.invocationId),
+      invocationId: neutralOrNull(text(row.invocation_id)) ?? text(detail.invocationId),
       connectionId: text(detail.connectionId) ?? fromTarget('connection'),
       approvalId: text(detail.approvalId) ?? fromTarget('approval'),
       jobId: text(detail.jobId) ?? fromTarget('job'),

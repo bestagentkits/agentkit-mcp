@@ -2,13 +2,15 @@ import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
-import { sealedCursorCodec } from '../../observability/cursor.js';
+import { sealedAuditCursorCodecs, sealedCursorCodec } from '../../observability/cursor.js';
 import {
   createObservabilityService,
   ObservabilityQueryError,
   type ObservabilityService,
 } from '../../observability/query-service.js';
 import {
+  AuditPage,
+  AuditSearchQuery,
   ErrorGroupList,
   ErrorsQuery,
   InvocationView,
@@ -30,6 +32,7 @@ export const OBSERVABILITY_TOOL_NAMES = [
   'observability_get_overview',
   'observability_list_errors',
   'observability_search_logs',
+  'observability_search_audit',
   'observability_get_log',
   'observability_get_invocation',
   'observability_get_telemetry_status',
@@ -38,13 +41,21 @@ export const OBSERVABILITY_TOOL_NAMES = [
 /** The audit action a refused observability query is recorded under (first refusal per window). */
 export const OBSERVABILITY_AUDIT_ACTION = 'gateway.observability.query';
 
+/** The audit and diagnostics retention windows of this gateway, in days. */
+export interface RetentionWindows {
+  auditRetentionDays: number;
+  diagnosticRetentionDays: number;
+}
+
 /** The observability service over this gateway's database, keyring (cursors) and configuration. */
-export function observabilityFor(ctx: GatewayContext, retentionDays: number): ObservabilityService {
+export function observabilityFor(ctx: GatewayContext, retention: RetentionWindows): ObservabilityService {
   return createObservabilityService({
     db: ctx.db,
     now: ctx.now,
     cursors: sealedCursorCodec(ctx.vault),
-    retentionDays,
+    auditCursors: sealedAuditCursorCodecs(ctx.vault),
+    retentionDays: retention.auditRetentionDays,
+    diagnosticRetentionDays: retention.diagnosticRetentionDays,
     telemetry: ctx.config.otlp,
     eventsEnabled: ctx.config.mcpEventsEnabled,
   });
@@ -66,7 +77,8 @@ export async function consumeObservabilityQuery(
 
 const REMEDIATION: Record<ObservabilityQueryError['code'], string> = {
   invalid_request: 'Fix the named argument and repeat the call.',
-  invalid_cursor: 'Repeat the search without cursor, or with the nextCursor of the previous page and the same filters.',
+  invalid_cursor:
+    'Repeat the search without cursor or after, or with the nextCursor or pollCursor of the previous answer and the same filters.',
   not_found: 'Find record ids with observability_search_logs or observability_list_errors.',
 };
 
@@ -79,7 +91,7 @@ export function registerObservabilityTools(
   server: McpServer,
   principal: Principal,
   load: () => Promise<GatewayContext>,
-  retentionDays: number,
+  retention: RetentionWindows,
 ): void {
   const owner = principal.subject;
   const run = (query: (service: ObservabilityService) => Promise<CallToolResult>) =>
@@ -88,7 +100,7 @@ export function registerObservabilityTools(
       const limited = await consumeObservabilityQuery(ctx, principal);
       if (limited) return rateLimitedToolResult(limited);
       try {
-        return await query(observabilityFor(ctx, retentionDays));
+        return await query(observabilityFor(ctx, retention));
       } catch (error) {
         if (error instanceof ObservabilityQueryError) {
           return toolError(error.code, error.message, REMEDIATION[error.code]);
@@ -139,6 +151,22 @@ export function registerObservabilityTools(
       annotations: DISCOVERY_ANNOTATIONS,
     },
     (input) => run(async (service) => jsonResult(await service.searchLogs(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_search_audit',
+    {
+      title: 'Audit Explorer',
+      description:
+        'Search your audit records (newest first) in a window of at most 7 days by action, outcome, severity, error ' +
+        'code, client, actor, connection or tool, and page with nextCursor. To follow new records, pass the ' +
+        'pollCursor of an answer as after and wait pollIntervalSeconds between polls; each poll returns only newer ' +
+        'records, oldest first. Records carry ids and codes, never arguments, results or credentials.',
+      inputSchema: AuditSearchQuery,
+      outputSchema: AuditPage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (service) => jsonResult(await service.searchAudit(owner, input))),
   );
 
   server.registerTool(

@@ -151,6 +151,7 @@ export const API_ERROR_CODES = [
     'import_failed',
     'gateway_unavailable',
     'storage_unavailable',
+    'audit_unavailable',
     'internal_error',
     'unavailable',
   ]),

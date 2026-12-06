@@ -140,7 +140,7 @@ describe('OpenAPI contract', () => {
   it('mounts no observability route with OBSERVABILITY_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'a' });
     const observability = documentedOperations().filter((op) => op.includes(' /observability/'));
-    expect(observability.length).toBe(7);
+    expect(observability.length).toBe(8);
     expect(observability.filter((op) => mounted.has(op))).toEqual([]);
   });
 
