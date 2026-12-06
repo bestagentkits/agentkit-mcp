@@ -53,6 +53,11 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
      `auth_required`. Data: connection id, the new status and the gateway's failure code (never
      upstream text). A further failure while it is already failing records nothing; recovering and
      failing again records a new event. Expires after 24 hours.
+   - `attention.incident.opened` (added with the Attention Inbox): reading the inbox or the health
+     snapshot opened or re-opened an incident of a rule whose owner left notification on. Data:
+     incident id, rule, severity, resource type and id, reopen count. At most 20 per owner and hour,
+     never for `event_delivery_failure`; see the
+     [ADR 0019 addendum](0019-hybrid-observability-diagnostics.md#addendum-attention-inbox-rule-settings-and-notifications).
 5. **Durable outbox in the fact's transaction.** A producer appends two statements to the batch
    that commits the fact ([`outbox.ts`](../../packages/core/src/events/outbox.ts)): an
    `INSERT OR IGNORE` of the event, guarded by a SQL condition that holds only when the fact

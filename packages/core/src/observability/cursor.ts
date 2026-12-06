@@ -84,6 +84,30 @@ export interface TracePageCursor {
   filters: TraceCursorFilters;
 }
 
+/** Where a usage tool drilldown stopped: the next offset into its ranking, with the window and filters. */
+export interface UsageToolsCursor {
+  offset: number;
+  since: number;
+  until: number;
+  requestedUntil: number | null;
+  connectionId: string | null;
+  via: string | null;
+}
+
+/** Attention Inbox filters a cursor is bound to; absent ones are null. */
+export interface IncidentCursorFilters {
+  status: string;
+  severity: string | null;
+  rule: string | null;
+}
+
+/** Where an Attention Inbox page stopped (most recently seen first), with its filters. */
+export interface IncidentPageCursor {
+  at: number;
+  id: string;
+  filters: IncidentCursorFilters;
+}
+
 /** Longest cursor accepted; a sealed cursor is far shorter. */
 export const MAX_CURSOR_LENGTH = 2048;
 
@@ -91,6 +115,8 @@ const PURPOSE = 'observability.cursor';
 const AUDIT_PAGE_PURPOSE = 'observability.audit.page';
 const AUDIT_POLL_PURPOSE = 'observability.audit.poll';
 const TRACE_PAGE_PURPOSE = 'observability.traces.page';
+const USAGE_TOOLS_PURPOSE = 'observability.usage.tools';
+const INCIDENT_PAGE_PURPOSE = 'observability.incidents.page';
 /** The binding's second half: cursors are bound to the owner and to this fixed label. */
 const BINDING_LABEL = 'observability';
 
@@ -175,6 +201,27 @@ function isTracePageCursor(value: unknown): value is TracePageCursor {
   );
 }
 
+function isUsageToolsCursor(value: unknown): value is UsageToolsCursor {
+  if (value === null || typeof value !== 'object') return false;
+  const cursor = value as Partial<UsageToolsCursor>;
+  return (
+    Number.isSafeInteger(cursor.offset) &&
+    (cursor.offset ?? -1) >= 0 &&
+    Number.isSafeInteger(cursor.since) &&
+    Number.isSafeInteger(cursor.until) &&
+    (cursor.requestedUntil === null || Number.isSafeInteger(cursor.requestedUntil)) &&
+    nullableString(cursor.connectionId) &&
+    nullableString(cursor.via)
+  );
+}
+
+function isIncidentPageCursor(value: unknown): value is IncidentPageCursor {
+  if (!isPosition(value)) return false;
+  const filters = (value as Partial<IncidentPageCursor>).filters;
+  if (filters === null || typeof filters !== 'object') return false;
+  return typeof filters.status === 'string' && nullableString(filters.severity) && nullableString(filters.rule);
+}
+
 function isCursor(value: unknown): value is LogCursor {
   if (value === null || typeof value !== 'object') return false;
   const { at, id, query } = value as Partial<LogCursor>;
@@ -249,4 +296,14 @@ export function sealedAuditCursorCodecs(vault: CredentialVault): AuditCursorCode
 /** The Trace Explorer's page cursors, under their own purpose, so no other cursor opens as one. */
 export function sealedTraceCursorCodec(vault: CredentialVault): CursorCodec<TracePageCursor> {
   return sealedCodec(vault, TRACE_PAGE_PURPOSE, isTracePageCursor);
+}
+
+/** The usage tool drilldown's page cursors, under their own purpose, so no other cursor opens as one. */
+export function sealedUsageCursorCodec(vault: CredentialVault): CursorCodec<UsageToolsCursor> {
+  return sealedCodec(vault, USAGE_TOOLS_PURPOSE, isUsageToolsCursor);
+}
+
+/** The Attention Inbox's page cursors, under their own purpose, so no other cursor opens as one. */
+export function sealedIncidentCursorCodec(vault: CredentialVault): CursorCodec<IncidentPageCursor> {
+  return sealedCodec(vault, INCIDENT_PAGE_PURPOSE, isIncidentPageCursor);
 }

@@ -57,13 +57,14 @@ No extension is forwarded from or declared to an upstream.
 | `io.modelcontextprotocol/skills`                           | Native     | Native     | `skills_search`, `skills_list_available`, `skills_read`                                                                                         | Not forwarded |
 | `io.modelcontextprotocol/tasks`                            | Optional   | Not served | Synchronous `tools/call`; `mcp_refresh_catalog` answers with the result                                                                         | Not forwarded |
 | `io.modelcontextprotocol/files` (draft)                    | Optional   | Not served | `artifact_create_upload`, then a `PUT` of the bytes, then `artifact_finalize`                                                                   | Not forwarded |
-| `io.modelcontextprotocol/ui`                               | Not served | Not served | Text and structured tool results; no `ui://` reference is relayed                                                                               | Not forwarded |
+| `io.modelcontextprotocol/ui`                               | Optional   | Not served | Text and structured tool results; the gateway's own views only, no upstream `ui://` reference is relayed                                        | Not forwarded |
 | `io.modelcontextprotocol/events`                           | Not served | Not served | `list_changed` over `subscriptions/listen` (2026 era); with `MCP_EVENTS_ENABLED`, webhooks ([ADR 0015](adr/0015-mcp-events-webhook-gateway.md)) | Not forwarded |
 | `io.modelcontextprotocol/oauth-client-credentials`         | Accepted   | Accepted   | Interactive OAuth sign-in; negotiated in authorization metadata, not here                                                                       | Not forwarded |
 | `io.modelcontextprotocol/enterprise-managed-authorization` | Optional   | Optional   | Interactive OAuth sign-in or client credentials; negotiated in authorization metadata, not here                                                 | Not forwarded |
 
 Optional means served only when the instance turns the feature on: Tasks while `MCP_TASKS_ENABLED`
-is on and the gateway module runs with its database, Enterprise-Managed Authorization while
+is on and the gateway module runs with its database, MCP Apps while `MCP_APPS_ENABLED` is on and the
+gateway module runs, Enterprise-Managed Authorization while
 `EMA_ENABLED` is on (the capability document states the condition). When it is off, the capability
 document still lists it, as not served (`enabled: false`, `protocolVersions: []`). Enterprise-Managed
 Authorization is an authorization extension: the gateway's EMA authorization server appears in the
@@ -80,6 +81,38 @@ one file per call with `url` targets, stores empty files inline, and answers the
 classes (tool results with `isError: true` for files it cannot accept and bytes that have not
 arrived, `-32602` only for a bad `requestState`); several files per call and `form` targets are not
 served.
+
+### MCP Apps audit
+
+Checked on 2026-12-06 against the
+[MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
+(SEP-1865, stage Stable in the [extensions overview](https://modelcontextprotocol.io/extensions/overview))
+and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/client` 2.4.0):
+
+- **Specification.** A host declares `io.modelcontextprotocol/ui` with `mimeTypes`
+  (`text/html;profile=mcp-app`); a server advertises it with an empty settings object. A tool links
+  a view with `_meta.ui.resourceUri` (the older `_meta["ui/resourceUri"]` key is deprecated) and
+  `_meta.ui.visibility` (default `["model", "app"]`); a view is a `ui://` resource whose
+  `resources/read` content carries `_meta.ui` with `csp` (`connectDomains`, `resourceDomains`,
+  `frameDomains`, `baseUriDomains`), `permissions`, `domain` and `prefersBorder`. Servers may omit
+  views from `resources/list`, should check client capabilities before linking views, and must keep a
+  meaningful `content` for hosts without the extension. The view talks to the host over
+  `postMessage` JSON-RPC (`ui/initialize`, `ui/notifications/tool-result`, `tools/call`,
+  `ui/open-link`, `ui/message`).
+- **Pinned SDK.** Version 2.4.0 has no MCP Apps helper the gateway uses. Everything rides on generic
+  surfaces it does carry: `capabilities.extensions`, the per-request client capabilities in the
+  2026-07-28 request `_meta`, tool `_meta` and `resources/read` content `_meta`.
+  [`mcp-apps.test.ts`](../packages/core/test/apps/mcp-apps.test.ts) proves each of them through the
+  SDK client.
+- **Served.** With `MCP_APPS_ENABLED`, on the 2026-07-28 era only, there are four read-only
+  gateway-owned views under `ui://agentkit-mcp/`. They are linked from existing tools, and tool
+  results are unchanged ([ADR 0024](adr/0024-gateway-owned-mcp-apps.md)).
+- **Not served.**
+  - The 2025-11-25 era: stateless serving keeps no `initialize` capabilities.
+  - Upstream views: upstream tool `_meta` is still dropped.
+  - App-only tools (`visibility: ["app"]`), `ui/message`, `ui/open-link` and approval decisions from a view.
+- **Hosts.** No host rendering of the views is verified here. Every host stays Unverified until a run
+  is recorded.
 
 A client that declares an extension the gateway does not serve is served as if it had not, and the
 methods of such an extension answer `-32601`. Malformed extension metadata is refused: `400` with

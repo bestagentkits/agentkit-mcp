@@ -67,6 +67,12 @@ export interface GatewayConfig {
    */
   observabilityEnabled: boolean;
   /**
+   * `CONSOLE_ENABLED`: serve the web management console under `/console` (static shell, browser
+   * session and the session-bound proxy to `/api/v1`). Off by default; needs the gateway module and
+   * `DATA_ENCRYPTION_KEYS`, which seal the browser session. Off means every `/console` path is 404.
+   */
+  consoleEnabled: boolean;
+  /**
    * `UPSTREAM_MAX_RESULT_BYTES`: cap on the bytes an upstream may send for one tool call; a larger
    * result is refused with `too_large`. Positive integer up to {@link MAX_UPSTREAM_MAX_RESULT_BYTES}.
    */
@@ -93,6 +99,13 @@ export interface GatewayConfig {
    * `ARTIFACTS_ENABLED`. The extension is an experimental draft whose wire shape may change.
    */
   fileTransferEnabled: boolean;
+  /**
+   * `MCP_APPS_ENABLED`: advertise the MCP Apps extension (`io.modelcontextprotocol/ui`) on the
+   * 2026-07-28 era and serve the gateway-owned read-only `ui://` views to a client that declares it.
+   * Off by default; needs the `gateway` module. Off means no advertisement, no `_meta.ui` on any tool
+   * and no `ui://` resource.
+   */
+  mcpAppsEnabled: boolean;
   /**
    * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
@@ -306,6 +319,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
     mcpEventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
     observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
+    consoleEnabled: parseBoolean(env, 'CONSOLE_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
       env,
       'UPSTREAM_MAX_RESULT_BYTES',
@@ -321,6 +335,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     ),
     artifactTransferHosts: parseTransferHosts(env.ARTIFACTS_TRANSFER_HOSTS),
     fileTransferEnabled: parseBoolean(env, 'MCP_FILE_TRANSFER_ENABLED'),
+    mcpAppsEnabled: parseBoolean(env, 'MCP_APPS_ENABLED'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
     contributorApiUrl: '',
@@ -353,6 +368,15 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     throw new Error(
       'OBSERVABILITY_ENABLED needs the gateway module: add gateway to MODULES or unset OBSERVABILITY_ENABLED',
     );
+  }
+  if (config.mcpAppsEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error('MCP_APPS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_APPS_ENABLED');
+  }
+  if (config.consoleEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error('CONSOLE_ENABLED needs the gateway module: add gateway to MODULES or unset CONSOLE_ENABLED');
+  }
+  if (config.consoleEnabled && !env.DATA_ENCRYPTION_KEYS) {
+    throw new Error('CONSOLE_ENABLED needs DATA_ENCRYPTION_KEYS, which seal the browser session');
   }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');

@@ -172,10 +172,11 @@ export type RateLimitRefusal = Extract<RateLimitDecision, { ok: false }>;
 
 export interface RateLimiter {
   /**
-   * Count one use of `bucket` by `owner` against every rule of the bucket, or refuse without
-   * counting it when any rule's current window is full.
+   * Count `units` uses (default 1) of `bucket` by `owner` against every rule of the bucket, or refuse
+   * without counting them when any rule's current window has no room for them. A charge larger than
+   * a rule's whole limit costs that rule's whole window, so an expensive call stays possible.
    */
-  checkAndConsume(owner: string, bucket: RateLimitBucket): Promise<RateLimitDecision>;
+  checkAndConsume(owner: string, bucket: RateLimitBucket, units?: number): Promise<RateLimitDecision>;
   /**
    * True for the first call per owner, `key` and fixed window of `windowMs`; false afterwards. Used
    * to record a repeated refusal once per window instead of once per request.
@@ -189,17 +190,19 @@ export interface RateLimiter {
 }
 
 /**
- * Atomic upsert of one window counter. The increment is conditional on the stored count, inside a
- * single statement, so concurrent isolates (D1 has no shared memory) can never push a window past
- * its limit: a full window updates no row, and RETURNING then yields nothing.
+ * Atomic upsert of one window counter by a number of units. The increment is conditional on the
+ * stored count, inside a single statement, so concurrent isolates (D1 has no shared memory) can
+ * never push a window past its limit: a window without room updates no row, and RETURNING then
+ * yields nothing.
  */
 const CONSUME_SQL = `INSERT INTO rate_limit_counters (owner, bucket, window_ms, window_start, count, expires_at)
-  VALUES (?, ?, ?, ?, 1, ?)
-  ON CONFLICT (owner, bucket, window_ms, window_start) DO UPDATE SET count = count + 1 WHERE count < ?
+  SELECT ?, ?, ?, ?, ?, ? WHERE ? <= ?
+  ON CONFLICT (owner, bucket, window_ms, window_start) DO UPDATE SET count = count + excluded.count
+    WHERE count + excluded.count <= ?
   RETURNING count`;
 
-/** Gives back one count; conditional, so a lost race or a retry can never drive a count below zero. */
-const RELEASE_SQL = `UPDATE rate_limit_counters SET count = count - 1
+/** Gives back counts; conditional, so a lost race or a retry can never drive a count below zero. */
+const RELEASE_SQL = `UPDATE rate_limit_counters SET count = MAX(count - ?, 0)
   WHERE owner = ? AND bucket = ? AND window_ms = ? AND window_start = ? AND count > 0`;
 
 /** Flags the first refusal of a full window; later refusals match no row and write nothing. */
@@ -242,24 +245,28 @@ export function createRateLimiter(
     RATE_LIMIT_BUCKETS.map((bucket) => [bucket, [...rules[bucket]].sort((a, b) => a.windowMs - b.windowMs)]),
   ) as Record<RateLimitBucket, RateLimitRule[]>;
 
-  async function isFull(owner: string, bucket: RateLimitBucket, rule: RateLimitRule, now: number) {
+  /** Whether a rule's current window has no room left for `cost` more units. */
+  async function isFull(owner: string, bucket: RateLimitBucket, rule: RateLimitRule, now: number, cost: number) {
     const row = await db
       .prepare(PEEK_SQL)
       .bind(owner, bucket, rule.windowMs, windowOf(now, rule.windowMs).start)
       .first<{ count: number }>();
-    return (row?.count ?? 0) >= rule.limit;
+    return (row?.count ?? 0) + cost > rule.limit;
   }
 
   return {
-    async checkAndConsume(owner, bucket) {
+    async checkAndConsume(owner, bucket, units = 1) {
+      if (!Number.isSafeInteger(units) || units < 1) throw new RangeError('units must be a positive integer');
       const now = options.now();
       const list = ordered[bucket];
+      const charged = (rule: RateLimitRule) => Math.min(units, rule.limit);
       const taken: number[] = [];
       for (const [index, rule] of list.entries()) {
         const window = windowOf(now, rule.windowMs);
+        const cost = charged(rule);
         const row = await db
           .prepare(CONSUME_SQL)
-          .bind(owner, bucket, rule.windowMs, window.start, window.end, rule.limit)
+          .bind(owner, bucket, rule.windowMs, window.start, cost, window.end, cost, rule.limit, rule.limit)
           .first<{ count: number }>();
         if (row) {
           taken.push(index);
@@ -268,8 +275,10 @@ export function createRateLimiter(
         if (taken.length > 0) {
           await db.batch(
             taken.map((i) => {
-              const windowMs = (list[i] as RateLimitRule).windowMs;
-              return db.prepare(RELEASE_SQL).bind(owner, bucket, windowMs, windowOf(now, windowMs).start);
+              const given = list[i] as RateLimitRule;
+              return db
+                .prepare(RELEASE_SQL)
+                .bind(charged(given), owner, bucket, given.windowMs, windowOf(now, given.windowMs).start);
             }),
           );
         }
@@ -280,7 +289,7 @@ export function createRateLimiter(
         // Report the longest full window (reads only), so retryAfter is when the call can succeed.
         let reported = rule;
         for (const longer of list.slice(index + 1)) {
-          if (await isFull(owner, bucket, longer, now)) reported = longer;
+          if (await isFull(owner, bucket, longer, now, charged(longer))) reported = longer;
         }
         return {
           ok: false,

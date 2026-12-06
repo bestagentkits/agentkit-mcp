@@ -1,6 +1,7 @@
 import { SUPPORTED_PROTOCOL_VERSIONS as SDK_CLIENT_VERSIONS } from '@modelcontextprotocol/client';
 import { McpServer } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
+import { APPS_EXTENSION_ID } from '../src/apps/mcp-apps.js';
 import { CapabilitiesDocument } from '../src/capabilities.js';
 import { EMA_EXTENSION_ID } from '../src/enterprise/ema-model.js';
 import {
@@ -110,7 +111,7 @@ describe('extension registry', () => {
 
   it('reports a malformed registry', () => {
     // An entry served nowhere, with no adapter and a core fallback.
-    const base = EXTENSION_REGISTRY.find((entry) => entry.id === 'io.modelcontextprotocol/ui') as ExtensionAdapter;
+    const base = EXTENSION_REGISTRY.find((entry) => entry.id === 'io.modelcontextprotocol/events') as ExtensionAdapter;
     const problems = registryProblems([
       base,
       base,
@@ -163,7 +164,7 @@ describe('extension registry', () => {
     const gateway = await createGatewayHarness({ AUTH_MODE: 'optional', MCP_TASKS_ENABLED: 'true' });
     const seen = await advertised(gateway.fetchApp);
     expect(seen.modern).toEqual([
-      ...nativeExtensionIds('modern', EXTENSION_REGISTRY, { tasks: true, files: false, ema: false }),
+      ...nativeExtensionIds('modern', EXTENSION_REGISTRY, { tasks: true, files: false, ema: false, apps: false }),
     ]);
     expect(seen.modern).toEqual([SKILLS_EXTENSION_ID, TASKS_EXTENSION_ID]);
     expect(seen.legacy).toEqual([SKILLS_EXTENSION_ID]);
@@ -196,9 +197,32 @@ describe('extension registry', () => {
     expect(plain.extensions.find((item) => item.id === TASKS_EXTENSION_ID)).toMatchObject({ enabled: false });
   });
 
+  it('serves the optional MCP Apps extension on the 2026 era only, when the instance turns it on', async () => {
+    const gateway = await createGatewayHarness({ AUTH_MODE: 'optional', MCP_APPS_ENABLED: 'true' });
+    const seen = await advertised(gateway.fetchApp);
+    expect(seen.modern).toEqual([
+      ...nativeExtensionIds('modern', EXTENSION_REGISTRY, { tasks: false, files: false, ema: false, apps: true }),
+    ]);
+    expect(seen.modern).toEqual([SKILLS_EXTENSION_ID, APPS_EXTENSION_ID]);
+    expect(seen.legacy).toEqual([SKILLS_EXTENSION_ID]);
+    const document = CapabilitiesDocument.parse(
+      await (await gateway.fetchApp('https://gw.test/api/v1/capabilities')).json(),
+    );
+    expect(document.extensions.find((item) => item.id === APPS_EXTENSION_ID)).toMatchObject({
+      enabled: true,
+      protocolVersions: ['2026-07-28'],
+      condition: expect.stringContaining('MCP_APPS_ENABLED'),
+    });
+    // Off by default.
+    const off = await createGatewayHarness({ AUTH_MODE: 'optional' });
+    expect((await advertised(off.fetchApp)).modern).toEqual([SKILLS_EXTENSION_ID]);
+  });
+
   it('serves Enterprise-Managed Authorization only in authorization metadata, never in capabilities', async () => {
     expect(
-      nativeExtensionIds(undefined, EXTENSION_REGISTRY, { tasks: true, files: true, ema: true }).has(EMA_EXTENSION_ID),
+      nativeExtensionIds(undefined, EXTENSION_REGISTRY, { tasks: true, files: true, ema: true, apps: true }).has(
+        EMA_EXTENSION_ID,
+      ),
     ).toBe(false);
     const gateway = await createGatewayHarness({
       AUTH_MODE: 'optional',

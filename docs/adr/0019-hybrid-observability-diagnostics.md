@@ -120,14 +120,14 @@ versioned way to read them.
 
 ## Permission matrix
 
-| Caller                                             | Tools | REST routes                               | What it sees                |
-| -------------------------------------------------- | ----- | ----------------------------------------- | --------------------------- |
-| Instance with `OBSERVABILITY_ENABLED` off          | none  | `404 observability_disabled`              | nothing                     |
-| No token                                           | none  | `401 invalid_token`                       | nothing                     |
-| Person (`user`) with `observability:read`          | all 9 | all 10                                    | own rows only, every client |
-| Person without the scope (even with `mcp:manage`)  | none  | `403 insufficient_scope`                  | nothing                     |
-| Delegated actor, service client, enterprise client | none  | `403 insufficient_scope` (scope narrowed) | nothing                     |
-| Expired token (also after its grant was revoked)   | none  | `401 invalid_token`                       | nothing                     |
+| Caller                                             | Tools  | REST routes                               | What it sees                |
+| -------------------------------------------------- | ------ | ----------------------------------------- | --------------------------- |
+| Instance with `OBSERVABILITY_ENABLED` off          | none   | `404 observability_disabled`              | nothing                     |
+| No token                                           | none   | `401 invalid_token`                       | nothing                     |
+| Person (`user`) with `observability:read`          | all 14 | all 15                                    | own rows only, every client |
+| Person without the scope (even with `mcp:manage`)  | none   | `403 insufficient_scope`                  | nothing                     |
+| Delegated actor, service client, enterprise client | none   | `403 insufficient_scope` (scope narrowed) | nothing                     |
+| Expired token (also after its grant was revoked)   | none   | `401 invalid_token`                       | nothing                     |
 
 ## Data dictionary
 
@@ -501,6 +501,277 @@ Local diagnostics still never depend on a collector, and no tool or route can co
 - **Logs export.** The `log/v1` lines described above may also leave as OTLP log records when the
   operator sets `OTEL_LOGS_EXPORTER=otlp`, scrubbed again and with connection ids pseudonymized.
   The searchable diagnostics remain the database records, not the exported copy.
+
+## Addendum: usage analytics and telemetry controls
+
+Added after the exporter health addendum, under the same flag, scope, rate limit and sealed cursors;
+no existing tool or route changed shape. This increment is backend only.
+
+### Data dictionary
+
+- **Versioned, typed.** [`usage-dictionary.ts`](../../packages/core/src/observability/usage-dictionary.ts)
+  defines `usage/v1` (dictionary version 1): every measure's id, unit (`count`, `ratio`, `ms`,
+  `bytes`, `currency`), what one unit counts, its denominator when it is a rate, its source record,
+  its availability and its caveats, plus the event catalog (which record fields feed which measure)
+  and what is never read. The [usage data dictionary](../usage-data-dictionary.md) explains it;
+  `observability_get_usage_dictionary` and `GET /usage/dictionary` serve it. Adding a measure is
+  compatible; changing what an id counts, its unit or denominator bumps the version.
+- **Distinctions kept.** Tool success (`tools.invoke.succeeded`: the upstream answered without an
+  error result) is not task acceptance (`tasks.accepted`, unavailable: no authoritative task
+  evidence reaches the gateway). Approved (`approvals.approved`) is not executed
+  (`approvals.executed`, the approval consumed as the call started). Attempted
+  (`tools.invoke.attempted`) is not billed (no billing data exists). Unavailable is `value: null`
+  with `availability: unavailable`, never 0.
+
+### Rollups
+
+- **On read, from existing records, nothing stored.** A report reads the owner's `audit_events`
+  (tool calls with outcome, `via`, connection, tool, `upstreamError`, `outcomeUnknown` and
+  `durationMs`; approval decisions and consumptions; skill library changes; every error and
+  refusal), `trace_summaries` (sampled requests, searches and inspections), `jobs`,
+  `event_deliveries` (MCP Events on) and `artifacts` (count and declared bytes), all bound to the
+  owner and the window ([`usage-query.ts`](../../packages/core/src/observability/usage-query.ts)). No
+  rollup table, no write on any request, nothing on the scheduled path: the D1 budget constants and
+  the scheduled run are unchanged. Day buckets are UTC days. Migration `0024_observability_indexes`
+  adds owner-first indexes for the jobs and deliveries counts, `jobs (owner, created_at, status)`
+  and `event_deliveries (owner, updated_at)`, so a 31-day window range-scans the owner's rows instead
+  of walking every job or delivery the owner keeps.
+- **Bounded.** Windows are at most 31 days (default 7); `compare=previous` reads the window of the
+  same length before for the headline counts. A report is at most 8 statements, a drilldown page
+  one. The headline counts, the top tools and the daily counts come from one pass over the owner's
+  audit records of the window (a materialized CTE parses each row's detail once); the error codes
+  and the latency percentiles are the other two audit passes.
+- **Charged by cost.** A report and its export cost 3 `observability_query` units per started 7
+  days of the window, plus one per started 7 days of the comparison window (a 31-day report with
+  `compare=previous` costs 20 of the 60 a minute), on the REST routes and the tools alike. A larger
+  charge than a configured limit costs that whole window, so a report stays possible; a drilldown
+  page, the dictionary and the controls cost one unit. Breakdowns are capped: 20 tools and 20 error codes, the rest folded into `other` (with the
+  number of distinct tools), and the paged tool drilldown (`/usage/tools`, cursor purpose
+  `observability.usage.tools`) stops at 200 tools with `partialReasons: ["capped"]`.
+- **Every figure is qualified.** Each carries `unit`, `availability` (`measured`, `sampled`,
+  `unavailable`), `provenance` (the table), `freshness` (`live`, `after_response` for traces) and
+  `coverage` (`sampled`, `retention`, `expires`, `capped`, `feature_off`, `not_recorded`,
+  `insufficient_sample`). Error and refusal totals include diagnostic rows, so their retention
+  horizon is the diagnostic one. Percentiles of upstream time are nearest rank and given only when
+  `n * (1 - q) >= 5` (p50 10, p95 100, p99 500 executed calls), with the sample size.
+- **Cost.** No measured provider usage (tokens, model, billed amount) reaches the gateway and no
+  infrastructure rate is documented in the codebase, so `cost` is `status: "unknown"` with null
+  amount, currency, basis and rate version, never an estimate or 0.
+
+### Export
+
+`observability_export_usage` and `GET /usage/export?format=csv|json` answer the report as text in a
+JSON envelope (`format`, `mediaType`, `filename`, `content`), the same on both surfaces. It holds the
+owner's aggregates only, never records, so it is served under `observability:read`; the
+diagnostics bundle export in Later work keeps its own scope. Names and codes are scrubbed, cut to
+128 characters and neutralized, and CSV cells that could start a formula get a leading apostrophe.
+
+### Telemetry controls
+
+`observability_get_telemetry_controls` and `GET /telemetry/controls` show the three controls in one
+read-only view: (1) local diagnostics and security audit, always on, with audit and diagnostic
+retention and the local trace quota; (2) operator-configured OTLP export per signal, reusing the
+telemetry status above (collector host, per-signal exporting and process health, no volume);
+(3) product analytics, reported `enabled: false`, `receiver: null`, `outboundCalls: false`,
+`configurable: false`. There is no product analytics receiver, collector call or setting anywhere
+in the gateway. No API changes telemetry settings; they stay operator environment only, so no
+audited write path is needed yet.
+
+### Privacy
+
+Every answer is the caller's own: no instance-wide or per-process volume, no leaderboard, no
+instance-wide or other-owner times, and no parameter that names another owner. Buckets are UTC
+days, and an answer states only the caller's window and the moment of computation. The window is
+the caller's to choose to the millisecond, so a caller may narrow it until it isolates individual
+calls of their own; that is their own data, which `observability_search_logs` already shows
+exactly.
+
+### Gaps
+
+- **Requests are not counted.** The gateway writes no per-request record, so `requests.total` is
+  unavailable; `requests.stored_traces` and the search and inspection counts are sampled lower
+  bounds (local traces are sampled, capped at 250 per owner and kept 7 days).
+- **Best-effort audit.** Tool call rows are best effort and a rate limit refusal is recorded once per
+  window, so counts can be low; the dropped-write counters stay in the health answer.
+- **No cache measures.** The gateway keeps no response cache (ADR 0013), so cache figures are
+  unavailable rather than zero.
+- **Overhead vs provider latency** is split per request only in sampled traces; the percentiles
+  measure upstream time as the gateway saw it.
+- **Not covered yet:** skill search and read, active connections over time, Decision Layer routing
+  and model usage, cost per accepted task, per-profile and per-scope breakdowns, a settings UI or
+  admin write API, and the CLI.
+- **Open: the 31-day D1 benchmark.** The report queries have not been measured on D1 over a busy
+  owner's 31-day window. That needs staging data; until it is recorded here, the usage routes stay
+  behind `OBSERVABILITY_ENABLED` (off by default), and the charge above bounds how often an owner can
+  run the heaviest report.
+
+## Addendum: health snapshot and Attention Inbox
+
+Added under the same flag, envelope, rate limit and sealed cursors; no existing tool or route
+changed shape. It answers "what needs my attention now" from state the gateway already records,
+without contacting an upstream or calling a tool.
+
+### Health snapshot
+
+- **One tool and one route.** `observability_get_health_snapshot` and
+  `GET /api/v1/observability/health/snapshot` answer `liveness` (this process answered),
+  `readiness` (its database answered), an `instance` aggregate and the owner's `functional`
+  signals. `/healthz` and `server_health` remain the unauthenticated liveness probes.
+- **Signals.** Each signal has a `status` (`healthy`, `degraded`, `failing`, `unknown`,
+  `disabled`), an `observedAt` freshness time and a gateway-written `reason`. A read that fails is
+  `unknown` and a feature that is off is `disabled`; neither counts as healthy, and the functional
+  status is the worst signal that is not disabled. The owner's signals are connections (status and
+  refresh failures, as `server_health` and `mcp_diagnose` see them), auth (rejected credentials and
+  OAuth grants that cannot renew themselves, decrypted in memory only to read their expiry),
+  catalog drift (quarantined tools), catalog refresh freshness, approvals, jobs, MCP Events
+  deliveries, artifact quota and rate limits.
+- **Operator aggregate.** The `instance` section reports the database, audit recording, the OTLP
+  exporter, local trace recording and the scheduler as status, coarse time and reason only: no
+  counts, no other owner's ids and no time finer than the minute, since any `observability:read`
+  caller reads it. The scheduler is always `unknown`, because the gateway keeps no record of
+  scheduled runs; the owner's `catalogRefresh` signal shows whether the runs keep that owner's
+  catalogs current.
+
+### Attention Inbox
+
+- **Migration `0021_attention_incidents`** adds `attention_incidents`: one row per condition,
+  unique per owner and fingerprint (rule, resource type and resource id), with severity, status
+  (`open`, `acknowledged`, `resolved`), first and last seen, acknowledgement, resolution
+  (`recovered`, `manual`, `disabled`, `resource_removed`) and a reopen count. An incident's id is
+  derived from its owner and fingerprint, so two evaluations that insert it concurrently agree. `detail` holds gateway-written text,
+  evidence (the owner's related audit record ids, a trace id and Audit Explorer filters) and a
+  suggested next step: a link or command naming an existing route or tool, never run by the
+  gateway. No upstream text, argument or credential is stored. Index `(owner, last_seen_at)`.
+- **Rules.** `connection_failure`, `auth_stale`, `auth_expiring`, `schema_drift`,
+  `approval_waiting` (after 5 minutes), `job_stuck` (no live lease for a whole lease),
+  `job_failed` and `event_delivery_failure` (dead letters or retries, per subscription) over the
+  last 24 hours, `artifact_quota` (90% of the count or size), `rate_limited` (a window still
+  refusing) and `exporter_failure`. Each is raised only from a signal the gateway already records.
+  Repeated failures of one resource update its one incident, so a duplicate event delivery never
+  adds a second.
+- **Evaluation on read.** The snapshot and the first page of `observability_list_incidents`
+  (`GET /api/v1/observability/incidents`) evaluate the owner's inbox: one read of the stored
+  incidents, about ten bounded owner-filtered reads, then one batch of only the changes. A
+  condition that holds opens its incident or reopens a resolved one; one that cleared resolves as
+  `recovered`; a feature turned off resolves its incidents as `disabled`, a connection the owner
+  disabled as `disabled` and one the owner deleted as `resource_removed`; a source that could not
+  be read leaves its incidents as they are and is listed in `attention.unevaluated`, and an
+  unreadable catalog refresh state leaves refresh-failure incidents alone and reports
+  `connections` as `unknown`. The exporter is process-wide and kept in memory, so only a process
+  whose own latest export outcome is at most 5 minutes old opens, keeps or recovers its incident,
+  and an outcome no newer than what the incident records (its failure time, or for a resolved
+  incident the time the clear that resolved it was observed, kept in its detail) neither recovers
+  nor reopens it: isolates holding different outcomes do not flap it, and a failure newer than that
+  clear re-opens the incident even when it is read after the resolution.
+- **Bounds.** At most 40 rows written per evaluation (recoveries first, refreshes of `lastSeenAt`
+  every 5 minutes last), 100 active incidents per owner (`truncated` reports more), and 100
+  resolved incidents kept for 30 days, pruned in the same batch. Every statement of an evaluation
+  binds well under D1's 100 parameters: pending conditions that cleared are deleted in chunks of 49
+  fingerprints, and a test asserts the bound. The scheduled path gains no
+  query: the cron budget constants and `SCHEDULED_CONNECTION_QUERIES` are unchanged, and a test
+  asserts that a scheduled run never touches the table.
+- **Cursor purpose.** Inbox page cursors are sealed under `observability.incidents.page`, bound to
+  the owner and filters.
+
+### Acknowledge and resolve
+
+`POST /api/v1/observability/incidents/{id}/acknowledge` and `/resolve` are the only changes under
+the prefix. Acknowledging keeps an incident until its condition clears; resolving closes it, and
+it reopens at the next evaluation if the condition still holds.
+
+- **Scope: `mcp:manage`, never `observability:read`.** Hiding an alert changes what the owner is
+  shown, so it is a management change like every other: `mcp:manage`, refused with
+  `separation_of_duties` when the token also holds `mcp:invoke` (an agent must not silence the
+  alerts about its own calls), charged to `api_mutation`. `observability:read` stays read-only.
+- **Person only.** Only a person signed in directly may change an incident, refused otherwise with
+  `principal_not_allowed` and audited. Only such a person holds `observability:read`, so no other
+  principal has incidents, and a delegated actor is the agent the alerts may be about.
+- **Durable audit.** Each change commits with its `gateway.observability.incident.acknowledge` or
+  `.resolve` record through `recordWithChange`, guarded on the exact status read before the change,
+  so the audited `from` is the state the change left; when they cannot commit together nothing
+  changes and the answer is `503 audit_unavailable`. The answer is the row as written. A
+  concurrent change that moved the incident first, or a change out of order (acknowledging an
+  acknowledged incident, resolving a resolved one), is `409 invalid_transition`.
+- **No MCP write tool.** The tools only read; no MCP tool manages the gateway, and
+  `observability_get_incident` names the REST change instead.
+
+### Gaps
+
+- **Entitlement expiry.** The gateway records no owner entitlement with an expiry it could observe
+  (enterprise grants are short-lived tokens, not entitlements), so no entitlement rule is raised.
+- **Scheduler health.** Reported as `unknown`, not inferred; persisting scheduled run state would
+  add queries to the scheduled path.
+- **Quiet owners.** An inbox is evaluated only when its owner reads it, so an incident's
+  `lastSeenAt` and recovery reflect the owner's last read, and nothing notifies an owner who does
+  not look. Notification belongs to a later increment.
+- **Resources and prompts.** Drift is reported for quarantined tools; quarantined resources and
+  prompts are not yet rules.
+
+## Addendum: Attention Inbox rule settings and notifications
+
+The inbox evaluation of the addendum above, tuned per owner and optionally notified through the MCP
+Events webhook gateway ([ADR 0015](0015-mcp-events-webhook-gateway.md)). No route or tool changed
+shape; three routes, one tool and one event type were added.
+
+- **Rule settings.** Migration `0023_attention_rule_settings` adds `attention_rule_settings`, at
+  most one row per owner and rule, absent while every value is the default
+  ([`attention-settings.ts`](../../packages/core/src/modules/gateway/attention-settings.ts)):
+  - a **threshold** for the rules that have one: `approval_waiting` (minutes waiting, default 5),
+    `auth_expiring` (hours before expiry, default 24) and `artifact_quota` (percent of the quota,
+    default 90), each bounded;
+  - a **sustained window** (at most a day): a condition opens its incident only after it held that
+    long. `attention_pending`, in the same migration, remembers since when, at most one row per
+    owner and fingerprint, deleted when the condition clears or its incident opens;
+  - **minimum samples** (at most 1000) for the rules that count items (refresh failures,
+    quarantined tools, waiting approvals, stuck or failed jobs, failing deliveries, refused
+    requests): a finding with fewer items behind it is treated as unobserved, neither raised nor
+    recovered;
+  - a **severity override**, a **cooldown** (at most 7 days) that keeps a resolved incident from
+    re-opening, a **snooze** (at most 30 days) during which no incident of the rule opens or
+    re-opens and none is notified, and **notify** (on by default).
+- **Routes and tool.** `GET /api/v1/observability/attention/rules` and `/rules/{rule}` read the
+  settings with defaults filled in (`observability:read`; MCP twin
+  `observability_list_attention_rules`). `PATCH /rules/{rule}` changes the named settings only; null
+  restores a default. A setting the rule does not support is `400 invalid_setting`.
+- **Changes are management changes.** Like acknowledging an incident, a change hides or delays what
+  the owner is shown: `mcp:manage` without `mcp:invoke`, a person signed in directly only
+  (`principal_not_allowed`, audited), charged to `api_mutation`, and committed with its
+  `gateway.observability.attention_rule.update` record through `recordWithChange` or not at all
+  (`503 audit_unavailable`). No MCP tool changes a rule.
+- **Settings unreadable.** An evaluation that cannot read the owner's settings reports the signals
+  with the defaults, lists every rule in `attention.unevaluated` and writes nothing, so it never
+  opens or notifies what the owner snoozed or muted.
+- **Notifications through the existing webhook gateway.** With `MCP_EVENTS_ENABLED`, an evaluation
+  that opens or re-opens an incident of a rule with notify on adds an `attention.incident.opened`
+  event to its own batch through the existing outbox: the owner's active subscriptions to that type
+  receive it, signed, retried, dead-lettered and diagnosed like every event, with an immediate
+  attempt after the commit. No broker, queue or delivery path is added. The data is identifiers and
+  types only (incident id, rule, severity, resource type and id, reopen count), never titles or
+  facts. The event id covers the incident, the generation of its row (when it was first seen) and
+  its reopen count, and the event's guard requires the incident to have committed open with that
+  generation and count, so concurrent evaluations record it once, a later read of the same open
+  incident records nothing, and an incident pruned and raised again (same derived id, reopen count
+  0) gets a new event id instead of repeating one a receiver has already seen.
+- **Volume and loops.** The guard also requires fewer than 20 such events of the owner in the last
+  hour; more incidents still open, silently. Migration `0024_observability_indexes` adds (among
+  its owner-first indexes) the `event_outbox (owner, type, occurred_at)` index that this count reads, so it covers only the
+  owner's own events. The existing per-subscription pending cap applies on
+  top. `event_delivery_failure` is never notified (`notify` cannot be turned on for it): a failing
+  endpoint would otherwise raise an incident whose notice fails at the same endpoint. Cooldown and
+  snooze also bound how often one condition can notify.
+- **Disabled means silent.** With MCP Events off no outbox hook is installed: nothing is recorded or
+  sent, whatever the settings say.
+- **No cron query.** Settings, pending rows and notices are read and written only on the owner's
+  read. The scheduled delivery run drains the new event with its existing claim and load queries,
+  and the load query checks that an `attention.incident.opened` subject is still visible by reading
+  `attention_incidents` inside that same query. A scheduled run therefore adds no query: the cron
+  budget constants are unchanged, and a test asserts that a run reads no Attention Inbox table
+  outside that load query, and that a due delivery costs the same number of queries as before.
+
+### Gaps
+
+- **Per-incident snooze.** Snooze and cooldown are set per rule, not per incident or resource.
+- **Resolution notices.** Only openings are notified; a recovery is visible in the inbox only.
 
 ## Consequences
 

@@ -2,7 +2,22 @@ import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
-import { sealedAuditCursorCodecs, sealedCursorCodec, sealedTraceCursorCodec } from '../../observability/cursor.js';
+import {
+  AttentionRulesPage,
+  HealthSnapshot,
+  IncidentEnvelope,
+  IncidentId,
+  IncidentPage,
+  IncidentQuery,
+} from '../../observability/attention-views.js';
+import {
+  sealedAuditCursorCodecs,
+  sealedCursorCodec,
+  sealedIncidentCursorCodec,
+  sealedTraceCursorCodec,
+  sealedUsageCursorCodec,
+} from '../../observability/cursor.js';
+import { DIAGNOSTICS_SCHEMA } from '../../observability/envelope.js';
 import {
   createObservabilityService,
   ObservabilityQueryError,
@@ -10,6 +25,17 @@ import {
 } from '../../observability/query-service.js';
 import { createTraceQueryService, type TraceQueryService } from '../../observability/trace-query.js';
 import { TraceId, TracePage, TraceSearchQuery, TraceView } from '../../observability/trace-views.js';
+import { createUsageService, type UsageService, usageReportUnits } from '../../observability/usage-query.js';
+import {
+  TelemetryControls,
+  UsageDictionaryView,
+  UsageExport,
+  UsageExportQuery,
+  UsageQuery,
+  UsageReport,
+  UsageToolPage,
+  UsageToolsQuery,
+} from '../../observability/usage-views.js';
 import {
   AuditPage,
   AuditSearchQuery,
@@ -25,6 +51,8 @@ import {
   WindowQuery,
 } from '../../observability/views.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { type AttentionInbox, createAttentionInbox } from './attention-inbox.js';
+import { listRuleSettings } from './attention-settings.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { auditRateLimited, type RateLimitRefusal, rateLimitedToolResult } from './rate-limit.js';
@@ -40,6 +68,15 @@ export const OBSERVABILITY_TOOL_NAMES = [
   'observability_get_telemetry_status',
   'observability_search_traces',
   'observability_get_trace',
+  'observability_get_usage',
+  'observability_list_usage_tools',
+  'observability_export_usage',
+  'observability_get_usage_dictionary',
+  'observability_get_telemetry_controls',
+  'observability_get_health_snapshot',
+  'observability_list_incidents',
+  'observability_get_incident',
+  'observability_list_attention_rules',
 ] as const;
 
 /** The audit action a refused observability query is recorded under (first refusal per window). */
@@ -72,15 +109,51 @@ export function tracesFor(ctx: GatewayContext): TraceQueryService {
   return createTraceQueryService({ db: ctx.db, now: ctx.now, cursors: sealedTraceCursorCodec(ctx.vault) });
 }
 
+/** Usage analytics of the caller, computed on read from this gateway's own records of that owner. */
+export function usageFor(ctx: GatewayContext, retention: RetentionWindows): UsageService {
+  const status = observabilityFor(ctx, retention);
+  return createUsageService({
+    db: ctx.db,
+    now: ctx.now,
+    cursors: sealedUsageCursorCodec(ctx.vault),
+    retentionDays: retention.auditRetentionDays,
+    diagnosticRetentionDays: retention.diagnosticRetentionDays,
+    eventsEnabled: ctx.config.mcpEventsEnabled,
+    localTraces: ctx.traceStore !== undefined,
+    telemetryStatus: () => status.telemetryStatus(),
+  });
+}
+
 /**
- * Charge one query to the owner's `observability_query` limit; the refusal (audited once per window)
- * or null when the query may run.
+ * The health snapshot and Attention Inbox over this gateway's database, connections and exporter,
+ * with inbox cursors sealed by its keyring.
+ */
+export function attentionFor(ctx: GatewayContext): AttentionInbox {
+  return createAttentionInbox({
+    db: ctx.db,
+    now: ctx.now,
+    connections: ctx.connections,
+    cursors: sealedIncidentCursorCodec(ctx.vault),
+    eventsEnabled: ctx.config.mcpEventsEnabled,
+    artifacts: ctx.config.artifactsEnabled ? ctx.artifacts : undefined,
+    exporter: ctx.telemetry,
+    exporterConfigured: ctx.config.otlp !== undefined,
+    localTraces: ctx.traceStore,
+    outbox: ctx.outbox,
+  });
+}
+
+/**
+ * Charge `units` (default one query) to the owner's `observability_query` limit; the refusal
+ * (audited once per window) or null when the query may run. Zero units charge nothing.
  */
 export async function consumeObservabilityQuery(
   ctx: GatewayContext,
   principal: Principal,
+  units = 1,
 ): Promise<RateLimitRefusal | null> {
-  const decision = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'observability_query');
+  if (units < 1) return null;
+  const decision = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'observability_query', units);
   if (decision.ok) return null;
   await auditRateLimited(ctx.audit, principal, OBSERVABILITY_AUDIT_ACTION, decision);
   return decision;
@@ -92,6 +165,8 @@ const REMEDIATION: Record<ObservabilityQueryError['code'], string> = {
     'Repeat the search without cursor or after, or with the nextCursor or pollCursor of the previous answer and the same filters.',
   not_found: 'Find record ids with observability_search_logs or observability_list_errors.',
 };
+
+const INCIDENT_NOT_FOUND = 'Find your incidents with observability_list_incidents (status all includes resolved ones).';
 
 const TRACE_NOT_FOUND =
   'Find stored traces with observability_search_traces. Traces are sampled and capped, so a request may not have been stored.';
@@ -108,13 +183,27 @@ export function registerObservabilityTools(
   retention: RetentionWindows,
 ): void {
   const owner = principal.subject;
-  const run = (query: (service: ObservabilityService, traces: TraceQueryService) => Promise<CallToolResult>) =>
+  const run = (
+    query: (
+      service: ObservabilityService,
+      traces: TraceQueryService,
+      usage: UsageService,
+      inbox: AttentionInbox,
+      ctx: GatewayContext,
+    ) => Promise<CallToolResult>,
+  ) =>
     guarded(async () => {
       const ctx = await load();
       const limited = await consumeObservabilityQuery(ctx, principal);
       if (limited) return rateLimitedToolResult(limited);
       try {
-        return await query(observabilityFor(ctx, retention), tracesFor(ctx));
+        return await query(
+          observabilityFor(ctx, retention),
+          tracesFor(ctx),
+          usageFor(ctx, retention),
+          attentionFor(ctx),
+          ctx,
+        );
       } catch (error) {
         if (error instanceof ObservabilityQueryError) {
           return toolError(error.code, error.message, REMEDIATION[error.code]);
@@ -269,5 +358,163 @@ export function registerObservabilityTools(
         const view = await traces.getTrace(owner, traceId);
         return view ? jsonResult(view) : toolError('not_found', 'No stored trace with this id', TRACE_NOT_FOUND);
       }),
+  );
+  server.registerTool(
+    'observability_get_usage',
+    {
+      title: 'Usage report',
+      description:
+        'Report your own gateway usage over a window (default the last 7 days, at most 31): tool call attempts, ' +
+        'executions, successes, tool errors, failures, refusals and approvals (meta and direct), upstream time ' +
+        'percentiles when enough calls support them, error codes, top tools with an other bucket, daily counts, jobs, ' +
+        'MCP Events deliveries, artifact bytes and sampled request counts. Every figure states its unit, source, ' +
+        'freshness and coverage; a figure the gateway does not record is null, never 0, and cost stays unknown. Pass ' +
+        'compare: previous to compare with the window before. Measures are defined by observability_get_usage_dictionary. ' +
+        'Costs 3 observability query units per started week of the window, plus 1 per week compared.',
+      inputSchema: UsageQuery,
+      outputSchema: UsageReport,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) =>
+      run(async (_service, _traces, usage, _inbox, ctx) => {
+        // One unit is charged for every call; the report's window costs the rest.
+        const limited = await consumeObservabilityQuery(ctx, principal, usageReportUnits(input, ctx.now()) - 1);
+        if (limited) return rateLimitedToolResult(limited);
+        return jsonResult(await usage.report(owner, input));
+      }),
+  );
+
+  server.registerTool(
+    'observability_list_usage_tools',
+    {
+      title: 'Usage by tool',
+      description:
+        'List your tool call counts by connection and tool in a window of at most 31 days, most attempted first, ' +
+        'optionally for one connection or only meta or direct calls, and page with nextCursor (at most 200 tools).',
+      inputSchema: UsageToolsQuery,
+      outputSchema: UsageToolPage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (_service, _traces, usage) => jsonResult(await usage.tools(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_export_usage',
+    {
+      title: 'Export a usage report',
+      description:
+        'Export your usage report as sanitized CSV or JSON text (aggregates only: no records, arguments, results, ' +
+        'credentials or other users). Save content under filename. Costs the same observability query units as the report.',
+      inputSchema: UsageExportQuery,
+      outputSchema: UsageExport,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) =>
+      run(async (_service, _traces, usage, _inbox, ctx) => {
+        const limited = await consumeObservabilityQuery(ctx, principal, usageReportUnits(input, ctx.now()) - 1);
+        if (limited) return rateLimitedToolResult(limited);
+        return jsonResult(await usage.exportReport(owner, input));
+      }),
+  );
+
+  server.registerTool(
+    'observability_get_usage_dictionary',
+    {
+      title: 'Usage data dictionary',
+      description:
+        'Read the versioned usage data dictionary: every measure with its unit, denominator, source record and ' +
+        'caveats, the event catalog it is derived from, and what is never read.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: UsageDictionaryView,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    () => run(async (_service, _traces, usage) => jsonResult(usage.dictionary())),
+  );
+
+  server.registerTool(
+    'observability_get_telemetry_controls',
+    {
+      title: 'Telemetry controls',
+      description:
+        'Show the three telemetry controls in one view: local diagnostics and audit (always on) with their retention ' +
+        'and quotas, the operator-configured OTLP export per signal, and product analytics, which is off and absent. ' +
+        'Settings are operator environment only; nothing here changes them.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: TelemetryControls,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    () => run(async (_service, _traces, usage) => jsonResult(usage.controls())),
+  );
+
+  server.registerTool(
+    'observability_get_health_snapshot',
+    {
+      title: 'Functional health snapshot',
+      description:
+        'Report liveness, readiness, a gateway-wide aggregate (no counts, no other users) and the health of your own ' +
+        'gateway functions: connections, auth, catalog drift and refresh, approvals, jobs, MCP Events, artifacts and ' +
+        'rate limits. Each signal is healthy, degraded, failing, unknown or disabled; unknown and disabled are never ' +
+        'healthy. Observed passively: no upstream is contacted and no tool called. Also updates your Attention Inbox; ' +
+        'list it with observability_list_incidents.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: HealthSnapshot,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    () => run(async (_service, _traces, _usage, inbox) => jsonResult(await inbox.snapshot(owner))),
+  );
+
+  server.registerTool(
+    'observability_list_incidents',
+    {
+      title: 'Attention Inbox',
+      description:
+        'List your incidents (most recently seen first): conditions such as a failing connection, expiring auth, ' +
+        'quarantined tools, approvals waiting, stuck or failed jobs, failing event deliveries, a full artifact quota, ' +
+        'rate limit refusals or a failing exporter. Each names the affected resource, evidence (audit ids, trace id, ' +
+        'audit search filters) and a suggested next step. Incidents resolve themselves when the condition clears and ' +
+        'reopen when it recurs. Default status active (open and acknowledged); page with nextCursor.',
+      inputSchema: IncidentQuery,
+      outputSchema: IncidentPage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (_service, _traces, _usage, inbox) => jsonResult(await inbox.listIncidents(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_get_incident',
+    {
+      title: 'Read an incident',
+      description:
+        'Read one of your incidents by id. Acknowledging or resolving it is a management change: use ' +
+        'POST /api/v1/observability/incidents/{id}/acknowledge or /resolve with a management token.',
+      inputSchema: z.object({ id: IncidentId }).strict(),
+      outputSchema: IncidentEnvelope,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    ({ id }) =>
+      run(async (_service, _traces, _usage, inbox) => {
+        const incident = await inbox.getIncident(owner, id);
+        return incident
+          ? jsonResult({ schema: DIAGNOSTICS_SCHEMA, incident })
+          : toolError('not_found', 'No incident with this id', INCIDENT_NOT_FOUND);
+      }),
+  );
+
+  server.registerTool(
+    'observability_list_attention_rules',
+    {
+      title: 'List Attention Inbox rules',
+      description:
+        'List your settings for every Attention Inbox rule: threshold, sustained window, minimum samples, severity ' +
+        'override, cooldown, snooze and notification, defaults filled in. Changing one is a management change: use ' +
+        'PATCH /api/v1/observability/attention/rules/{rule} with a management token.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: AttentionRulesPage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    () =>
+      run(async (_service, _traces, _usage, _inbox, ctx) =>
+        jsonResult({ schema: DIAGNOSTICS_SCHEMA, items: await listRuleSettings(ctx.db, owner, ctx.now()) }),
+      ),
   );
 }

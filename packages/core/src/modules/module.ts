@@ -218,7 +218,29 @@ export interface GatewayModule {
    * prepared they answer 503 and skills keep working.
    */
   registerRoutes?(app: Hono, services: ModuleServices): void;
+  /**
+   * Charge one management change that happens outside the module's own routes (a web console
+   * sign-in) to the module's management rate limit for `principal`, auditing the first refusal per
+   * window as `action`. Answers whether it may proceed and, when not, when to retry. Runs after the
+   * schema is ready.
+   */
+  chargeManagementChange?(
+    services: ModuleServices,
+    principal: Principal,
+    action: string,
+  ): Promise<ManagementChargeDecision>;
 }
+
+/** Whether a management change may proceed under the module's rate limit. */
+export type ManagementChargeDecision =
+  | { ok: true }
+  | {
+      ok: false;
+      /** Whole seconds (at least 1) until the change can succeed. */
+      retryAfter: number;
+      /** What was limited, gateway-written. */
+      message: string;
+    };
 
 /**
  * Whether `module` serves `principal`. Anonymous callers and people are decided by the module's own

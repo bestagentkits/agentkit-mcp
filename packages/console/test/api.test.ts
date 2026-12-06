@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import { API_BASE, buildPath, classifyFailure, createClient, type FetchLike } from '../src/app/api.js';
+
+const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+
+function recorder(answer: () => Response | Promise<Response>) {
+  const calls: { url: string; init: RequestInit | undefined }[] = [];
+  const fetch: FetchLike = async (url, init) => {
+    calls.push({ url, init });
+    return answer();
+  };
+  return { calls, fetch };
+}
+
+describe('buildPath', () => {
+  it('encodes each parameter as one segment and drops empty query values', () => {
+    expect(
+      buildPath('/connections/{id}/tools', { id: 'a/b c' }, { limit: 50, offset: 0, empty: '', gone: undefined }),
+    ).toBe('/connections/a%2Fb%20c/tools?limit=50&offset=0');
+  });
+
+  it('refuses a missing parameter instead of calling another route', () => {
+    expect(() => buildPath('/connections/{id}', {})).toThrow(/id/);
+    expect(() => buildPath('/connections/{id}', { id: '' })).toThrow(/id/);
+  });
+
+  it('refuses a dot segment the browser would normalize to another route', () => {
+    for (const id of ['.', '..']) expect(() => buildPath('/connections/{id}/tools', { id })).toThrow(/id/);
+    expect(buildPath('/connections/{id}', { id: '...' })).toBe('/connections/...');
+  });
+});
+
+describe('classifyFailure', () => {
+  it('maps statuses to what the console shows', () => {
+    expect(classifyFailure(401, { error: 'invalid_token' }, 1).kind).toBe('signed_out');
+    expect(classifyFailure(403, { error: 'insufficient_scope', message: 'needs mcp:manage' }, 1)).toMatchObject({
+      kind: 'denied',
+      code: 'insufficient_scope',
+      message: 'needs mcp:manage',
+    });
+    expect(classifyFailure(404, { error: { code: 'not_found', message: 'No such connection' } }, 1).kind).toBe(
+      'missing',
+    );
+    expect(classifyFailure(404, { error: 'observability_disabled' }, 1).kind).toBe('unavailable');
+    expect(classifyFailure(503, null, 1).kind).toBe('unavailable');
+    expect(classifyFailure(500, 'nonsense', 1)).toMatchObject({ kind: 'error', code: 'unknown' });
+  });
+
+  it('reads the retry delay from the header, then the body, then a safe default', () => {
+    expect(classifyFailure(429, {}, 1, '12').retryAfter).toBe(12);
+    expect(classifyFailure(429, { retryAfter: 7 }, 1, null).retryAfter).toBe(7);
+    expect(classifyFailure(429, {}, 1, 'soon').retryAfter).toBe(60);
+  });
+});
+
+describe('createClient', () => {
+  it('reads documented routes through the console proxy, same-origin and uncached', async () => {
+    const { calls, fetch } = recorder(() => json(200, { items: [] }));
+    const client = createClient({ fetch, now: () => 5 });
+    const answer = await client.get('GET /connections/{id}/tools', { id: 'c1' }, { limit: 50 });
+    expect(answer).toEqual({ ok: true, data: { items: [] }, status: 200, receivedAt: 5 });
+    expect(calls[0]?.url).toBe(`${API_BASE}/connections/c1/tools?limit=50`);
+    expect(calls[0]?.init).toMatchObject({ method: 'GET', credentials: 'same-origin', cache: 'no-store' });
+    expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBeNull();
+  });
+
+  it('sends the in-memory CSRF token on changes and never retries one', async () => {
+    const { calls, fetch } = recorder(() => {
+      throw new TypeError('network down');
+    });
+    const client = createClient({ fetch, csrf: () => 'csrf-1' });
+    const answer = await client.post('POST /connections/{id}/test', { id: 'c1' });
+    expect(answer).toMatchObject({ ok: false, kind: 'offline', status: null });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${API_BASE}/connections/c1/test`);
+    expect(new Headers(calls[0]?.init?.headers).get('x-console-csrf')).toBe('csrf-1');
+  });
+
+  it('signs out with the CSRF token and signs in with the token only in the body', async () => {
+    const { calls, fetch } = recorder(() => json(200, { session: {} }));
+    const client = createClient({ fetch, csrf: () => 'csrf-2' });
+    await client.signIn('secret-token');
+    await client.signOut();
+    expect(calls[0]?.url).toBe('/console/session');
+    expect(calls[0]?.init?.body).toBe(JSON.stringify({ token: 'secret-token' }));
+    expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBeNull();
+    expect(calls[1]?.init?.method).toBe('DELETE');
+    expect(new Headers(calls[1]?.init?.headers).get('x-console-csrf')).toBe('csrf-2');
+  });
+
+  it('reports an unparseable answer without inventing data', async () => {
+    const { fetch } = recorder(() => new Response('<html>gateway error</html>', { status: 502 }));
+    const answer = await createClient({ fetch }).get('GET /capabilities');
+    expect(answer).toMatchObject({ ok: false, kind: 'error', status: 502, code: 'unknown' });
+  });
+});

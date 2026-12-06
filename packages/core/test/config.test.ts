@@ -382,6 +382,16 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     }
   });
 
+  it('keeps MCP Apps off by default and refuses it without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).mcpAppsEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', MCP_APPS_ENABLED: 'true' }, { version: '1' }).mcpAppsEnabled,
+    ).toBe(true);
+    expect(() => parseConfig({ ...base, MODULES: '', MCP_APPS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'MCP_APPS_ENABLED needs the gateway module',
+    );
+  });
+
   it('keeps artifacts and the draft file transfer extension off by default', () => {
     expect(parseConfig(base, { version: '1' })).toMatchObject({
       artifactsEnabled: false,

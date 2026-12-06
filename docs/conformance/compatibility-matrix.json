@@ -73,7 +73,7 @@
         "stage": "stable",
         "negotiation": "capabilities",
         "downstream": {
-          "modern": "unsupported",
+          "modern": "native",
           "legacy": "unsupported"
         },
         "upstream": {
@@ -82,7 +82,7 @@
         },
         "fallback": "core",
         "compatibilityTools": [],
-        "condition": null
+        "condition": "MCP_APPS_ENABLED is on and the gateway module runs"
       },
       {
         "id": "io.modelcontextprotocol/events",
