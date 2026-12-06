@@ -123,6 +123,12 @@ export interface GatewayConfig {
    */
   otlp?: OtlpConfig;
   /**
+   * OpenTelemetry settings ignored while parsing (an unsupported `OTEL_*_EXPORTER` value, or `otlp`
+   * without an endpoint), as the OpenTelemetry environment specification asks; reported by
+   * {@link configWarnings}. Names settings only, never a value.
+   */
+  telemetryNotices?: readonly string[];
+  /**
    * The gateway's confidential OAuth client (`AGENTKIT_MCP_GATEWAY_CLIENT_ID` and the
    * `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET` Worker secret) for RFC 8693 delegated token exchange: it
    * trades a caller's AgentKit MCP token for a short-lived token for a first-party API audience.
@@ -372,8 +378,10 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (refreshLimit !== undefined) config.scheduledRefreshLimit = refreshLimit;
   const runBudget = parseScheduledRunBudget(env.SCHEDULED_RUN_BUDGET);
   if (runBudget !== undefined) config.scheduledRunBudget = runBudget;
-  const otlp = parseOtlp(env);
+  const telemetryNotices: string[] = [];
+  const otlp = parseOtlp(env, telemetryNotices);
   if (otlp) config.otlp = otlp;
+  if (telemetryNotices.length > 0) config.telemetryNotices = telemetryNotices;
   const gatewayClient = parseGatewayClient(env);
   if (gatewayClient) config.gatewayClient = gatewayClient;
   const ema = parseEma(env, config);
@@ -525,14 +533,36 @@ const MAX_OTLP_HEADERS = 16;
 const SAMPLE_RATIO = /^(?:0(?:\.\d{1,6})?|1(?:\.0{1,6})?)$/;
 const MAX_OTLP_HEADER_BYTES = 8192;
 
-/** One `OTEL_*_EXPORTER` switch: `otlp` or `none`, defaulting to `fallback` when unset. */
+type SignalExporterName = 'OTEL_TRACES_EXPORTER' | 'OTEL_METRICS_EXPORTER' | 'OTEL_LOGS_EXPORTER';
+
+/**
+ * One `OTEL_*_EXPORTER` switch, read as the OpenTelemetry environment specification says: a
+ * comma-separated list, `otlp` when it names `otlp`, `none` otherwise, and `fallback` when unset.
+ * Exporters this gateway does not have (`console`, `prometheus`, ...) are ignored with a notice
+ * rather than failing startup, since a host may set these variables for other software.
+ */
 function signalExporter(
   env: Record<string, string | undefined>,
-  name: 'OTEL_TRACES_EXPORTER' | 'OTEL_METRICS_EXPORTER' | 'OTEL_LOGS_EXPORTER',
+  name: SignalExporterName,
   fallback: 'otlp' | 'none',
+  notices: string[],
 ): 'otlp' | 'none' {
-  const value = (env[name]?.trim() || fallback).toLowerCase();
-  if (value !== 'none' && value !== 'otlp') throw new Error(`${name} must be none or otlp`);
+  const raw = env[name]?.trim();
+  if (!raw) return fallback;
+  const entries = raw
+    .toLowerCase()
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const unsupported = entries.some((entry) => entry !== 'otlp' && entry !== 'none');
+  const value = entries.includes('otlp') ? 'otlp' : 'none';
+  if (unsupported) {
+    notices.push(
+      value === 'otlp'
+        ? `${name} lists exporters this gateway does not support; only otlp is used.`
+        : `${name} names no exporter this gateway supports (otlp or none), so that signal is not exported.`,
+    );
+  }
   return value;
 }
 
@@ -543,16 +573,16 @@ function signalExporter(
  * specification's `key=value,key2=value2` form with percent-encoded values. Errors name the entry
  * position, never a value.
  */
-function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefined {
+function parseOtlp(env: Record<string, string | undefined>, notices: string[]): OtlpConfig | undefined {
   const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   const rawHeaders = env.OTEL_EXPORTER_OTLP_HEADERS?.trim();
   const rawRatio = env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO?.trim();
   const allowPrivateNetworks = parseBoolean(env, 'OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS');
   // Each signal is switched on its own; only the operator's environment chooses them, and the
   // destination, so no request, tool or agent can point telemetry anywhere.
-  const tracesExporter = signalExporter(env, 'OTEL_TRACES_EXPORTER', endpoint ? 'otlp' : 'none');
-  const metricsExporter = signalExporter(env, 'OTEL_METRICS_EXPORTER', 'none');
-  const logsExporter = signalExporter(env, 'OTEL_LOGS_EXPORTER', 'none');
+  const tracesExporter = signalExporter(env, 'OTEL_TRACES_EXPORTER', endpoint ? 'otlp' : 'none', notices);
+  const metricsExporter = signalExporter(env, 'OTEL_METRICS_EXPORTER', 'none', notices);
+  const logsExporter = signalExporter(env, 'OTEL_LOGS_EXPORTER', 'none', notices);
   if (!endpoint) {
     if (rawHeaders) throw new Error('OTEL_EXPORTER_OTLP_HEADERS is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
     if (rawRatio) throw new Error('OTEL_UNAUTHENTICATED_SAMPLE_RATIO is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
@@ -561,7 +591,10 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
       ['OTEL_METRICS_EXPORTER', metricsExporter],
       ['OTEL_LOGS_EXPORTER', logsExporter],
     ] as const) {
-      if (value === 'otlp') throw new Error(`${name}=otlp needs OTEL_EXPORTER_OTLP_ENDPOINT`);
+      // Per-signal endpoints (`OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT`) are not read.
+      if (value === 'otlp') {
+        notices.push(`${name}=otlp is ignored: OTEL_EXPORTER_OTLP_ENDPOINT is empty, so nothing is exported.`);
+      }
     }
     return undefined;
   }
@@ -629,7 +662,7 @@ const LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
  * when the app is built). Messages name settings only, never a configured value.
  */
 export function configWarnings(config: GatewayConfig): string[] {
-  const warnings: string[] = [];
+  const warnings: string[] = [...(config.telemetryNotices ?? [])];
   const collector = config.otlp ? otlpUrl(config.otlp) : undefined;
   if (collector !== undefined && !isPermittedCollector(collector, config)) {
     warnings.push(

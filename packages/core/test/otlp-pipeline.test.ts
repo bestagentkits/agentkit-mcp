@@ -326,15 +326,32 @@ describe('telemetry configuration per signal', () => {
   });
 
   it.each([
-    [{ OTEL_LOGS_EXPORTER: 'otlp' }, 'OTEL_LOGS_EXPORTER=otlp needs OTEL_EXPORTER_OTLP_ENDPOINT'],
-    [{ OTEL_TRACES_EXPORTER: 'otlp' }, 'OTEL_TRACES_EXPORTER=otlp needs OTEL_EXPORTER_OTLP_ENDPOINT'],
-    [
-      { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_LOGS_EXPORTER: 'console' },
-      'OTEL_LOGS_EXPORTER must be none or otlp',
-    ],
-  ])('refuses %o', (env, message) => {
-    expect(() => parseConfig({ ...BASE_ENV, ...env }, { version: '1' })).toThrow(message);
+    ['an unsupported exporter', { OTEL_TRACES_EXPORTER: 'console' }, undefined, 'names no exporter'],
+    ['a list naming otlp', { OTEL_TRACES_EXPORTER: 'otlp,console' }, `${ENDPOINT}/v1/traces`, 'only otlp is used'],
+    ['a list without otlp', { OTEL_TRACES_EXPORTER: 'console, zipkin' }, undefined, 'names no exporter'],
+  ])('treats %s as the OpenTelemetry specification asks, with a warning', (_label, extra, tracesUrl, warning) => {
+    const config = parseConfig(
+      { ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_METRICS_EXPORTER: 'otlp', ...extra },
+      { version: '1' },
+    );
+    expect(config.otlp?.tracesUrl).toBe(tracesUrl);
+    expect(config.otlp?.metricsUrl).toBe(`${ENDPOINT}/v1/metrics`);
+    expect(configWarnings(config).filter((w) => w.startsWith('OTEL_TRACES_EXPORTER'))).toEqual([
+      expect.stringContaining(warning),
+    ]);
+    expect(configWarnings(config).join('\n')).not.toContain('console');
   });
+
+  it.each(['OTEL_TRACES_EXPORTER', 'OTEL_METRICS_EXPORTER', 'OTEL_LOGS_EXPORTER'])(
+    'ignores %s=otlp without an endpoint, with a warning, instead of failing startup',
+    (name) => {
+      const config = parseConfig({ ...BASE_ENV, [name]: 'otlp' }, { version: '1' });
+      expect(config.otlp).toBeUndefined();
+      expect(configWarnings(config)).toEqual([
+        `${name}=otlp is ignored: OTEL_EXPORTER_OTLP_ENDPOINT is empty, so nothing is exported.`,
+      ]);
+    },
+  );
 });
 
 describe('gateway OTLP pipeline', () => {

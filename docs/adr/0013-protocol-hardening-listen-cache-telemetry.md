@@ -186,6 +186,11 @@ Nothing changes for an instance that sets no endpoint.
   `OTEL_METRICS_EXPORTER` and `OTEL_LOGS_EXPORTER` (`none` by default). Every signal `none` means
   no exporter at all, as with no endpoint. Only the environment sets them; no route, tool or agent
   names a destination. Per-signal endpoints (`OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT`) are not read.
+  As the OpenTelemetry environment specification asks, each switch is a comma-separated list: one
+  naming `otlp` exports, and exporters the gateway lacks (`console`, `prometheus`, ...) or `otlp`
+  without an endpoint are ignored with a startup warning rather than refused, because a host may set
+  these variables for other software. This also relaxes `OTEL_METRICS_EXPORTER`, which used to fail
+  startup on such values.
 - **Logs.** With `OTEL_LOGS_EXPORTER=otlp`, every `log/v1` line the process writes
   ([ADR 0019 addendum](0019-hybrid-observability-diagnostics.md#logv1-operational-lines)) is also
   queued as an OTLP log record on `/v1/logs`, after a second pass of the audit scrubber and with the

@@ -96,15 +96,14 @@ describe('telemetry configuration', () => {
     expect(parseConfig({ ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT }, { version: '1' }).otlp?.metricsUrl).toBe(
       undefined,
     );
-    expect(() => parseConfig({ ...BASE_ENV, OTEL_METRICS_EXPORTER: 'otlp' }, { version: '1' })).toThrow(
-      'needs OTEL_EXPORTER_OTLP_ENDPOINT',
-    );
-    expect(() =>
+    // Unsupported values and otlp without an endpoint are ignored with a warning, never a startup failure.
+    expect(parseConfig({ ...BASE_ENV, OTEL_METRICS_EXPORTER: 'otlp' }, { version: '1' }).otlp).toBeUndefined();
+    expect(
       parseConfig(
         { ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_METRICS_EXPORTER: 'prometheus' },
         { version: '1' },
-      ),
-    ).toThrow('must be none or otlp');
+      ).otlp?.metricsUrl,
+    ).toBeUndefined();
   });
 
   it('reads the unauthenticated sample ratio', () => {
