@@ -94,6 +94,13 @@ export interface GatewayConfig {
    */
   fileTransferEnabled: boolean;
   /**
+   * `MCP_APPS_ENABLED`: advertise the MCP Apps extension (`io.modelcontextprotocol/ui`) on the
+   * 2026-07-28 era and serve the gateway-owned read-only `ui://` views to a client that declares it.
+   * Off by default; needs the `gateway` module. Off means no advertisement, no `_meta.ui` on any tool
+   * and no `ui://` resource.
+   */
+  mcpAppsEnabled: boolean;
+  /**
    * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
    */
@@ -321,6 +328,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     ),
     artifactTransferHosts: parseTransferHosts(env.ARTIFACTS_TRANSFER_HOSTS),
     fileTransferEnabled: parseBoolean(env, 'MCP_FILE_TRANSFER_ENABLED'),
+    mcpAppsEnabled: parseBoolean(env, 'MCP_APPS_ENABLED'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
     contributorApiUrl: '',
@@ -353,6 +361,9 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     throw new Error(
       'OBSERVABILITY_ENABLED needs the gateway module: add gateway to MODULES or unset OBSERVABILITY_ENABLED',
     );
+  }
+  if (config.mcpAppsEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error('MCP_APPS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_APPS_ENABLED');
   }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');

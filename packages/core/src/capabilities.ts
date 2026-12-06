@@ -498,12 +498,14 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
     },
     // Tasks are served with the gateway module (which needs a database) when MCP_TASKS_ENABLED is on;
     // the draft Files extension when artifacts are served and MCP_FILE_TRANSFER_ENABLED is on;
-    // Enterprise-Managed Authorization with EMA_ENABLED, which configuration refuses without the gateway.
+    // Enterprise-Managed Authorization with EMA_ENABLED, which configuration refuses without the gateway;
+    // the gateway-owned MCP Apps views with MCP_APPS_ENABLED and the gateway.
     extensions: EXTENSION_REGISTRY.map((entry) =>
       extensionView(entry, {
         tasks: gateway !== undefined && config.mcpTasksEnabled,
         files: artifactsOn && config.fileTransferEnabled,
         ema: gateway !== undefined && config.ema !== undefined,
+        apps: gateway !== undefined && config.mcpAppsEnabled,
       }),
     ),
     modules: [

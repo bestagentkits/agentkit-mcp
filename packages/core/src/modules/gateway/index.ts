@@ -596,6 +596,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         ...(artifactsServed(services) && services.config.fileTransferEnabled && principal?.kind !== 'enterprise'
           ? { files: { maxBytes: services.config.artifactsMaxBytes } }
           : {}),
+        // The gateway-owned MCP Apps views: buildMcpServer serves them once every tool is registered.
+        ...(services.config.mcpAppsEnabled ? { apps: true as const } : {}),
       };
     },
     dynamicTools(services, principal) {

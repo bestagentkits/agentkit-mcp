@@ -8,6 +8,7 @@ import type {
   ServerContext,
 } from '@modelcontextprotocol/server';
 import { McpServer, type McpServerOptions, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { serveMcpApps } from './apps/mcp-apps.js';
 import { type Principal, principalOf } from './auth/verifier.js';
 import type { Capabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
@@ -187,6 +188,9 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // Modules register after the adapters; none of them may advertise an extension of its own.
   assertDeclaredExtensions(server, ctx.era, adapterDeps);
   if (content.length > 0) serveDynamicContent(server, content, deps.trackWork, listChanged);
+  // The gateway-owned MCP Apps views wrap the final tool and resource handlers, so they link only
+  // tools registered for this caller; only the 2026 era carries the per-request capabilities they need.
+  if (adapterDeps.apps && ctx.era !== 'legacy') serveMcpApps(server, { principal, registered: staticTools });
   return server;
 }
 

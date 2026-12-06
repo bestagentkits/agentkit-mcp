@@ -1,4 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/server';
+import { APPS_EXTENSION_ID, registerAppsExtension } from '../apps/mcp-apps.js';
 import type { Principal } from '../auth/verifier.js';
 import { EMA_EXTENSION_ID } from '../enterprise/ema-model.js';
 import {
@@ -67,11 +68,13 @@ export interface ExtensionFallback {
  * What an enabled module contributes to the adapters of one per-request server. `tasks` is the
  * gateway module's principal-bound job access, present only when `MCP_TASKS_ENABLED` is on. `files`
  * is the gateway module's artifact upload limit, present only when artifacts are served and
- * `MCP_FILE_TRANSFER_ENABLED` is on.
+ * `MCP_FILE_TRANSFER_ENABLED` is on. `apps` is true when the gateway module serves its MCP Apps views
+ * (`MCP_APPS_ENABLED`).
  */
 export interface ModuleExtensionDeps {
   tasks?: TaskAccess;
   files?: { maxBytes: number };
+  apps?: true;
 }
 
 /** What an adapter may use when it attaches to one per-request server. */
@@ -91,18 +94,20 @@ export interface ServedFeatures {
   files: boolean;
   /** Enterprise-Managed Authorization: `EMA_ENABLED` is on (which needs the gateway module). */
   ema: boolean;
+  /** The gateway-owned MCP Apps views: the gateway module and `MCP_APPS_ENABLED`. */
+  apps: boolean;
 }
 
 /** No optional feature served: the registry's always-on extensions only. */
-export const NO_OPTIONAL_FEATURES: ServedFeatures = { tasks: false, files: false, ema: false };
-const ALL_FEATURES: ServedFeatures = { tasks: true, files: true, ema: true };
+export const NO_OPTIONAL_FEATURES: ServedFeatures = { tasks: false, files: false, ema: false, apps: false };
+const ALL_FEATURES: ServedFeatures = { tasks: true, files: true, ema: true, apps: true };
 
 /**
  * The features the adapters' dependencies provide. An authorization extension never attaches to an
  * MCP server nor lands in `capabilities.extensions`, so whether one is served does not matter here.
  */
 export function featuresOf(deps: ModuleExtensionDeps): ServedFeatures {
-  return { tasks: deps.tasks !== undefined, files: deps.files !== undefined, ema: false };
+  return { tasks: deps.tasks !== undefined, files: deps.files !== undefined, ema: false, apps: deps.apps === true };
 }
 
 export interface ExtensionAdapter {
@@ -248,21 +253,34 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     },
   },
   {
-    id: 'io.modelcontextprotocol/ui',
+    id: APPS_EXTENSION_ID,
     title: 'MCP Apps',
     stage: 'stable',
     revision: null,
     spec: 'https://modelcontextprotocol.io/extensions/apps/overview',
     negotiation: 'capabilities',
-    downstream: both({ mode: 'unsupported', note: 'Not advertised; the gateway serves no ui:// resources' }),
+    downstream: {
+      modern: {
+        mode: 'native',
+        note: "Advertised by server/discover; to a request declaring the text/html;profile=mcp-app MIME type, the gateway's own read-only views are linked from their tools' _meta.ui.resourceUri and served by resources/read under ui://agentkit-mcp/; no tool is added and tool results are unchanged (ADR 0023)",
+      },
+      legacy: {
+        mode: 'unsupported',
+        note: 'Stateless serving keeps no initialize capabilities for later requests, so no tools/list can tell the client declared it: not advertised, and no tool links a view',
+      },
+    },
     upstream: both({
       mode: 'not-forwarded',
-      note: 'Listed upstream tools drop their _meta, so no ui:// resource reference reaches a host',
+      note: 'Listed upstream tools drop their _meta, so no upstream ui:// resource reference reaches a host',
     }),
     fallback: {
       kind: 'core',
       tools: [],
       description: 'Hosts receive the text and structured content of tool results',
+    },
+    requires: { feature: 'apps', condition: 'MCP_APPS_ENABLED is on and the gateway module runs' },
+    attach: (server, deps) => {
+      if (deps.apps) registerAppsExtension(server);
     },
   },
   {
