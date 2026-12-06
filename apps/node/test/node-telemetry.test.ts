@@ -102,7 +102,11 @@ describe('Node adapter telemetry', () => {
       expect(res.status).toBe(404);
       await res.text();
     }
-    expect((await waitFor(collector.received, 3)).length).toBe(3);
+    // The first failure backs export off: later traces wait in the bounded queue instead of
+    // adding a request per hit to a failing collector, and every request is still served.
+    expect((await waitFor(collector.received, 1)).length).toBe(1);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(collector.received).toHaveLength(1);
   });
 
   it('exports no trace of unauthenticated requests by default', async () => {

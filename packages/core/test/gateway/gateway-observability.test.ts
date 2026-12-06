@@ -208,6 +208,48 @@ describe('observability surface', () => {
   });
 });
 
+describe('observability surface: exporter health', () => {
+  it('reports each signal of the running exporter, and whether headers are set, never their value', async () => {
+    const collectorKey = btoa(`collector:${crypto.randomUUID()}`);
+    const posted: string[] = [];
+    const h = await createGatewayHarness(
+      {
+        ...ON,
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.test',
+        OTEL_EXPORTER_OTLP_HEADERS: `x-api-key=${collectorKey}`,
+        OTEL_METRICS_EXPORTER: 'otlp',
+        OTEL_LOGS_EXPORTER: 'otlp',
+      },
+      {},
+      {
+        otlpFetch: (async (url: string) => {
+          posted.push(String(url));
+          return new Response('{}');
+        }) as typeof fetch,
+      },
+    );
+    const bearer = await h.token(READ);
+    const first = await h.api('GET', '/observability/telemetry', bearer);
+    expect(first.status).toBe(200);
+    for (let i = 0; i < 100 && !posted.some((url) => url.endsWith('/v1/traces')); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const res = await h.api('GET', '/observability/telemetry', bearer);
+    expect(res.json.collector).toEqual({ endpointHost: 'otel.test', headersConfigured: true });
+    expect(res.json.traces.health).toMatchObject({
+      scope: 'process',
+      lastFailureClass: null,
+      lastDropAt: null,
+      dropping: false,
+    });
+    expect(res.json.traces.health).not.toHaveProperty('dropped');
+    expect(res.json.traces.health.lastSuccessAt).toEqual(expect.any(String));
+    expect(res.json.metrics).toMatchObject({ exporting: true, health: { scope: 'process' } });
+    expect(res.json.logs).toMatchObject({ exporting: true, health: { scope: 'process' } });
+    expect(JSON.stringify(res.json)).not.toContain(collectorKey);
+  });
+});
+
 describe('observability surface: switched off', () => {
   it('serves no tool, advertises no scope and answers every route with observability_disabled', async () => {
     const h = await createGatewayHarness();

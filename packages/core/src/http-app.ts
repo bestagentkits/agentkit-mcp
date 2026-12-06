@@ -50,6 +50,7 @@ import {
   moduleServes,
 } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
+import { setLogLineSink } from './observability/log-line.js';
 import { createTraceStore, type TraceStoreOptions } from './observability/trace-store.js';
 import { createCompositeSkillProvider } from './skills/composite-skill-provider.js';
 import { createSkillLibrary } from './skills/skill-library.js';
@@ -61,10 +62,12 @@ import {
   type AuthorizationOutcome,
   continueInboundTrace,
   createGatewayTracer,
+  createTelemetryExporter,
   finishTraceWithError,
   finishTraceWithResponse,
   labelMcpRequest,
   recordListenPoll,
+  type TelemetryTuning,
   traceAuthorization,
   traceOwner,
 } from './telemetry/instrument.js';
@@ -93,8 +96,13 @@ export interface GatewayAppDeps extends ServerDeps {
    * in `MODULES` and available.
    */
   modules?: readonly GatewayModule[];
-  /** Fetch used to export traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (tests); defaults to the global fetch. */
+  /**
+   * Fetch used for OTLP export when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; defaults to the global fetch.
+   * The Node adapter passes its egress fetch, which pins each connection to an allowed address.
+   */
   otlpFetch?: typeof fetch;
+  /** OTLP exporter tuning (tests): queue bounds, export timeout, clock and warning sink. */
+  otlp?: TelemetryTuning;
   /**
    * Listen stream polling (tests); defaults to {@link LISTEN_POLL_INTERVAL_MS}, {@link LISTEN_MAX_POLLS}
    * and {@link LISTEN_REVALIDATE_POLLS}.
@@ -138,6 +146,13 @@ export function resolveRuntime(
       ...(deps.skillLibraryBackground ? { background: deps.skillLibraryBackground } : {}),
     });
   }
+  // OTLP export, one exporter per app: its queues and health are shared by every request.
+  const telemetry = createTelemetryExporter(config, {
+    ...(deps.otlpFetch ? { fetch: deps.otlpFetch } : {}),
+    ...(deps.trackWork ? { background: deps.trackWork } : {}),
+    ...(deps.otlp ? { tuning: deps.otlp } : {}),
+  });
+  if (telemetry) services.telemetry = telemetry;
   // Local trace storage for the Trace Explorer: on with the observability surface and storage.
   if (config.observabilityEnabled && deps.db) {
     services.traceStore = createTraceStore({ db: deps.db, ...deps.traceStore });
@@ -460,7 +475,11 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     );
   }
 
-  const tracer = createGatewayTracer(config, deps.otlpFetch, runtime.services.traceStore);
+  const { telemetry } = runtime.services;
+  const tracer = createGatewayTracer(config, telemetry, runtime.services.traceStore);
+  // The `log/v1` lines this process writes also leave through the logs exporter when it is on; an
+  // app without it takes the slot back, so lines never reach a collector it was not configured with.
+  setLogLineSink(telemetry?.health().logs.enabled ? (line) => telemetry.log(line) : undefined);
   /** Where a trace export runs past the response: Workers `waitUntil`, else the adapter's tracker. */
   const background = (c: Context) => waitUntilOf(c) ?? deps.trackWork;
   const app = new Hono();

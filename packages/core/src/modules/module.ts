@@ -21,6 +21,7 @@ import type { TraceStore } from '../observability/trace-store.js';
 import type { ModuleExtensionDeps } from '../protocol/extensions.js';
 import type { SkillLibrary } from '../skills/skill-library.js';
 import type { SqlDatabase } from '../store/sql.js';
+import type { OtlpExporter } from '../telemetry/otlp-exporter.js';
 
 /** Shared services a module receives. `db` is present only when the runtime binds a database. */
 export interface ModuleServices {
@@ -48,6 +49,11 @@ export interface ModuleServices {
    * database; the observability status reports its per-process counts.
    */
   traceStore?: TraceStore | undefined;
+  /**
+   * The OTLP exporter, present when the operator configured at least one signal; the observability
+   * status reports its per-process health.
+   */
+  telemetry?: OtlpExporter | undefined;
 }
 
 /**

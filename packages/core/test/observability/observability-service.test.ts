@@ -592,13 +592,16 @@ describe('observability query service: telemetry status', () => {
     expect(status).toEqual({
       schema: 'diagnostics/v1',
       localDiagnostics: true,
+      collector: { endpointHost: 'collector.example.com:4318', headersConfigured: true },
       traces: {
         exporting: true,
         protocol: 'otlp/http-json',
         endpointHost: 'collector.example.com:4318',
         unauthenticatedSampleRatio: 0.1,
+        health: null,
       },
-      metrics: { exporting: true },
+      metrics: { exporting: true, health: null },
+      logs: { exporting: false, health: null },
       localTraces: {
         storing: false,
         recording: null,
@@ -625,7 +628,56 @@ describe('observability query service: telemetry status', () => {
       protocol: null,
       endpointHost: null,
       unauthenticatedSampleRatio: null,
+      health: null,
     });
+    expect(off.collector).toBeNull();
+  });
+
+  it('reports per-signal exporter health without volume, and only for exported signals', async () => {
+    const quiet = {
+      lastSuccessAt: null,
+      lastFailureAt: null,
+      lastFailureClass: null,
+      dropped: 0,
+      lastDropAt: null,
+      dropping: false,
+      queuePressure: 0,
+    };
+    const health = {
+      traces: { ...quiet, enabled: true, lastSuccessAt: NOW - 1_000 },
+      metrics: {
+        ...quiet,
+        enabled: true,
+        lastFailureAt: NOW - 500,
+        lastFailureClass: 'http_5xx' as const,
+        dropped: 1234,
+        lastDropAt: NOW - 400,
+        dropping: true,
+        queuePressure: 0.4,
+      },
+      logs: { ...quiet, enabled: false },
+    };
+    const status = (await setup({ telemetry: otlp(), exporter: { health: () => health } })).service.telemetryStatus();
+    // Health times are rounded down to the minute.
+    expect(status.traces.health).toEqual({
+      scope: 'process',
+      lastSuccessAt: new Date(NOW - 60_000).toISOString(),
+      lastFailureAt: null,
+      lastFailureClass: null,
+      lastDropAt: null,
+      dropping: false,
+      queuePressure: 0,
+    });
+    expect(status.metrics.health).toMatchObject({
+      lastFailureAt: new Date(NOW - 60_000).toISOString(),
+      lastFailureClass: 'http_5xx',
+      lastDropAt: new Date(NOW - 60_000).toISOString(),
+      dropping: true,
+      queuePressure: 0.4,
+    });
+    expect(status.logs.health).toBeNull();
+    // The exact drop count tracks every owner's request rate during an outage, so it stays internal.
+    expect(JSON.stringify(status)).not.toMatch(/collector-key|sent|queued|dropped|1234/);
   });
 });
 

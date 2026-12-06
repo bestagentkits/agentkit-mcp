@@ -1,4 +1,5 @@
 /** Runtime-agnostic gateway configuration. Adapters (Workers, Node) build it from their environment. */
+import { assertPublicUrl, DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from './net/destination-policy.js';
 import { normalizeBaseUrl, SKILLX_DEFAULT_BASE_URL } from './skillx/client.js';
 import { SkillxError } from './skillx/errors.js';
 import { checkPublisher, checkReservedAlias } from './skillx/identity.js';
@@ -116,10 +117,17 @@ export interface GatewayConfig {
    */
   scheduledRunBudget?: ScheduledRunBudgetPlan;
   /**
-   * OpenTelemetry trace export (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`,
-   * `OTEL_UNAUTHENTICATED_SAMPLE_RATIO`). Absent means telemetry is off, the default.
+   * OpenTelemetry export (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`,
+   * `OTEL_UNAUTHENTICATED_SAMPLE_RATIO`, and the per-signal `OTEL_TRACES_EXPORTER`,
+   * `OTEL_METRICS_EXPORTER` and `OTEL_LOGS_EXPORTER`). Absent means telemetry is off, the default.
    */
   otlp?: OtlpConfig;
+  /**
+   * OpenTelemetry settings ignored while parsing (an unsupported `OTEL_*_EXPORTER` value, or `otlp`
+   * without an endpoint), as the OpenTelemetry environment specification asks; reported by
+   * {@link configWarnings}. Names settings only, never a value.
+   */
+  telemetryNotices?: readonly string[];
   /**
    * The gateway's confidential OAuth client (`AGENTKIT_MCP_GATEWAY_CLIENT_ID` and the
    * `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET` Worker secret) for RFC 8693 delegated token exchange: it
@@ -189,8 +197,11 @@ export interface EmaConfig {
 }
 
 export interface OtlpConfig {
-  /** OTLP/HTTP JSON traces URL: the configured endpoint plus `/v1/traces`. */
-  tracesUrl: string;
+  /**
+   * OTLP/HTTP JSON traces URL: the configured endpoint plus `/v1/traces`. Absent with
+   * `OTEL_TRACES_EXPORTER=none`; traces are exported by default once an endpoint is set.
+   */
+  tracesUrl?: string;
   /** Extra export headers, typically a collector API key. A secret: non-enumerable, never logged. */
   headers: Readonly<Record<string, string>>;
   /**
@@ -204,6 +215,18 @@ export interface OtlpConfig {
    * absent (the default, `none`) means no metrics are sent.
    */
   metricsUrl?: string;
+  /**
+   * OTLP/HTTP JSON logs URL (endpoint plus `/v1/logs`) when `OTEL_LOGS_EXPORTER=otlp`: the `log/v1`
+   * lines, scrubbed. Absent (the default, `none`) means no logs are sent.
+   */
+  logsUrl?: string;
+  /**
+   * `OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS=true`: the collector may be on a private network or a
+   * cluster-internal name (RFC 1918 and CGNAT addresses, `*.local`, `*.internal`, single-label service
+   * names). Applies to collector exports only, never to upstream connections; link-local, metadata,
+   * reserved and denied destinations stay refused.
+   */
+  allowPrivateNetworks?: boolean;
 }
 
 export interface GatewayClientConfig {
@@ -355,8 +378,10 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (refreshLimit !== undefined) config.scheduledRefreshLimit = refreshLimit;
   const runBudget = parseScheduledRunBudget(env.SCHEDULED_RUN_BUDGET);
   if (runBudget !== undefined) config.scheduledRunBudget = runBudget;
-  const otlp = parseOtlp(env);
+  const telemetryNotices: string[] = [];
+  const otlp = parseOtlp(env, telemetryNotices);
   if (otlp) config.otlp = otlp;
+  if (telemetryNotices.length > 0) config.telemetryNotices = telemetryNotices;
   const gatewayClient = parseGatewayClient(env);
   if (gatewayClient) config.gatewayClient = gatewayClient;
   const ema = parseEma(env, config);
@@ -508,25 +533,69 @@ const MAX_OTLP_HEADERS = 16;
 const SAMPLE_RATIO = /^(?:0(?:\.\d{1,6})?|1(?:\.0{1,6})?)$/;
 const MAX_OTLP_HEADER_BYTES = 8192;
 
+type SignalExporterName = 'OTEL_TRACES_EXPORTER' | 'OTEL_METRICS_EXPORTER' | 'OTEL_LOGS_EXPORTER';
+
 /**
- * OTLP trace export settings. The endpoint is the OTLP/HTTP base URL (`/v1/traces` is appended, as
+ * One `OTEL_*_EXPORTER` switch, read as the OpenTelemetry environment specification says: a
+ * comma-separated list, `otlp` when it names `otlp`, `none` otherwise, and `fallback` when unset.
+ * Exporters this gateway does not have (`console`, `prometheus`, ...) are ignored with a notice
+ * rather than failing startup, since a host may set these variables for other software.
+ */
+function signalExporter(
+  env: Record<string, string | undefined>,
+  name: SignalExporterName,
+  fallback: 'otlp' | 'none',
+  notices: string[],
+): 'otlp' | 'none' {
+  const raw = env[name]?.trim();
+  if (!raw) return fallback;
+  const entries = raw
+    .toLowerCase()
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const unsupported = entries.some((entry) => entry !== 'otlp' && entry !== 'none');
+  const value = entries.includes('otlp') ? 'otlp' : 'none';
+  if (unsupported) {
+    notices.push(
+      value === 'otlp'
+        ? `${name} lists exporters this gateway does not support; only otlp is used.`
+        : `${name} names no exporter this gateway supports (otlp or none), so that signal is not exported.`,
+    );
+  }
+  return value;
+}
+
+/**
+ * OTLP export settings. The endpoint is the OTLP/HTTP base URL (`/v1/traces` is appended, as
  * the OpenTelemetry exporter specification says); it must use https unless it is loopback and must
  * not carry credentials, a query or a fragment, which would end up in logs. Headers use the
  * specification's `key=value,key2=value2` form with percent-encoded values. Errors name the entry
  * position, never a value.
  */
-function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefined {
+function parseOtlp(env: Record<string, string | undefined>, notices: string[]): OtlpConfig | undefined {
   const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   const rawHeaders = env.OTEL_EXPORTER_OTLP_HEADERS?.trim();
   const rawRatio = env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO?.trim();
-  const metricsExporter = (env.OTEL_METRICS_EXPORTER?.trim() || 'none').toLowerCase();
-  if (metricsExporter !== 'none' && metricsExporter !== 'otlp') {
-    throw new Error('OTEL_METRICS_EXPORTER must be none or otlp');
-  }
+  const allowPrivateNetworks = parseBoolean(env, 'OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS');
+  // Each signal is switched on its own; only the operator's environment chooses them, and the
+  // destination, so no request, tool or agent can point telemetry anywhere.
+  const tracesExporter = signalExporter(env, 'OTEL_TRACES_EXPORTER', endpoint ? 'otlp' : 'none', notices);
+  const metricsExporter = signalExporter(env, 'OTEL_METRICS_EXPORTER', 'none', notices);
+  const logsExporter = signalExporter(env, 'OTEL_LOGS_EXPORTER', 'none', notices);
   if (!endpoint) {
     if (rawHeaders) throw new Error('OTEL_EXPORTER_OTLP_HEADERS is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
     if (rawRatio) throw new Error('OTEL_UNAUTHENTICATED_SAMPLE_RATIO is set but OTEL_EXPORTER_OTLP_ENDPOINT is empty');
-    if (metricsExporter === 'otlp') throw new Error('OTEL_METRICS_EXPORTER=otlp needs OTEL_EXPORTER_OTLP_ENDPOINT');
+    for (const [name, value] of [
+      ['OTEL_TRACES_EXPORTER', tracesExporter],
+      ['OTEL_METRICS_EXPORTER', metricsExporter],
+      ['OTEL_LOGS_EXPORTER', logsExporter],
+    ] as const) {
+      // Per-signal endpoints (`OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT`) are not read.
+      if (value === 'otlp') {
+        notices.push(`${name}=otlp is ignored: OTEL_EXPORTER_OTLP_ENDPOINT is empty, so nothing is exported.`);
+      }
+    }
     return undefined;
   }
   if (rawRatio && !SAMPLE_RATIO.test(rawRatio)) {
@@ -573,10 +642,14 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
     );
   }
   const base = url.href.replace(/\/+$/, '');
+  // Every signal off: nothing is exported, as with no endpoint at all.
+  if (tracesExporter === 'none' && metricsExporter === 'none' && logsExporter === 'none') return undefined;
   const otlp = {
-    tracesUrl: `${base}/v1/traces`,
+    ...(tracesExporter === 'otlp' ? { tracesUrl: `${base}/v1/traces` } : {}),
     unauthenticatedSampleRatio: rawRatio ? Number(rawRatio) : 0,
     ...(metricsExporter === 'otlp' ? { metricsUrl: `${base}/v1/metrics` } : {}),
+    ...(logsExporter === 'otlp' ? { logsUrl: `${base}/v1/logs` } : {}),
+    ...(allowPrivateNetworks ? { allowPrivateNetworks: true } : {}),
   } as OtlpConfig;
   Object.defineProperty(otlp, 'headers', { value: Object.freeze(headers), enumerable: false });
   return otlp;
@@ -589,7 +662,17 @@ const LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
  * when the app is built). Messages name settings only, never a configured value.
  */
 export function configWarnings(config: GatewayConfig): string[] {
-  const warnings: string[] = [];
+  const warnings: string[] = [...(config.telemetryNotices ?? [])];
+  const collector = config.otlp ? otlpUrl(config.otlp) : undefined;
+  if (collector !== undefined && !isPermittedCollector(collector, config)) {
+    warnings.push(
+      'OTEL_EXPORTER_OTLP_ENDPOINT names a destination the egress guard refuses (a private, link-local or reserved ' +
+        'address, or this gateway itself), so every export will be dropped. Use a public https collector or one on ' +
+        'loopback; for a collector on a private network or a cluster-internal name, set ' +
+        'OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS=true (it never widens upstream access). Link-local, metadata ' +
+        "and this gateway's own names stay refused.",
+    );
+  }
   if (config.ownerSubject === undefined) return warnings;
   if (!LOWERCASE_UUID.test(config.ownerSubject)) {
     warnings.push(
@@ -603,6 +686,54 @@ export function configWarnings(config: GatewayConfig): string[] {
     );
   }
   return warnings;
+}
+
+/** One URL of an export configuration; every signal shares the endpoint's host. */
+export function otlpUrl(otlp: OtlpConfig): string | undefined {
+  return otlp.tracesUrl ?? otlp.metricsUrl ?? otlp.logsUrl;
+}
+
+/** Whether the egress guard lets exports reach `url` under this instance's collector policy. */
+function isPermittedCollector(url: string, config: GatewayConfig): boolean {
+  try {
+    assertPublicUrl(url, collectorPolicyOf(config));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The egress policy for this instance's outbound requests (upstreams, the telemetry collector): the
+ * default deny list plus every name this instance answers to, and private networks only with the
+ * development opt-in. Callers add a DNS resolver where they check names (upstreams); collector
+ * requests do not, because the destination is operator configuration and the Node adapter pins every
+ * connection to an address the policy allows.
+ */
+export function egressPolicyOf(config: GatewayConfig): DestinationPolicy {
+  const ownHosts = [new URL(config.resourceUrl).hostname, ...config.allowedHosts.filter((host) => !isLoopback(host))];
+  return {
+    allowPrivateNetworks: config.upstreamAllowPrivateNetworks,
+    deniedHostSuffixes: [...new Set([...DEFAULT_DENIED_HOST_SUFFIXES, ...ownHosts])],
+  };
+}
+
+/**
+ * The egress policy OTLP exports run under: {@link egressPolicyOf}, except that private networks are
+ * allowed for the collector when the operator configured it on a loopback host
+ * (`http://127.0.0.1:4318`, a local agent or sidecar, which the endpoint rules already accept) or set
+ * `OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS=true` (an in-cluster collector). The endpoint is operator
+ * configuration only, so this reaches that one collector and nothing a request names, and it never
+ * changes the upstream policy; link-local, metadata, reserved and denied destinations stay refused.
+ */
+export function collectorPolicyOf(config: GatewayConfig): DestinationPolicy {
+  const policy = egressPolicyOf(config);
+  const { otlp } = config;
+  const url = otlp ? otlpUrl(otlp) : undefined;
+  if (url === undefined) return policy;
+  return otlp?.allowPrivateNetworks === true || isLoopback(new URL(url).hostname)
+    ? { ...policy, allowPrivateNetworks: true }
+    : policy;
 }
 
 /** One subject compared exactly with a token's owner; unset or blank means no pin. */

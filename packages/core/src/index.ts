@@ -62,6 +62,7 @@ export {
 export * from './catalog/index.js';
 export {
   type AuthMode,
+  collectorPolicyOf,
   configWarnings,
   type GatewayClientConfig,
   type GatewayConfig,

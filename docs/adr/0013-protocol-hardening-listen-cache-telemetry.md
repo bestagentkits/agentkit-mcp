@@ -173,3 +173,96 @@ does change, additively: a collector now also receives the step and attempt span
   tracer exists even without an OTLP endpoint, so upstream requests then carry a `traceparent`
   (with a fresh random trace id unless the caller sent one) where they carried none before. The
   linkability this gives an upstream is the same as in 5.
+
+## Addendum: OTLP pipeline: per-signal export, logs, bounds and health
+
+The hand-rolled exporter of 6 grows into the gateway's whole OTLP pipeline, still without an SDK
+dependency or a mandatory collector ([`otlp-exporter.ts`](../../packages/core/src/telemetry/otlp-exporter.ts)).
+Nothing changes for an instance that sets no endpoint.
+
+- **Per-signal configuration, operator only.** One endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`) and one
+  header set (`OTEL_EXPORTER_OTLP_HEADERS`) serve three switches with the OpenTelemetry names:
+  `OTEL_TRACES_EXPORTER` (`otlp` by default once an endpoint is set, `none` to stop traces),
+  `OTEL_METRICS_EXPORTER` and `OTEL_LOGS_EXPORTER` (`none` by default). Every signal `none` means
+  no exporter at all, as with no endpoint. Only the environment sets them; no route, tool or agent
+  names a destination. Per-signal endpoints (`OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT`) are not read.
+  As the OpenTelemetry environment specification asks, each switch is a comma-separated list: one
+  naming `otlp` exports, and exporters the gateway lacks (`console`, `prometheus`, ...) or `otlp`
+  without an endpoint are ignored with a startup warning rather than refused, because a host may set
+  these variables for other software. This also relaxes `OTEL_METRICS_EXPORTER`, which used to fail
+  startup on such values.
+- **Logs.** With `OTEL_LOGS_EXPORTER=otlp`, every `log/v1` line the process writes
+  ([ADR 0019 addendum](0019-hybrid-observability-diagnostics.md#logv1-operational-lines)) is also
+  queued as an OTLP log record on `/v1/logs`, after a second pass of the audit scrubber and with the
+  connection id replaced by the pseudonym spans carry (`gateway.connection.hash`). The console line
+  is unchanged, so Cloudflare Workers Logs or a Node log shipper keep working beside it.
+- **Metrics no longer follow trace sampling.** This supersedes the sampling caveat in 6: the tracer
+  hands every finished trace the export rule leaves out to the exporter's `measure` step, which
+  derives the same duration data points without exporting the trace, so the histograms count every
+  MCP operation, authenticated or not. `measure` only queues: an anonymous request outside the
+  sample never starts a POST or a Worker subrequest itself, and its points leave with the next
+  exported request's flush. The labels and the per-point delta model in 6 are unchanged.
+- **Destination controls.** Every POST passes the egress guard's destination check with this
+  instance's policy (the default deny list plus its own names) and uses `redirect: manual`: a 3xx is
+  a failure, never a hop, so headers never reach a host the operator did not configure. Node pins
+  each connection to an address that policy allows. TLS verification is the runtime's and is never
+  turned off. Plain `http` stays accepted on loopback only, and a loopback collector (a local
+  agent or sidecar) needs no opt-in, because only the operator can name it. A collector on a
+  private network or a cluster-internal name (`10.0.0.5`, `otel.observability.svc.cluster.local`,
+  a bare service name such as `otel-collector`) needs `OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS=true`,
+  which applies to the collector only and never widens upstream access (unlike
+  `UPSTREAM_ALLOW_PRIVATE_NETWORKS`, which also still opens it). Link-local, metadata, reserved and
+  denied destinations stay refused with either. A refused endpoint is a startup configuration
+  warning naming the opt-in.
+- **Behavior change for existing collectors.** Before this addendum the collector was reached with
+  the platform fetch and no egress check, so any `https` endpoint worked, a private or
+  cluster-internal one included. Such a deployment now drops every export as `blocked_destination`
+  until the operator sets `OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS=true`; public and loopback
+  collectors are unaffected.
+- **Bounds.** Each signal has its own queue (512 items, 1 MiB). A flush sends at most one POST per
+  signal (64 items, 256 KiB, 5-second timeout), so a Worker invocation spends at most one
+  subrequest per enabled signal. A network failure, a timeout, 408, 429 or 5xx keeps its batch for at
+  most 3 attempts and backs that signal off exponentially from 1 to 60 seconds; other 4xx, a
+  redirect and a refused destination drop the batch. A full queue drops the newest item. Every drop is
+  counted. A request is never blocked or failed by export.
+- **Health.** The exporter keeps per-signal, per-process health (last success, last failure, a
+  fixed failure class, the last drop time and whether it is dropping now, queue pressure; the exact drop count stays internal), which the telemetry status reports
+  ([ADR 0019 addendum](0019-hybrid-observability-diagnostics.md#addendum-exporter-health)).
+
+### Support matrix
+
+| Runtime            | Traces and metrics                                      | Logs                                                                                   | Export egress                                                  |
+| ------------------ | ------------------------------------------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Node               | After each response, on the server's background tracker | Each line starts a background flush; the shutdown drain waits for it up to 5 seconds   | Guard check plus a connection pinned to an allowed address     |
+| Cloudflare Workers | After each response, in `waitUntil`                     | Queued per isolate and sent with the next request's flush; cron runs do not flush them | Guard check on the URL; the platform's fetch resolves the name |
+
+### Coexistence with Cloudflare native observability
+
+Workers Logs, Workers traces and Logpush read the console output and the platform's own spans; the
+gateway's exporter neither replaces nor depends on them. The `log/v1` console lines stay the
+source for Workers Logs, and OTLP logs export is an optional second copy for a collector the
+operator already runs. Enabling both sends each line twice, to two destinations the operator
+chose. Cloudflare's own automatic tracing exports platform spans with their own trace ids. It does
+not continue the gateway's spans, so a collector shows two traces, not one.
+
+### Overhead
+
+A local micro-benchmark (Node 22, 4 vCPU, in-process app, an anonymous `tools/list` answered from the
+built-in catalog, a fake collector that answers at once, 2,000 requests per run after 200 warm-up
+requests, three rounds) measured the request's own latency. p95 was about 0.79 ms with telemetry
+off. With traces, metrics and logs on and every request exported it was 1.0 to 1.2 ms, and with
+the trace sampled out (metrics only) it was 0.97 to 1.0 ms. That is roughly 0.2 to 0.4 ms of p95
+overhead, mostly span bookkeeping and encoding, which does not depend on the collector's latency.
+It is a laptop-class number, not a Workers measurement.
+
+### Gaps
+
+- **Isolate lifetime.** Queues live in memory: an evicted Worker isolate or a killed Node process
+  loses what it had queued, and the drop signal does not see that loss.
+- **Workers log latency.** A Worker sends queued lines only with a later request's flush, so an
+  idle isolate holds them until the next request or eviction. Lines written during a scheduled run
+  are not sent in that run, to protect its subrequest budget.
+- **The tracer runs for metrics or logs alone.** With only metrics or logs on, the tracer still
+  builds spans, so upstream requests carry a `traceparent` as in the earlier addendum.
+- **Hosted verification.** A real trace against a staging collector needs a staging token and
+  collector credentials and has not been captured. The fake-collector tests are the evidence so far.
