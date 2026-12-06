@@ -39,13 +39,20 @@ export interface AuditSink {
 }
 
 /**
- * A change that needs durable audit evidence was refused because its evidence could not be stored.
- * The API answers it `503 audit_unavailable`; the change did not happen (see {@link recordWithChange}).
+ * A change that needs durable audit evidence could not be committed with it. The API answers
+ * `503 audit_unavailable`. With a batching sink the change and its evidence failed together (the
+ * database cannot say which statement failed, so this covers any failure of that batch) and
+ * `applied` is false; with a sink that records after the change, the change was applied and only
+ * its evidence failed (see {@link recordWithChange}).
  */
 export class AuditWriteError extends Error {
   override name = 'AuditWriteError';
-  constructor() {
-    super('The audit record could not be stored, so the change was not applied');
+  constructor(readonly applied: boolean) {
+    super(
+      applied
+        ? 'The change was applied, but its audit record could not be stored'
+        : 'The change and its audit record could not be committed together, so neither was applied',
+    );
   }
 }
 
@@ -307,7 +314,8 @@ export function forwardEvidence(sink: AuditSink): Pick<AuditSink, 'evidence'> {
  * With a sink that can join a database batch (the SQL sink), `statements` and the evidence commit in
  * one batch; `guard` makes the evidence row conditional on the change applying (for example the row
  * the change inserts exists), and evidence placed `before` the change can guard on the state the
- * change requires. If the batch fails, nothing is applied and this throws {@link AuditWriteError}.
+ * change requires. If the batch fails for any reason, nothing is applied and this throws
+ * {@link AuditWriteError}.
  *
  * With a sink that cannot (a custom or log sink), the change runs first and the event is recorded
  * after it; a sink that throws turns the answer into {@link AuditWriteError} but cannot undo the
@@ -341,10 +349,10 @@ export async function recordWithChange(
         severity: 'error',
         component: 'gateway.audit',
         event: 'durable_write_failed',
-        outcome: 'denied',
+        outcome: 'error',
         error,
       });
-      throw new AuditWriteError();
+      throw new AuditWriteError(false);
     }
     return change.before ? results.slice(evidence.length) : results.slice(0, change.statements.length);
   }
@@ -354,7 +362,7 @@ export async function recordWithChange(
     await sink.record(principal, change.event);
   } catch (error) {
     writeLog({ severity: 'error', component: 'gateway.audit', event: 'durable_write_failed', outcome: 'error', error });
-    throw new AuditWriteError();
+    throw new AuditWriteError(true);
   }
   return results;
 }

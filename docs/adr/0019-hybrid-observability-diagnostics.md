@@ -304,10 +304,16 @@ gateway and observability path is unchanged.
   SQL audit sink, the change and its audit row are written in one atomic D1 batch. The row is a
   guarded `INSERT ... SELECT ... WHERE` that inserts only when the change applied, so a change that
   did not apply records nothing. If the batch fails, nothing is applied: the route answers
-  `503 audit_unavailable` and writes a `durable_write_failed` line
+  `503 audit_unavailable` and writes a `durable_write_failed` line with outcome `error`
   ([`audit.ts`](../../packages/core/src/audit/audit.ts) `recordWithChange`).
+- **Which failure.** The database does not say which statement of a failed batch failed, so the
+  answer covers any failure to commit the change with its record: a failed change statement or a
+  general database outage on these three routes now answers `503 audit_unavailable` where it
+  answered `500 internal_error` before. The message says the two could not be committed together,
+  not that the audit record was the cause.
 - **Sinks that cannot batch.** A custom or log-only sink records after the change and turns a
-  failure into the same `503`. It cannot undo a change that was already applied.
+  failure into the same `503`, whose message says the change was applied and must not be repeated.
+  It cannot undo a change that was already applied.
 - **Not yet covered.** Other changes (EMA policies, tool and connection access changes, catalog
   approvals) and tool invocations keep best-effort audit writes; moving them is later work.
 - **Counted drops.** A best-effort write that fails is dropped, counted by retention class, and

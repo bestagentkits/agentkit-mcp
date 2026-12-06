@@ -99,14 +99,16 @@ export function registerGatewayRoutes(
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
-    // A change that needs durable audit evidence was not applied because the evidence could not be
-    // stored (already logged by the audit path).
+    // A change that needs durable audit evidence could not be committed with it (already logged by
+    // the audit path). The batch cannot tell which statement failed, so the answer blames neither.
     if (error instanceof AuditWriteError) {
       return apiError(
         c,
         503,
         'audit_unavailable',
-        'The change was not applied because its audit record could not be stored; try again later',
+        error.applied
+          ? 'The change was applied, but its audit record could not be stored; do not repeat it'
+          : 'The change and its audit record could not be committed together, so nothing was applied; try again later',
       );
     }
     logFailure('gateway.api', 'api_error', error);

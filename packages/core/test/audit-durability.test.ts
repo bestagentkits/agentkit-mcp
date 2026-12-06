@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type AuditSink,
-  AuditWriteError,
   droppedAuditRecords,
   purgeAuditBefore,
   recordWithChange,
@@ -74,10 +73,10 @@ describe('durable audit evidence', () => {
         statements: [db.prepare('INSERT INTO things (id) VALUES (?)').bind('t1')],
         event: { action: 'gateway.approval.decide', outcome: 'success', target: 't1' },
       }),
-    ).rejects.toBeInstanceOf(AuditWriteError);
+    ).rejects.toMatchObject({ name: 'AuditWriteError', applied: false });
     expect(await count(db, 'things')).toBe(0);
     const line = JSON.parse(String(error.mock.calls[0]?.[0]));
-    expect(line).toMatchObject({ schema: 'log/v1', event: 'durable_write_failed', outcome: 'denied' });
+    expect(line).toMatchObject({ schema: 'log/v1', event: 'durable_write_failed', outcome: 'error' });
     expect(String(error.mock.calls[0]?.[0])).not.toContain('storage unavailable');
   });
 
@@ -112,7 +111,9 @@ describe('durable audit evidence', () => {
         statements: [db.prepare('INSERT INTO things (id) VALUES (?)').bind('t2')],
         event: { action: 'gateway.policy.add', outcome: 'success' },
       }),
-    ).rejects.toBeInstanceOf(AuditWriteError);
+    ).rejects.toMatchObject({ name: 'AuditWriteError', applied: true });
+    // Recorded after the change, so the change stands.
+    expect(await count(db, 'things')).toBe(2);
   });
 });
 

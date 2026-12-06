@@ -439,6 +439,7 @@ describe('durable audit evidence for approvals and policies', () => {
     const refused = await h.api('POST', `/approvals/${pending.approvalId}/decision`, manager, { decision: 'approved' });
     expect(refused.status).toBe(503);
     expect(refused.json.error).toBe('audit_unavailable');
+    expect(refused.json.message).toContain('nothing was applied');
     const approval = await h.api('GET', `/approvals/${pending.approvalId}`, manager);
     expect(approval.json.approval.status).toBe('pending');
 

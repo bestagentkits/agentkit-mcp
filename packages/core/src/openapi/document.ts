@@ -580,7 +580,7 @@ const OPERATIONS: readonly Operation[] = [
     summary: 'Approve or deny one exact tool call, from a client other than the one that asked',
     access: 'manage',
     description:
-      'The change commits together with its audit record; when that record cannot be stored the change is not applied and the call answers 503 `audit_unavailable`.',
+      'The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before).',
     body: 'ApprovalDecisionRequest',
     ok: { 200: 'ApprovalEnvelope' },
     errors: merge(fromFailures(DECISION_FAILURES), { 503: ['audit_unavailable'] }),
@@ -601,7 +601,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'createPolicy',
     tag: 'policies',
     summary: 'Add a user, connection or tool level allow, deny or approve rule',
-    description: `At most ${MAX_POLICIES_PER_OWNER} policies per owner. A service principal may add deny and approve rules but not allow rules. The change commits together with its audit record; when that record cannot be stored the change is not applied and the call answers 503 \`audit_unavailable\`.`,
+    description: `At most ${MAX_POLICIES_PER_OWNER} policies per owner. A service principal may add deny and approve rules but not allow rules. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 \`audit_unavailable\` (a plain database failure here answered 500 \`internal_error\` before).`,
     access: 'manage',
     body: 'PolicyRequest',
     ok: { 201: 'PolicyEnvelope' },
@@ -619,7 +619,7 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'policies',
     summary: 'Delete a policy rule',
     description:
-      'The change commits together with its audit record; when that record cannot be stored the change is not applied and the call answers 503 `audit_unavailable`.',
+      'The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before).',
     access: 'manage',
     ok: { 204: null },
     errors: { 404: ['not_found'], 503: ['audit_unavailable'] },
