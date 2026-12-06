@@ -1,5 +1,6 @@
+import { type AuditEvent, type AuditSink, recordWithChange } from '../audit/audit.js';
 import { canDecideApprovals, type Principal } from '../auth/principal.js';
-import type { BatchExtension, SqlDatabase } from '../store/sql.js';
+import { type BatchExtension, batchChanges, batchRows, type SqlDatabase } from '../store/sql.js';
 import { canonicalJson } from './canonical-json.js';
 
 export const DEFAULT_APPROVAL_TTL_MS = 10 * 60 * 1000;
@@ -198,20 +199,47 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       return row.id;
     },
 
-    /** Records a human decision on a pending, unexpired approval of the decider's own owner. */
-    async decideApproval(id: string, decider: Principal, decision: ApprovalDecision): Promise<ApprovalResult> {
+    /**
+     * Records a human decision on a pending, unexpired approval of the decider's own owner. With
+     * `evidence`, the decision and its audit event commit together ({@link recordWithChange}): the
+     * event is written only when the decision applies, and a decision whose evidence cannot be
+     * stored is not applied (it throws `AuditWriteError`).
+     */
+    async decideApproval(
+      id: string,
+      decider: Principal,
+      decision: ApprovalDecision,
+      evidence?: { sink: AuditSink; event: AuditEvent },
+    ): Promise<ApprovalResult> {
       if (decision !== 'approved' && decision !== 'denied') throw new TypeError('Invalid approval decision');
       // Checked before any read, so a machine principal learns nothing about the approval either.
       if (!canDecideApprovals(decider)) return { ok: false, reason: 'principal_not_allowed' };
       const at = now();
-      const row = await db
-        .prepare(
-          `UPDATE approvals SET status = ?, decided_by_client_id = ?, decided_at = ?, args_sealed = NULL
-           WHERE id = ? AND owner = ? AND status = 'pending' AND expires_at > ? AND requester_client_id <> ?
-           RETURNING *`,
-        )
-        .bind(decision, decider.clientId, at, id, decider.subject, at, decider.clientId)
-        .first<ApprovalRow>();
+      const decidable = "id = ? AND owner = ? AND status = 'pending' AND expires_at > ? AND requester_client_id <> ?";
+      const params = [id, decider.subject, at, decider.clientId];
+      const set = 'UPDATE approvals SET status = ?, decided_by_client_id = ?, decided_at = ?, args_sealed = NULL';
+      if (!evidence) {
+        const row = await db
+          .prepare(`${set} WHERE ${decidable} RETURNING *`)
+          .bind(decision, decider.clientId, at, ...params)
+          .first<ApprovalRow>();
+        if (row) return { ok: true, approval: toApproval(row, at) };
+        return { ok: false, reason: await failure(decider.subject, id, 'pending') };
+      }
+      // The evidence goes first, guarded by the same condition as the update, so both see one state
+      // inside the batch's transaction: the row is written exactly when the decision applies.
+      const [updated] = await recordWithChange(db, evidence.sink, decider, {
+        statements: [
+          db.prepare(`${set} WHERE ${decidable} RETURNING *`).bind(decision, decider.clientId, at, ...params),
+        ],
+        event: evidence.event,
+        guard: { sql: `EXISTS (SELECT 1 FROM approvals WHERE ${decidable})`, params },
+        before: true,
+        applied: (results) => batchChanges(results[0]) > 0,
+      });
+      // The row as this decision left it, from the batch itself: a later read could already see it
+      // consumed by the requester.
+      const [row] = batchRows<ApprovalRow>(updated);
       if (row) return { ok: true, approval: toApproval(row, at) };
       return { ok: false, reason: await failure(decider.subject, id, 'pending') };
     },

@@ -32,6 +32,13 @@ export interface BatchExtension {
   afterCommit?: (results: readonly unknown[]) => void;
 }
 
+/** Rows a batched `RETURNING` statement returned: D1 and the `node:sqlite` adapter both report `results`. */
+export function batchRows<T>(result: unknown): T[] {
+  if (result === null || typeof result !== 'object') return [];
+  const { results } = result as { results?: unknown };
+  return Array.isArray(results) ? (results as T[]) : [];
+}
+
 /** Rows changed by one batched statement: D1 reports `meta.changes`, `node:sqlite` `changes`. */
 export function batchChanges(result: unknown): number {
   if (result === null || typeof result !== 'object') return 0;
@@ -752,6 +759,20 @@ export const MIGRATIONS: readonly Migration[] = [
         stored_at INTEGER NOT NULL,
         PRIMARY KEY (identity, version, release_digest)
       )`,
+    ],
+  },
+  {
+    id: '0019_audit_retention_class',
+    // Diagnostic audit rows (operational checks that decide nothing) are purged on a shorter
+    // retention than security rows. The sink marks them `diagnostic`; security rows, and every row
+    // written before this column existed, leave it null and keep the audit retention. The partial
+    // index holds only diagnostic rows, so their purge never reads the security rows older than the
+    // diagnostics cutoff. Idempotent.
+    statements: [],
+    columns: [{ table: 'audit_events', column: 'retention_class', definition: 'TEXT' }],
+    after: [
+      `CREATE INDEX IF NOT EXISTS audit_events_diagnostic_at
+       ON audit_events (at) WHERE retention_class = 'diagnostic'`,
     ],
   },
 ];

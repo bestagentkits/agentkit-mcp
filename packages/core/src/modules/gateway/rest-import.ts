@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { budgetOwner, type Principal } from '../../auth/principal.js';
 import { assertPublicDestination, type DestinationPolicy } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
+import { logFailure } from '../../observability/log-line.js';
 import { CONNECTION_NAME, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { AddBatchError, type AddResult } from '../../upstream/connection-store.js';
 import {
@@ -287,7 +288,7 @@ async function failedApply(
   error: unknown,
 ) {
   const { gateway, principal } = c.var;
-  console.error('connection import failed', error instanceof Error ? error.name : 'unknown');
+  logFailure('gateway.connection', 'import_failed', error);
   const attempted = new Map<Planned, string>();
   if (error instanceof AddBatchError) {
     creates.forEach((entry, index) => {

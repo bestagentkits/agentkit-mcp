@@ -807,7 +807,9 @@ describe('scheduled maintenance budget', () => {
     expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
       expect.objectContaining({ grantsAttempted: 2, grantsConfirmed: 0, grantsUnreadable: 0 }),
     ]);
-    expect(warn).toHaveBeenCalledWith('service tenant grant revocation not confirmed');
+    expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+      expect.objectContaining({ schema: 'log/v1', event: 'grant_revocation_unconfirmed' }),
+    );
     const logged = JSON.stringify([...warn.mock.calls, ...error.mock.calls]);
     expect(logged).not.toContain(IDLE_CLIENT);
     expect(logged).not.toMatch(/token|revoke-down/i);
@@ -827,7 +829,9 @@ describe('scheduled maintenance budget', () => {
     expect(await auditDetails(raw, 'gateway.service_tenant.purge')).toEqual([
       expect.objectContaining({ grantsAttempted: 1, grantsConfirmed: 1, grantsUnreadable: 1 }),
     ]);
-    expect(warn).toHaveBeenCalledWith('service tenant grant unreadable; deleted without revocation');
+    expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+      expect.objectContaining({ schema: 'log/v1', event: 'grant_deleted_unrevoked' }),
+    );
   });
 
   for (const kind of ['paginating', 'redirecting'] as const) {
@@ -1593,6 +1597,8 @@ describe('scheduled run budget with a pending migration', () => {
     expect(result.purge).toBeNull();
     expect(result.refresh).toBeNull();
     expect(counter.statements.some((sql) => sql.startsWith('DELETE FROM audit_events'))).toBe(false);
-    expect(error).toHaveBeenCalledWith('scheduled schema migration failed', 'Error');
+    expect(error.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+      expect.objectContaining({ schema: 'log/v1', event: 'schema_migration_failed', errorClass: 'Error' }),
+    );
   });
 });

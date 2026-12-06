@@ -6,6 +6,7 @@ import {
   releaseCatalogRefresh,
 } from '../../catalog/refresh-state.js';
 import { MAX_SCHEDULED_REFRESH_LIMIT } from '../../config.js';
+import { logFailure } from '../../observability/log-line.js';
 import { type ConnectionRow, toConnection, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { OAUTH_LEASE_WAIT_MS, OAUTH_LEASE_WAITS } from '../../upstream/connection-store.js';
 import { OAUTH_TIMEOUT_MS } from '../../upstream/oauth-http.js';
@@ -409,7 +410,7 @@ export async function refreshStaleCatalogs(
     } catch (error) {
       // Upstream failures are already outcomes; this is storage or bookkeeping. Name only, never
       // detail.
-      console.error('scheduled catalog refresh failed', error instanceof Error ? error.name : 'unknown');
+      logFailure('gateway.scheduled', 'catalog_refresh_failed', error);
       result = 'failed';
     }
     totals[result] += 1;

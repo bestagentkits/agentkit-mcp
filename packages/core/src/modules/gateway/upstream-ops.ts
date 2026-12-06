@@ -3,6 +3,7 @@ import { catalogItemStatements, MAX_CATALOG_ITEMS_PER_LIST } from '../../catalog
 import type { RefreshSummary } from '../../catalog/index.js';
 import { resetRefreshFailures, settleCatalogRefresh } from '../../catalog/refresh-state.js';
 import { SafeFetchError } from '../../net/errors.js';
+import { logFailure } from '../../observability/log-line.js';
 import { startUpstreamSpan } from '../../telemetry/instrument.js';
 import type { Trace } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
@@ -115,10 +116,7 @@ export function eraTracking(budget: RequestBudget): {
         await ctx.connections.update(connection.owner, connection.id, { negotiatedVersion: learned });
       } catch (error) {
         // Best effort: the operation's outcome stands, and the next refresh stores the era anyway.
-        console.error(
-          'gateway could not store the upstream protocol era',
-          error instanceof Error ? error.name : 'unknown',
-        );
+        logFailure('gateway.upstream', 'protocol_era_store_failed', error, { connectionId: connection.id });
       }
     },
   };
@@ -192,7 +190,7 @@ export const SCHEDULED_TOO_LARGE: OpFailure = {
 /** Map any failure to a safe code and message. UpstreamError messages are already scrubbed. */
 export function describeFailure(error: unknown): OpFailure {
   if (error instanceof UpstreamError) return { code: error.code, message: error.message };
-  console.error('gateway upstream operation failed', error instanceof Error ? error.name : 'unknown');
+  logFailure('gateway.upstream', 'operation_failed', error);
   return { code: 'internal_error', message: 'The upstream operation failed unexpectedly' };
 }
 
@@ -385,7 +383,7 @@ export async function refreshConnection(
   try {
     await settleCatalogRefresh(ctx.db, connection.owner, connection.id, { ok: outcome.ok, startedAt, leaseUntil });
   } catch (error) {
-    console.error('catalog refresh bookkeeping failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.catalog', 'refresh_bookkeeping_failed', error, { connectionId: connection.id });
   }
   return outcome;
 }

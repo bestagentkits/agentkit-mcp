@@ -701,6 +701,16 @@ describe('upstream OAuth: refresh and revocation', () => {
     const tested = await h.api('POST', `/connections/${id}/test`);
     expect(tested.json).toMatchObject({ ok: true, health: { status: 'connected', lastErrorCode: 'auth_required' } });
     expect(h.as.tokenRequests.filter((form) => form.get('grant_type') === 'refresh_token')).toHaveLength(1);
+    // The test row is diagnostic; the renewal it caused has its own security-retention row.
+    const rows = await h.db
+      .prepare(
+        "SELECT action, retention_class FROM audit_events WHERE action IN ('gateway.connection.test', 'gateway.connection.renew') ORDER BY action",
+      )
+      .all<{ action: string; retention_class: string | null }>();
+    expect(rows.results).toEqual([
+      { action: 'gateway.connection.renew', retention_class: null },
+      { action: 'gateway.connection.test', retention_class: 'diagnostic' },
+    ]);
 
     // A tool call that hits a 401 marks the connection; the next use renews the aged grant.
     h.as.expireAccessTokens();

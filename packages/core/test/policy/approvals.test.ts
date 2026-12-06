@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { sqlAuditSink } from '../../src/audit/audit.js';
 import type { Principal } from '../../src/auth/verifier.js';
 import {
   type ApprovalRequest,
@@ -131,6 +132,34 @@ describe('decideApproval', () => {
     const late = await approvals.requestApproval({ ...request, toolName: 'other' });
     clock += DEFAULT_APPROVAL_TTL_MS;
     expect(await approvals.decideApproval(late, human(), 'approved')).toEqual({ ok: false, reason: 'expired' });
+  });
+
+  it('with evidence, answers the state its own decision committed, not a later one', async () => {
+    const id = await approvals.requestApproval(request);
+    // The requester consumes the approval the moment the decision's batch commits.
+    const racing = {
+      ...db,
+      prepare: db.prepare,
+      async batch(statements: Parameters<typeof db.batch>[0]) {
+        const results = await db.batch(statements);
+        await db.prepare("UPDATE approvals SET status = 'consumed' WHERE id = ?").bind(id).run();
+        return results;
+      },
+    };
+    const service = createApprovalService(racing, { now: () => clock });
+    const result = await service.decideApproval(id, human(), 'approved', {
+      sink: sqlAuditSink(db),
+      event: { action: 'gateway.approval.decide', outcome: 'success', target: id },
+    });
+    expect(result).toMatchObject({ ok: true, approval: { id, status: 'approved', decidedByClientId: 'dashboard' } });
+    const audit = await db.prepare('SELECT COUNT(*) AS n FROM audit_events').first<{ n: number }>();
+    expect(audit?.n).toBe(1);
+    expect(
+      await service.decideApproval(id, human(), 'denied', {
+        sink: sqlAuditSink(db),
+        event: { action: 'gateway.approval.decide', outcome: 'success', target: id },
+      }),
+    ).toEqual({ ok: false, reason: 'not_pending' });
   });
 });
 

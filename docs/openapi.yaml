@@ -1614,6 +1614,7 @@ paths:
       tags:
         - approvals
       summary: "Approve or deny one exact tool call, from a client other than the one that asked"
+      description: "The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1692,7 +1693,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -1769,7 +1787,7 @@ paths:
       tags:
         - policies
       summary: "Add a user, connection or tool level allow, deny or approve rule"
-      description: "At most 200 policies per owner. A service principal may add deny and approve rules but not allow rules."
+      description: "At most 200 policies per owner. A service principal may add deny and approve rules but not allow rules. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1831,7 +1849,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -1844,6 +1879,7 @@ paths:
       tags:
         - policies
       summary: "Delete a policy rule"
+      description: "The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1889,7 +1925,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -6656,6 +6709,176 @@ paths:
         - "observability:read"
       x-rate-limit-buckets:
         - observability_query
+  /observability/audit:
+    get:
+      operationId: searchObservabilityAudit
+      tags:
+        - observability
+      summary: "Audit Explorer: search the caller's audit records by allowlisted filters, or poll for newer ones"
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Without `after`, records come newest first; page with `nextCursor` (sealed, bound to the caller, the window and the filters, which a later page may repeat but not change). Every answer carries a `pollCursor`: pass it as `after` (without `cursor`, `since` or `until`) to receive only newer records, oldest first, at most `limit` per poll, and wait `pollIntervalSeconds` (15, or 1 while `more` is true) before the next poll. A poll reads up to 5 seconds behind now and may repeat records of those seconds; deduplicate by id. Delivery is at least once only for records committed within 5 seconds of their timestamp: a record whose write took longer (a slow batch) or whose timestamp came from a clock more than 5 seconds behind can be missed by polling; a windowed search still finds it. A poll cursor older than 7 days is `invalid_cursor`. Records never carry arguments, results, payloads or credentials. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_search_audit`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 24 hours before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+        - name: action
+          in: query
+          required: false
+          description: "Exact action, or a dotted prefix ending in `.*`, for example `gateway.tool.*`"
+          schema:
+            type: string
+            maxLength: 100
+            pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*(\\.\\*)?$"
+        - name: outcome
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - allowed
+              - denied
+              - error
+              - success
+              - approval_required
+        - name: severity
+          in: query
+          required: false
+          description: "`error` (failures), `warning` (refusals) or `info` (everything else)"
+          schema:
+            type: string
+            enum:
+              - info
+              - warning
+              - error
+        - name: errorCode
+          in: query
+          required: false
+          description: "Failures and refusals with this error code"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+            pattern: "^[A-Za-z0-9_.:-]+$"
+        - name: clientId
+          in: query
+          required: false
+          description: "Records made through this OAuth client"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: actor
+          in: query
+          required: false
+          description: "Records whose delegated actor chain names this actor"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: connectionId
+          in: query
+          required: false
+          description: "Only this connection's items"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: tool
+          in: query
+          required: false
+          description: "Records whose detail names this upstream tool"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: "`nextCursor` of the previous page"
+          schema:
+            type: string
+            maxLength: 2048
+        - name: after
+          in: query
+          required: false
+          description: "`pollCursor` of a previous answer: only records newer than it, oldest first"
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AuditPage"
+        "400":
+          description: "Invalid request: `invalid_cursor`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_cursor
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
   /observability/logs/{id}:
     get:
       operationId: getObservabilityLog
@@ -6971,6 +7194,7 @@ components:
         - artifact_too_large
         - artifact_upload_used
         - artifacts_unavailable
+        - audit_unavailable
         - auth_required
         - authorization_denied
         - blocked_destination
@@ -10458,6 +10682,80 @@ components:
         - items
         - nextCursor
       additionalProperties: false
+    AuditPage:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        retentionDays:
+          type: integer
+          description: "Days audit records are kept on this instance"
+        partial:
+          type: boolean
+          description: "True when the answer may leave out matching data; partialReasons says why"
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - group_limit
+              - record_limit
+              - approval_unknown
+          description: "`retention`: the window starts before the retention horizon; `group_limit`/`record_limit`: more matched than returned; `approval_unknown`: a linked approval is not among your approvals (purged since)"
+        diagnosticRetentionDays:
+          type: integer
+          description: "Days diagnostic records (operational checks that decide nothing) are kept on this instance"
+        mode:
+          type: string
+          enum:
+            - page
+            - poll
+          description: "`page`: newest first, older pages by nextCursor; `poll`: newer records, oldest first"
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/DiagnosticRecord"
+        nextCursor:
+          description: "The next older page, or null; always null for a poll"
+          type:
+            - string
+            - "null"
+        pollCursor:
+          type: string
+          description: "Pass as `after` to receive only records newer than this answer. A poll may repeat records of the last few seconds (deduplicate by id), and delivers a record only if it was committed within 5 seconds of its timestamp"
+        more:
+          type: boolean
+          description: "A poll filled its batch and more newer records are waiting; poll again soon"
+        pollIntervalSeconds:
+          type: integer
+          description: "Seconds to wait before the next poll"
+      required:
+        - schema
+        - window
+        - retentionDays
+        - partial
+        - partialReasons
+        - diagnosticRetentionDays
+        - mode
+        - items
+        - nextCursor
+        - pollCursor
+        - more
+        - pollIntervalSeconds
+      additionalProperties: false
     LogEnvelope:
       type: object
       properties:
@@ -10564,6 +10862,35 @@ components:
           required:
             - status
           additionalProperties: false
+        recording:
+          type: object
+          properties:
+            scope:
+              type: string
+              const: process
+              description: "Counted in memory by the answering Worker isolate or Node process"
+            since:
+              type: string
+              description: "When this process started counting"
+            droppedSecurityRecords:
+              type: integer
+              description: "Best-effort security audit writes that failed; changes that need durable evidence are refused instead"
+            droppedDiagnosticRecords:
+              type: integer
+              description: "Diagnostic audit writes that failed"
+            auditRetentionDays:
+              type: integer
+            diagnosticRetentionDays:
+              type: integer
+          required:
+            - scope
+            - since
+            - droppedSecurityRecords
+            - droppedDiagnosticRecords
+            - auditRetentionDays
+            - diagnosticRetentionDays
+          additionalProperties: false
+          description: "Audit recording health of this gateway instance; not specific to your records"
         connections:
           type: object
           properties:
@@ -10590,6 +10917,7 @@ components:
         - schema
         - checkedAt
         - server
+        - recording
         - connections
       additionalProperties: false
     CredentialInput:

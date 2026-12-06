@@ -1,4 +1,5 @@
 import { budgetOwner, type Principal } from '../../auth/principal.js';
+import { logFailure, writeLog } from '../../observability/log-line.js';
 import { type OwnerScope, ownerScope } from '../../store/owner-scope.js';
 import type { SqlDatabase } from '../../store/sql.js';
 import type { GatewayContext } from './context.js';
@@ -84,7 +85,7 @@ export async function touchServiceTenant(db: SqlDatabase, principal: Principal, 
       .bind(principal.subject, budgetOwner(principal), now, now)
       .run();
   } catch (error) {
-    console.error('service tenant touch failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.service_tenant', 'touch_failed', error);
     return;
   }
   if (memory.size >= TOUCH_MEMORY_MAX) memory.clear();
@@ -156,13 +157,27 @@ async function revokeGrant(gateway: GatewayContext, owner: string, connectionId:
   try {
     const confirmed = await revokeConnectionGrant(gateway, owner, connectionId);
     if (confirmed === null) {
-      console.warn('service tenant grant unreadable; deleted without revocation');
+      writeLog({
+        severity: 'warning',
+        component: 'gateway.service_tenant',
+        event: 'grant_deleted_unrevoked',
+        outcome: 'error',
+        errorCode: 'grant_unreadable',
+      });
       return 'unreadable';
     }
-    if (!confirmed) console.warn('service tenant grant revocation not confirmed');
+    if (!confirmed) {
+      writeLog({
+        severity: 'warning',
+        component: 'gateway.service_tenant',
+        event: 'grant_revocation_unconfirmed',
+        outcome: 'error',
+        errorCode: 'revocation_unconfirmed',
+      });
+    }
     return confirmed ? 'confirmed' : 'unconfirmed';
   } catch (error) {
-    console.error('service tenant grant revocation failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.service_tenant', 'revocation_failed', error);
     return 'unconfirmed';
   }
 }

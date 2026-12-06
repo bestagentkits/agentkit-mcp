@@ -5,6 +5,7 @@ import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { rateLimitNetwork } from '../../net/ip.js';
+import { logFailure } from '../../observability/log-line.js';
 import { type Trace, traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { isFlowToken } from '../../upstream/oauth-flow-store.js';
@@ -268,7 +269,7 @@ function callbackAdmission(c: Context, gateway: GatewayContext) {
       if (decision.ok) return true;
       retryAfter = decision.retryAfter;
     } catch (error) {
-      console.error('oauth callback rate limit failed', error instanceof Error ? error.name : 'unknown');
+      logFailure('gateway.oauth', 'callback_rate_limit_failed', error);
     }
     return false;
   };

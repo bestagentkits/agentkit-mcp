@@ -739,13 +739,17 @@ only what the code in this repository does today.
   - Tools `observability_get_overview`, `observability_list_errors`, `observability_search_logs`,
     `observability_get_log`, `observability_get_invocation` (every record of one tool call, by the
     server-issued `invocationId` on its audit records, plus records linked through its approval)
-    and `observability_get_telemetry_status`, each with a REST twin under
+    `observability_get_telemetry_status` and `observability_search_audit` (the Audit Explorer:
+    filters by client, actor, connection, tool, action, outcome, error code and severity, plus
+    bounded polling through an `after` cursor), each with a REST twin under
     `GET /api/v1/observability` (`/overview`, `/errors`, `/logs`, `/logs/{id}`,
-    `/invocations/{id}`, `/telemetry`, plus `/health`), in [`openapi.yaml`](docs/openapi.yaml).
+    `/invocations/{id}`, `/telemetry`, `/audit`, plus `/health`), in [`openapi.yaml`](docs/openapi.yaml).
   - Owner-scoped only (no user id or `viewAs`), windows of at most 7 days, pages of at most 100
     with sealed cursors, explicit `partial` and `retentionDays`, and an `observability_query` rate
     limit (60 a minute, 5,000 a day). Records carry ids and codes, never arguments, results or
-    credentials. Liveness stays `server_health` and one connection's health `mcp_diagnose`; no
+    credentials, scrubbed before storage and on read. Approval decisions and policy changes fail
+    closed (`503 audit_unavailable`) when their audit record cannot be stored; operational
+    diagnostics are kept 7 days and security audit 90. Liveness stays `server_health` and one connection's health `mcp_diagnose`; no
     separate health tool. Turn it on only where the authorization server issues
     `observability:read` (registered by bestagentkits/ak-web#961); staging sets it. See
     [ADR 0019](docs/adr/0019-hybrid-observability-diagnostics.md).

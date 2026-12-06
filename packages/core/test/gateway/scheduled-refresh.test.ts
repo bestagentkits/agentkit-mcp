@@ -479,7 +479,9 @@ describe('refreshStaleCatalogs', () => {
     expect(await refreshStaleCatalogs(s.ctx)).toMatchObject({ refreshed: 1, failed: 0 });
     const [event] = await audit(s.db, 'gateway.connection.refresh');
     expect(event).toMatchObject({ target: connection.id, outcome: 'success', detail: { trigger: 'scheduled' } });
-    expect(error).toHaveBeenCalledWith('catalog refresh bookkeeping failed', 'Error');
+    expect(error.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+      expect.objectContaining({ schema: 'log/v1', event: 'refresh_bookkeeping_failed', errorClass: 'Error' }),
+    );
   });
 
   it('takes due connections fairly across owners', async () => {

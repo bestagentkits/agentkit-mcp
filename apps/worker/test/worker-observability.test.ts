@@ -1,5 +1,5 @@
 /// <reference path="../../../packages/core/src/store/node-sqlite-types.d.ts" />
-import { type CursorCodec, createObservabilityService, sqlAuditSink } from '@agentkit-mcp/core';
+import { type AuditCursorCodecs, type CursorCodec, createObservabilityService, sqlAuditSink } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import worker, { type Env } from '../src/index.js';
@@ -22,6 +22,12 @@ const plainCursors: CursorCodec = {
   seal: async (_owner, cursor) => btoa(JSON.stringify(cursor)),
   open: async (_owner, token) => JSON.parse(atob(token)),
 };
+
+const plainCodec = <T>() => ({
+  seal: async (_owner: string, cursor: T) => btoa(JSON.stringify(cursor)),
+  open: async (_owner: string, token: string) => JSON.parse(atob(token)) as T,
+});
+const plainAuditCursors: AuditCursorCodecs = { page: plainCodec(), poll: plainCodec() };
 
 describe('worker observability', () => {
   it('serves the surface only with OBSERVABILITY_ENABLED, as staging sets it', async () => {
@@ -56,7 +62,9 @@ describe('worker observability', () => {
     const { results: indexes } = await db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'audit_events'")
       .all<{ name: string }>();
-    expect(indexes.map((row) => row.name)).toContain('audit_events_invocation');
+    expect(indexes.map((row) => row.name)).toEqual(
+      expect.arrayContaining(['audit_events_invocation', 'audit_events_diagnostic_at']),
+    );
 
     const principal = { subject: 'user-1', clientId: 'client-1', scopes: [], expiresAt: 0, kind: 'user' as const };
     const sink = sqlAuditSink(db);
@@ -75,6 +83,7 @@ describe('worker observability', () => {
       db,
       now: () => Date.now() + 1000,
       cursors: plainCursors,
+      auditCursors: plainAuditCursors,
       retentionDays: 90,
       telemetry: undefined,
       eventsEnabled: true,
@@ -90,5 +99,10 @@ describe('worker observability', () => {
     const invocation = await service.getInvocation('user-1', 'inv-1');
     expect(invocation?.records).toHaveLength(2);
     expect(await service.getInvocation('user-2', 'inv-1')).toBeNull();
+    const audit = await service.searchAudit('user-1', { tool: 'echo', connectionId: 'conn-1', severity: 'error' });
+    expect(audit.items).toHaveLength(0);
+    const errors = await service.searchAudit('user-1', { errorCode: 'timeout', connectionId: 'conn-1' });
+    expect(errors.items.map((item) => item.errorCode)).toEqual(['timeout']);
+    expect((await service.searchAudit('user-2', {})).items).toEqual([]);
   });
 });

@@ -93,6 +93,11 @@ export const DEFAULT_AUDIT_RETENTION_DAYS = 90;
 /** Bounds for a configured audit retention. */
 export const MIN_AUDIT_RETENTION_DAYS = 1;
 export const MAX_AUDIT_RETENTION_DAYS = 3_650;
+/**
+ * Days a diagnostic audit row (an operational check that decides nothing, see `DIAGNOSTIC_ACTIONS`)
+ * is kept; purged independently of, and never longer than, the audit retention.
+ */
+export const DEFAULT_DIAGNOSTIC_RETENTION_DAYS = 7;
 
 /**
  * Window in which repeated refusals of one kind (a full rate limit window, separation of duties for
@@ -102,7 +107,8 @@ export const REFUSAL_AUDIT_WINDOW_MS = MINUTE_MS;
 
 /**
  * Most statements one purge run issues, kept under the 50-queries-per-invocation limit of D1 on the
- * Workers Free plan, with room for the schema check: 2 per audit round, 1 per counter round.
+ * Workers Free plan, with room for the schema check: 2 per audit round (events of both retentions in
+ * one statement, then payloads), 1 per counter round.
  */
 export const PURGE_AUDIT_ROUNDS = 15;
 export const PURGE_COUNTER_ROUNDS = 5;

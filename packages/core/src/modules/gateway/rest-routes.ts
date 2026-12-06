@@ -1,9 +1,12 @@
 import { OAuthError } from '@modelcontextprotocol/server';
 import { Hono } from 'hono';
+import { AuditWriteError } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
+import { logFailure } from '../../observability/log-line.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
+import type { RetentionWindows } from './observability-tools.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerArtifactRoutes, registerArtifactTransferRoutes } from './rest-artifacts.js';
@@ -32,7 +35,7 @@ export function registerGatewayRoutes(
   app: Hono,
   services: ModuleServices,
   load: (services: ModuleServices) => Promise<GatewayContext>,
-  auditRetentionDays: number,
+  retention: RetentionWindows,
 ): void {
   const api = new Hono<ApiEnv>();
 
@@ -96,7 +99,19 @@ export function registerGatewayRoutes(
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
-    console.error('gateway api error', error instanceof Error ? error.name : 'unknown');
+    // A change that needs durable audit evidence could not be committed with it (already logged by
+    // the audit path). The batch cannot tell which statement failed, so the answer blames neither.
+    if (error instanceof AuditWriteError) {
+      return apiError(
+        c,
+        503,
+        'audit_unavailable',
+        error.applied
+          ? 'The change was applied, but its audit record could not be stored; do not repeat it'
+          : 'The change and its audit record could not be committed together, so nothing was applied; try again later',
+      );
+    }
+    logFailure('gateway.api', 'api_error', error);
     return apiError(c, 500, 'internal_error', 'Internal error');
   });
 
@@ -109,6 +124,6 @@ export function registerGatewayRoutes(
   // The EMA token endpoint authenticates the organization's client and the ID-JAG itself.
   if (services.config.ema) registerEmaTokenRoute(app, services, load);
   // Ahead of the management API, whose gate would otherwise demand mcp:manage for these routes.
-  registerObservabilityRoutes(app, services, load, auditRetentionDays);
+  registerObservabilityRoutes(app, services, load, retention);
   app.route('/api/v1', api);
 }

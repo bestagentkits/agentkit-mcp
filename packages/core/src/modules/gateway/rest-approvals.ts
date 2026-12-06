@@ -1,7 +1,9 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { recordWithChange } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
 import type { ApprovalStatus } from '../../policy/approvals.js';
+import { batchChanges } from '../../store/sql.js';
 import { openApprovalArguments } from './approval-continuation.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } from './rest-helpers.js';
@@ -117,20 +119,24 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     const body = await readBody(c, DecisionBody);
     if (body instanceof Response) return body;
     const id = c.req.param('id');
-    const result = await gateway.approvals.decideApproval(id, principal, body.decision);
-    await gateway.audit.record(principal, {
-      action: 'gateway.approval.decide',
-      outcome: result.ok ? 'success' : 'denied',
-      target: id,
-      // A refused decision names the approval for correlation only when it exists.
-      detail: result.ok
-        ? { decision: body.decision }
-        : {
-            decision: body.decision,
-            reason: result.reason,
-            ...(result.reason === 'not_found' ? {} : { approvalId: id }),
-          },
+    // A decision commits only with its audit record; a refused one is recorded best effort.
+    const result = await gateway.approvals.decideApproval(id, principal, body.decision, {
+      sink: gateway.audit,
+      event: { action: 'gateway.approval.decide', outcome: 'success', target: id, detail: { decision: body.decision } },
     });
+    if (!result.ok) {
+      await gateway.audit.record(principal, {
+        action: 'gateway.approval.decide',
+        outcome: 'denied',
+        target: id,
+        // A refused decision names the approval for correlation only when it exists.
+        detail: {
+          decision: body.decision,
+          reason: result.reason,
+          ...(result.reason === 'not_found' ? {} : { approvalId: id }),
+        },
+      });
+    }
     if (result.ok) return c.json({ approval: approvalView(result.approval) });
     const [status, message] = DECISION_FAILURES[result.reason];
     return apiError(c, status, result.reason, message);
@@ -184,24 +190,37 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     // One statement, so concurrent adds cannot pass the cap together; a service principal's cap is
     // shared with every other client of its owner.
     const scope = budgetScope(principal);
-    const inserted = await gateway.db
-      .prepare(
-        `INSERT INTO policies (id, owner, level, target, action, effect, created_at)
-         SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM policies WHERE ${scope.sql}) < ?`,
-      )
-      .bind(
-        row.id,
-        owner,
-        row.level,
-        row.target,
-        row.action,
-        row.effect,
-        row.created_at,
-        ...scope.params,
-        MAX_POLICIES_PER_OWNER,
-      )
-      .run();
-    if (inserted.meta.changes === 0) {
+    // One statement, committed with its audit record: the record is written only when the row was
+    // (the cap may skip it), and a policy whose record cannot be stored is not added.
+    const [inserted] = await recordWithChange(gateway.db, gateway.audit, principal, {
+      statements: [
+        gateway.db
+          .prepare(
+            `INSERT INTO policies (id, owner, level, target, action, effect, created_at)
+             SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM policies WHERE ${scope.sql}) < ?`,
+          )
+          .bind(
+            row.id,
+            owner,
+            row.level,
+            row.target,
+            row.action,
+            row.effect,
+            row.created_at,
+            ...scope.params,
+            MAX_POLICIES_PER_OWNER,
+          ),
+      ],
+      event: {
+        action: 'gateway.policy.add',
+        outcome: 'success',
+        target: row.id,
+        detail: { level: row.level, policyTarget: row.target, policyAction: row.action, effect: row.effect },
+      },
+      guard: { sql: 'EXISTS (SELECT 1 FROM policies WHERE id = ? AND owner = ?)', params: [row.id, owner] },
+      applied: (results) => batchChanges(results[0]) > 0,
+    });
+    if (batchChanges(inserted) === 0) {
       await gateway.audit.record(principal, {
         action: 'gateway.policy.add',
         outcome: 'denied',
@@ -214,24 +233,23 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         `${capHolder(principal)} ${MAX_POLICIES_PER_OWNER} policies, the most allowed; delete one first`,
       );
     }
-    await gateway.audit.record(principal, {
-      action: 'gateway.policy.add',
-      outcome: 'success',
-      target: row.id,
-      detail: { level: row.level, policyTarget: row.target, policyAction: row.action, effect: row.effect },
-    });
     return c.json({ policy: policyView(row) }, 201);
   });
 
   api.delete('/policies/:id', async (c) => {
     const { gateway, principal } = c.var;
     const id = c.req.param('id');
-    const result = await gateway.db
-      .prepare('DELETE FROM policies WHERE owner = ? AND id = ?')
-      .bind(principal.subject, id)
-      .run();
-    if (result.meta.changes === 0) return apiError(c, 404, 'not_found', 'No such policy');
-    await gateway.audit.record(principal, { action: 'gateway.policy.remove', outcome: 'success', target: id });
+    const owner = principal.subject;
+    // The record goes first, guarded on the row existing, so it is written exactly when the delete
+    // removes it; a removal whose record cannot be stored is not applied.
+    const [removed] = await recordWithChange(gateway.db, gateway.audit, principal, {
+      statements: [gateway.db.prepare('DELETE FROM policies WHERE owner = ? AND id = ?').bind(owner, id)],
+      event: { action: 'gateway.policy.remove', outcome: 'success', target: id },
+      guard: { sql: 'EXISTS (SELECT 1 FROM policies WHERE owner = ? AND id = ?)', params: [owner, id] },
+      before: true,
+      applied: (results) => batchChanges(results[0]) > 0,
+    });
+    if (batchChanges(removed) === 0) return apiError(c, 404, 'not_found', 'No such policy');
     return c.body(null, 204);
   });
 }

@@ -2,6 +2,7 @@ import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server
 import type { AuditEvent } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
+import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
 import { startUpstreamSpan, tracePolicyDecision } from '../../telemetry/instrument.js';
@@ -448,7 +449,7 @@ export async function invokeTool(
     if (connection.status === 'auth_required') {
       await ctx.connections.restoreConnected(owner, connection.id, upstream.credential);
     }
-    await noteUse(ctx, owner, connection.id, tool.name, listChanged);
+    await noteUse(ctx, owner, connection.id, tool.name, listChanged, invocationId);
     await audit({
       outcome: result.isError ? 'error' : 'success',
       target,
@@ -468,7 +469,7 @@ export async function invokeTool(
     const failure = refused ? budgetFailure : describeFailure(error);
     span.end(failure.code);
     if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
-    if (listChanged) await noteUse(ctx, owner, connection.id, null, true);
+    if (listChanged) await noteUse(ctx, owner, connection.id, null, true, invocationId);
     // Once the upstream answered the call, a refusal of a later request (the client resuming a
     // broken response stream) leaves the outcome as open as a broken connection does. A call
     // refused while it was still being redirected never reached a handler, so nothing ran.
@@ -537,7 +538,7 @@ function unknownOutcome(failure: { code: string; message: string }, safeToRepeat
 /**
  * Bookkeeping after the upstream answered: count the use (`toolName`) that ranks hybrid exposure,
  * and mark the catalog stale when the upstream said its tool list changed. Best effort: a failed
- * write is logged by error name and never changes the call's result.
+ * write is logged as a `log/v1` line with the invocation id and never changes the call's result.
  */
 async function noteUse(
   ctx: GatewayContext,
@@ -545,11 +546,12 @@ async function noteUse(
   connectionId: string,
   toolName: string | null,
   listChanged: boolean,
+  invocationId: string,
 ): Promise<void> {
   try {
     if (toolName !== null) await ctx.catalog.recordUse(owner, connectionId, toolName);
     if (listChanged) await markCatalogStale(ctx.db, owner, connectionId, ctx.now());
   } catch (error) {
-    console.error('gateway call bookkeeping failed', error instanceof Error ? error.name : 'unknown');
+    logFailure('gateway.tool', 'call_bookkeeping_failed', error, { invocationId, connectionId });
   }
 }
