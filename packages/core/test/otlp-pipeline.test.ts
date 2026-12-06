@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { configWarnings, parseConfig } from '../src/config.js';
+import { configWarnings, egressPolicyOf, parseConfig } from '../src/config.js';
 import { type LogLine, logLine, setLogLineSink, writeLog } from '../src/observability/log-line.js';
+import { createTelemetryExporter } from '../src/telemetry/instrument.js';
 import { createOtlpExporter, type OtlpExporterOptions, type OtlpLimits } from '../src/telemetry/otlp-exporter.js';
 import type { SpanRecord } from '../src/telemetry/tracer.js';
 import { connectClient, createTestApp, ISSUER, RESOURCE } from './helpers.js';
 
 const BASE_ENV = { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER };
+const OPT_IN = { OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS: 'true' };
 const ENDPOINT = 'https://otel.test';
 // Token-shaped values built at run time, so no secret-looking literal sits in the source.
 const COLLECTOR_KEY = btoa(`collector-key:${crypto.randomUUID()}`);
@@ -228,7 +230,7 @@ describe('OTLP export pipeline', () => {
     expect(warnings).toEqual(['telemetry export failed: blocked destination']);
   });
 
-  it('reaches a loopback collector only with the private-network opt-in', async () => {
+  it('honors an explicit private-network destination policy', async () => {
     const c = fakeCollector();
     const ex = exporter(c, {
       url: 'http://127.0.0.1:4318/v1/traces',
@@ -238,6 +240,29 @@ describe('OTLP export pipeline', () => {
     });
     await ex.export([span()]);
     expect(c.posts).toHaveLength(1);
+  });
+
+  it.each([
+    ['a loopback collector, without any opt-in', 'http://127.0.0.1:4318', {}, true],
+    ['a private address, without the opt-in', 'https://10.0.0.5:4318', {}, false],
+    ['a private address, with the collector opt-in', 'https://10.0.0.5:4318', OPT_IN, true],
+    [
+      'a cluster-internal name, with the collector opt-in',
+      'https://otel.observability.svc.cluster.local:4318',
+      OPT_IN,
+      true,
+    ],
+    ['a bare service name, with the collector opt-in', 'https://otel-collector:4318', OPT_IN, true],
+    ['link-local metadata, even with the collector opt-in', 'https://169.254.169.254', OPT_IN, false],
+  ])('derives the collector policy from configuration: %s', async (_label, endpoint, extra, delivered) => {
+    const c = fakeCollector();
+    const config = parseConfig({ ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: endpoint, ...extra }, { version: '1' });
+    const ex = createTelemetryExporter(config, { fetch: c.fetch, tuning: { warn: () => undefined } });
+    await ex?.export([span()]);
+    expect(c.posts).toHaveLength(delivered ? 1 : 0);
+    expect(ex?.health().traces.lastFailureClass).toBe(delivered ? null : 'blocked_destination');
+    // The collector opt-in never reaches the upstream policy.
+    expect(egressPolicyOf(config).allowPrivateNetworks).toBe(false);
   });
 
   it('never follows a redirect', async () => {
@@ -286,11 +311,15 @@ describe('telemetry configuration per signal', () => {
   });
 
   it('warns when the collector is a destination the egress guard refuses, but not for loopback', () => {
-    const warns = (endpoint: string) =>
-      configWarnings(parseConfig({ ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: endpoint }, { version: '1' })).some(
-        (warning) => warning.startsWith('OTEL_EXPORTER_OTLP_ENDPOINT names a destination the egress guard refuses'),
+    const warns = (endpoint: string, extra: Record<string, string> = {}) =>
+      configWarnings(
+        parseConfig({ ...BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: endpoint, ...extra }, { version: '1' }),
+      ).some((warning) =>
+        warning.startsWith('OTEL_EXPORTER_OTLP_ENDPOINT names a destination the egress guard refuses'),
       );
     expect(warns('https://10.0.0.5:4318')).toBe(true);
+    expect(warns('https://10.0.0.5:4318', OPT_IN)).toBe(false);
+    expect(warns('https://169.254.169.254', OPT_IN)).toBe(true);
     expect(warns('https://mcp.agentkit.best')).toBe(true);
     expect(warns('http://127.0.0.1:4318')).toBe(false);
     expect(warns(ENDPOINT)).toBe(false);

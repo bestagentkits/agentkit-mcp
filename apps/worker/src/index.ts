@@ -85,6 +85,8 @@ export interface Env {
   OTEL_TRACES_EXPORTER?: string;
   /** `otlp` to also export the scrubbed `log/v1` lines to the same endpoint; defaults to `none`. */
   OTEL_LOGS_EXPORTER?: string;
+  /** `true` lets the collector be a private or cluster-internal host; never widens upstream access. */
+  OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS?: string;
   /** The gateway's OAuth client for RFC 8693 token exchange (needed by the build_with_ak, account and contributor modules). */
   AGENTKIT_MCP_GATEWAY_CLIENT_ID?: string;
   /** Secret: the token-exchange client secret. Never logged. */
@@ -184,6 +186,7 @@ function appFor(env: Env): Promise<App> {
     env.OTEL_METRICS_EXPORTER,
     env.OTEL_TRACES_EXPORTER,
     env.OTEL_LOGS_EXPORTER,
+    env.OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS,
     // Kept in memory only, like the keyring, so a rotated secret rebuilds the app.
     env.AGENTKIT_MCP_GATEWAY_CLIENT_ID,
     env.AGENTKIT_MCP_GATEWAY_CLIENT_SECRET,

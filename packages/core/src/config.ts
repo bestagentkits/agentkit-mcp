@@ -214,6 +214,13 @@ export interface OtlpConfig {
    * lines, scrubbed. Absent (the default, `none`) means no logs are sent.
    */
   logsUrl?: string;
+  /**
+   * `OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS=true`: the collector may be on a private network or a
+   * cluster-internal name (RFC 1918 and CGNAT addresses, `*.local`, `*.internal`, single-label service
+   * names). Applies to collector exports only, never to upstream connections; link-local, metadata,
+   * reserved and denied destinations stay refused.
+   */
+  allowPrivateNetworks?: boolean;
 }
 
 export interface GatewayClientConfig {
@@ -540,6 +547,7 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
   const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   const rawHeaders = env.OTEL_EXPORTER_OTLP_HEADERS?.trim();
   const rawRatio = env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO?.trim();
+  const allowPrivateNetworks = parseBoolean(env, 'OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS');
   // Each signal is switched on its own; only the operator's environment chooses them, and the
   // destination, so no request, tool or agent can point telemetry anywhere.
   const tracesExporter = signalExporter(env, 'OTEL_TRACES_EXPORTER', endpoint ? 'otlp' : 'none');
@@ -608,6 +616,7 @@ function parseOtlp(env: Record<string, string | undefined>): OtlpConfig | undefi
     unauthenticatedSampleRatio: rawRatio ? Number(rawRatio) : 0,
     ...(metricsExporter === 'otlp' ? { metricsUrl: `${base}/v1/metrics` } : {}),
     ...(logsExporter === 'otlp' ? { logsUrl: `${base}/v1/logs` } : {}),
+    ...(allowPrivateNetworks ? { allowPrivateNetworks: true } : {}),
   } as OtlpConfig;
   Object.defineProperty(otlp, 'headers', { value: Object.freeze(headers), enumerable: false });
   return otlp;
@@ -626,8 +635,9 @@ export function configWarnings(config: GatewayConfig): string[] {
     warnings.push(
       'OTEL_EXPORTER_OTLP_ENDPOINT names a destination the egress guard refuses (a private, link-local or reserved ' +
         'address, or this gateway itself), so every export will be dropped. Use a public https collector or one on ' +
-        'loopback; a private-network collector needs UPSTREAM_ALLOW_PRIVATE_NETWORKS=true, on a self-hosted ' +
-        'development instance only.',
+        'loopback; for a collector on a private network or a cluster-internal name, set ' +
+        'OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS=true (it never widens upstream access). Link-local, metadata ' +
+        "and this gateway's own names stay refused.",
     );
   }
   if (config.ownerSubject === undefined) return warnings;
@@ -676,16 +686,21 @@ export function egressPolicyOf(config: GatewayConfig): DestinationPolicy {
 }
 
 /**
- * The egress policy OTLP exports run under: {@link egressPolicyOf}, except that a collector the
- * operator configured on a loopback host (`http://127.0.0.1:4318`, a local agent or sidecar, which
- * the endpoint rules already accept) is reachable without the private-network opt-in. The endpoint
- * is operator configuration only, so this reaches that one local collector and nothing a request
- * names; link-local, metadata, reserved and denied destinations stay refused.
+ * The egress policy OTLP exports run under: {@link egressPolicyOf}, except that private networks are
+ * allowed for the collector when the operator configured it on a loopback host
+ * (`http://127.0.0.1:4318`, a local agent or sidecar, which the endpoint rules already accept) or set
+ * `OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS=true` (an in-cluster collector). The endpoint is operator
+ * configuration only, so this reaches that one collector and nothing a request names, and it never
+ * changes the upstream policy; link-local, metadata, reserved and denied destinations stay refused.
  */
 export function collectorPolicyOf(config: GatewayConfig): DestinationPolicy {
   const policy = egressPolicyOf(config);
-  const url = config.otlp ? otlpUrl(config.otlp) : undefined;
-  return url !== undefined && isLoopback(new URL(url).hostname) ? { ...policy, allowPrivateNetworks: true } : policy;
+  const { otlp } = config;
+  const url = otlp ? otlpUrl(otlp) : undefined;
+  if (url === undefined) return policy;
+  return otlp?.allowPrivateNetworks === true || isLoopback(new URL(url).hostname)
+    ? { ...policy, allowPrivateNetworks: true }
+    : policy;
 }
 
 /** One subject compared exactly with a token's owner; unset or blank means no pin. */

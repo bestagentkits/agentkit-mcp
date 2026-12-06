@@ -200,9 +200,18 @@ Nothing changes for an instance that sets no endpoint.
   a failure, never a hop, so headers never reach a host the operator did not configure. Node pins
   each connection to an address that policy allows. TLS verification is the runtime's and is never
   turned off. Plain `http` stays accepted on loopback only, and a loopback collector (a local
-  agent or sidecar) needs no private-network opt-in, because only the operator can name it; any
-  other private destination needs `UPSTREAM_ALLOW_PRIVATE_NETWORKS=true`, and a refused endpoint is
-  a startup configuration warning.
+  agent or sidecar) needs no opt-in, because only the operator can name it. A collector on a
+  private network or a cluster-internal name (`10.0.0.5`, `otel.observability.svc.cluster.local`,
+  a bare service name such as `otel-collector`) needs `OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS=true`,
+  which applies to the collector only and never widens upstream access (unlike
+  `UPSTREAM_ALLOW_PRIVATE_NETWORKS`, which also still opens it). Link-local, metadata, reserved and
+  denied destinations stay refused with either. A refused endpoint is a startup configuration
+  warning naming the opt-in.
+- **Behavior change for existing collectors.** Before this addendum the collector was reached with
+  the platform fetch and no egress check, so any `https` endpoint worked, a private or
+  cluster-internal one included. Such a deployment now drops every export as `blocked_destination`
+  until the operator sets `OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS=true`; public and loopback
+  collectors are unaffected.
 - **Bounds.** Each signal has its own queue (512 items, 1 MiB). A flush sends at most one POST per
   signal (64 items, 256 KiB, 5-second timeout), so a Worker invocation spends at most one
   subrequest per enabled signal. A network failure, a timeout, 408, 429 or 5xx keeps its batch for at
