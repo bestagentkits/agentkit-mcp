@@ -1,7 +1,7 @@
 import { enterpriseLabel, type Principal, serviceOwnerLabel } from '../auth/principal.js';
 import { redactUrl } from '../net/redact-url.js';
 import { writeLog } from '../observability/log-line.js';
-import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
+import type { ChangeCommit, SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
 import { stripSecrets } from '../upstream/upstream-error.js';
 
 export interface AuditEvent {
@@ -416,6 +416,28 @@ export async function recordWithChange(
     throw new AuditWriteError(true);
   }
   return results;
+}
+
+/**
+ * A {@link ChangeCommit} that commits each change with `event` as its durable evidence
+ * ({@link recordWithChange}); the store's facts add the guard and the detail it knows. A change the
+ * guard says did not apply records nothing, and one whose evidence cannot be committed is not
+ * applied (it throws {@link AuditWriteError}).
+ */
+export function durableCommit(
+  db: SqlDatabase,
+  sink: AuditSink,
+  principal: Principal | undefined,
+  event: AuditEvent,
+): ChangeCommit {
+  return (statements, facts = {}) =>
+    recordWithChange(db, sink, principal, {
+      statements,
+      event: facts.detail ? { ...event, detail: { ...event.detail, ...facts.detail } } : event,
+      ...(facts.guard ? { guard: facts.guard } : {}),
+      ...(facts.before ? { before: true } : {}),
+      ...(facts.applied ? { applied: facts.applied } : {}),
+    });
 }
 
 /**

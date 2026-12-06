@@ -1,5 +1,11 @@
 import { classifyToolRisk } from '../policy/risk.js';
-import type { BatchExtension, SqlDatabase, SqlStatement } from '../store/sql.js';
+import {
+  type BatchExtension,
+  type ChangeCommit,
+  plainCommit,
+  type SqlDatabase,
+  type SqlStatement,
+} from '../store/sql.js';
 import {
   type CatalogRow,
   type CatalogState,
@@ -240,7 +246,18 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         .run();
     },
 
-    async update(owner: string, connectionId: string, name: string, patch: ToolUpdate): Promise<ToolUpdateResult> {
+    /**
+     * Enable, disable or approve one tool. `commit` lets the caller commit audit evidence with the
+     * change (guarded on the tool still existing, at the reviewed fingerprint when approving); a patch
+     * that changes nothing commits nothing.
+     */
+    async update(
+      owner: string,
+      connectionId: string,
+      name: string,
+      patch: ToolUpdate,
+      commit: ChangeCommit = plainCommit(db),
+    ): Promise<ToolUpdateResult> {
       const current = await get(owner, connectionId, name);
       if (!current) return { ok: false, reason: 'not_found' };
       if (patch.approve) {
@@ -268,7 +285,16 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
             .bind(owner, connectionId, name, current.fingerprint),
         );
       }
-      if (statements.length > 0) await db.batch(statements);
+      if (statements.length > 0) {
+        const where = `owner = ? AND connection_id = ? AND name = ?${patch.approve ? ' AND fingerprint = ?' : ''}`;
+        await commit(statements, {
+          guard: {
+            sql: `EXISTS (SELECT 1 FROM catalog_tools WHERE ${where})`,
+            params: [owner, connectionId, name, ...(patch.approve ? [current.fingerprint] : [])],
+          },
+          detail: { enabled: patch.enabled ?? current.enabled, fingerprint: current.fingerprint },
+        });
+      }
       const tool = await get(owner, connectionId, name);
       return tool ? { ok: true, tool } : { ok: false, reason: 'not_found' };
     },

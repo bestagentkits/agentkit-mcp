@@ -1,4 +1,11 @@
-import { batchChanges, type SqlDatabase, type SqlStatement } from '../store/sql.js';
+import {
+  batchChanges,
+  batchRows,
+  type ChangeCommit,
+  plainCommit,
+  type SqlDatabase,
+  type SqlStatement,
+} from '../store/sql.js';
 import {
   type ConsentedPolicy,
   consentedPolicy,
@@ -556,42 +563,73 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
       return { removed: true, revoked };
     },
 
-    async createPolicy(owner: string, orgId: string, fields: PolicyFields): Promise<EmaWrite<EmaPolicy>> {
+    /**
+     * Add a role's policy. `commit` lets the caller commit audit evidence with the insert, guarded on
+     * the inserted row; a role that already has a policy or an organization at its limit inserts
+     * nothing and records nothing.
+     */
+    async createPolicy(
+      owner: string,
+      orgId: string,
+      fields: PolicyFields,
+      commit: ChangeCommit = plainCommit(db),
+    ): Promise<EmaWrite<EmaPolicy>> {
       if (!(await ownedOrg(owner, orgId))) return { ok: false, reason: 'not_found' };
       const at = now();
-      try {
-        const row = await db
-          .prepare(
-            `INSERT INTO ema_policies (id, org_id, role, scopes, servers, profile, created_at, updated_at)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM ema_policies WHERE org_id = ?) < ?
-             RETURNING *`,
-          )
-          .bind(
-            crypto.randomUUID(),
-            orgId,
-            fields.role,
-            JSON.stringify(fields.scopes),
-            JSON.stringify(fields.servers),
-            fields.profile,
-            at,
-            at,
-            orgId,
-            MAX_EMA_POLICIES_PER_ORG,
-          )
-          .first<PolicyRow>();
-        return row ? { ok: true, value: toPolicy(row) } : { ok: false, reason: 'limit_reached' };
-      } catch (error) {
-        if (unique(error)) return { ok: false, reason: 'name_taken' };
-        throw error;
-      }
+      const id = crypto.randomUUID();
+      // The taken role is checked in the insert itself, so the batch carrying its evidence does not
+      // fail on the unique constraint (which would read as an audit failure).
+      const [inserted] = await commit(
+        [
+          db
+            .prepare(
+              `INSERT INTO ema_policies (id, org_id, role, scopes, servers, profile, created_at, updated_at)
+               SELECT ?, ?, ?, ?, ?, ?, ?, ?
+               WHERE NOT EXISTS (SELECT 1 FROM ema_policies WHERE org_id = ? AND role = ?)
+                 AND (SELECT COUNT(*) FROM ema_policies WHERE org_id = ?) < ?
+               RETURNING *`,
+            )
+            .bind(
+              id,
+              orgId,
+              fields.role,
+              JSON.stringify(fields.scopes),
+              JSON.stringify(fields.servers),
+              fields.profile,
+              at,
+              at,
+              orgId,
+              fields.role,
+              orgId,
+              MAX_EMA_POLICIES_PER_ORG,
+            ),
+        ],
+        {
+          guard: { sql: 'EXISTS (SELECT 1 FROM ema_policies WHERE id = ?)', params: [id] },
+          applied: (results) => batchChanges(results[0]) > 0,
+          detail: { policy: id, role: fields.role },
+        },
+      );
+      const [row] = batchRows<PolicyRow>(inserted);
+      if (row) return { ok: true, value: toPolicy(row) };
+      const taken = await db
+        .prepare('SELECT 1 AS taken FROM ema_policies WHERE org_id = ? AND role = ?')
+        .bind(orgId, fields.role)
+        .first<{ taken: number }>();
+      return { ok: false, reason: taken ? 'name_taken' : 'limit_reached' };
     },
 
-    /** Replace a role's scopes, servers or profile; live grants of that role end. */
+    /**
+     * Replace a role's scopes, servers or profile; live grants of that role end first. `commit` lets
+     * the caller commit audit evidence with the update, guarded on the policy still existing; the
+     * revocations before it only remove access, so they stand even if that batch fails.
+     */
     async updatePolicy(
       owner: string,
       orgId: string,
       policyId: string,
       patch: Partial<Omit<PolicyFields, 'role'>>,
+      commit: ChangeCommit = plainCommit(db),
     ): Promise<{ policy: EmaPolicy; revoked: number } | null> {
       if (!(await ownedOrg(owner, orgId))) return null;
       const current = await db
@@ -611,17 +649,36 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
         [orgId, orgId, current.role],
         'policy_changed',
       );
-      await db
-        .prepare(
-          'UPDATE ema_policies SET scopes = ?, servers = ?, profile = ?, updated_at = ? WHERE org_id = ? AND id = ?',
-        )
-        .bind(JSON.stringify(fields.scopes), JSON.stringify(fields.servers), fields.profile, at, orgId, policyId)
-        .run();
+      const [updated] = await commit(
+        [
+          db
+            .prepare(
+              'UPDATE ema_policies SET scopes = ?, servers = ?, profile = ?, updated_at = ? WHERE org_id = ? AND id = ?',
+            )
+            .bind(JSON.stringify(fields.scopes), JSON.stringify(fields.servers), fields.profile, at, orgId, policyId),
+        ],
+        {
+          guard: { sql: 'EXISTS (SELECT 1 FROM ema_policies WHERE org_id = ? AND id = ?)', params: [orgId, policyId] },
+          applied: (results) => batchChanges(results[0]) > 0,
+          detail: { policy: policyId, role: current.role, revoked },
+        },
+      );
+      // Deleted meanwhile: nothing was updated or recorded.
+      if (batchChanges(updated) === 0) return null;
       return { policy: { ...next, ...fields, updatedAt: at }, revoked };
     },
 
-    /** Delete a role's policy; its links stay but grant nothing, and their live grants end. */
-    async deletePolicy(owner: string, orgId: string, policyId: string): Promise<{ removed: boolean; revoked: number }> {
+    /**
+     * Delete a role's policy; its links stay but grant nothing, and their live grants end first.
+     * `commit` lets the caller commit audit evidence with the delete, guarded on the policy existing
+     * before it.
+     */
+    async deletePolicy(
+      owner: string,
+      orgId: string,
+      policyId: string,
+      commit: ChangeCommit = plainCommit(db),
+    ): Promise<{ removed: boolean; revoked: number }> {
       if (!(await ownedOrg(owner, orgId))) return { removed: false, revoked: 0 };
       const current = await db
         .prepare('SELECT role FROM ema_policies WHERE org_id = ? AND id = ?')
@@ -633,8 +690,16 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
         [orgId, orgId, current.role],
         'policy_changed',
       );
-      await db.prepare('DELETE FROM ema_policies WHERE org_id = ? AND id = ?').bind(orgId, policyId).run();
-      return { removed: true, revoked };
+      const [deleted] = await commit(
+        [db.prepare('DELETE FROM ema_policies WHERE org_id = ? AND id = ?').bind(orgId, policyId)],
+        {
+          guard: { sql: 'EXISTS (SELECT 1 FROM ema_policies WHERE org_id = ? AND id = ?)', params: [orgId, policyId] },
+          before: true,
+          applied: (results) => batchChanges(results[0]) > 0,
+          detail: { policy: policyId, revoked },
+        },
+      );
+      return { removed: batchChanges(deleted) > 0, revoked };
     },
 
     /**

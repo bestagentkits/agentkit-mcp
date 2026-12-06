@@ -1,5 +1,5 @@
 import { canonicalJson } from '../policy/canonical-json.js';
-import type { SqlDatabase, SqlStatement } from '../store/sql.js';
+import { batchChanges, type ChangeCommit, plainCommit, type SqlDatabase, type SqlStatement } from '../store/sql.js';
 import { scrubUpstreamContent } from '../upstream/upstream-error.js';
 import { capText, MAX_TITLE_CHARS, TOOL_NAME } from './catalog-model.js';
 import { toolNameHash } from './fingerprint.js';
@@ -602,15 +602,30 @@ export async function approvePendingCatalogItems(
   owner: string,
   connectionId: string,
 ): Promise<number> {
-  const written = await db
+  const [written] = await db.batch([approvePendingStatement(db, owner, connectionId)]);
+  return batchChanges(written);
+}
+
+/** The one statement of {@link approvePendingCatalogItems}, for a caller that batches it with more. */
+export function approvePendingStatement(db: SqlDatabase, owner: string, connectionId: string): SqlStatement {
+  return db
     .prepare(
       `UPDATE catalog_items SET approved_fingerprint = fingerprint,
          state = CASE WHEN state = 'quarantined' THEN 'active' ELSE state END
        WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NULL`,
     )
+    .bind(owner, connectionId);
+}
+
+/** How many of one connection's items were never approved (what {@link approvePendingStatement} approves). */
+export async function countPendingCatalogItems(db: SqlDatabase, owner: string, connectionId: string): Promise<number> {
+  const row = await db
+    .prepare(
+      'SELECT COUNT(*) AS n FROM catalog_items WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NULL',
+    )
     .bind(owner, connectionId)
-    .run();
-  return written.meta.changes;
+    .first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 /**
@@ -618,7 +633,8 @@ export async function approvePendingCatalogItems(
  * (3 queries). A different current fingerprint is refused, and the write itself is bound to the
  * reviewed one, so a refresh racing the approval is never approved blindly: when the write changed
  * no row, the item changed (or left) between the read and the write, and the approval is refused
- * with `fingerprint_mismatch` (or `not_found`) like a stale review.
+ * with `fingerprint_mismatch` (or `not_found`) like a stale review. `commit` lets the caller commit
+ * audit evidence with the write, guarded on the item being approved at the reviewed fingerprint.
  */
 export async function approveCatalogItem(
   db: SqlDatabase,
@@ -627,20 +643,37 @@ export async function approveCatalogItem(
   kind: CatalogItemKind,
   key: string,
   expectedFingerprint: string,
+  commit: ChangeCommit = plainCommit(db),
 ): Promise<CatalogItemApproval> {
   const current = await managedItem(db, owner, connectionId, kind, key);
   if (!current) return { ok: false, reason: 'not_found' };
   if (current.fingerprint !== expectedFingerprint) return { ok: false, reason: 'fingerprint_mismatch' };
-  const written = await db
-    .prepare(
-      `UPDATE catalog_items SET approved_fingerprint = fingerprint,
-         state = CASE WHEN state = 'quarantined' THEN 'active' ELSE state END
-       WHERE owner = ? AND connection_id = ? AND kind = ? AND item_key = ? AND fingerprint = ?`,
-    )
-    .bind(owner, connectionId, kind, key, expectedFingerprint)
-    .run();
+  const match = 'owner = ? AND connection_id = ? AND kind = ? AND item_key = ? AND fingerprint = ?';
+  const params = [owner, connectionId, kind, key, expectedFingerprint];
+  const [written] = await commit(
+    [
+      db
+        .prepare(
+          `UPDATE catalog_items SET approved_fingerprint = fingerprint,
+             state = CASE WHEN state = 'quarantined' THEN 'active' ELSE state END
+           WHERE ${match}`,
+        )
+        .bind(...params),
+    ],
+    {
+      guard: {
+        sql: `EXISTS (SELECT 1 FROM catalog_items WHERE ${match} AND approved_fingerprint = fingerprint)`,
+        params,
+      },
+      applied: (results) => batchChanges(results[0]) > 0,
+      detail: {
+        fingerprint: expectedFingerprint,
+        state: current.state === 'quarantined' ? 'active' : current.state,
+      },
+    },
+  );
   const item = await managedItem(db, owner, connectionId, kind, key);
   if (!item) return { ok: false, reason: 'not_found' };
-  if (written.meta.changes === 0) return { ok: false, reason: 'fingerprint_mismatch', item };
+  if (batchChanges(written) === 0) return { ok: false, reason: 'fingerprint_mismatch', item };
   return { ok: true, item };
 }

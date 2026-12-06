@@ -783,22 +783,18 @@ describe('gateway content: drift quarantine and management API', () => {
       {
         content: { calls },
         // Between the approval's read and its write, a refresh changes the item's fingerprint.
+        // The approval's write commits in a batch with its audit row, so the race runs just before it.
         wrapDb: (db) => ({
-          prepare(sql) {
-            const statement = db.prepare(sql);
-            if (!sql.startsWith('UPDATE catalog_items SET approved_fingerprint')) return statement;
-            const wrap = (inner: SqlStatement): SqlStatement => ({
-              bind: (...values) => wrap(inner.bind(...values)),
-              first: (...args) => inner.first(...args),
-              all: (...args) => inner.all(...args),
-              run: async () => {
-                if (race.armed) await race.run();
-                return inner.run();
-              },
-            });
-            return wrap(statement);
+          prepare: (sql) => db.prepare(sql),
+          batch: async (statements) => {
+            const approving = statements.some((statement) =>
+              String((statement as SqlStatement & { sql?: string }).sql).startsWith(
+                'UPDATE catalog_items SET approved_fingerprint',
+              ),
+            );
+            if (race.armed && approving) await race.run();
+            return db.batch(statements);
           },
-          batch: (statements) => db.batch(statements),
         }),
       },
     );

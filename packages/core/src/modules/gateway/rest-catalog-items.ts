@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { durableCommit } from '../../audit/audit.js';
 import {
   approveCatalogItem,
   type CatalogItemKind,
@@ -82,7 +83,21 @@ async function approve(c: ApiContext, connectionId: string, kind: CatalogItemKin
       { target: connectionId, detail: { kind } },
     );
   }
-  const result = await approveCatalogItem(gateway.db, principal.subject, connectionId, kind, key, fingerprint);
+  // The approval commits with its audit row (fail closed); a refused one is recorded best effort.
+  const result = await approveCatalogItem(
+    gateway.db,
+    principal.subject,
+    connectionId,
+    kind,
+    key,
+    fingerprint,
+    durableCommit(gateway.db, gateway.audit, principal, {
+      action: 'gateway.catalog_item.approve',
+      outcome: 'success',
+      target: connectionId,
+      detail: { kind, item: key.slice(0, 256) },
+    }),
+  );
   if (!result.ok) {
     await gateway.audit.record(principal, {
       action: 'gateway.catalog_item.approve',
@@ -99,12 +114,6 @@ async function approve(c: ApiContext, connectionId: string, kind: CatalogItemKin
     const [status, message] = CATALOG_ITEM_FAILURES[result.reason];
     return apiError(c, status, result.reason, message);
   }
-  await gateway.audit.record(principal, {
-    action: 'gateway.catalog_item.approve',
-    outcome: 'success',
-    target: connectionId,
-    detail: { kind, item: key.slice(0, 256), fingerprint: result.item.fingerprint, state: result.item.state },
-  });
   return c.json({ item: catalogItemView(result.item) });
 }
 

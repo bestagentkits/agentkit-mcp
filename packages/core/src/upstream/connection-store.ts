@@ -1,5 +1,12 @@
 import { type OwnerScope, ownerScope } from '../store/owner-scope.js';
-import type { BatchExtension, SqlDatabase } from '../store/sql.js';
+import {
+  type BatchExtension,
+  batchChanges,
+  type ChangeCommit,
+  plainCommit,
+  type SqlDatabase,
+  type SqlStatement,
+} from '../store/sql.js';
 import {
   CONNECTION_NAME,
   type ConnectionRow,
@@ -149,18 +156,25 @@ export function createConnectionStore(
 
   /** Apply a partial update. Returns the updated connection, or null when the owner has no such id. */
   async function update(owner: string, id: string, patch: ConnectionUpdate): Promise<UpstreamConnection | null> {
+    // RETURNING reads the updated row in the same statement (one D1 query, not two).
+    const row = await updateStatement(owner, id, patch).first<ConnectionRow>();
+    return row ? toConnection(row) : null;
+  }
+
+  /**
+   * The statement of {@link update}, returning the updated row, for a caller that commits it in a
+   * batch with more (its audit evidence); read the row back with `batchRows` and {@link get}.
+   */
+  function updateStatement(owner: string, id: string, patch: ConnectionUpdate): SqlStatement {
     requireOwner(owner);
     const at = now();
     const columns = updateColumns(patch, at);
     if (columns.length === 0) throw new ConnectionStoreError('invalid_update', 'nothing to update');
     columns.push(['updated_at', at]);
     const assignments = columns.map(([column]) => `${column} = ?`).join(', ');
-    // RETURNING reads the updated row in the same statement (one D1 query, not two).
-    const row = await db
+    return db
       .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ? RETURNING *`)
-      .bind(...columns.map(([, value]) => value), owner, id)
-      .first<ConnectionRow>();
-    return row ? toConnection(row) : null;
+      .bind(...columns.map(([, value]) => value), owner, id);
   }
 
   async function getByName(owner: string, name: string): Promise<UpstreamConnection | null> {
@@ -179,11 +193,22 @@ export function createConnectionStore(
    */
   async function setCredential(owner: string, id: string, input: UpstreamCredential): Promise<boolean> {
     requireOwner(owner);
-    const credential = parseStoredCredential(input);
     if (!(await get(owner, id))) return false;
+    await db.batch(await credentialStatements(owner, id, input));
+    return true;
+  }
+
+  /**
+   * The sealed writes of {@link setCredential}, for a caller that commits them in a batch with more
+   * (its audit evidence). The caller checks first that the owner has the connection, as
+   * {@link setCredential} does.
+   */
+  async function credentialStatements(owner: string, id: string, input: UpstreamCredential): Promise<SqlStatement[]> {
+    requireOwner(owner);
+    const credential = parseStoredCredential(input);
     const sealed = await vault.encrypt(credential, { owner, connectionId: id });
     const at = now();
-    await db.batch([
+    return [
       db
         .prepare(
           `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
@@ -196,8 +221,7 @@ export function createConnectionStore(
       db
         .prepare('UPDATE upstream_connections SET auth_type = ?, updated_at = ? WHERE owner = ? AND id = ?')
         .bind(credential.type, at, owner, id),
-    ]);
-    return true;
+    ];
   }
 
   async function readCredentialRow(owner: string, id: string): Promise<CredentialRow | null> {
@@ -733,29 +757,40 @@ export function createConnectionStore(
     },
 
     setCredential,
+    credentialStatements,
+    updateStatement,
 
     /**
      * Delete the connection with its credential, catalog (tools, resources and prompts), approvals and connection- or tool-level
-     * policies, atomically. Returns false when the owner has no such id.
+     * policies, atomically. Returns false when the owner has no such id. `commit` lets the caller
+     * commit audit evidence in the same batch, guarded on the connection existing before it.
      */
-    async remove(owner: string, id: string): Promise<boolean> {
+    async remove(owner: string, id: string, commit: ChangeCommit = plainCommit(db)): Promise<boolean> {
       requireOwner(owner);
       if (!(await get(owner, id))) return false;
-      await db.batch([
-        db.prepare('DELETE FROM upstream_credentials WHERE owner = ? AND connection_id = ?').bind(owner, id),
-        db.prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ?').bind(owner, id),
-        db.prepare('DELETE FROM catalog_items WHERE owner = ? AND connection_id = ?').bind(owner, id),
-        db.prepare('DELETE FROM approvals WHERE owner = ? AND connection_id = ?').bind(owner, id),
-        db.prepare('DELETE FROM oauth_flows WHERE owner = ? AND connection_id = ?').bind(owner, id),
-        db
-          .prepare(
-            `DELETE FROM policies WHERE owner = ? AND (
+      const exists = {
+        sql: 'EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)',
+        params: [owner, id],
+      };
+      const results = await commit(
+        [
+          db.prepare('DELETE FROM upstream_credentials WHERE owner = ? AND connection_id = ?').bind(owner, id),
+          db.prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ?').bind(owner, id),
+          db.prepare('DELETE FROM catalog_items WHERE owner = ? AND connection_id = ?').bind(owner, id),
+          db.prepare('DELETE FROM approvals WHERE owner = ? AND connection_id = ?').bind(owner, id),
+          db.prepare('DELETE FROM oauth_flows WHERE owner = ? AND connection_id = ?').bind(owner, id),
+          db
+            .prepare(
+              `DELETE FROM policies WHERE owner = ? AND (
                (level = 'connection' AND target = ?) OR (level = 'tool' AND substr(target, 1, length(?) + 1) = ? || '/'))`,
-          )
-          .bind(owner, id, id, id),
-        db.prepare('DELETE FROM upstream_connections WHERE owner = ? AND id = ?').bind(owner, id),
-      ]);
-      return true;
+            )
+            .bind(owner, id, id, id),
+          db.prepare('DELETE FROM upstream_connections WHERE owner = ? AND id = ?').bind(owner, id),
+        ],
+        { guard: exists, before: true },
+      );
+      // A concurrent delete won: this call removed nothing (and recorded nothing).
+      return batchChanges(results.at(-1)) > 0;
     },
   };
 }

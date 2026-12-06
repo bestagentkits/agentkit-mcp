@@ -1,11 +1,13 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { durableCommit, recordWithChange } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
-import { approvePendingCatalogItems } from '../../catalog/catalog-items.js';
+import { approvePendingStatement, countPendingCatalogItems } from '../../catalog/catalog-items.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
+import type { SqlStatement } from '../../store/sql.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { ConnectionStoreError } from '../../upstream/connection-model.js';
@@ -250,47 +252,62 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     let connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(c, action, missing, id);
     const { enabled, trustAnnotations, autoApproveContent } = body.data;
+    const statements: SqlStatement[] = [];
     if (enabled !== undefined || trustAnnotations !== undefined || autoApproveContent !== undefined) {
-      connection = await gateway.connections.update(principal.subject, id, {
-        ...(enabled !== undefined ? { enabled } : {}),
-        ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
-        ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
-      });
-      if (!connection) return refuse(c, action, missing, id);
+      statements.push(
+        gateway.connections.updateStatement(principal.subject, id, {
+          ...(enabled !== undefined ? { enabled } : {}),
+          ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
+          ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
+        }),
+      );
     }
     // Turning auto-approval on approves the backlog of items still waiting for their first approval
-    // now; the audit records how many, never which. A deployment that requires approval keeps them.
-    const approvedPendingItems =
-      autoApproveContent === true && !gateway.config.upstreamRequireToolApproval
-        ? await approvePendingCatalogItems(gateway.db, principal.subject, id)
-        : null;
+    // in the same batch; the audit records how many (counted just before), never which. A deployment
+    // that requires approval keeps them.
+    let approvedPendingItems: number | null = null;
+    if (autoApproveContent === true && !gateway.config.upstreamRequireToolApproval) {
+      approvedPendingItems = await countPendingCatalogItems(gateway.db, principal.subject, id);
+      statements.push(approvePendingStatement(gateway.db, principal.subject, id));
+    }
+    // A replaced OAuth grant is revoked at its authorization server first (best effort, RFC 7009);
+    // if the batch below then fails, the request can be repeated with the same credential.
     let revoked: boolean | null = null;
     if (credential) {
-      const replacingGrant = connection.authType === 'oauth';
-      if (replacingGrant) revoked = await revokeConnectionGrant(gateway, principal.subject, id);
-      if (!(await gateway.connections.setCredential(principal.subject, id, credential))) {
-        return refuse(c, action, missing, id);
-      }
-      connection = (await gateway.connections.get(principal.subject, id)) ?? connection;
+      if (connection.authType === 'oauth') revoked = await revokeConnectionGrant(gateway, principal.subject, id);
+      statements.push(...(await gateway.connections.credentialStatements(principal.subject, id, credential)));
+    }
+    if (statements.length > 0) {
+      // Every change commits with its audit row (fail closed), guarded on the connection still
+      // existing, so a connection deleted meanwhile changes nothing and records nothing.
+      await recordWithChange(gateway.db, gateway.audit, principal, {
+        statements,
+        guard: {
+          sql: 'EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)',
+          params: [principal.subject, id],
+        },
+        event: {
+          action,
+          outcome: 'success',
+          target: id,
+          detail: {
+            ...(enabled !== undefined ? { enabled } : {}),
+            ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
+            ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
+            ...(approvedPendingItems !== null ? { approvedPendingItems } : {}),
+            // Which kind of credential was stored, never its value.
+            ...(credential ? { authReplaced: true, authType: credential.type } : {}),
+            ...(revoked !== null ? { grantRevoked: revoked } : {}),
+          },
+        },
+      });
+      connection = await gateway.connections.get(principal.subject, id);
+      if (!connection) return refuse(c, action, missing, id);
     }
     // The owner fixed the connection, so earlier failures no longer back off the scheduled refresh.
     if (credential || body.data.enabled === true) {
       await resetRefreshFailures(gateway.db, principal.subject, id);
     }
-    await gateway.audit.record(principal, {
-      action,
-      outcome: 'success',
-      target: id,
-      detail: {
-        ...(enabled !== undefined ? { enabled } : {}),
-        ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
-        ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
-        ...(approvedPendingItems !== null ? { approvedPendingItems } : {}),
-        // Which kind of credential was stored, never its value.
-        ...(credential ? { authReplaced: true, authType: credential.type } : {}),
-        ...(revoked !== null ? { grantRevoked: revoked } : {}),
-      },
-    });
     if (!credential) return c.json({ connection: connectionView(connection) });
     return c.json(await testAndRefresh(c, connection));
   });
@@ -303,14 +320,19 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     // Revoke an OAuth grant at its authorization server first (best effort, RFC 7009).
     const revoked =
       connection.authType === 'oauth' ? await revokeConnectionGrant(gateway, principal.subject, id) : null;
-    // One batch removes the connection with its credential, catalog, approvals and policies.
-    if (!(await gateway.connections.remove(principal.subject, id))) return notFound(c);
-    await gateway.audit.record(principal, {
-      action: 'gateway.connection.remove',
-      outcome: 'success',
-      target: id,
-      ...(revoked !== null ? { detail: { grantRevoked: revoked } } : {}),
-    });
+    // One batch removes the connection with its credential, catalog, approvals and policies, and
+    // commits its audit row (fail closed).
+    const removed = await gateway.connections.remove(
+      principal.subject,
+      id,
+      durableCommit(gateway.db, gateway.audit, principal, {
+        action: 'gateway.connection.remove',
+        outcome: 'success',
+        target: id,
+        ...(revoked !== null ? { detail: { grantRevoked: revoked } } : {}),
+      }),
+    );
+    if (!removed) return notFound(c);
     return c.body(null, 204);
   });
 
