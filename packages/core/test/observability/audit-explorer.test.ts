@@ -298,7 +298,11 @@ describe('audit explorer: safe rendering', () => {
 describe('audit explorer: seeded secrets', () => {
   // Built at runtime so the source never holds a JWT-shaped literal for secret scanners to flag.
   const segment = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const JWT = [segment({ alg: 'HS256', typ: 'JWT' }), segment({ sub: 'synthetic-test-subject' }), 'c3ludGhldGljLXNpZ25hdHVyZQ'].join('.');
+  const JWT = [
+    segment({ alg: 'HS256', typ: 'JWT' }),
+    segment({ sub: 'synthetic-test-subject' }),
+    'c3ludGhldGljLXNpZ25hdHVyZQ',
+  ].join('.');
   const SEEDED = {
     bearer: 'Authorization: Bearer abcdefghijklmnop1234',
     jwt: `token ${JWT}`,
