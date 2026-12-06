@@ -262,7 +262,7 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     downstream: {
       modern: {
         mode: 'native',
-        note: "Advertised by server/discover; to a request declaring the text/html;profile=mcp-app MIME type, the gateway's own read-only views are linked from their tools' _meta.ui.resourceUri and served by resources/read under ui://agentkit-mcp/; no tool is added and tool results are unchanged (ADR 0023)",
+        note: "Advertised by server/discover; to a request declaring the text/html;profile=mcp-app MIME type, the gateway's own read-only views are linked from their tools' _meta.ui.resourceUri and served by resources/read under ui://agentkit-mcp/; no tool is added and tool results are unchanged (ADR 0024)",
       },
       legacy: {
         mode: 'unsupported',

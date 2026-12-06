@@ -47,6 +47,14 @@ export const EVENT_TYPES = {
     subjectVisibleSql:
       "EXISTS (SELECT 1 FROM upstream_connections c WHERE c.owner = e.owner AND c.id = json_extract(e.data, '$.connectionId'))",
   },
+  'attention.incident.opened': {
+    version: EVENT_SCHEMA_VERSION,
+    description:
+      'An Attention Inbox incident opened or re-opened when its owner read the inbox or the health snapshot (only for rules with notification on; never for event delivery failures)',
+    dataFields: ['incidentId', 'rule', 'severity', 'resourceType', 'resourceId', 'reopenCount'],
+    subjectVisibleSql:
+      "EXISTS (SELECT 1 FROM attention_incidents i WHERE i.owner = e.owner AND i.id = json_extract(e.data, '$.incidentId'))",
+  },
 } as const satisfies Record<string, EventTypeDefinition>;
 
 export type EventType = keyof typeof EVENT_TYPES;
@@ -74,6 +82,16 @@ export interface ServerDisconnectedData {
   status: 'auth_required' | 'error';
   /** The gateway's own failure code (for example `auth_required`, `timeout`), never upstream text. */
   errorCode: string;
+}
+
+export interface AttentionIncidentOpenedData {
+  incidentId: string;
+  rule: string;
+  severity: string;
+  resourceType: string;
+  resourceId: string;
+  /** 0 for a new incident; how often it re-opened otherwise. */
+  reopenCount: number;
 }
 
 /** The public catalog `GET /api/v1/events/types` answers with. */

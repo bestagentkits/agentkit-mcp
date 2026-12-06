@@ -21,6 +21,8 @@ import {
 } from './auth/verifier.js';
 import { describeCapabilities } from './capabilities.js';
 import { GATEWAY_PROOF_PATH, type GatewayConfig, proofBody } from './config.js';
+import type { ConsoleAssets } from './console/assets.js';
+import { registerConsoleRoutes } from './console/routes.js';
 import { emaAuthorizationServerMetadata, emaAuthorizationServerMetadataPath } from './enterprise/ema-metadata.js';
 import { createEmaTokenVerifier, isEmaAccessToken } from './enterprise/ema-tokens.js';
 import {
@@ -50,7 +52,7 @@ import {
   moduleServes,
 } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
-import { setLogLineSink } from './observability/log-line.js';
+import { logFailure, setLogLineSink } from './observability/log-line.js';
 import { createTraceStore, type TraceStoreOptions } from './observability/trace-store.js';
 import { createCompositeSkillProvider } from './skills/composite-skill-provider.js';
 import { createSkillLibrary } from './skills/skill-library.js';
@@ -110,6 +112,13 @@ export interface GatewayAppDeps extends ServerDeps {
   listen?: { intervalMs?: number; maxPolls?: number; revalidateEvery?: number };
   /** Local trace storage sampling (tests): the success sample draw or ratio; production defaults otherwise. */
   traceStore?: Pick<TraceStoreOptions, 'random' | 'successSampleRatio'>;
+  /**
+   * The built web console (`packages/console`), served under `/console` when `CONSOLE_ENABLED` is
+   * on. Without it the console's session and API routes still work and its pages answer 503.
+   */
+  consoleAssets?: ConsoleAssets;
+  /** Unix seconds for console sessions (tests). */
+  consoleNow?: () => number;
 }
 
 /** Resolve module state once per app. Unknown ids in `MODULES` are a configuration error. */
@@ -262,6 +271,15 @@ export function isAllowedOrigin(origin: string, allowedOrigins: readonly string[
 }
 
 /** The runtime's `waitUntil` (Workers), or undefined where the process outlives the request (Node). */
+/** The request's execution context (Workers), or undefined where the runtime has none. */
+function executionContextOf(c: Context): Context['executionCtx'] | undefined {
+  try {
+    return c.executionCtx;
+  } catch {
+    return undefined;
+  }
+}
+
 function waitUntilOf(c: Context): ((work: Promise<unknown>) => void) | undefined {
   try {
     const ctx = c.executionCtx;
@@ -662,6 +680,27 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     for (const state of enabledWithRoutes) {
       state.module.registerRoutes?.(app, routeServices(runtime.services, state.module));
     }
+  }
+
+  if (config.consoleEnabled) {
+    const { audit } = runtime.services;
+    registerConsoleRoutes(app, {
+      config,
+      assets: deps.consoleAssets,
+      authenticate,
+      // The console API replays each request through this same app, so every gate, rate limit,
+      // audit record and trace of /api/v1 applies to it unchanged.
+      dispatch: (request, c) => Promise.resolve(app.fetch(request, c.env, executionContextOf(c))),
+      audit: async (principal, event) => {
+        if (!audit || !(await schemaReady())) return;
+        try {
+          await audit.record(principal, event);
+        } catch (error) {
+          logFailure('console', 'audit_failed', error);
+        }
+      },
+      ...(deps.consoleNow ? { now: deps.consoleNow } : {}),
+    });
   }
 
   app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such route' } }, 404));

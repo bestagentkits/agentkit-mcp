@@ -1,4 +1,4 @@
-# ADR 0023: Gateway-owned MCP Apps
+# ADR 0024: Gateway-owned MCP Apps
 
 Status: accepted for the first increment (#65). It covers read-only views only. Approval from a view
 is recorded as a gap below.

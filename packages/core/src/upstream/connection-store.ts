@@ -21,7 +21,7 @@ import {
 } from './connection-model.js';
 import { parseCredential, parseStoredCredential, type UpstreamCredential } from './credential.js';
 import type { CredentialVault, EncryptedCredential } from './credential-vault.js';
-import type { OAuthGrant } from './oauth-grant.js';
+import { describeOAuthGrant, type OAuthGrant, type OAuthGrantDescription } from './oauth-grant.js';
 import { OAuthFlowError } from './oauth-http.js';
 import { UpstreamError } from './upstream-error.js';
 import { redactUpstreamUrl, UpstreamUrlError } from './upstream-url.js';
@@ -756,6 +756,36 @@ export function createConnectionStore(
     async peekCredential(owner: string, id: string): Promise<UpstreamCredential | null> {
       requireOwner(owner);
       return peek(owner, id);
+    },
+
+    /**
+     * The secret-free summary of every OAuth grant the owner holds, in one query (at most one per
+     * connection), decrypted as stored: no refresh and no re-sealing. A grant that cannot be opened
+     * is listed with a null summary, so a caller can report it as unknown rather than healthy.
+     */
+    async oauthGrantSummaries(owner: string): Promise<{ connectionId: string; grant: OAuthGrantDescription | null }[]> {
+      requireOwner(owner);
+      const { results } = await db
+        .prepare(
+          `SELECT c.connection_id, c.key_id, c.iv, c.ciphertext, u.status, u.rejected_grant_at
+             FROM upstream_credentials c
+             JOIN upstream_connections u ON u.id = c.connection_id AND u.owner = c.owner
+            WHERE c.owner = ? AND u.auth_type = 'oauth'`,
+        )
+        .bind(owner)
+        .all<CredentialRow & { connection_id: string }>();
+      const summaries: { connectionId: string; grant: OAuthGrantDescription | null }[] = [];
+      for (const row of results) {
+        let grant: OAuthGrantDescription | null = null;
+        try {
+          const oauth = (await openRow(owner, row.connection_id, row)).oauth;
+          grant = oauth ? describeOAuthGrant(oauth) : null;
+        } catch {
+          grant = null;
+        }
+        summaries.push({ connectionId: row.connection_id, grant });
+      }
+      return summaries;
     },
 
     /**

@@ -837,6 +837,68 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS trace_summaries_at ON trace_summaries (started_at)',
     ],
   },
+  {
+    id: '0021_attention_incidents',
+    // The Attention Inbox: one row per condition the owner should look at, keyed by its fingerprint
+    // (rule and resource), so a condition that persists or recurs updates its one row instead of
+    // adding another. Rows are written only when an owner reads the inbox or the health snapshot
+    // (never on the scheduled path), bounded per owner, and resolved rows are pruned on that write.
+    // `detail` holds gateway-written evidence and the next step as JSON, never upstream text or a
+    // credential. `(owner, last_seen_at)` serves the inbox pages. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS attention_incidents (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        acknowledged_at INTEGER,
+        resolved_at INTEGER,
+        resolution TEXT,
+        reopen_count INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner, fingerprint)
+      )`,
+      'CREATE INDEX IF NOT EXISTS attention_incidents_owner_seen ON attention_incidents (owner, last_seen_at)',
+    ],
+  },
+  {
+    id: '0023_attention_rule_settings',
+    // Per-owner Attention Inbox rule settings (thresholds, sustained windows, minimum samples,
+    // severity overrides, cooldown, snooze, notification), at most one row per owner and rule and
+    // changed only through an audited management request. `attention_pending` remembers since when
+    // a condition of a rule with a sustained window has held, at most one row per owner and
+    // fingerprint, deleted when the condition clears or its incident opens. Both are read and
+    // written only when an owner reads the inbox or the health snapshot, never on the scheduled
+    // path. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS attention_rule_settings (
+        owner TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        threshold REAL,
+        sustain_ms INTEGER,
+        min_samples INTEGER,
+        severity TEXT,
+        cooldown_ms INTEGER,
+        snoozed_until INTEGER,
+        notify INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, rule)
+      )`,
+      `CREATE TABLE IF NOT EXISTS attention_pending (
+        owner TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        since INTEGER NOT NULL,
+        PRIMARY KEY (owner, fingerprint)
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

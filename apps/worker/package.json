@@ -11,6 +11,7 @@
     "deploy:staging": "node ../../scripts/deploy-staging.mjs"
   },
   "dependencies": {
+    "@agentkit-mcp/console": "workspace:*",
     "@agentkit-mcp/core": "workspace:*"
   },
   "devDependencies": {

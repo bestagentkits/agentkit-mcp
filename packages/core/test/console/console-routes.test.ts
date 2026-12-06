@@ -1,0 +1,364 @@
+import { describe, expect, it, vi } from 'vitest';
+import { parseConfig } from '../../src/config.js';
+import type { ConsoleAssets } from '../../src/console/assets.js';
+import { isConsoleAssets } from '../../src/console/assets.js';
+import { CONSOLE_CSP, consoleOrigins } from '../../src/console/routes.js';
+import {
+  CONSOLE_SESSION_MAX_SECONDS,
+  consoleCookieName,
+  createConsoleSessionSealer,
+  timingSafeEqual,
+} from '../../src/console/session.js';
+import { auditRows, createGatewayHarness, KEYRING } from '../gateway/gateway-harness.js';
+import { createTestApp, ISSUER, RESOURCE } from '../helpers.js';
+
+const ORIGIN = 'https://gw.test';
+const COOKIE = consoleCookieName(RESOURCE);
+const ASSETS: ConsoleAssets = {
+  index:
+    '<!doctype html><html lang="en"><head><script type="module" src="/console/assets/app-abc123.js"></script></head><body></body></html>',
+  files: {
+    'app-abc123.js': { contentType: 'text/javascript; charset=utf-8', body: 'console.log(1)' },
+    'app-abc123.css': { contentType: 'text/css; charset=utf-8', body: 'body{}' },
+  },
+};
+const ON = { CONSOLE_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' };
+const MANAGE = 'mcp:manage';
+const READ = 'observability:read';
+
+type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
+
+async function harness(extra: Parameters<typeof createGatewayHarness>[2] = {}) {
+  return createGatewayHarness(ON, {}, { consoleAssets: ASSETS, ...extra });
+}
+
+function req(h: Harness, method: string, path: string, init: { headers?: Record<string, string>; body?: string } = {}) {
+  return h.fetchApp(`${ORIGIN}${path}`, {
+    method,
+    headers: { host: 'gw.test', ...init.headers },
+    ...(init.body !== undefined ? { body: init.body } : {}),
+  });
+}
+
+/** Signs in with `token`; returns the response, the cookie pair and the CSRF token. */
+async function signIn(h: Harness, token: string) {
+  const res = await req(h, 'POST', '/console/session', {
+    headers: { origin: ORIGIN, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+    body: JSON.stringify({ token }),
+  });
+  const setCookie = res.headers.get('set-cookie') ?? '';
+  const cookie = setCookie.split(';')[0] ?? '';
+  const json = (await res.json()) as { session?: { csrf: string }; error?: string };
+  return { res, setCookie, cookie, json, csrf: json.session?.csrf ?? '' };
+}
+
+function expectSecurityHeaders(res: Response, cache: string) {
+  expect(res.headers.get('content-security-policy')).toBe(CONSOLE_CSP);
+  expect(res.headers.get('x-frame-options')).toBe('DENY');
+  expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+  expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+  expect(res.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+  expect(res.headers.get('cache-control')).toBe(cache);
+}
+
+describe('console configuration', () => {
+  const base = { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER };
+
+  it('is off by default and every console path answers 404', async () => {
+    const { fetchApp } = await createTestApp();
+    for (const path of ['/console', '/console/overview', '/console/session', '/console/api/v1/connections']) {
+      const res = await fetchApp(`${ORIGIN}${path}`, { headers: { host: 'gw.test' } });
+      expect(res.status).toBe(404);
+    }
+  });
+
+  it('needs the gateway module and the keyring', () => {
+    expect(() => parseConfig({ ...base, CONSOLE_ENABLED: 'true' }, { version: '0' })).toThrow(/gateway module/);
+    expect(() => parseConfig({ ...base, CONSOLE_ENABLED: 'true', MODULES: 'gateway' }, { version: '0' })).toThrow(
+      /DATA_ENCRYPTION_KEYS/,
+    );
+    const config = parseConfig(
+      { ...base, CONSOLE_ENABLED: 'true', MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { version: '0' },
+    );
+    expect(config.consoleEnabled).toBe(true);
+    expect(() => parseConfig({ ...base, CONSOLE_ENABLED: 'yes' }, { version: '0' })).toThrow(/true or false/);
+  });
+
+  it('trusts only its own origin, plus loopback aliases on a loopback resource', () => {
+    expect(consoleOrigins('https://gw.test/mcp')).toEqual(['https://gw.test']);
+    expect(consoleOrigins('http://127.0.0.1:8787/mcp')).toEqual([
+      'http://127.0.0.1:8787',
+      'http://localhost:8787',
+      'http://[::1]:8787',
+    ]);
+  });
+
+  it('recognizes a well-formed bundle only', () => {
+    expect(isConsoleAssets(ASSETS)).toBe(true);
+    expect(isConsoleAssets({ index: '', files: { '../x': { contentType: 'a', body: '' } } })).toBe(false);
+    expect(isConsoleAssets({ index: 1, files: {} })).toBe(false);
+  });
+});
+
+describe('console shell and assets', () => {
+  it('serves the shell for every page path with a strict CSP and no caching', async () => {
+    const h = await harness();
+    for (const path of ['/console', '/console/', '/console/observability/audit']) {
+      const res = await req(h, 'GET', path);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expectSecurityHeaders(res, 'no-store');
+      expect(await res.text()).toBe(ASSETS.index);
+    }
+    expect(CONSOLE_CSP).not.toMatch(/unsafe-inline|unsafe-eval|https?:/);
+    expect(CONSOLE_CSP).toContain("frame-ancestors 'none'");
+    expect(CONSOLE_CSP).toContain("script-src 'self'");
+  });
+
+  it('serves hashed assets as immutable and refuses unknown or escaping names', async () => {
+    const h = await harness();
+    const res = await req(h, 'GET', '/console/assets/app-abc123.js');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    expectSecurityHeaders(res, 'public, max-age=31536000, immutable');
+    for (const path of ['/console/assets/missing.js', '/console/assets/..%2fsecret', '/console/assets/constructor']) {
+      const miss = await req(h, 'GET', path);
+      expect(miss.status).toBe(404);
+      expect(miss.headers.get('cache-control')).toBe('no-store');
+    }
+  });
+
+  it('answers 503 with a build hint when the bundle is missing', async () => {
+    const h = await createGatewayHarness(ON);
+    const res = await req(h, 'GET', '/console');
+    expect(res.status).toBe(503);
+    expect(await res.text()).toMatch(/console build/);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+});
+
+describe('console session', () => {
+  it('signs in a person with a manage token and seals it into a strict cookie', async () => {
+    const h = await harness();
+    const token = await h.token(`${MANAGE} ${READ}`, 'user-1', 'ak-cli');
+    const { res, setCookie, json } = await signIn(h, token);
+    expect(res.status).toBe(201);
+    expectSecurityHeaders(res, 'no-store');
+    expect(setCookie).toMatch(new RegExp(`^${COOKIE}=v1~`));
+    for (const attribute of ['HttpOnly', 'SameSite=Strict', 'Secure', 'Path=/']) expect(setCookie).toContain(attribute);
+    expect(setCookie).toMatch(/Max-Age=\d+/);
+    expect(COOKIE.startsWith('__Host-')).toBe(true);
+    // The token never comes back, neither in the body nor readable in the cookie.
+    expect(JSON.stringify(json)).not.toContain(token);
+    expect(setCookie).not.toContain(token);
+    expect(json.session).toMatchObject({ subject: 'user-1', clientId: 'ak-cli', scopes: [MANAGE, READ] });
+    expect((await auditRows(h, 'console.session.create')).map((row) => row.outcome)).toEqual(['success']);
+  });
+
+  it('accepts a pasted value with a Bearer prefix', async () => {
+    const h = await harness();
+    const { res } = await signIn(h, `Bearer ${await h.token(READ)}`);
+    expect(res.status).toBe(201);
+  });
+
+  it('refuses cross-site, non-JSON and oversized sign-in requests', async () => {
+    const h = await harness();
+    const token = await h.token(MANAGE);
+    const body = JSON.stringify({ token });
+    const json = { 'content-type': 'application/json' };
+    const cases: [Record<string, string>, string, number][] = [
+      [json, body, 403], // no Origin
+      [{ ...json, origin: 'https://evil.test' }, body, 403],
+      [{ ...json, origin: ORIGIN, 'sec-fetch-site': 'cross-site' }, body, 403],
+      [{ 'content-type': 'application/x-www-form-urlencoded', origin: ORIGIN }, `token=${token}`, 415],
+      [{ ...json, origin: ORIGIN }, 'not json', 400],
+      [{ ...json, origin: ORIGIN }, JSON.stringify({ token, extra: 1 }), 400],
+      [{ ...json, origin: ORIGIN }, JSON.stringify({ token: 'x'.repeat(9000) }), 413],
+      [{ ...json, origin: ORIGIN }, JSON.stringify({ token: 'x'.repeat(3000) }), 400],
+    ];
+    for (const [headers, payload, status] of cases) {
+      const res = await req(h, 'POST', '/console/session', { headers, body: payload });
+      expect(res.status, JSON.stringify(headers)).toBe(status);
+      expect(res.headers.get('set-cookie')).toBeNull();
+    }
+  });
+
+  it('refuses invalid tokens, agent tokens, non-person principals and tokens without a console scope', async () => {
+    const h = await harness();
+    const cases: [string, number, string][] = [
+      ['not-a-jwt', 401, 'invalid_token'],
+      [await h.issuer.sign({ scope: MANAGE, aud: 'https://other.test/mcp' }), 401, 'invalid_token'],
+      [await h.token(`${MANAGE} mcp:invoke`), 403, 'separation_of_duties'],
+      [
+        await h.issuer.sign({ sub: 'user-1', client_id: 'agent', scope: MANAGE, act: { sub: 'bot' } }),
+        403,
+        'principal_not_allowed',
+      ],
+      [await h.token('mcp:discover skills:read'), 403, 'insufficient_scope'],
+    ];
+    for (const [token, status, error] of cases) {
+      const { res, json, setCookie } = await signIn(h, token);
+      expect(res.status, error).toBe(status);
+      expect(json.error).toBe(error);
+      expect(setCookie).toBe('');
+    }
+    const denied = await auditRows(h, 'console.session.create');
+    expect(denied.map((row) => [row.outcome, row.detail.reason])).toEqual([
+      ['denied', 'separation_of_duties'],
+      ['denied', 'principal_not_allowed'],
+      ['denied', 'insufficient_scope'],
+    ]);
+  });
+
+  it('reports the session without the token, and drops a forged or expired cookie', async () => {
+    let now = Math.floor(Date.now() / 1000);
+    const h = await harness({ consoleNow: () => now });
+    const token = await h.token(MANAGE);
+    const { cookie, csrf } = await signIn(h, token);
+    const ok = await req(h, 'GET', '/console/session', { headers: { cookie } });
+    expect(ok.status).toBe(200);
+    const text = await ok.text();
+    expect(text).not.toContain(token);
+    expect(JSON.parse(text).session.csrf).toBe(csrf);
+
+    const forged = await req(h, 'GET', '/console/session', { headers: { cookie: `${cookie.slice(0, -4)}AAA=` } });
+    expect(forged.status).toBe(401);
+    expect(forged.headers.get('set-cookie')).toMatch(/Max-Age=0/);
+
+    now += CONSOLE_SESSION_MAX_SECONDS + 1;
+    const expired = await req(h, 'GET', '/console/session', { headers: { cookie } });
+    expect(expired.status).toBe(401);
+  });
+
+  it('never outlives the token it was opened with', async () => {
+    const h = await harness();
+    const token = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '2m' });
+    const { json } = await signIn(h, token);
+    const session = json.session as unknown as { expiresAt: number };
+    expect(session.expiresAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 120);
+  });
+
+  it('signs out with the CSRF token and clears the cookie', async () => {
+    const h = await harness();
+    const { cookie, csrf } = await signIn(h, await h.token(MANAGE));
+    const headers = { cookie, origin: ORIGIN };
+    expect((await req(h, 'DELETE', '/console/session', { headers })).status).toBe(403);
+    const res = await req(h, 'DELETE', '/console/session', { headers: { ...headers, 'x-console-csrf': csrf } });
+    expect(res.status).toBe(204);
+    expect(res.headers.get('set-cookie')).toMatch(new RegExp(`^${COOKIE}=; .*Max-Age=0`));
+    expect((await auditRows(h, 'console.session.end')).map((row) => row.outcome)).toEqual(['success']);
+  });
+
+  it('binds the sealed session to the instance', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const session = {
+      token: 't',
+      csrf: 'c',
+      subject: 'user-1',
+      clientId: 'cli',
+      scopes: [MANAGE],
+      expiresAt: now + 60,
+      issuedAt: now,
+    };
+    const a = createConsoleSessionSealer({ keys: KEYRING }, 'https://a.test/mcp');
+    const b = createConsoleSessionSealer({ keys: KEYRING }, 'https://b.test/mcp');
+    const sealed = await a.seal(session);
+    expect(await a.open(sealed, now)).toEqual(session);
+    expect(await b.open(sealed, now)).toBeNull();
+    expect(await a.open(sealed, now + 61)).toBeNull();
+    expect(await a.open('v2~k1~x~y', now)).toBeNull();
+    expect(timingSafeEqual('abc', 'abc')).toBe(true);
+    expect(timingSafeEqual('abc', 'abd')).toBe(false);
+    expect(timingSafeEqual('abc', 'abcd')).toBe(false);
+  });
+});
+
+describe('console API proxy', () => {
+  it('replays reads with the session token and needs a session', async () => {
+    const h = await harness();
+    const manage = await h.token(MANAGE);
+    expect((await h.addConnection(manage)).status).toBe(201);
+    const { cookie } = await signIn(h, manage);
+    const res = await req(h, 'GET', '/console/api/v1/connections?limit=10', {
+      headers: { cookie, 'sec-fetch-site': 'same-origin' },
+    });
+    expect(res.status).toBe(200);
+    expectSecurityHeaders(res, 'no-store');
+    expect(res.headers.get('set-cookie')).toBeNull();
+    const body = (await res.json()) as { items: { name: string }[] };
+    expect(body.items.map((item) => item.name)).toEqual(['upstream']);
+
+    const none = await req(h, 'GET', '/console/api/v1/connections');
+    expect(none.status).toBe(401);
+    expect(((await none.json()) as { error: string }).error).toBe('no_session');
+    const crossSite = await req(h, 'GET', '/console/api/v1/connections', {
+      headers: { cookie, 'sec-fetch-site': 'cross-site' },
+    });
+    expect(crossSite.status).toBe(403);
+  });
+
+  it('leaves authorization to the API: an observability-only session cannot read management routes', async () => {
+    const h = await harness();
+    const { cookie } = await signIn(h, await h.token(READ));
+    const manage = await req(h, 'GET', '/console/api/v1/connections', { headers: { cookie } });
+    expect(manage.status).toBe(403);
+    expect(((await manage.json()) as { error: string }).error).toBe('insufficient_scope');
+    const telemetry = await req(h, 'GET', '/console/api/v1/observability/telemetry', { headers: { cookie } });
+    expect(telemetry.status).toBe(200);
+  });
+
+  it('needs the CSRF token and the console origin on every change', async () => {
+    const h = await harness();
+    const manage = await h.token(MANAGE, 'user-1', 'ak-cli');
+    expect((await h.addConnection(manage)).status).toBe(201);
+    const list = await h.api('GET', '/connections', manage);
+    const id = list.json.items[0].id as string;
+    const { cookie, csrf } = await signIn(h, manage);
+    const path = `/console/api/v1/connections/${id}/test`;
+    const cases: [Record<string, string>, number, string][] = [
+      [{ cookie, origin: ORIGIN }, 403, 'csrf_failed'],
+      [{ cookie, origin: ORIGIN, 'x-console-csrf': 'wrong' }, 403, 'csrf_failed'],
+      [{ cookie, 'x-console-csrf': csrf }, 403, 'forbidden_origin'],
+      [{ cookie, origin: 'https://evil.test', 'x-console-csrf': csrf }, 403, 'forbidden_origin'],
+    ];
+    for (const [headers, status, error] of cases) {
+      const res = await req(h, 'POST', path, { headers });
+      expect(res.status).toBe(status);
+      expect(((await res.json()) as { error: string }).error).toBe(error);
+    }
+    const ok = await req(h, 'POST', path, { headers: { cookie, origin: ORIGIN, 'x-console-csrf': csrf } });
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { ok: boolean }).ok).toBe(true);
+  });
+
+  it('never reaches outside /api/v1', async () => {
+    const h = await harness();
+    const { cookie } = await signIn(h, await h.token(MANAGE));
+    // Dot segments, encoded or not, are resolved by the URL parser before routing, so they never
+    // reach the proxy; encoded slashes stay inside the /api/v1 path and match no route.
+    for (const path of ['/console/api/v2/connections', '/console/api/v1/..%2f..%2fmcp', '/console/api/v1/']) {
+      const res = await req(h, 'GET', path, { headers: { cookie } });
+      expect(res.status, path).toBe(404);
+    }
+  });
+
+  it('ends the browser session once the token no longer verifies', async () => {
+    let now = Math.floor(Date.now() / 1000);
+    const h = await harness({ consoleNow: () => now });
+    // The session cap is pinned by the test clock, the token's own expiry by the real one.
+    const token = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '1s' });
+    now -= 60;
+    const { cookie, res } = await signIn(h, token);
+    expect(res.status).toBe(201);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 60_000);
+      const after = await req(h, 'GET', '/console/api/v1/connections', { headers: { cookie } });
+      expect(after.status).toBe(401);
+      expect(after.headers.get('set-cookie')).toMatch(/Max-Age=0/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -22,7 +22,7 @@ import { APP_URI_PREFIX, APP_VIEWS, type AppView } from './app-views.js';
  *   like an unknown URI. Views are left out of `resources/list`, which the extension allows.
  *
  * The 2025-11-25 era is not served: serving is stateless, so no later request carries what the
- * client declared in `initialize`. Decisions are in ADR 0023.
+ * client declared in `initialize`. Decisions are in ADR 0024.
  */
 
 export const APPS_EXTENSION_ID = 'io.modelcontextprotocol/ui';

@@ -14,6 +14,7 @@ RUN corepack enable
 # workspace manifest is copied because the frozen lockfile describes the whole workspace.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/core/package.json packages/core/
+COPY packages/console/package.json packages/console/
 COPY apps/node/package.json apps/node/
 COPY apps/worker/package.json apps/worker/
 COPY apps/fixture-upstream/package.json apps/fixture-upstream/

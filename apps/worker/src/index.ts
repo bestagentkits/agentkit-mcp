@@ -1,3 +1,4 @@
+import { loadConsoleAssets } from '@agentkit-mcp/console';
 import {
   BUILTIN_SKILL_FILES,
   configWarnings,
@@ -113,6 +114,8 @@ export interface Env {
   MCP_EVENTS_ENABLED?: string;
   /** `true` serves the observability tools and routes and advertises `observability:read` (needs `MODULES=gateway`); off when unset. */
   OBSERVABILITY_ENABLED?: string;
+  /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
+  CONSOLE_ENABLED?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -201,6 +204,7 @@ function appFor(env: Env): Promise<App> {
     env.GATEWAY_VERIFICATION_TOKENS,
     env.MCP_EVENTS_ENABLED,
     env.OBSERVABILITY_ENABLED,
+    env.CONSOLE_ENABLED,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;
@@ -212,7 +216,9 @@ function appFor(env: Env): Promise<App> {
     skillsPromise = undefined; // let the next request retry instead of failing forever
     throw error;
   });
-  const app = skillsPromise.then((builtin) =>
+  // The console bundle is part of the Worker upload; it is only loaded when the console is on.
+  const consoleAssets = config.consoleEnabled ? loadConsoleAssets() : Promise.resolve(undefined);
+  const app = Promise.all([skillsPromise, consoleAssets]).then(([builtin, assets]) =>
     createGatewayApp({
       config,
       // SkillX refreshes outlive the request that started them; keep the isolate alive for them.
@@ -223,6 +229,7 @@ function appFor(env: Env): Promise<App> {
       modules: workerModules,
       // Library builds and re-checks that miss a listing's budget must settle, not be cancelled.
       skillLibraryBackground: keepAliveInRequest,
+      ...(assets ? { consoleAssets: assets } : {}),
     }),
   );
   const entry = { key, app };

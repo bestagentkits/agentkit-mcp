@@ -106,7 +106,7 @@ and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/cl
   SDK client.
 - **Served.** With `MCP_APPS_ENABLED`, on the 2026-07-28 era only, there are four read-only
   gateway-owned views under `ui://agentkit-mcp/`. They are linked from existing tools, and tool
-  results are unchanged ([ADR 0023](adr/0023-gateway-owned-mcp-apps.md)).
+  results are unchanged ([ADR 0024](adr/0024-gateway-owned-mcp-apps.md)).
 - **Not served.**
   - The 2025-11-25 era: stateless serving keeps no `initialize` capabilities.
   - Upstream views: upstream tool `_meta` is still dropped.

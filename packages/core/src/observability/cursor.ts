@@ -94,6 +94,20 @@ export interface UsageToolsCursor {
   via: string | null;
 }
 
+/** Attention Inbox filters a cursor is bound to; absent ones are null. */
+export interface IncidentCursorFilters {
+  status: string;
+  severity: string | null;
+  rule: string | null;
+}
+
+/** Where an Attention Inbox page stopped (most recently seen first), with its filters. */
+export interface IncidentPageCursor {
+  at: number;
+  id: string;
+  filters: IncidentCursorFilters;
+}
+
 /** Longest cursor accepted; a sealed cursor is far shorter. */
 export const MAX_CURSOR_LENGTH = 2048;
 
@@ -102,6 +116,7 @@ const AUDIT_PAGE_PURPOSE = 'observability.audit.page';
 const AUDIT_POLL_PURPOSE = 'observability.audit.poll';
 const TRACE_PAGE_PURPOSE = 'observability.traces.page';
 const USAGE_TOOLS_PURPOSE = 'observability.usage.tools';
+const INCIDENT_PAGE_PURPOSE = 'observability.incidents.page';
 /** The binding's second half: cursors are bound to the owner and to this fixed label. */
 const BINDING_LABEL = 'observability';
 
@@ -200,6 +215,13 @@ function isUsageToolsCursor(value: unknown): value is UsageToolsCursor {
   );
 }
 
+function isIncidentPageCursor(value: unknown): value is IncidentPageCursor {
+  if (!isPosition(value)) return false;
+  const filters = (value as Partial<IncidentPageCursor>).filters;
+  if (filters === null || typeof filters !== 'object') return false;
+  return typeof filters.status === 'string' && nullableString(filters.severity) && nullableString(filters.rule);
+}
+
 function isCursor(value: unknown): value is LogCursor {
   if (value === null || typeof value !== 'object') return false;
   const { at, id, query } = value as Partial<LogCursor>;
@@ -279,4 +301,9 @@ export function sealedTraceCursorCodec(vault: CredentialVault): CursorCodec<Trac
 /** The usage tool drilldown's page cursors, under their own purpose, so no other cursor opens as one. */
 export function sealedUsageCursorCodec(vault: CredentialVault): CursorCodec<UsageToolsCursor> {
   return sealedCodec(vault, USAGE_TOOLS_PURPOSE, isUsageToolsCursor);
+}
+
+/** The Attention Inbox's page cursors, under their own purpose, so no other cursor opens as one. */
+export function sealedIncidentCursorCodec(vault: CredentialVault): CursorCodec<IncidentPageCursor> {
+  return sealedCodec(vault, INCIDENT_PAGE_PURPOSE, isIncidentPageCursor);
 }

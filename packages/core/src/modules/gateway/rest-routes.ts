@@ -1,13 +1,10 @@
 import { OAuthError } from '@modelcontextprotocol/server';
 import { Hono } from 'hono';
-import { AuditWriteError } from '../../audit/audit.js';
-import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import type { RetentionWindows } from './observability-tools.js';
-import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerArtifactRoutes, registerArtifactTransferRoutes } from './rest-artifacts.js';
 import { registerCatalogItemRoutes } from './rest-catalog-items.js';
@@ -15,7 +12,7 @@ import { registerConnectionRoutes } from './rest-connections.js';
 import { registerEmaRoutes } from './rest-ema.js';
 import { registerEmaTokenRoute } from './rest-ema-token.js';
 import { registerEventRoutes } from './rest-events.js';
-import { type ApiEnv, apiError, refuseIfInvoker } from './rest-helpers.js';
+import { type ApiEnv, apiError, auditUnavailable, refuseIfInvoker, refuseIfMutationLimited } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
 import { registerJobRoutes } from './rest-jobs.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
@@ -69,16 +66,8 @@ export function registerGatewayRoutes(
         new URL(c.req.url).pathname,
       );
       if (refused) return refused;
-      const limited = await c.var.gateway.rateLimiter.checkAndConsume(rateLimitKey(auth), 'api_mutation');
-      if (!limited.ok) {
-        const action = `gateway.api.${c.req.method.toLowerCase()}`;
-        await auditRateLimited(c.var.gateway.audit, auth, action, limited, new URL(c.req.url).pathname);
-        c.header('Retry-After', String(limited.retryAfter));
-        return c.json(
-          { error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter },
-          429,
-        );
-      }
+      const limited = await refuseIfMutationLimited(c);
+      if (limited) return limited;
     }
     await next();
     c.header('Cache-Control', 'no-store');
@@ -99,18 +88,9 @@ export function registerGatewayRoutes(
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
-    // A change that needs durable audit evidence could not be committed with it (already logged by
-    // the audit path). The batch cannot tell which statement failed, so the answer blames neither.
-    if (error instanceof AuditWriteError) {
-      return apiError(
-        c,
-        503,
-        'audit_unavailable',
-        error.applied
-          ? 'The change was applied, but its audit record could not be stored; do not repeat it'
-          : 'The change and its audit record could not be committed together, so nothing was applied; try again later',
-      );
-    }
+    // A change that needs durable audit evidence could not be committed with it.
+    const unavailable = auditUnavailable(c, error);
+    if (unavailable) return unavailable;
     logFailure('gateway.api', 'api_error', error);
     return apiError(c, 500, 'internal_error', 'Internal error');
   });

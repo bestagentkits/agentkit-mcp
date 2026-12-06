@@ -60,6 +60,27 @@ import {
   SkillUpdateBody,
 } from '../modules/gateway/rest-skills.js';
 import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
+import {
+  APPROVAL_WAIT_ALERT_MS,
+  AttentionRuleEnvelope,
+  AttentionRuleSettings,
+  AttentionRulesPage,
+  AttentionRuleUpdate,
+  HealthSignal,
+  HealthSnapshot,
+  INCIDENT_FILTER_STATUSES,
+  INCIDENT_RULES,
+  INCIDENT_SEVERITIES,
+  Incident,
+  IncidentEnvelope,
+  IncidentPage,
+  InstanceSignal,
+  MAX_ACTIVE_INCIDENTS,
+  MAX_ALERT_NOTIFICATIONS_PER_HOUR,
+  MAX_RESOLVED_INCIDENTS,
+  OwnerSignal,
+  RESOLVED_INCIDENT_RETENTION_DAYS,
+} from '../observability/attention-views.js';
 import { AUDIT_OUTCOMES, DIAGNOSTIC_SEVERITIES, DiagnosticRecordSchema } from '../observability/envelope.js';
 import {
   MAX_DURATION_FILTER_MS,
@@ -114,7 +135,10 @@ import * as S from './schemas.js';
  */
 
 type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
-/** `manage`: mcp:manage gate; `observability`: observability:read gate; `public`; `intent`: transfer intent. */
+/**
+ * `manage`: mcp:manage gate; `observability`: observability:read gate; `public`; `intent`: transfer
+ * intent. A `manage` operation under `/observability` sits behind the observability flag too.
+ */
 type Access = 'manage' | 'observability' | 'public' | 'intent';
 
 interface Operation {
@@ -186,6 +210,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   PullArtifactRequest: PullArtifactBody.safeExtend({
     ttlSeconds: PullArtifactBody.shape.ttlSeconds.unwrap().min(MIN_ARTIFACT_TTL_S).max(MAX_ARTIFACT_TTL_S).optional(),
   }),
+  AttentionRuleUpdate,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -299,6 +324,16 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   UsageExport,
   UsageDictionaryView,
   TelemetryControls,
+  HealthSignal,
+  InstanceHealthSignal: InstanceSignal,
+  OwnerHealthSignal: OwnerSignal,
+  HealthSnapshot,
+  Incident,
+  IncidentPage,
+  IncidentEnvelope,
+  AttentionRuleSettings,
+  AttentionRulesPage,
+  AttentionRuleEnvelope,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -1590,7 +1625,126 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
   },
 ];
 
-const ALL_OPERATIONS: readonly Operation[] = [...OPERATIONS, ...EMA_OPERATIONS, ...OBSERVABILITY_OPERATIONS];
+const INBOX = `The Attention Inbox raises an incident only from state the gateway already records, never by contacting an upstream or calling a tool, and is evaluated when you read it or the health snapshot (never on the scheduled path). An incident resolves itself as \`recovered\` when its condition clears and reopens when it recurs; at most ${MAX_ACTIVE_INCIDENTS} are active and ${MAX_RESOLVED_INCIDENTS} resolved ones are kept per owner, each for ${RESOLVED_INCIDENT_RETENTION_DAYS} days.`;
+const INCIDENT_CHANGE = `The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 \`audit_unavailable\`. A management change: needs \`${SCOPES.mcpManage}\` without \`${SCOPES.mcpInvoke}\`, and only a person signed in directly (a service principal or delegated actor is refused with \`principal_not_allowed\`). Answers 404 \`observability_disabled\` when observability is off. No MCP tool changes an incident.`;
+
+const RULE_SETTINGS = `A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an \`attention.incident.opened\` event for your subscriptions to that type (signed and delivered like every event), at most ${MAX_ALERT_NOTIFICATIONS_PER_HOUR} per hour; \`event_delivery_failure\` is never notified, so a failing endpoint cannot feed itself.`;
+const RULE_CHANGE = INCIDENT_CHANGE.replace('No MCP tool changes an incident.', 'No MCP tool changes a rule.');
+
+/** The Attention Inbox: reads behind observability:read, acknowledge and resolve behind mcp:manage. */
+const ATTENTION_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/observability/health/snapshot',
+    operationId: 'getHealthSnapshot',
+    tag: 'observability',
+    summary: "Report liveness, readiness, the instance aggregate and the health of each of the caller's functions",
+    description: `Each signal is \`healthy\`, \`degraded\`, \`failing\`, \`unknown\` (its state could not be read) or \`disabled\` (its feature is off), with the time its state was last observed; unknown and disabled are never healthy. The \`instance\` aggregate carries no counts, no other user's ids and no time finer than the minute. ${INBOX} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_health_snapshot\`.`,
+    access: 'observability',
+    ok: { 200: 'HealthSnapshot' },
+  },
+  {
+    method: 'get',
+    path: '/observability/incidents',
+    operationId: 'listIncidents',
+    tag: 'observability',
+    summary: "List the caller's Attention Inbox incidents, most recently seen first",
+    description: `Rules: ${INCIDENT_RULES.map((rule) => `\`${rule}\``).join(', ')}; an approval counts as waiting after ${APPROVAL_WAIT_ALERT_MS / 60_000} minutes. Each incident names the affected resource, evidence (audit record ids, a trace id and Audit Explorer filters) and a suggested next step, a link or command the gateway never runs itself. ${INBOX} Page with \`nextCursor\` (sealed, bound to the caller and the filters); only the first page evaluates the inbox. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_list_incidents\`.`,
+    access: 'observability',
+    query: ['incidentStatus', 'incidentSeverity', 'incidentRule', 'pageLimit', 'cursor'],
+    ok: { 200: 'IncidentPage' },
+    errors: { 400: ['invalid_cursor'] },
+  },
+  {
+    method: 'get',
+    path: '/observability/incidents/{id}',
+    operationId: 'getIncident',
+    tag: 'observability',
+    summary: "Read one of the caller's incidents",
+    description: `Another owner's incident answers 404 like a missing one. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_incident\`.`,
+    access: 'observability',
+    ok: { 200: 'IncidentEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/observability/incidents/{id}/acknowledge',
+    operationId: 'acknowledgeIncident',
+    tag: 'incidents',
+    summary: 'Acknowledge an open incident: it stays until its condition clears, then resolves itself',
+    description: INCIDENT_CHANGE,
+    access: 'manage',
+    ok: { 200: 'IncidentEnvelope' },
+    errors: {
+      403: ['principal_not_allowed'],
+      404: ['not_found', 'observability_disabled'],
+      409: ['invalid_transition'],
+      ...AUDIT_503,
+    },
+  },
+  {
+    method: 'post',
+    path: '/observability/incidents/{id}/resolve',
+    operationId: 'resolveIncident',
+    tag: 'incidents',
+    summary: 'Resolve an open or acknowledged incident; it reopens if its condition still holds',
+    description: INCIDENT_CHANGE,
+    access: 'manage',
+    ok: { 200: 'IncidentEnvelope' },
+    errors: {
+      403: ['principal_not_allowed'],
+      404: ['not_found', 'observability_disabled'],
+      409: ['invalid_transition'],
+      ...AUDIT_503,
+    },
+  },
+  {
+    method: 'get',
+    path: '/observability/attention/rules',
+    operationId: 'listAttentionRules',
+    tag: 'observability',
+    summary: "List the caller's settings for every Attention Inbox rule, defaults filled in",
+    description: `${RULE_SETTINGS} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_list_attention_rules\`.`,
+    access: 'observability',
+    ok: { 200: 'AttentionRulesPage' },
+  },
+  {
+    method: 'get',
+    path: '/observability/attention/rules/{rule}',
+    operationId: 'getAttentionRule',
+    tag: 'observability',
+    summary: "Read the caller's settings for one Attention Inbox rule",
+    description: `${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY}`,
+    access: 'observability',
+    ok: { 200: 'AttentionRuleEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'patch',
+    path: '/observability/attention/rules/{rule}',
+    operationId: 'updateAttentionRule',
+    tag: 'incidents',
+    summary:
+      "Change the caller's threshold, sustained window, minimum samples, severity, cooldown, snooze or notification of one rule",
+    description: `Only the named settings change; null restores a default. A setting the rule does not support (a threshold on a rule without one, minimum samples on a rule that counts nothing, notification of \`event_delivery_failure\`) is refused with 400 \`invalid_setting\`. ${RULE_SETTINGS} ${RULE_CHANGE}`,
+    access: 'manage',
+    body: 'AttentionRuleUpdate',
+    ok: { 200: 'AttentionRuleEnvelope' },
+    errors: {
+      400: ['invalid_setting'],
+      403: ['principal_not_allowed'],
+      404: ['not_found', 'observability_disabled'],
+      ...AUDIT_503,
+    },
+  },
+];
+
+const ALL_OPERATIONS: readonly Operation[] = [
+  ...OPERATIONS,
+  ...EMA_OPERATIONS,
+  ...OBSERVABILITY_OPERATIONS,
+  ...ATTENTION_OPERATIONS,
+];
 
 const QUERY_PARAMETERS: Record<string, object> = {
   limit: {
@@ -1755,6 +1909,25 @@ const QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: '`true`: only failed requests; `false`: only the others',
     schema: { type: 'boolean' },
+  },
+  incidentStatus: {
+    name: 'status',
+    in: 'query',
+    required: false,
+    description: '`active` (default): open and acknowledged; or one status; or `all`',
+    schema: { type: 'string', enum: [...INCIDENT_FILTER_STATUSES], default: 'active' },
+  },
+  incidentSeverity: {
+    name: 'severity',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: [...INCIDENT_SEVERITIES] },
+  },
+  incidentRule: {
+    name: 'rule',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: [...INCIDENT_RULES] },
   },
   minDurationMs: {
     name: 'minDurationMs',
@@ -2081,6 +2254,11 @@ export function buildOpenApiDocument() {
       {
         name: 'observability',
         description: "Read-only diagnostics of the caller's own gateway activity (diagnostics/v1, observability:read)",
+      },
+      {
+        name: 'incidents',
+        description:
+          'Acknowledge or resolve Attention Inbox incidents (management changes, only with OBSERVABILITY_ENABLED)',
       },
       {
         name: 'events',

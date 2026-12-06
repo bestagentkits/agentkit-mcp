@@ -39,6 +39,8 @@ tags:
     description: "Each owner's installed SkillX skills, pinned to verified releases"
   - name: observability
     description: "Read-only diagnostics of the caller's own gateway activity (diagnostics/v1, observability:read)"
+  - name: incidents
+    description: "Acknowledge or resolve Attention Inbox incidents (management changes, only with OBSERVABILITY_ENABLED)"
   - name: events
     description: "MCP Events webhook subscriptions and delivery diagnostics (only with MCP_EVENTS_ENABLED)"
   - name: artifacts
@@ -7842,6 +7844,632 @@ paths:
         - "observability:read"
       x-rate-limit-buckets:
         - observability_query
+  /observability/health/snapshot:
+    get:
+      operationId: getHealthSnapshot
+      tags:
+        - observability
+      summary: "Report liveness, readiness, the instance aggregate and the health of each of the caller's functions"
+      description: "Each signal is `healthy`, `degraded`, `failing`, `unknown` (its state could not be read) or `disabled` (its feature is off), with the time its state was last observed; unknown and disabled are never healthy. The `instance` aggregate carries no counts, no other user's ids and no time finer than the minute. The Attention Inbox raises an incident only from state the gateway already records, never by contacting an upstream or calling a tool, and is evaluated when you read it or the health snapshot (never on the scheduled path). An incident resolves itself as `recovered` when its condition clears and reopens when it recurs; at most 100 are active and 100 resolved ones are kept per owner, each for 30 days. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_health_snapshot`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HealthSnapshot"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/incidents:
+    get:
+      operationId: listIncidents
+      tags:
+        - observability
+      summary: "List the caller's Attention Inbox incidents, most recently seen first"
+      description: "Rules: `connection_failure`, `auth_stale`, `auth_expiring`, `schema_drift`, `approval_waiting`, `job_stuck`, `job_failed`, `event_delivery_failure`, `artifact_quota`, `rate_limited`, `exporter_failure`; an approval counts as waiting after 5 minutes. Each incident names the affected resource, evidence (audit record ids, a trace id and Audit Explorer filters) and a suggested next step, a link or command the gateway never runs itself. The Attention Inbox raises an incident only from state the gateway already records, never by contacting an upstream or calling a tool, and is evaluated when you read it or the health snapshot (never on the scheduled path). An incident resolves itself as `recovered` when its condition clears and reopens when it recurs; at most 100 are active and 100 resolved ones are kept per owner, each for 30 days. Page with `nextCursor` (sealed, bound to the caller and the filters); only the first page evaluates the inbox. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_incidents`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: "`active` (default): open and acknowledged; or one status; or `all`"
+          schema:
+            type: string
+            enum:
+              - active
+              - open
+              - acknowledged
+              - resolved
+              - all
+            default: active
+        - name: severity
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - info
+              - warning
+              - error
+        - name: rule
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - connection_failure
+              - auth_stale
+              - auth_expiring
+              - schema_drift
+              - approval_waiting
+              - job_stuck
+              - job_failed
+              - event_delivery_failure
+              - artifact_quota
+              - rate_limited
+              - exporter_failure
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: "`nextCursor` of the previous page"
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/IncidentPage"
+        "400":
+          description: "Invalid request: `invalid_cursor`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_cursor
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/incidents/{id}:
+    get:
+      operationId: getIncident
+      tags:
+        - observability
+      summary: "Read one of the caller's incidents"
+      description: "Another owner's incident answers 404 like a missing one. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_incident`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/IncidentEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/incidents/{id}/acknowledge:
+    post:
+      operationId: acknowledgeIncident
+      tags:
+        - incidents
+      summary: "Acknowledge an open incident: it stays until its condition clears, then resolves itself"
+      description: "The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes an incident."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/IncidentEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "409":
+          description: "Conflict: `invalid_transition`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_transition
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /observability/incidents/{id}/resolve:
+    post:
+      operationId: resolveIncident
+      tags:
+        - incidents
+      summary: "Resolve an open or acknowledged incident; it reopens if its condition still holds"
+      description: "The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes an incident."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/IncidentEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "409":
+          description: "Conflict: `invalid_transition`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_transition
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /observability/attention/rules:
+    get:
+      operationId: listAttentionRules
+      tags:
+        - observability
+      summary: "List the caller's settings for every Attention Inbox rule, defaults filled in"
+      description: "A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an `attention.incident.opened` event for your subscriptions to that type (signed and delivered like every event), at most 20 per hour; `event_delivery_failure` is never notified, so a failing endpoint cannot feed itself. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_attention_rules`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AttentionRulesPage"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/attention/rules/{rule}:
+    get:
+      operationId: getAttentionRule
+      tags:
+        - observability
+      summary: "Read the caller's settings for one Attention Inbox rule"
+      description: "Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: rule
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AttentionRuleEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+    patch:
+      operationId: updateAttentionRule
+      tags:
+        - incidents
+      summary: "Change the caller's threshold, sustained window, minimum samples, severity, cooldown, snooze or notification of one rule"
+      description: "Only the named settings change; null restores a default. A setting the rule does not support (a threshold on a rule without one, minimum samples on a rule that counts nothing, notification of `event_delivery_failure`) is refused with 400 `invalid_setting`. A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an `attention.incident.opened` event for your subscriptions to that type (signed and delivered like every event), at most 20 per hour; `event_delivery_failure` is never notified, so a failing endpoint cannot feed itself. The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes a rule."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: rule
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AttentionRuleUpdate"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AttentionRuleEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_setting`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_setting
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -7961,9 +8589,11 @@ components:
         - invalid_link_code
         - invalid_name
         - invalid_request
+        - invalid_setting
         - invalid_state
         - invalid_target
         - invalid_token
+        - invalid_transition
         - invalid_update
         - invalid_url
         - issuer_mismatch
@@ -13283,6 +13913,504 @@ components:
         - productAnalytics
         - changes
       additionalProperties: false
+    HealthSignal:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - healthy
+            - degraded
+            - failing
+            - unknown
+            - disabled
+        observedAt:
+          description: "When the state this status rests on was last observed; null when nothing was observed"
+          type:
+            - string
+            - "null"
+        reason:
+          type: string
+          description: "Gateway-written explanation of the status"
+      required:
+        - status
+        - observedAt
+        - reason
+      additionalProperties: false
+    InstanceHealthSignal:
+      description: "Gateway-wide: carries no counts, no other user ids and no time finer than the minute"
+      "$ref": "#/components/schemas/HealthSignal"
+    OwnerHealthSignal:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - healthy
+            - degraded
+            - failing
+            - unknown
+            - disabled
+        observedAt:
+          description: "When the state this status rests on was last observed; null when nothing was observed"
+          type:
+            - string
+            - "null"
+        reason:
+          type: string
+          description: "Gateway-written explanation of the status"
+        count:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Your items behind a degraded or failing status, when countable"
+      required:
+        - status
+        - observedAt
+        - reason
+        - count
+      additionalProperties: false
+    HealthSnapshot:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        checkedAt:
+          type: string
+        liveness:
+          description: "This process answered"
+          "$ref": "#/components/schemas/HealthSignal"
+        readiness:
+          description: "Its storage answered, so requests that need it can be served"
+          "$ref": "#/components/schemas/HealthSignal"
+        instance:
+          type: object
+          properties:
+            database:
+              "$ref": "#/components/schemas/InstanceHealthSignal"
+            auditRecording:
+              "$ref": "#/components/schemas/InstanceHealthSignal"
+            telemetryExporter:
+              "$ref": "#/components/schemas/InstanceHealthSignal"
+            localTraces:
+              "$ref": "#/components/schemas/InstanceHealthSignal"
+            scheduler:
+              "$ref": "#/components/schemas/InstanceHealthSignal"
+          required:
+            - database
+            - auditRecording
+            - telemetryExporter
+            - localTraces
+            - scheduler
+          additionalProperties: false
+          description: "The operator aggregate of this gateway instance; not specific to you"
+        functional:
+          type: object
+          properties:
+            status:
+              type: string
+              enum:
+                - healthy
+                - degraded
+                - failing
+                - unknown
+                - disabled
+              description: "The worst of your signals that is not disabled"
+            signals:
+              type: object
+              properties:
+                connections:
+                  "$ref": "#/components/schemas/OwnerHealthSignal"
+                auth:
+                  "$ref": "#/components/schemas/OwnerHealthSignal"
+                catalog:
+                  "$ref": "#/components/schemas/OwnerHealthSignal"
+                catalogRefresh:
+                  "$ref": "#/components/schemas/OwnerHealthSignal"
+                approvals:
+                  "$ref": "#/components/schemas/OwnerHealthSignal"
+                jobs:
+                  "$ref": "#/components/schemas/OwnerHealthSignal"
+                events:
+                  "$ref": "#/components/schemas/OwnerHealthSignal"
+                artifacts:
+                  "$ref": "#/components/schemas/OwnerHealthSignal"
+                rateLimits:
+                  "$ref": "#/components/schemas/OwnerHealthSignal"
+              required:
+                - connections
+                - auth
+                - catalog
+                - catalogRefresh
+                - approvals
+                - jobs
+                - events
+                - artifacts
+                - rateLimits
+              additionalProperties: false
+          required:
+            - status
+            - signals
+          additionalProperties: false
+          description: "Your own gateway functions, observed passively: no upstream is contacted and no tool called"
+        attention:
+          type: object
+          properties:
+            open:
+              type: integer
+            acknowledged:
+              type: integer
+            truncated:
+              type: boolean
+              description: "More conditions hold than the 100 active incidents the inbox keeps"
+            unevaluated:
+              type: array
+              items:
+                type: string
+                enum:
+                  - connection_failure
+                  - auth_stale
+                  - auth_expiring
+                  - schema_drift
+                  - approval_waiting
+                  - job_stuck
+                  - job_failed
+                  - event_delivery_failure
+                  - artifact_quota
+                  - rate_limited
+                  - exporter_failure
+              description: "Rules whose signal could not be read this time"
+          required:
+            - open
+            - acknowledged
+            - truncated
+            - unevaluated
+          additionalProperties: false
+      required:
+        - schema
+        - checkedAt
+        - liveness
+        - readiness
+        - instance
+        - functional
+        - attention
+      additionalProperties: false
+    Incident:
+      type: object
+      properties:
+        id:
+          type: string
+        fingerprint:
+          type: string
+          description: "Rule and resource; unique among your incidents"
+        rule:
+          type: string
+          enum:
+            - connection_failure
+            - auth_stale
+            - auth_expiring
+            - schema_drift
+            - approval_waiting
+            - job_stuck
+            - job_failed
+            - event_delivery_failure
+            - artifact_quota
+            - rate_limited
+            - exporter_failure
+        severity:
+          type: string
+          enum:
+            - info
+            - warning
+            - error
+        status:
+          type: string
+          enum:
+            - open
+            - acknowledged
+            - resolved
+        resource:
+          type: object
+          properties:
+            type:
+              type: string
+              enum:
+                - connection
+                - approvals
+                - jobs
+                - subscription
+                - artifacts
+                - rate_limit
+                - exporter
+            id:
+              type: string
+              minLength: 1
+              maxLength: 128
+              pattern: "^[A-Za-z0-9._:/-]+$"
+            name:
+              type:
+                - string
+                - "null"
+          required:
+            - type
+            - id
+            - name
+          additionalProperties: false
+        title:
+          type: string
+        summary:
+          type: string
+        facts:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type:
+              - string
+              - number
+              - boolean
+              - "null"
+        evidence:
+          type: object
+          properties:
+            auditIds:
+              type: array
+              items:
+                type: string
+              description: "Your latest related audit records; read one with observability_get_log"
+            traceId:
+              description: "Trace id of the latest related record, for observability_get_trace"
+              type:
+                - string
+                - "null"
+            logSearch:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+              description: "Filters for observability_search_audit (GET /api/v1/observability/audit) that find related records"
+          required:
+            - auditIds
+            - traceId
+            - logSearch
+          additionalProperties: false
+        nextStep:
+          type: object
+          properties:
+            description:
+              type: string
+              description: "What to do next, naming the exact route or tool"
+            method:
+              anyOf:
+                - type: string
+                  enum:
+                    - GET
+                    - POST
+                    - PATCH
+                    - DELETE
+                - type: "null"
+            path:
+              description: "Management or diagnostics route under the gateway origin"
+              type:
+                - string
+                - "null"
+            tool:
+              description: "MCP tool that shows more, when one exists"
+              type:
+                - string
+                - "null"
+          required:
+            - description
+            - method
+            - path
+            - tool
+          additionalProperties: false
+          description: "A suggested permitted next step: a link or command only; the gateway never runs it for you"
+        firstSeenAt:
+          type: string
+        lastSeenAt:
+          type: string
+        acknowledgedAt:
+          type:
+            - string
+            - "null"
+        resolvedAt:
+          type:
+            - string
+            - "null"
+        resolution:
+          anyOf:
+            - type: string
+              enum:
+                - recovered
+                - manual
+                - disabled
+                - resource_removed
+            - type: "null"
+          description: "`recovered`: the condition cleared; `manual`: resolved by you; `disabled`: its feature or connection was turned off; `resource_removed`: its connection was deleted"
+        reopenCount:
+          type: integer
+          description: "Times the condition came back after the incident was resolved"
+      required:
+        - id
+        - fingerprint
+        - rule
+        - severity
+        - status
+        - resource
+        - title
+        - summary
+        - facts
+        - evidence
+        - nextStep
+        - firstSeenAt
+        - lastSeenAt
+        - acknowledgedAt
+        - resolvedAt
+        - resolution
+        - reopenCount
+      additionalProperties: false
+    IncidentPage:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Incident"
+          description: "Most recently seen first"
+        nextCursor:
+          type:
+            - string
+            - "null"
+        truncated:
+          type: boolean
+          description: "More conditions hold than the 100 active incidents the inbox keeps"
+      required:
+        - schema
+        - items
+        - nextCursor
+        - truncated
+      additionalProperties: false
+    IncidentEnvelope:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        incident:
+          "$ref": "#/components/schemas/Incident"
+      required:
+        - schema
+        - incident
+      additionalProperties: false
+    AttentionRuleSettings:
+      type: object
+      properties:
+        rule:
+          type: string
+          enum:
+            - connection_failure
+            - auth_stale
+            - auth_expiring
+            - schema_drift
+            - approval_waiting
+            - job_stuck
+            - job_failed
+            - event_delivery_failure
+            - artifact_quota
+            - rate_limited
+            - exporter_failure
+        threshold:
+          description: "The effective threshold; null when the rule has none"
+          type:
+            - number
+            - "null"
+        thresholdDefault:
+          type:
+            - number
+            - "null"
+        thresholdUnit:
+          anyOf:
+            - type: string
+              enum:
+                - minutes
+                - hours
+                - percent
+            - type: "null"
+        sustainMinutes:
+          type: integer
+        minSamples:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Null when the rule counts no items"
+        severity:
+          anyOf:
+            - type: string
+              enum:
+                - info
+                - warning
+                - error
+            - type: "null"
+          description: "The severity override, or null"
+        cooldownMinutes:
+          type: integer
+        snoozedUntil:
+          type:
+            - string
+            - "null"
+        notify:
+          type: boolean
+          description: "False for a rule that is never notified, whatever is set"
+        updatedAt:
+          description: "When you last changed it; null while every value is the default"
+          type:
+            - string
+            - "null"
+      required:
+        - rule
+        - threshold
+        - thresholdDefault
+        - thresholdUnit
+        - sustainMinutes
+        - minSamples
+        - severity
+        - cooldownMinutes
+        - snoozedUntil
+        - notify
+        - updatedAt
+      additionalProperties: false
+    AttentionRulesPage:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/AttentionRuleSettings"
+      required:
+        - schema
+        - items
+      additionalProperties: false
+    AttentionRuleEnvelope:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        rule:
+          "$ref": "#/components/schemas/AttentionRuleSettings"
+      required:
+        - schema
+        - rule
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object
@@ -13512,7 +14640,7 @@ components:
           description: "https endpoint that receives signed deliveries"
         types:
           minItems: 1
-          maxItems: 3
+          maxItems: 4
           type: array
           items:
             type: string
@@ -13520,6 +14648,7 @@ components:
               - approval.required
               - mcp.tool.schema_changed
               - mcp.server.disconnected
+              - attention.incident.opened
           description: "Event types to deliver; see GET /events/types"
       required:
         - url
@@ -14025,4 +15154,53 @@ components:
           description: "Retention after finalize, 300 to 604800 seconds; defaults to 86400 (24 hours)"
       required:
         - url
+      additionalProperties: false
+    AttentionRuleUpdate:
+      type: object
+      properties:
+        threshold:
+          description: "The rule threshold in its unit (see `thresholdUnit`); null restores the default"
+          type:
+            - number
+            - "null"
+        sustainMinutes:
+          description: "Minutes a condition must hold before its incident opens; 0 or null opens at once"
+          anyOf:
+            - type: integer
+              minimum: 0
+              maximum: 1440
+            - type: "null"
+        minSamples:
+          description: "Fewest items behind a finding for it to count, on rules that count them; null restores 1"
+          anyOf:
+            - type: integer
+              minimum: 1
+              maximum: 1000
+            - type: "null"
+        severity:
+          description: "Severity every incident of the rule gets; null keeps the rule's own"
+          anyOf:
+            - type: string
+              enum:
+                - info
+                - warning
+                - error
+            - type: "null"
+        cooldownMinutes:
+          description: "Minutes a resolved incident is kept from re-opening; 0 or null re-opens at once"
+          anyOf:
+            - type: integer
+              minimum: 0
+              maximum: 10080
+            - type: "null"
+        snoozeMinutes:
+          description: "Snooze the rule for this many minutes from now: no incident opens or re-opens and none is notified; 0 or null ends a snooze"
+          anyOf:
+            - type: integer
+              minimum: 0
+              maximum: 43200
+            - type: "null"
+        notify:
+          description: "Whether opening an incident of the rule records an `attention.incident.opened` event for your subscriptions"
+          type: boolean
       additionalProperties: false

@@ -1,5 +1,9 @@
 // Bundles the Node adapter into self-contained ESM files, so the runtime image needs no node_modules.
 import { build } from 'esbuild';
+import { buildConsole } from '../../packages/console/build.mjs';
+
+// The web console bundle is embedded in the gateway, so it is generated first.
+await buildConsole();
 
 await build({
   entryPoints: { main: 'src/main.ts', healthcheck: 'src/healthcheck-main.ts' },
