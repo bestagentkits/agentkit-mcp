@@ -1,0 +1,598 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { sealedUsageCursorCodec } from '../../src/observability/cursor.js';
+import { ObservabilityQueryError } from '../../src/observability/query-service.js';
+import {
+  minSampleFor,
+  USAGE_EVENTS,
+  USAGE_MEASURE_IDS,
+  USAGE_MEASURES,
+} from '../../src/observability/usage-dictionary.js';
+import { csvCell } from '../../src/observability/usage-export.js';
+import { createUsageService, type UsageServiceOptions } from '../../src/observability/usage-query.js';
+import {
+  MAX_USAGE_DRILLDOWN_TOOLS,
+  TelemetryControls,
+  USAGE_TOP_ERROR_CODES,
+  USAGE_TOP_TOOLS,
+  UsageReport,
+  UsageToolPage,
+} from '../../src/observability/usage-views.js';
+import type { TelemetryStatus } from '../../src/observability/views.js';
+import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
+import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
+import { KEYRING } from '../gateway/gateway-harness.js';
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const NOW = Date.UTC(2026, 11, 6, 12, 0, 0);
+const SINCE = new Date(NOW - 2 * DAY).toISOString();
+const UNTIL = new Date(NOW).toISOString();
+
+const TELEMETRY: TelemetryStatus = {
+  schema: 'diagnostics/v1',
+  localDiagnostics: true,
+  collector: null,
+  traces: { exporting: false, protocol: null, endpointHost: null, unauthenticatedSampleRatio: null, health: null },
+  metrics: { exporting: false, health: null },
+  logs: { exporting: false, health: null },
+  localTraces: {
+    storing: true,
+    recording: { scope: 'process', since: new Date(NOW).toISOString(), failed: 0, lastFailureAt: null },
+    successSampleRatio: 0.1,
+    slowThresholdMs: 2000,
+    maxTracesPerOwner: 250,
+    retentionDays: 7,
+  },
+};
+
+interface Row {
+  subject?: string;
+  at?: number;
+  action?: string;
+  outcome: string;
+  detail?: Record<string, unknown> | string | null;
+}
+
+let seq = 0;
+async function insert(db: SqlDatabase, rows: readonly Row[]) {
+  for (let i = 0; i < rows.length; i += 200) {
+    await db.batch(
+      rows.slice(i, i + 200).map((row) => {
+        seq += 1;
+        const detail =
+          row.detail === undefined || row.detail === null
+            ? null
+            : typeof row.detail === 'string'
+              ? row.detail
+              : JSON.stringify(row.detail);
+        return db
+          .prepare(
+            `INSERT INTO audit_events (id, at, subject, client_id, principal_kind, action, target, outcome, detail)
+             VALUES (?, ?, ?, 'client-1', 'user', ?, NULL, ?, ?)`,
+          )
+          .bind(
+            `a${seq}`,
+            row.at ?? NOW - HOUR,
+            row.subject ?? 'user-1',
+            row.action ?? 'gateway.tool.invoke',
+            row.outcome,
+            detail,
+          );
+      }),
+    );
+  }
+}
+
+const call = (tool: string, outcome: string, detail: Record<string, unknown> = {}, extra: Partial<Row> = {}): Row => ({
+  outcome,
+  detail: { connectionId: 'conn-1', tool, ...detail },
+  ...extra,
+});
+
+/** A database wrapper that counts every statement, a batch's statements one by one. */
+function counting(db: SqlDatabase) {
+  const counter = { n: 0 };
+  const wrapped: SqlDatabase = {
+    ...db,
+    prepare(sql: string) {
+      const statement = db.prepare(sql);
+      const wrap = (s: ReturnType<SqlDatabase['prepare']>): ReturnType<SqlDatabase['prepare']> =>
+        new Proxy(s, {
+          get(target, key, receiver) {
+            if (key === 'bind')
+              return (...args: unknown[]) => wrap((target.bind as (...a: unknown[]) => typeof s)(...args));
+            if (key === 'all' || key === 'first' || key === 'run' || key === 'raw') {
+              counter.n += 1;
+            }
+            const value = Reflect.get(target, key, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      return wrap(statement);
+    },
+    batch(statements) {
+      counter.n += statements.length;
+      return db.batch(statements);
+    },
+  };
+  return { db: wrapped, counter };
+}
+
+async function setup(overrides: Partial<UsageServiceOptions> = {}) {
+  const db = openNodeSqlite();
+  await ensureSchema(db);
+  const vault = createCredentialVault(await parseKeyring(KEYRING));
+  const options = (database: SqlDatabase): UsageServiceOptions => ({
+    db: database,
+    now: () => NOW,
+    cursors: sealedUsageCursorCodec(vault),
+    retentionDays: 90,
+    diagnosticRetentionDays: 7,
+    eventsEnabled: false,
+    localTraces: false,
+    telemetryStatus: () => TELEMETRY,
+    ...overrides,
+  });
+  return {
+    db,
+    vault,
+    service: createUsageService(options(db)),
+    serviceOn: (database: SqlDatabase) => createUsageService(options(database)),
+  };
+}
+
+const fig = (report: UsageReport, measure: string) => {
+  const found = report.figures.find((figure) => figure.measure === measure);
+  if (!found) throw new Error(`no figure ${measure}`);
+  return found;
+};
+const value = (report: UsageReport, measure: string) => fig(report, measure).value;
+
+const errorOf = async (work: Promise<unknown>) => {
+  try {
+    await work;
+  } catch (error) {
+    if (error instanceof ObservabilityQueryError) return error.code;
+    throw error;
+  }
+  return null;
+};
+
+/** Base64url of text, built at runtime so no secret-shaped literal sits in the source. */
+const b64url = (text: string) => btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const alnum = (text: string) => btoa(text).replace(/[^A-Za-z0-9]/g, '');
+
+const SECRETS = {
+  jwt: `${b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${b64url(JSON.stringify({ sub: 'seeded-subject-0001', scope: 'all' }))}.${b64url('signature-bytes-for-a-test-token')}`,
+  github: `ghp_${alnum('a seeded github token value for usage tests')}`,
+  bearer: `Bearer ${alnum('a seeded bearer credential value')}`,
+  email: `someone${String.fromCharCode(64)}example.com`,
+};
+
+describe('usage data dictionary', () => {
+  it('has unique measure ids, a catalog that names only known measures, and sample thresholds', () => {
+    expect(USAGE_MEASURE_IDS.size).toBe(USAGE_MEASURES.length);
+    for (const event of USAGE_EVENTS)
+      for (const measure of event.measures) expect(USAGE_MEASURE_IDS.has(measure)).toBe(true);
+    expect([minSampleFor(0.5), minSampleFor(0.95), minSampleFor(0.99)]).toEqual([10, 100, 500]);
+    // Rates name a denominator that is itself a measure; nothing else does.
+    for (const measure of USAGE_MEASURES) {
+      if (measure.unit === 'ratio') expect(USAGE_MEASURE_IDS.has(measure.denominator ?? '')).toBe(true);
+      else expect(measure.denominator).toBeNull();
+      if (measure.availability === 'unavailable') expect(measure.provenance).toBe('none');
+    }
+  });
+
+  it('is documented measure by measure in docs/usage-data-dictionary.md', () => {
+    const doc = readFileSync(
+      fileURLToPath(new URL('../../../../docs/usage-data-dictionary.md', import.meta.url)),
+      'utf8',
+    );
+    for (const measure of USAGE_MEASURES) {
+      const row = doc.split('\n').find((line) => line.startsWith(`| \`${measure.id}\``));
+      expect(row, measure.id).toBeDefined();
+      const cells = (row ?? '').split('|').map((cell) => cell.trim());
+      expect(cells[2], measure.id).toBe(measure.unit);
+      expect(cells[4], measure.id).toBe(measure.denominator === null ? '' : `\`${measure.denominator}\``);
+      expect(cells[5], measure.id).toBe(measure.provenance);
+      expect(cells[6], measure.id).toBe(measure.availability);
+    }
+  });
+
+  it('is served as a view with the same measures', async () => {
+    const { service } = await setup();
+    const view = service.dictionary();
+    expect(view.measures.map((m) => m.id)).toEqual(USAGE_MEASURES.map((m) => m.id));
+    expect(view.percentiles).toEqual([
+      { percentile: 0.5, minSampleSize: 10 },
+      { percentile: 0.95, minSampleSize: 100 },
+      { percentile: 0.99, minSampleSize: 500 },
+    ]);
+  });
+});
+
+describe('usage rollups', () => {
+  it('counts attempts, executions and outcomes, approvals and skill changes from the audit records', async () => {
+    const { db, service } = await setup();
+    await insert(db, [
+      call('echo', 'success', { durationMs: 10 }),
+      call('echo', 'success', { durationMs: 20 }),
+      call('echo', 'success', { durationMs: 30, via: 'direct', alias: 'upstream__echo' }),
+      call('fails', 'error', { upstreamError: true, durationMs: 5 }),
+      call('fails', 'error', { upstreamError: true, durationMs: 6, via: 'direct' }),
+      call('slow', 'error', { code: 'timeout', outcomeUnknown: true, durationMs: 9000 }),
+      call('slow', 'error', { code: 'upstream_error', durationMs: 40 }),
+      call('write', 'denied', { reason: 'policy_denied' }),
+      { outcome: 'denied', detail: { reason: 'server_not_found' } },
+      call('write', 'approval_required', { reason: 'risky' }),
+      { action: 'gateway.approval.decide', outcome: 'success', detail: { decision: 'approved' } },
+      { action: 'gateway.approval.decide', outcome: 'success', detail: { decision: 'denied' } },
+      { action: 'gateway.approval.decide', outcome: 'denied', detail: { decision: 'approved', reason: 'not_found' } },
+      { action: 'gateway.approval.consume', outcome: 'success' },
+      { action: 'gateway.skill.install', outcome: 'success' },
+      { action: 'gateway.connection.test', outcome: 'error', detail: { code: 'unreachable' } },
+      // Outside the window, and a malformed detail inside it: neither breaks the read.
+      call('echo', 'success', { durationMs: 1 }, { at: NOW - 5 * DAY }),
+      { outcome: 'success', detail: '{not json' },
+    ]);
+    const report = UsageReport.parse(await service.report('user-1', { since: SINCE, until: UNTIL }));
+    expect(value(report, 'tools.invoke.attempted')).toBe(11);
+    expect(value(report, 'tools.invoke.attempted.direct')).toBe(2);
+    expect(value(report, 'tools.invoke.attempted.meta')).toBe(9);
+    expect(value(report, 'tools.invoke.succeeded')).toBe(4);
+    expect(value(report, 'tools.invoke.tool_error')).toBe(2);
+    expect(value(report, 'tools.invoke.failed')).toBe(2);
+    expect(value(report, 'tools.invoke.outcome_unknown')).toBe(1);
+    expect(value(report, 'tools.invoke.executed')).toBe(8);
+    expect(value(report, 'tools.invoke.denied')).toBe(2);
+    expect(value(report, 'tools.invoke.approval_required')).toBe(1);
+    expect(value(report, 'tools.invoke.success_rate')).toBe(0.5);
+    expect(fig(report, 'tools.invoke.success_rate').denominator).toBe('tools.invoke.executed');
+    expect(value(report, 'approvals.approved')).toBe(1);
+    expect(value(report, 'approvals.denied')).toBe(1);
+    expect(value(report, 'approvals.executed')).toBe(1);
+    expect(value(report, 'skills.library_changes')).toBe(1);
+    expect(value(report, 'audit.errors')).toBe(5);
+    expect(value(report, 'audit.denials')).toBe(3);
+    expect(fig(report, 'tools.invoke.attempted')).toMatchObject({
+      unit: 'count',
+      availability: 'measured',
+      provenance: 'audit_events',
+      freshness: 'live',
+      coverage: { complete: true, reasons: [] },
+    });
+    expect(report.daily).toEqual([
+      { day: '2026-12-06', attempted: 11, succeeded: 4, toolError: 2, failed: 2, denied: 2 },
+    ]);
+    const echo = report.tools.items.find((row) => row.tool === 'echo');
+    expect(echo).toEqual({
+      connectionId: 'conn-1',
+      tool: 'echo',
+      attempted: 3,
+      direct: 1,
+      succeeded: 3,
+      toolError: 0,
+      failed: 0,
+      denied: 0,
+      approvalRequired: 0,
+    });
+    expect(report.errorCodes.items).toContainEqual({ errorCode: 'tool_error', errors: 2, denials: 0 });
+    expect(report.errorCodes.items).toContainEqual({ errorCode: 'timeout', errors: 1, denials: 0 });
+    expect(report.errorCodes.other).toBeNull();
+  });
+
+  it('keeps unavailable apart from zero and never reports a cost', async () => {
+    const { service } = await setup();
+    const report = await service.report('user-1', { since: SINCE, until: UNTIL });
+    for (const measure of ['requests.total', 'tasks.accepted', 'cache.hits', 'cost.attributed']) {
+      expect(fig(report, measure)).toMatchObject({
+        value: null,
+        availability: 'unavailable',
+        provenance: 'none',
+        freshness: 'not_applicable',
+        coverage: { complete: false, reasons: ['not_recorded'] },
+      });
+    }
+    // Local traces and MCP Events off: unavailable, not zero.
+    expect(fig(report, 'requests.stored_traces')).toMatchObject({
+      value: null,
+      coverage: { reasons: ['feature_off'] },
+    });
+    expect(fig(report, 'events.deliveries.delivered')).toMatchObject({
+      value: null,
+      coverage: { reasons: ['feature_off'] },
+    });
+    // Nothing executed: a rate has no denominator, so it is null; counts are a measured 0.
+    expect(value(report, 'tools.invoke.success_rate')).toBeNull();
+    expect(fig(report, 'tools.invoke.attempted')).toMatchObject({ value: 0, availability: 'measured' });
+    expect(report.cost).toEqual(
+      expect.objectContaining({ status: 'unknown', amount: null, currency: null, basis: null }),
+    );
+    expect(report.partialReasons).toContain('feature_off');
+
+    const { service: on } = await setup({ eventsEnabled: true, localTraces: true });
+    const enabled = await on.report('user-1', { since: SINCE, until: UNTIL });
+    expect(fig(enabled, 'events.deliveries.delivered')).toMatchObject({ value: 0, availability: 'measured' });
+    expect(fig(enabled, 'requests.stored_traces')).toMatchObject({
+      value: 0,
+      availability: 'sampled',
+      freshness: 'after_response',
+      coverage: { complete: false, reasons: ['sampled'] },
+    });
+  });
+
+  it('gives a percentile only when the sample supports it', async () => {
+    const { db, service } = await setup();
+    await insert(
+      db,
+      Array.from({ length: 9 }, (_, i) => call('echo', 'success', { durationMs: i + 1 })),
+    );
+    let report = await service.report('user-1', { since: SINCE, until: UNTIL });
+    expect(fig(report, 'tools.invoke.upstream_ms.p50')).toMatchObject({
+      value: null,
+      sampleSize: 9,
+      coverage: { reasons: ['insufficient_sample'] },
+    });
+    await insert(
+      db,
+      Array.from({ length: 111 }, (_, i) => call('echo', 'success', { durationMs: i + 10 })),
+    );
+    report = await service.report('user-1', { since: SINCE, until: UNTIL });
+    // 120 durations: 1..9 and 10..120. Nearest rank: p50 is the 60th, p95 the 114th.
+    expect(fig(report, 'tools.invoke.upstream_ms.p50')).toMatchObject({ value: 60, sampleSize: 120, unit: 'ms' });
+    expect(fig(report, 'tools.invoke.upstream_ms.p95')).toMatchObject({ value: 114, sampleSize: 120 });
+    expect(fig(report, 'tools.invoke.upstream_ms.p99')).toMatchObject({
+      value: null,
+      coverage: { reasons: ['insufficient_sample'] },
+    });
+  });
+
+  it('counts jobs, artifacts, deliveries and sampled traces of the owner only', async () => {
+    const { db, service } = await setup({ eventsEnabled: true, localTraces: true });
+    const at = NOW - HOUR;
+    for (const [id, owner, status] of [
+      ['j1', 'user-1', 'completed'],
+      ['j2', 'user-1', 'failed'],
+      ['j3', 'user-2', 'failed'],
+    ] as const) {
+      await db
+        .prepare(
+          `INSERT INTO jobs (id, owner, client_id, required_scope, kind, params, request_digest, origin, status, poll_interval_ms, created_at, updated_at, expires_at)
+           VALUES (?, ?, 'c', 'mcp:invoke', 'tool_call', '{}', 'd', 'task', ?, 1000, ?, ?, ?)`,
+        )
+        .bind(id, owner, status, at, at, NOW + DAY)
+        .run();
+    }
+    for (const [id, owner, size] of [
+      ['f1', 'user-1', 1000],
+      ['f2', 'user-1', 24],
+      ['f3', 'user-2', 99999],
+    ] as const) {
+      await db
+        .prepare(
+          `INSERT INTO artifacts (id, owner, client_id, mime_type, size, origin, status, sealed_meta, ttl_ms, created_at, updated_at, expires_at)
+           VALUES (?, ?, 'c', 'text/plain', ?, 'upload', 'ready', 'x', 1000, ?, ?, ?)`,
+        )
+        .bind(id, owner, size, at, at, NOW + DAY)
+        .run();
+    }
+    const span = (method: string, tool?: string) =>
+      JSON.stringify([
+        { i: 'r', n: 'POST /mcp', a: { 'mcp.method.name': method, ...(tool ? { 'gen_ai.tool.name': tool } : {}) } },
+      ]);
+    const traces: [string, string, string][] = [
+      ['s1', 'user-1', span('tools/call', 'mcp_search_tools')],
+      ['s2', 'user-1', span('tools/call', 'mcp_get_tool')],
+      ['s3', 'user-1', span('tools/list')],
+      ['s4', 'user-1', 'not json'],
+      ['s5', 'user-2', span('tools/call', 'mcp_search_tools')],
+    ];
+    for (const [id, owner, spans] of traces) {
+      await db
+        .prepare(
+          `INSERT INTO trace_summaries (owner, span_id, trace_id, name, started_at, duration_ms, status, outcome, error, kept,
+             priority, invocation_id, connection_ids, span_count, dropped_spans, partial, upstream_ms, wait_ms, overhead_ms,
+             stored_at, spans)
+           VALUES (?, ?, 't', 'POST /mcp', ?, 5, 'ok', 'success', 0, 'sample', 0, NULL, '[]', 1, 0, 0, 0, 0, 5, ?, ?)`,
+        )
+        .bind(owner, id, at, at, spans)
+        .run();
+    }
+    const report = await service.report('user-1', { since: SINCE, until: UNTIL });
+    expect(value(report, 'jobs.created')).toBe(2);
+    expect(value(report, 'jobs.completed')).toBe(1);
+    expect(value(report, 'jobs.failed')).toBe(1);
+    expect(value(report, 'jobs.cancelled')).toBe(0);
+    expect(fig(report, 'jobs.created').coverage.reasons).toEqual(['expires']);
+    expect(value(report, 'artifacts.created')).toBe(2);
+    expect(fig(report, 'artifacts.bytes')).toMatchObject({ value: 1024, unit: 'bytes' });
+    expect(value(report, 'requests.stored_traces')).toBe(4);
+    expect(value(report, 'tools.search.stored_traces')).toBe(1);
+    expect(value(report, 'tools.inspect.stored_traces')).toBe(1);
+  });
+});
+
+describe('usage isolation and caps', () => {
+  it('never mixes another owner into figures, breakdowns or comparisons', async () => {
+    const { db, service } = await setup();
+    await insert(db, [
+      call('mine', 'success', { durationMs: 3 }),
+      ...Array.from({ length: 30 }, (_, i) =>
+        call(`theirs-${i}`, 'error', { code: `their_code_${i}` }, { subject: 'user-2' }),
+      ),
+      call('theirs-old', 'success', {}, { subject: 'user-2', at: NOW - 3 * DAY }),
+    ]);
+    const report = await service.report('user-1', { since: SINCE, until: UNTIL, compare: 'previous' });
+    expect(value(report, 'tools.invoke.attempted')).toBe(1);
+    expect(report.tools.items.map((row) => row.tool)).toEqual(['mine']);
+    expect(report.tools.distinctTools).toBe(1);
+    expect(report.errorCodes.items).toEqual([]);
+    expect(report.comparison?.changes.find((c) => c.measure === 'tools.invoke.attempted')).toEqual({
+      measure: 'tools.invoke.attempted',
+      current: 1,
+      previous: 0,
+      delta: 1,
+    });
+    expect(JSON.stringify(report)).not.toContain('their');
+    const page = await service.tools('user-1', { since: SINCE, until: UNTIL });
+    expect(page.items.map((row) => row.tool)).toEqual(['mine']);
+    const empty = await service.report('user-3', { since: SINCE, until: UNTIL });
+    expect(value(empty, 'audit.errors')).toBe(0);
+  });
+
+  it('caps tools and error codes and folds the rest into other', async () => {
+    const { db, service } = await setup();
+    const rows: Row[] = [];
+    for (let t = 0; t < 25; t++) {
+      // Tool t has 30 - t attempts, so the ranking is deterministic.
+      for (let k = 0; k < 30 - t; k++)
+        rows.push(call(`tool-${String(t).padStart(2, '0')}`, 'success', { durationMs: 1 }));
+    }
+    for (let c = 0; c < 23; c++) rows.push(call('broken', 'error', { code: `code_${c}` }));
+    await insert(db, rows);
+    const report = await service.report('user-1', { since: SINCE, until: UNTIL });
+    expect(report.tools.items).toHaveLength(USAGE_TOP_TOOLS);
+    expect(report.tools.distinctTools).toBe(26);
+    const listed = report.tools.items.reduce((sum, row) => sum + row.attempted, 0);
+    expect(report.tools.other?.attempted).toBe((value(report, 'tools.invoke.attempted') ?? 0) - listed);
+    expect(report.errorCodes.items).toHaveLength(USAGE_TOP_ERROR_CODES);
+    expect(report.errorCodes.other).toEqual({ errors: 3, denials: 0 });
+    expect(report.partialReasons).toContain('capped');
+  });
+
+  it('pages the tool drilldown with sealed, owner-bound cursors and stops at the cap', async () => {
+    const { db, service } = await setup();
+    const rows: Row[] = [];
+    for (let t = 0; t < MAX_USAGE_DRILLDOWN_TOOLS + 10; t++) {
+      rows.push(call(`t${String(t).padStart(3, '0')}`, 'success', t % 2 === 0 ? { via: 'direct' } : {}));
+    }
+    await insert(db, rows);
+    const first = UsageToolPage.parse(await service.tools('user-1', { since: SINCE, until: UNTIL, limit: 100 }));
+    expect(first.items).toHaveLength(100);
+    expect(first.partialReasons).toEqual(['capped']);
+    const cursor = first.nextCursor ?? '';
+    expect(cursor).not.toBe('');
+    const second = await service.tools('user-1', { cursor, limit: 100 });
+    expect(second.items).toHaveLength(100);
+    expect(second.items[0]?.tool).not.toBe(first.items[0]?.tool);
+    expect(second.nextCursor).toBeNull();
+    expect(new Set([...first.items, ...second.items].map((row) => row.tool)).size).toBe(MAX_USAGE_DRILLDOWN_TOOLS);
+
+    expect(await errorOf(service.tools('user-2', { cursor }))).toBe('invalid_cursor');
+    expect(await errorOf(service.tools('user-1', { cursor, via: 'direct' }))).toBe('invalid_cursor');
+    expect(await errorOf(service.tools('user-1', { cursor, until: new Date(NOW - HOUR).toISOString() }))).toBe(
+      'invalid_cursor',
+    );
+    expect(await errorOf(service.tools('user-1', { cursor: `${cursor.slice(0, -2)}AA` }))).toBe('invalid_cursor');
+    // Repeating the filters exactly is fine.
+    expect((await service.tools('user-1', { cursor, since: SINCE, until: UNTIL, limit: 100 })).items).toHaveLength(100);
+
+    const direct = await service.tools('user-1', { since: SINCE, until: UNTIL, via: 'direct', limit: 100 });
+    expect(direct.items.every((row) => row.direct === row.attempted)).toBe(true);
+  });
+
+  it('bounds windows and flags retention', async () => {
+    const { service } = await setup({ retentionDays: 30, diagnosticRetentionDays: 7 });
+    expect(
+      await errorOf(service.report('user-1', { since: new Date(NOW - 32 * DAY).toISOString(), until: UNTIL })),
+    ).toBe('invalid_request');
+    expect(await errorOf(service.report('user-1', { since: UNTIL, until: SINCE }))).toBe('invalid_request');
+    const future = await service.report('user-1', { until: new Date(NOW + DAY).toISOString() });
+    expect(future.window).toEqual({ since: new Date(NOW - 7 * DAY).toISOString(), until: UNTIL });
+    const old = await service.report('user-1', {
+      since: new Date(NOW - 31 * DAY).toISOString(),
+      until: UNTIL,
+      compare: 'previous',
+    });
+    expect(old.partialReasons).toContain('retention');
+    expect(fig(old, 'tools.invoke.attempted').coverage).toEqual({ complete: false, reasons: ['retention'] });
+    expect(old.comparison?.partial).toBe(true);
+    // Errors include diagnostic rows, which are kept 7 days.
+    const week = await service.report('user-1', { since: new Date(NOW - 8 * DAY).toISOString(), until: UNTIL });
+    expect(fig(week, 'audit.errors').coverage.reasons).toEqual(['retention']);
+    expect(fig(week, 'tools.invoke.attempted').coverage.reasons).toEqual([]);
+  });
+
+  it('reads at most ten statements for a report and one for a drilldown page', async () => {
+    const { db, serviceOn } = await setup({ eventsEnabled: true, localTraces: true });
+    await insert(db, [call('echo', 'success', { durationMs: 1 })]);
+    const { db: counted, counter } = counting(db);
+    const service = serviceOn(counted);
+    await service.report('user-1', { since: SINCE, until: UNTIL, compare: 'previous' });
+    expect(counter.n).toBeLessThanOrEqual(10);
+    counter.n = 0;
+    await service.tools('user-1', { since: SINCE, until: UNTIL });
+    expect(counter.n).toBe(1);
+    counter.n = 0;
+    service.dictionary();
+    service.controls();
+    expect(counter.n).toBe(0);
+  });
+});
+
+describe('usage export', () => {
+  it('scrubs seeded secrets from names and codes in the report and both exports', async () => {
+    const { db, service } = await setup();
+    await insert(db, [
+      call(`lookup ${SECRETS.jwt}`, 'success'),
+      call(`gh ${SECRETS.github}`, 'success'),
+      call(`auth ${SECRETS.bearer}`, 'success'),
+      call(`mail ${SECRETS.email}`, 'error', { code: `failed for ${SECRETS.email}` }),
+      call('=HYPERLINK("http://x")', 'success'),
+      call('sum', 'success', { connectionId: '=SUM(A1:A9)' }),
+    ]);
+    const report = await service.report('user-1', { since: SINCE, until: UNTIL });
+    const csv = await service.exportReport('user-1', { since: SINCE, until: UNTIL, format: 'csv' });
+    const json = await service.exportReport('user-1', { since: SINCE, until: UNTIL, format: 'json' });
+    for (const text of [JSON.stringify(report), csv.content, json.content]) {
+      for (const secret of Object.values(SECRETS)) expect(text).not.toContain(secret);
+      expect(text).toContain('[redacted]');
+    }
+    expect(csv).toMatchObject({ format: 'csv', mediaType: 'text/csv', filename: 'usage-2026-12-04-2026-12-06.csv' });
+    expect(json).toMatchObject({ format: 'json', mediaType: 'application/json' });
+    expect(UsageReport.parse(JSON.parse(json.content)).figures.length).toBe(report.figures.length);
+    const lines = csv.content.trimEnd().split('\r\n');
+    expect(lines[0]).toBe('section,measure,key,value,unit,availability,provenance,freshness,coverage');
+    // A key that would start a formula is guarded with an apostrophe; one inside a key is inert.
+    expect(lines).toContain("tool,tools.attempted,'=SUM(A1:A9)/sum,1,count,measured,audit_events,live,");
+    expect(lines.some((line) => line.includes('conn-1/=HYPERLINK(＂http://x＂)'))).toBe(true);
+    expect(lines.some((line) => /^[^,]*,[^,]*,[=+@-]/.test(line))).toBe(false);
+    expect(lines).toContain('figure,cost.attributed,,,currency,unavailable,none,not_applicable,not_recorded');
+  });
+
+  it('guards and quotes CSV cells', () => {
+    expect(csvCell('=1+1')).toBe("'=1+1");
+    expect(csvCell('-2')).toBe("'-2");
+    expect(csvCell('@x')).toBe("'@x");
+    expect(csvCell('a,b')).toBe('"a,b"');
+    expect(csvCell('say "hi"')).toBe('"say ""hi"""');
+    expect(csvCell(-2)).toBe('-2');
+    expect(csvCell(null)).toBe('');
+    expect(csvCell(Number.NaN)).toBe('');
+  });
+});
+
+describe('telemetry controls', () => {
+  it('reports local diagnostics, OTLP per signal and product analytics off and absent, with no volume', async () => {
+    const { service } = await setup({ retentionDays: 90, diagnosticRetentionDays: 7 });
+    const controls = TelemetryControls.parse(service.controls());
+    expect(controls.localDiagnostics).toMatchObject({
+      enabled: true,
+      auditRetentionDays: 90,
+      diagnosticRetentionDays: 7,
+    });
+    expect(controls.productAnalytics).toMatchObject({
+      enabled: false,
+      receiver: null,
+      outboundCalls: false,
+      configurable: false,
+    });
+    expect(controls.otlpExport.traces.exporting).toBe(false);
+    expect(controls.changes.api).toBeNull();
+    const text = JSON.stringify(controls);
+    for (const key of ['stored', 'sampledOut', 'skipped', 'sent', 'queued']) expect(text).not.toContain(`"${key}"`);
+  });
+});

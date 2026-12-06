@@ -7,8 +7,10 @@ export {
   sealedAuditCursorCodecs,
   sealedCursorCodec,
   sealedTraceCursorCodec,
+  sealedUsageCursorCodec,
   type TraceCursorFilters,
   type TracePageCursor,
+  type UsageToolsCursor,
 } from './cursor.js';
 export {
   type AuditRow,
@@ -35,4 +37,8 @@ export {
 } from './trace-query.js';
 export { createTraceStore, type TraceStore, type TraceStoreOptions, type TraceStoreStats } from './trace-store.js';
 export * from './trace-views.js';
+export * from './usage-dictionary.js';
+export { csvCell, toCsv, USAGE_CSV_COLUMNS } from './usage-export.js';
+export { createUsageService, resolveUsageWindow, type UsageService, type UsageServiceOptions } from './usage-query.js';
+export * from './usage-views.js';
 export * from './views.js';
