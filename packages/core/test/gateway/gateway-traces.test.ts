@@ -11,8 +11,11 @@ const READ = 'observability:read';
 
 type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
 
+/** The success sample never draws, so only failures and refusals are stored: no setup request is. */
+const NO_SAMPLE = { traceStore: { random: () => 1 } };
+
 async function setup(env: Record<string, string> = ON, extra: Parameters<typeof createGatewayHarness>[2] = {}) {
-  const h = await createGatewayHarness(env, {}, extra);
+  const h = await createGatewayHarness(env, {}, { ...NO_SAMPLE, ...extra });
   for (const sub of ['user-1', 'user-2']) {
     const manager = await h.token('mcp:manage', sub, 'console');
     const added = await h.addConnection(manager);
@@ -52,13 +55,15 @@ async function call(h: Harness, sub: string, tool: string, headers: Record<strin
   return JSON.parse(json ?? '{}') as { result?: { isError?: boolean } };
 }
 
-/** Waits for the best-effort trace writes that run after the response. */
-async function stored(h: Harness, count: number) {
+const MCP_ROWS = "SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ? AND name = 'POST /mcp' AND outcome = ?";
+
+/** Waits for the owner's MCP request traces with this outcome, written after the response. */
+async function stored(h: Harness, owner: string, count: number, outcome = 'tool_error') {
   for (let i = 0; i < 200; i++) {
-    if (((await countRows(h, 'SELECT COUNT(*) AS n FROM trace_summaries')) ?? 0) >= count) return;
+    if (((await countRows(h, MCP_ROWS, owner, outcome)) ?? 0) >= count) return;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  throw new Error(`expected ${count} stored traces`);
+  throw new Error(`expected ${count} stored ${outcome} traces of ${owner}`);
 }
 
 const window = () => ({
@@ -73,7 +78,7 @@ describe('trace explorer', () => {
     const h = await setup();
     const answer = await call(h, 'user-1', 'fails');
     expect(answer.result?.isError).toBe(true);
-    await stored(h, 1);
+    await stored(h, 'user-1', 1);
 
     const bearer = await h.token(READ);
     const { since, until } = window();
@@ -125,7 +130,8 @@ describe('trace explorer', () => {
       traceparent: `00-${SHARED_TRACE}-${CALLER_PARENT}-01`,
       baggage: '=;;,,%%%==not baggageÿ',
     });
-    await stored(h, 2);
+    await stored(h, 'user-1', 1);
+    await stored(h, 'user-2', 1);
 
     const one = await h.api('GET', `/observability/traces/${SHARED_TRACE}`, await h.token(READ, 'user-1'));
     const two = await h.api('GET', `/observability/traces/${SHARED_TRACE}`, await h.token(READ, 'user-2'));
@@ -149,7 +155,7 @@ describe('trace explorer', () => {
 
     // A cursor sealed for one owner does not open for another.
     await call(h, 'user-1', 'fails');
-    await stored(h, 3);
+    await stored(h, 'user-1', 2);
     const first = await h.api(
       'GET',
       `/observability/traces?since=${encodeURIComponent(since)}&limit=1`,
@@ -193,7 +199,26 @@ describe('trace explorer', () => {
       const page = await h.api('GET', '/observability/traces', await h.token(READ));
       expect(page.status).toBe(200);
       expect(page.json.items).toEqual([]);
+      expect(await countRows(h, "SELECT COUNT(*) AS n FROM trace_summaries WHERE name = 'POST /mcp'")).toBe(0);
+      // The status reports the failed writes, not just that storage is on.
+      const status = await h.api('GET', '/observability/telemetry', await h.token(READ));
+      expect(status.json.localTraces).toMatchObject({ storing: true, recording: { scope: 'process', stored: 0 } });
+      expect(status.json.localTraces.recording.failed).toBeGreaterThanOrEqual(1);
+      expect(status.json.localTraces.recording.lastFailureAt).toEqual(expect.any(String));
     }
+  });
+
+  it('samples successful requests through the injected draw', async () => {
+    const h = await setup(ON, { traceStore: { random: () => 0 } });
+    expect((await call(h, 'user-1', 'echo')).result?.isError).toBeFalsy();
+    await stored(h, 'user-1', 1, 'success');
+    const page = await h.api(
+      'GET',
+      `/observability/traces?since=${encodeURIComponent(window().since)}`,
+      await h.token(READ),
+    );
+    const mcp = page.json.items.filter((item: { name: string }) => item.name === 'POST /mcp');
+    expect(mcp).toMatchObject([{ outcome: 'success', kept: 'sample', error: false }]);
   });
 
   it('requires observability:read and the surface flag', async () => {

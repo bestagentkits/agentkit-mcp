@@ -143,7 +143,7 @@ export async function createGatewayHarness(
   // answers outbound requests it recognizes (for example a fake IdP's JWKS) before the upstream.
   // `extraModules` are served next to the gateway (MODULES must name them).
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
-    Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient'> & {
+    Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient' | 'traceStore'> & {
       wrapDb?: (db: SqlDatabase) => SqlDatabase;
       intercept?: (request: Request) => Response | undefined | Promise<Response | undefined>;
       extraModules?: GatewayModule[];
@@ -156,14 +156,16 @@ export async function createGatewayHarness(
     intercept,
     artifactStorage,
     skillxClient,
+    traceStore,
     extraModules = [],
     ...upstreamOptions
   } = extra;
-  const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient'> = {
+  const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient' | 'traceStore'> = {
     ...(skillxClient ? { skillxClient } : {}),
     ...(otlpFetch ? { otlpFetch } : {}),
     ...(listen ? { listen } : {}),
     ...(artifactStorage ? { artifactStorage } : {}),
+    ...(traceStore ? { traceStore } : {}),
   };
   const tools = { current: defaultTools() };
   const db = openNodeSqlite();
