@@ -620,8 +620,9 @@ only what the code in this repository does today.
 
 - **MCP Events webhooks** (`MCP_EVENTS_ENABLED=true` with `MODULES=gateway`, off by default): a
   person with an `mcp:manage` token (a person acting directly, not a service principal or delegated token, and without `mcp:invoke`)
-  subscribes an `https` endpoint to `approval.required`, `mcp.tool.schema_changed` and
-  `mcp.server.disconnected` under `/api/v1/events/subscriptions`. The signing secret and the full
+  subscribes an `https` endpoint to `approval.required`, `mcp.tool.schema_changed`,
+  `mcp.server.disconnected` and (with observability on) `attention.incident.opened` under
+  `/api/v1/events/subscriptions`. The signing secret and the full
   URL are answered once, at creation; later reads show the URL as scheme, host and port with
   `/REDACTED` in place of its path and query, which may carry the receiver's token. The endpoint
   receives nothing until it echoes a signed verification challenge. Events are

@@ -600,6 +600,66 @@ it reopens at the next evaluation if the condition still holds.
 - **Resources and prompts.** Drift is reported for quarantined tools; quarantined resources and
   prompts are not yet rules.
 
+## Addendum: Attention Inbox rule settings and notifications
+
+The inbox evaluation of the addendum above, tuned per owner and optionally notified through the MCP
+Events webhook gateway ([ADR 0015](0015-mcp-events-webhook-gateway.md)). No route or tool changed
+shape; three routes, one tool and one event type were added.
+
+- **Rule settings.** Migration `0023_attention_rule_settings` adds `attention_rule_settings`, at
+  most one row per owner and rule, absent while every value is the default
+  ([`attention-settings.ts`](../../packages/core/src/modules/gateway/attention-settings.ts)):
+  - a **threshold** for the rules that have one: `approval_waiting` (minutes waiting, default 5),
+    `auth_expiring` (hours before expiry, default 24) and `artifact_quota` (percent of the quota,
+    default 90), each bounded;
+  - a **sustained window** (at most a day): a condition opens its incident only after it held that
+    long. `attention_pending`, in the same migration, remembers since when, at most one row per
+    owner and fingerprint, deleted when the condition clears or its incident opens;
+  - **minimum samples** (at most 1000) for the rules that count items (refresh failures,
+    quarantined tools, waiting approvals, stuck or failed jobs, failing deliveries, refused
+    requests): a finding with fewer items behind it is treated as unobserved, neither raised nor
+    recovered;
+  - a **severity override**, a **cooldown** (at most 7 days) that keeps a resolved incident from
+    re-opening, a **snooze** (at most 30 days) during which no incident of the rule opens or
+    re-opens and none is notified, and **notify** (on by default).
+- **Routes and tool.** `GET /api/v1/observability/attention/rules` and `/rules/{rule}` read the
+  settings with defaults filled in (`observability:read`; MCP twin
+  `observability_list_attention_rules`). `PATCH /rules/{rule}` changes the named settings only; null
+  restores a default. A setting the rule does not support is `400 invalid_setting`.
+- **Changes are management changes.** Like acknowledging an incident, a change hides or delays what
+  the owner is shown: `mcp:manage` without `mcp:invoke`, a person signed in directly only
+  (`principal_not_allowed`, audited), charged to `api_mutation`, and committed with its
+  `gateway.observability.attention_rule.update` record through `recordWithChange` or not at all
+  (`503 audit_unavailable`). No MCP tool changes a rule.
+- **Settings unreadable.** An evaluation that cannot read the owner's settings reports the signals
+  with the defaults, lists every rule in `attention.unevaluated` and writes nothing, so it never
+  opens or notifies what the owner snoozed or muted.
+- **Notifications through the existing webhook gateway.** With `MCP_EVENTS_ENABLED`, an evaluation
+  that opens or re-opens an incident of a rule with notify on adds an `attention.incident.opened`
+  event to its own batch through the existing outbox: the owner's active subscriptions to that type
+  receive it, signed, retried, dead-lettered and diagnosed like every event, with an immediate
+  attempt after the commit. No broker, queue or delivery path is added. The data is identifiers and
+  types only (incident id, rule, severity, resource type and id, reopen count), never titles or
+  facts. The event id covers the incident and its reopen count, and the event's guard requires the
+  incident to have committed open with that count, so concurrent evaluations record it once and a
+  later read of the same open incident records nothing.
+- **Volume and loops.** The guard also requires fewer than 20 such events of the owner in the last
+  hour; more incidents still open, silently. The existing per-subscription pending cap applies on
+  top. `event_delivery_failure` is never notified (`notify` cannot be turned on for it): a failing
+  endpoint would otherwise raise an incident whose notice fails at the same endpoint. Cooldown and
+  snooze also bound how often one condition can notify.
+- **Disabled means silent.** With MCP Events off no outbox hook is installed: nothing is recorded or
+  sent, whatever the settings say.
+- **No cron query.** Settings, pending rows and notices are read and written only on the owner's
+  read. The scheduled delivery run drains the new event with its existing claim and load queries;
+  the cron budget constants are unchanged and a test asserts that a scheduled run touches none of
+  the three tables.
+
+### Gaps
+
+- **Per-incident snooze.** Snooze and cooldown are set per rule, not per incident or resource.
+- **Resolution notices.** Only openings are notified; a recovery is visible in the inbox only.
+
 ## Consequences
 
 - A person or their agent, signed in as that person, can diagnose failures, refusals and connection
