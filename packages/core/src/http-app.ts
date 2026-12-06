@@ -83,6 +83,8 @@ export interface GatewayAppDeps extends ServerDeps {
   skillxFetch?: (input: string, init: RequestInit) => Promise<Response>;
   /** Override the SkillX client the skill library uses (tests); `skillxFetch` is then unused. */
   skillxClient?: SkillxClient;
+  /** Keeps skill-library work that outlives its request alive (Workers: `waitUntil`). */
+  skillLibraryBackground?: (work: Promise<unknown>) => void;
   /**
    * Every module this build ships; defaults to {@link DEFAULT_MODULES}. Each runs only when listed
    * in `MODULES` and available.
@@ -128,6 +130,7 @@ export function resolveRuntime(
           ...(deps.skillxFetch ? { fetch: deps.skillxFetch } : {}),
         }),
       ...(deps.artifactStorage ? { storage: deps.artifactStorage } : {}),
+      ...(deps.skillLibraryBackground ? { background: deps.skillLibraryBackground } : {}),
     });
   }
   const modules: ModuleState[] = registry.map((module) => {

@@ -209,6 +209,8 @@ function appFor(env: Env): Promise<App> {
       // Wrapped per app build (never at module load), like every other binding.
       ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
       modules: workerModules,
+      // Library builds and re-checks that miss a listing's budget must settle, not be cancelled.
+      skillLibraryBackground: keepAliveInRequest,
     }),
   );
   const entry = { key, app };

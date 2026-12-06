@@ -72,6 +72,11 @@ export interface SkillLibraryOptions {
   /** Bound of the in-memory verified-bytes cache; defaults to 32 MiB. */
   cacheMaxBytes?: number;
   now?: () => number;
+  /**
+   * Keeps work that outlives the request alive (Workers: `waitUntil`). Builds that miss a listing's
+   * budget and background re-checks are handed to it so they settle instead of being cancelled.
+   */
+  background?: (work: Promise<unknown>) => void;
 }
 
 /** What an installed package looks like in the management API: no file contents, no manifest bytes. */
@@ -200,6 +205,10 @@ interface CacheSlot {
   bytes: number;
   /** Set when building failed; the failure is remembered until {@link LIBRARY_REVERIFY_MS} passes. */
   failed: boolean;
+  /** Set once the build succeeded, so a re-check can keep serving it while it runs. */
+  ok: boolean;
+  /** Set while a background re-check of this build runs. */
+  rechecking: boolean;
 }
 
 export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
@@ -251,7 +260,7 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
    */
   async function pinnedRelease(identity: string, pin: Pin): Promise<VerifiedRelease> {
     try {
-      const request = { identity, version: pin.version, digest: pin.releaseDigest, locked: true };
+      const request = { identity, version: pin.version, digest: pin.releaseDigest, locked: true, byPackage: true };
       return (await client.getManifest(request)).value;
     } catch (error) {
       if (!(error instanceof SkillxError && error.fallback)) throw error;
@@ -281,32 +290,100 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
     }
   }
 
-  /**
-   * Build (or reuse) a release. A build older than {@link LIBRARY_REVERIFY_MS} is verified again, so a
-   * revoked or quarantined release stops serving within that time; `fresh` always verifies again.
-   */
-  function built(identity: string, pin: Pin, fresh = false): Promise<Built> {
-    const key = slotKey(identity, pin);
-    const existing = slots.get(key);
-    if (existing && !fresh && now() - existing.at < LIBRARY_REVERIFY_MS) return existing.promise;
-    evict(key);
+  /** Hand work to the host's keep-alive; a host that can no longer hold it never fails the request. */
+  function keepAlive(work: Promise<unknown>): void {
+    try {
+      options.background?.(work);
+    } catch {
+      // The request already ended; the work still runs while the isolate lives.
+    }
+  }
+
+  /** A refusal that means the release must stop serving, as opposed to SkillX being unreachable or slow. */
+  function revokes(error: unknown): boolean {
+    if (error instanceof SkillLibraryError) return true;
+    if (!(error instanceof SkillxError)) return false;
+    return (
+      ['source.revoked', 'source.untrusted', 'source.not_found', 'source.unsupported'].includes(error.code) ||
+      error.code.startsWith('identity.') ||
+      error.code.startsWith('tree.')
+    );
+  }
+
+  function startBuild(identity: string, pin: Pin): CacheSlot {
     const slot: CacheSlot = {
       at: now(),
       bytes: SLOT_OVERHEAD_BYTES,
       failed: false,
+      ok: false,
+      rechecking: false,
       promise: (async () => {
         const release = await pinnedRelease(identity, pin);
         return { release, skill: await buildReleaseSkill(release, (file) => readVerified(release, file)) };
       })(),
     };
-    slots.set(key, slot);
-    slotBytes += slot.bytes;
-    slot.promise.then(
-      ({ release }) => resize(key, slot, release.document.length * 3 + SLOT_OVERHEAD_BYTES),
+    const settled = slot.promise.then(
+      ({ release }) => {
+        slot.ok = true;
+        const key = slotKey(identity, pin);
+        resize(key, slot, release.document.length * 3 + SLOT_OVERHEAD_BYTES);
+      },
       () => {
         slot.failed = true;
       },
     );
+    keepAlive(settled);
+    return slot;
+  }
+
+  function install(key: string, slot: CacheSlot): void {
+    evict(key);
+    slots.set(key, slot);
+    slotBytes += slot.bytes;
+  }
+
+  /**
+   * Re-check a served build in the background and keep serving it meanwhile. The new build replaces
+   * it once verified; a refusal (quarantine, revoked key, mismatched manifest) drops it; SkillX being
+   * unreachable or slow keeps it, so an outage never hides an installed skill.
+   */
+  function recheck(identity: string, pin: Pin, key: string, existing: CacheSlot): void {
+    if (existing.rechecking) return;
+    existing.rechecking = true;
+    const next = startBuild(identity, pin);
+    const done = next.promise.then(
+      () => {
+        if (slots.get(key) === existing) install(key, next);
+      },
+      (error: unknown) => {
+        if (slots.get(key) !== existing) return;
+        if (revokes(error)) evict(key);
+        else {
+          existing.at = now();
+          existing.rechecking = false;
+        }
+      },
+    );
+    keepAlive(done);
+  }
+
+  /**
+   * Build (or reuse) a release. A build older than {@link LIBRARY_REVERIFY_MS} is verified again in the
+   * background, so a revoked or quarantined release stops serving once that re-check answers;
+   * `fresh` always builds again and waits for it.
+   */
+  function built(identity: string, pin: Pin, fresh = false): Promise<Built> {
+    const key = slotKey(identity, pin);
+    const existing = slots.get(key);
+    if (existing && !fresh) {
+      if (now() - existing.at < LIBRARY_REVERIFY_MS) return existing.promise;
+      if (existing.ok) {
+        recheck(identity, pin, key, existing);
+        return existing.promise;
+      }
+    }
+    const slot = startBuild(identity, pin);
+    install(key, slot);
     return slot.promise;
   }
 

@@ -46,8 +46,19 @@ async function setup(versions?: string[]) {
   await ensureSchema(db);
   const storage = memoryStorage();
   const clock = { at: 1_000_000 };
-  const library = createSkillLibrary({ db, client: registry.client, storage, now: () => clock.at });
-  return { registry, db, storage, library, clock };
+  const work: Promise<unknown>[] = [];
+  const library = createSkillLibrary({
+    db,
+    client: registry.client,
+    storage,
+    now: () => clock.at,
+    background: (promise) => work.push(promise),
+  });
+  /** Wait for every build and re-check handed to the background hook so far. */
+  const settle = async () => {
+    while (work.length > 0) await Promise.allSettled(work.splice(0));
+  };
+  return { registry, db, storage, library, clock, work, settle };
 }
 
 async function expectRefusal(promise: Promise<unknown>, code: SkillLibraryError['code']) {
@@ -207,15 +218,49 @@ describe('skill library', () => {
     expect((await library.update('user-1', PACKAGE, '1.0.1')).changed).toBe(false);
   });
 
-  it('stops serving a release SkillX quarantines, within the re-verification interval', async () => {
-    const { library, registry, clock } = await setup(['1.0.0']);
+  it('stops serving a release SkillX quarantines once the re-verification answers', async () => {
+    const { library, registry, clock, settle } = await setup(['1.0.0']);
     await library.install('user-1', PACKAGE, '1.0.0');
     expect(await library.provider.list(principal('user-1'))).toHaveLength(1);
     registry.state.quarantined.add(registry.release('1.0.0')?.releaseDigest ?? '');
     expect(await library.provider.list(principal('user-1'))).toHaveLength(1);
     clock.at += LIBRARY_REVERIFY_MS;
+    // The listing that finds the build due starts the re-check and serves the build meanwhile.
+    await library.provider.list(principal('user-1'));
+    await settle();
     expect(await library.provider.list(principal('user-1'))).toEqual([]);
     expect(await library.provider.read(GUIDE, principal('user-1'))).toBeUndefined();
+  });
+
+  it('installs two packages with identical files at the same version', async () => {
+    const { library, registry } = await setup(['1.0.0']);
+    const twin = await registry.publish('@other/notes', '1.0.0', '1.0.0');
+    expect(twin.releaseDigest).toBe(registry.release('1.0.0')?.releaseDigest);
+    await library.install('user-a', PACKAGE, '1.0.0');
+    await library.install('user-b', '@other/notes', '1.0.0');
+    expect((await library.provider.list(principal('user-a'))).map((e) => e.uri)).toEqual([SKILL]);
+    expect((await library.provider.list(principal('user-b'))).map((e) => e.uri)).toEqual([
+      'skill://other/notes/SKILL.md',
+    ]);
+    const read = await library.provider.read('skill://other/notes/SKILL.md', principal('user-b'));
+    expect(decoder.decode(read?.bytes)).toContain('name: notes');
+  });
+
+  it('keeps serving installed skills while a re-check waits on a hanging SkillX', async () => {
+    const { library, registry, clock, settle } = await setup(['1.0.0']);
+    await library.install('user-1', PACKAGE, '1.0.0');
+    registry.state.hang = true;
+    clock.at += LIBRARY_REVERIFY_MS;
+    const started = Date.now();
+    expect((await library.provider.list(principal('user-1'))).map((e) => e.uri)).toEqual([SKILL]);
+    expect(await library.provider.get(SKILL, principal('user-1'))).toMatchObject({ uri: SKILL });
+    // SKILL.md was read and verified at install, so it is served from the verified bytes.
+    expect(decoder.decode((await library.provider.read(SKILL, principal('user-1')))?.bytes)).toContain('# Notes 1.0.0');
+    expect(Date.now() - started).toBeLessThan(1_000);
+    // The re-check fails like a dropped connection: the verified build keeps serving.
+    registry.unhang();
+    await settle();
+    expect(await library.provider.list(principal('user-1'))).toHaveLength(1);
   });
 
   it('never lets concurrent installs overshoot the cap', async () => {

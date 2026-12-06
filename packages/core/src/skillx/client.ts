@@ -59,8 +59,14 @@ export interface SkillxClientOptions {
 export interface ManifestRequest {
   identity: string;
   version: string;
-  /** Pinned `releaseDigest`; selects the digest endpoint. Required when `locked`. */
+  /** Pinned `releaseDigest`; selects the digest endpoint unless `byPackage`. Required when `locked`. */
   digest?: string;
+  /**
+   * Fetch through the package's own release path even when a digest is pinned, and require the
+   * served manifest to carry that digest. The digest endpoint does not name the package, so two
+   * packages with identical files at the same version cannot both be read through it.
+   */
+  byPackage?: boolean;
   /** A lock-driven read: a yanked release is served with a `yanked` warning instead of refused. */
   locked?: boolean;
   /** The host a lock recorded; must equal the configured host or nothing is sent. */
@@ -172,9 +178,10 @@ export class SkillxClient {
     const token = await this.token();
     const warnings = await this.refreshKeysWith(token, rq.signal);
     const version = encodeURIComponent(rq.version);
-    const path = rq.digest
-      ? `${API}/releases/${rq.digest}/manifest?version=${version}`
-      : `${API}/packages/${rq.identity}/releases/${version}`;
+    const path =
+      rq.digest && !rq.byPackage
+        ? `${API}/releases/${rq.digest}/manifest?version=${version}`
+        : `${API}/packages/${rq.identity}/releases/${version}`;
     const answer = await this.get(path, SKILLX_CAPS.manifest, token, MAX_ATTEMPTS, rq.signal);
     const release = await verifyReleaseManifest(answer.body, this.trust());
     if (

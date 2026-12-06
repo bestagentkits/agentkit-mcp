@@ -40,10 +40,13 @@ an operator and without seeing anyone else's choices.
    principal's enabled installations and nothing else. It is composed after the instance's own
    skills, so built-in and operator-pinned skills win every URI collision
    ([`composite-skill-provider.ts`](../../packages/core/src/skills/composite-skill-provider.ts)).
-6. **Revocation reaches installed skills; outages do not.** A built release is served for at most
-   60 s before SkillX is asked again. That request also learns revoked keys, so a quarantined
-   release or one signed by a revoked key stops serving within a minute, like the operator pins in
-   ADR 0012. The verified manifest is kept in the database, keyed by package, version and release
+6. **Revocation reaches installed skills; outages do not.** A built release is checked with SkillX
+   again once it is 60 s old. The check runs in the background while the verified build keeps
+   serving, fetches the manifest through the package's own release path and requires the pinned
+   digest, and also learns revoked keys. A quarantined release, one signed by a revoked key, or one
+   whose manifest no longer matches stops serving as soon as that check answers. A SkillX that is
+   down or hanging leaves the build serving. On Workers, builds and checks that outlive a request
+   are held with `waitUntil`. The verified manifest is kept in the database, keyed by package, version and release
    digest. The digest covers only the file list, so two packages with identical files never share
    an entry. It is used only while SkillX is unreachable. When the instance binds object storage
    (R2 on Workers, a directory on Node), verified file bytes are kept there too, under a namespaced
