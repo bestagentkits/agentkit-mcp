@@ -50,6 +50,7 @@ import {
   moduleServes,
 } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
+import { createTraceStore } from './observability/trace-store.js';
 import { createCompositeSkillProvider } from './skills/composite-skill-provider.js';
 import { createSkillLibrary } from './skills/skill-library.js';
 import { SKILLX_TIMEOUT_MS } from './skills/skillx-skills.js';
@@ -65,6 +66,7 @@ import {
   labelMcpRequest,
   recordListenPoll,
   traceAuthorization,
+  traceOwner,
 } from './telemetry/instrument.js';
 import { bindTrace, type Trace, traceOf } from './telemetry/tracer.js';
 
@@ -349,7 +351,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     if (auth instanceof Response) return auth;
     const principal = principalOf(auth);
     if (!principal) return unauthenticated();
-    traceOf(request)?.markAuthenticated();
+    traceOf(request)?.markAuthenticated(traceOwner(principal));
     return principal;
   }
   const mcpPath = new URL(config.resourceUrl).pathname;
@@ -452,7 +454,10 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     );
   }
 
-  const tracer = createGatewayTracer(config, deps.otlpFetch);
+  // Local trace storage for the Trace Explorer: on with the observability surface and storage.
+  const traceStore =
+    config.observabilityEnabled && runtime.services.db ? createTraceStore({ db: runtime.services.db }) : undefined;
+  const tracer = createGatewayTracer(config, deps.otlpFetch, traceStore);
   /** Where a trace export runs past the response: Workers `waitUntil`, else the adapter's tracker. */
   const background = (c: Context) => waitUntilOf(c) ?? deps.trackWork;
   const app = new Hono();
@@ -538,7 +543,8 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     else {
       authInfo = auth;
       if (trace && authInfo) {
-        if (principalOf(authInfo)) trace.markAuthenticated();
+        const principal = principalOf(authInfo);
+        if (principal) trace.markAuthenticated(traceOwner(principal));
         // Tool callbacks receive this same AuthInfo object, which is how upstream spans find the trace.
         bindTrace(trace, authInfo);
       }

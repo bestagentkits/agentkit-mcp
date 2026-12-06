@@ -6,6 +6,9 @@ export {
   type LogCursor,
   sealedAuditCursorCodecs,
   sealedCursorCodec,
+  sealedTraceCursorCodec,
+  type TraceCursorFilters,
+  type TracePageCursor,
 } from './cursor.js';
 export {
   type AuditRow,
@@ -25,4 +28,11 @@ export {
   type ObservabilityService,
   type ObservabilityServiceOptions,
 } from './query-service.js';
+export {
+  createTraceQueryService,
+  type TraceQueryService,
+  type TraceQueryServiceOptions,
+} from './trace-query.js';
+export { createTraceStore, type TraceStore, type TraceStoreOptions, type TraceStoreStats } from './trace-store.js';
+export * from './trace-views.js';
 export * from './views.js';

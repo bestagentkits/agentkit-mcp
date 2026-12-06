@@ -7248,6 +7248,204 @@ paths:
         - "observability:read"
       x-rate-limit-buckets:
         - observability_query
+  /observability/traces:
+    get:
+      operationId: searchObservabilityTraces
+      tags:
+        - observability
+      summary: "Trace Explorer: list the caller's stored request traces, newest first"
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Traces are stored locally, sampled and capped: requests a verified token made only, a failure first, then a refusal or a request of at least 2000 ms, then 10% of the rest, at most 250 per owner, kept 7 days; no trace is guaranteed to be stored. Page with `nextCursor` (sealed, bound to the caller, the window and the filters, which a later page may repeat but not change). Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_search_traces`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 24 hours before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+        - name: traceId
+          in: query
+          required: false
+          description: "Only requests of this W3C trace id"
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{32}$"
+        - name: spanId
+          in: query
+          required: false
+          description: "Only the request whose root span has this id (`correlation.spanId` of its audit records)"
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{16}$"
+        - name: invocationId
+          in: query
+          required: false
+          description: "Only the request of this tool invocation (`correlation.invocationId`)"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: connectionId
+          in: query
+          required: false
+          description: "Only this connection's items"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: error
+          in: query
+          required: false
+          description: "`true`: only failed requests; `false`: only the others"
+          schema:
+            type: boolean
+        - name: minDurationMs
+          in: query
+          required: false
+          description: "Only requests that took at least this many milliseconds"
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 86400000
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: "`nextCursor` of the previous page"
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TracePage"
+        "400":
+          description: "Invalid request: `invalid_cursor`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_cursor
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/traces/{traceId}:
+    get:
+      operationId: getObservabilityTrace
+      tags:
+        - observability
+      summary: "Read one of the caller's stored traces as a waterfall with related audit records"
+      description: "Only the caller's own requests of the trace are returned; another owner's requests in a shared or forged trace id never appear, and a trace with none of the caller's requests answers 404 like a missing one. Traces are stored locally, sampled and capped: requests a verified token made only, a failure first, then a refusal or a request of at least 2000 ms, then 10% of the rest, at most 250 per owner, kept 7 days; no trace is guaranteed to be stored. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_trace`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: traceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TraceView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
 components:
   securitySchemes:
     bearerAuth:
@@ -10565,11 +10763,34 @@ components:
           required:
             - exporting
           additionalProperties: false
+        localTraces:
+          type: object
+          properties:
+            storing:
+              type: boolean
+              description: "Whether this instance stores sampled request traces for the Trace Explorer"
+            successSampleRatio:
+              type: number
+            slowThresholdMs:
+              type: integer
+            maxTracesPerOwner:
+              type: integer
+            retentionDays:
+              type: integer
+          required:
+            - storing
+            - successSampleRatio
+            - slowThresholdMs
+            - maxTracesPerOwner
+            - retentionDays
+          additionalProperties: false
+          description: "Local trace storage, independent of any collector: errors first, then refusals and slow requests, then a sample of the rest, capped per owner"
       required:
         - schema
         - localDiagnostics
         - traces
         - metrics
+        - localTraces
       additionalProperties: false
     ObservabilityOverview:
       type: object
@@ -10933,7 +11154,7 @@ components:
                 - recorded
                 - telemetry_disabled
                 - not_recorded
-              description: "`recorded`: the trace id was recorded and the trace went to the configured collector; `telemetry_disabled`: no exporter is configured; `not_recorded`: no trace id was recorded for this invocation"
+              description: "`recorded`: the trace id was recorded; read the trace with observability_get_trace when local storage kept it (sampled), or in the configured collector; `telemetry_disabled`: neither an exporter nor local trace storage is on; `not_recorded`: no trace id was recorded for this invocation"
           required:
             - traceId
             - availability
@@ -11058,6 +11279,420 @@ components:
         - server
         - recording
         - connections
+      additionalProperties: false
+    TracePage:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        retentionDays:
+          type: integer
+          description: "Days stored traces are kept on this instance"
+        partial:
+          type: boolean
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+          description: "`retention`: the window starts before the trace retention horizon"
+        sampling:
+          type: object
+          properties:
+            successSampleRatio:
+              type: number
+              description: "Share of successful, fast, unrefused requests whose trace is stored"
+            slowThresholdMs:
+              type: integer
+              description: "Requests at least this long are stored as slow, ahead of the sample"
+            maxTracesPerOwner:
+              type: integer
+              description: "Stored traces per owner; past it errors are kept first, then refusals and slow requests, then newest"
+            retentionDays:
+              type: integer
+              description: "Days a stored trace is kept"
+            maxSpansPerTrace:
+              type: integer
+              description: "Spans one request records; later spans are counted and dropped"
+            maxStoredBytesPerTrace:
+              type: integer
+              description: "Largest stored span list of one request, in bytes"
+          required:
+            - successSampleRatio
+            - slowThresholdMs
+            - maxTracesPerOwner
+            - retentionDays
+            - maxSpansPerTrace
+            - maxStoredBytesPerTrace
+          additionalProperties: false
+          description: "Local trace storage is sampled and capped: only requests a verified token made are stored, and no trace, error ones included, is guaranteed to survive the per-owner cap"
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              traceId:
+                type: string
+              spanId:
+                type: string
+                description: "The request's root span id; its audit records carry it as `correlation.spanId`"
+              name:
+                type: string
+                description: "Root span name: HTTP method and route template"
+              startTime:
+                type: string
+              durationMs:
+                type: integer
+              status:
+                type: string
+                enum:
+                  - unset
+                  - ok
+                  - error
+              outcome:
+                description: "Request outcome code: `success`, `tool_error` (HTTP 200 with a tool error result), `jsonrpc_error`, `policy_denied`, `approval_required`, `refused`, `rate_limited`, `error`, `outcome_unknown` (the upstream may have run the call), or null when not classified"
+                type:
+                  - string
+                  - "null"
+              error:
+                type: boolean
+              kept:
+                type: string
+                enum:
+                  - error
+                  - refusal
+                  - slow
+                  - sample
+                description: "Why the trace was stored"
+              invocationId:
+                type:
+                  - string
+                  - "null"
+              connectionIds:
+                type: array
+                items:
+                  type: string
+              spanCount:
+                type: integer
+                description: "Spans stored for this request"
+              droppedSpans:
+                type: integer
+                description: "Spans the per-request caps left out"
+              partial:
+                type: boolean
+                description: "Some spans were dropped or never finished"
+              timing:
+                type: object
+                properties:
+                  upstreamMs:
+                    type: integer
+                    description: "Time inside upstream calls (overlaps merged)"
+                  waitMs:
+                    type: integer
+                    description: "Time waiting for a person, such as an approval decision"
+                  overheadMs:
+                    type: integer
+                    description: "The rest of the request: the gateway itself"
+                required:
+                  - upstreamMs
+                  - waitMs
+                  - overheadMs
+                additionalProperties: false
+                description: "How the request time divides; derived from the stored spans"
+            required:
+              - traceId
+              - spanId
+              - name
+              - startTime
+              - durationMs
+              - status
+              - outcome
+              - error
+              - kept
+              - invocationId
+              - connectionIds
+              - spanCount
+              - droppedSpans
+              - partial
+              - timing
+            additionalProperties: false
+          description: "Stored requests, newest first"
+        nextCursor:
+          type:
+            - string
+            - "null"
+      required:
+        - schema
+        - window
+        - retentionDays
+        - partial
+        - partialReasons
+        - sampling
+        - items
+        - nextCursor
+      additionalProperties: false
+    TraceView:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        traceId:
+          type: string
+        requests:
+          type: array
+          items:
+            type: object
+            properties:
+              traceId:
+                type: string
+              spanId:
+                type: string
+                description: "The request's root span id; its audit records carry it as `correlation.spanId`"
+              name:
+                type: string
+                description: "Root span name: HTTP method and route template"
+              startTime:
+                type: string
+              durationMs:
+                type: integer
+              status:
+                type: string
+                enum:
+                  - unset
+                  - ok
+                  - error
+              outcome:
+                description: "Request outcome code: `success`, `tool_error` (HTTP 200 with a tool error result), `jsonrpc_error`, `policy_denied`, `approval_required`, `refused`, `rate_limited`, `error`, `outcome_unknown` (the upstream may have run the call), or null when not classified"
+                type:
+                  - string
+                  - "null"
+              error:
+                type: boolean
+              kept:
+                type: string
+                enum:
+                  - error
+                  - refusal
+                  - slow
+                  - sample
+                description: "Why the trace was stored"
+              invocationId:
+                type:
+                  - string
+                  - "null"
+              connectionIds:
+                type: array
+                items:
+                  type: string
+              spanCount:
+                type: integer
+                description: "Spans stored for this request"
+              droppedSpans:
+                type: integer
+                description: "Spans the per-request caps left out"
+              partial:
+                type: boolean
+                description: "Some spans were dropped or never finished"
+              timing:
+                type: object
+                properties:
+                  upstreamMs:
+                    type: integer
+                    description: "Time inside upstream calls (overlaps merged)"
+                  waitMs:
+                    type: integer
+                    description: "Time waiting for a person, such as an approval decision"
+                  overheadMs:
+                    type: integer
+                    description: "The rest of the request: the gateway itself"
+                required:
+                  - upstreamMs
+                  - waitMs
+                  - overheadMs
+                additionalProperties: false
+                description: "How the request time divides; derived from the stored spans"
+            required:
+              - traceId
+              - spanId
+              - name
+              - startTime
+              - durationMs
+              - status
+              - outcome
+              - error
+              - kept
+              - invocationId
+              - connectionIds
+              - spanCount
+              - droppedSpans
+              - partial
+              - timing
+            additionalProperties: false
+          description: "Your stored requests of this trace, oldest first"
+        spans:
+          type: array
+          items:
+            type: object
+            properties:
+              spanId:
+                type: string
+              parentSpanId:
+                description: "Parent span id; a request root continuing a caller span names that span, which is not stored"
+                type:
+                  - string
+                  - "null"
+              requestSpanId:
+                type: string
+                description: "Root span id of the request this span belongs to"
+              depth:
+                type: integer
+                description: "Depth in the waterfall: 0 for a request root"
+              name:
+                type: string
+              kind:
+                type: string
+                enum:
+                  - server
+                  - client
+                  - internal
+              startTime:
+                type: string
+              offsetMs:
+                type: integer
+                description: "Milliseconds after the earliest returned span started"
+              durationMs:
+                type: integer
+              status:
+                type: string
+                enum:
+                  - unset
+                  - ok
+                  - error
+              attributes:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties:
+                  type:
+                    - string
+                    - number
+                    - boolean
+                description: "Gateway-written, scrubbed attributes; never arguments, results, tokens or client addresses"
+              links:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    traceId:
+                      type: string
+                    spanId:
+                      type: string
+                  required:
+                    - traceId
+                    - spanId
+                  additionalProperties: false
+                description: "Earlier attempts this span retries"
+            required:
+              - spanId
+              - parentSpanId
+              - requestSpanId
+              - depth
+              - name
+              - kind
+              - startTime
+              - offsetMs
+              - durationMs
+              - status
+              - attributes
+              - links
+            additionalProperties: false
+          description: "The waterfall: request roots in start order, each followed by its descendants"
+        related:
+          type: object
+          properties:
+            audit:
+              type: array
+              items:
+                "$ref": "#/components/schemas/DiagnosticRecord"
+              description: "Your audit records of the invocations in this trace, oldest first"
+            invocationIds:
+              type: array
+              items:
+                type: string
+            connectionIds:
+              type: array
+              items:
+                type: string
+              description: "`log/v1` lines carry these ids as `correlation.invocationId` and `correlation.connectionId`; search your runtime logs for them"
+          required:
+            - audit
+            - invocationIds
+            - connectionIds
+          additionalProperties: false
+        sampling:
+          type: object
+          properties:
+            successSampleRatio:
+              type: number
+              description: "Share of successful, fast, unrefused requests whose trace is stored"
+            slowThresholdMs:
+              type: integer
+              description: "Requests at least this long are stored as slow, ahead of the sample"
+            maxTracesPerOwner:
+              type: integer
+              description: "Stored traces per owner; past it errors are kept first, then refusals and slow requests, then newest"
+            retentionDays:
+              type: integer
+              description: "Days a stored trace is kept"
+            maxSpansPerTrace:
+              type: integer
+              description: "Spans one request records; later spans are counted and dropped"
+            maxStoredBytesPerTrace:
+              type: integer
+              description: "Largest stored span list of one request, in bytes"
+          required:
+            - successSampleRatio
+            - slowThresholdMs
+            - maxTracesPerOwner
+            - retentionDays
+            - maxSpansPerTrace
+            - maxStoredBytesPerTrace
+          additionalProperties: false
+          description: "Local trace storage is sampled and capped: only requests a verified token made are stored, and no trace, error ones included, is guaranteed to survive the per-owner cap"
+        partial:
+          type: boolean
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - record_limit
+              - span_limit
+              - unfinished
+          description: "`record_limit`: more requests or audit records matched than returned; `span_limit`: spans were dropped by a cap; `unfinished`: a span never ended"
+      required:
+        - schema
+        - traceId
+        - requests
+        - spans
+        - related
+        - sampling
+        - partial
+        - partialReasons
       additionalProperties: false
     CredentialInput:
       oneOf:

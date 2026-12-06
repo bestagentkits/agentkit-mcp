@@ -13,6 +13,7 @@ import {
   ERROR_CODE_SQL,
   neutralizeText,
 } from './envelope.js';
+import { DEFAULT_TRACE_SAMPLING } from './trace-views.js';
 import {
   AUDIT_POLL_BACKLOG_SECONDS,
   AUDIT_POLL_INTERVAL_SECONDS,
@@ -70,6 +71,8 @@ export interface ObservabilityServiceOptions {
   telemetry: OtlpConfig | undefined;
   /** Whether MCP Events are on, so the overview reports their deliveries. */
   eventsEnabled: boolean;
+  /** Whether request traces are stored locally (the Trace Explorer); off when absent. */
+  localTraces?: boolean;
 }
 
 /**
@@ -310,6 +313,13 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
         unauthenticatedSampleRatio: otlp ? otlp.unauthenticatedSampleRatio : null,
       },
       metrics: { exporting: otlp?.metricsUrl !== undefined },
+      localTraces: {
+        storing: options.localTraces === true,
+        successSampleRatio: DEFAULT_TRACE_SAMPLING.successSampleRatio,
+        slowThresholdMs: DEFAULT_TRACE_SAMPLING.slowThresholdMs,
+        maxTracesPerOwner: DEFAULT_TRACE_SAMPLING.maxTracesPerOwner,
+        retentionDays: DEFAULT_TRACE_SAMPLING.retentionDays,
+      },
     };
   }
 
@@ -715,7 +725,12 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
         records,
         trace: {
           traceId,
-          availability: traceId !== null ? 'recorded' : options.telemetry ? 'not_recorded' : 'telemetry_disabled',
+          availability:
+            traceId !== null
+              ? 'recorded'
+              : options.telemetry || options.localTraces
+                ? 'not_recorded'
+                : 'telemetry_disabled',
         },
         linked,
         partial: reasons.length > 0,

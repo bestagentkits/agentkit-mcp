@@ -4,20 +4,29 @@ import type * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
 import { ObservabilityQueryError, type ObservabilityService } from '../../observability/query-service.js';
+import type { TraceQueryService } from '../../observability/trace-query.js';
+import { TraceId, TraceSearchQuery } from '../../observability/trace-views.js';
 import { AuditSearchQuery, ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
-import { consumeObservabilityQuery, observabilityFor, type RetentionWindows } from './observability-tools.js';
+import {
+  consumeObservabilityQuery,
+  observabilityFor,
+  type RetentionWindows,
+  tracesFor,
+} from './observability-tools.js';
 import { rateLimitMessage } from './rate-limit.js';
 import { type ApiEnv, apiError } from './rest-helpers.js';
 
 /** The management API's variables plus the caller's observability service. */
 interface ObservabilityEnv {
-  Variables: ApiEnv['Variables'] & { observability: ObservabilityService };
+  Variables: ApiEnv['Variables'] & { observability: ObservabilityService; traces: TraceQueryService };
 }
 
 /** Query parameters that are numbers on the wire; everything else is validated as text. */
-const NUMERIC = new Set(['limit']);
+const NUMERIC = new Set(['limit', 'minDurationMs']);
+/** Query parameters that are booleans on the wire (`true` or `false`). */
+const BOOLEAN = new Set(['error']);
 
 /**
  * The query string validated against the same schema the MCP tool takes, so both surfaces accept
@@ -28,7 +37,9 @@ function parseQuery<T extends z.ZodType>(c: Context, schema: T): z.infer<T> | Re
   const raw: Record<string, unknown> = {};
   for (const [key, value] of url.searchParams) {
     if (key in raw) return apiError(c, 400, 'invalid_request', `Invalid or missing fields: ${key}`);
-    raw[key] = NUMERIC.has(key) && /^\d{1,6}$/.test(value) ? Number(value) : value;
+    if (NUMERIC.has(key) && /^\d{1,9}$/.test(value)) raw[key] = Number(value);
+    else if (BOOLEAN.has(key) && (value === 'true' || value === 'false')) raw[key] = value === 'true';
+    else raw[key] = value;
   }
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
@@ -122,6 +133,7 @@ export function registerObservabilityRoutes(
       return c.json({ error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter }, 429);
     }
     c.set('observability', observabilityFor(gateway, retention));
+    c.set('traces', tracesFor(gateway));
     await next();
   });
 
@@ -162,6 +174,19 @@ export function registerObservabilityRoutes(
     const id = RecordId.safeParse(c.req.param('id'));
     if (!id.success) return apiError(c, 404, 'not_found', 'No such invocation');
     return answer(c, () => c.var.observability.getInvocation(c.var.principal.subject, id.data));
+  });
+
+  api.get('/traces', async (c) => {
+    const input = parseQuery(c, TraceSearchQuery);
+    if (input instanceof Response) return input;
+    return answer(c, () => c.var.traces.searchTraces(c.var.principal.subject, input));
+  });
+
+  api.get('/traces/:traceId', async (c) => {
+    const traceId = TraceId.safeParse(c.req.param('traceId'));
+    if (!traceId.success) return apiError(c, 404, 'not_found', 'No such trace');
+    const view = await c.var.traces.getTrace(c.var.principal.subject, traceId.data);
+    return view ? c.json(view) : apiError(c, 404, 'not_found', 'No such trace');
   });
 
   api.get('/health', (c) => answer(c, () => c.var.observability.health(c.var.principal.subject)));

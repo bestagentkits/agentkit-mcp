@@ -111,7 +111,9 @@ describe('observability surface', () => {
     const invocationId = invoke.correlation.invocationId as string;
     const view = await rest(`/invocations/${invocationId}`);
     expect(view.records.map((record: { id: string }) => record.id)).toContain(invoke.id);
-    expect(view.trace.availability).toBe('telemetry_disabled');
+    // With the surface on, requests are traced locally, so the invocation carries its trace id.
+    expect(view.trace.availability).toBe('recorded');
+    expect(view.trace.traceId).toMatch(/^[0-9a-f]{32}$/);
     expect(await tool('observability_get_invocation', { invocationId })).toEqual(view);
 
     const health = await rest('/health');

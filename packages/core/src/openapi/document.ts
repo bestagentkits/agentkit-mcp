@@ -62,6 +62,15 @@ import {
 import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import { AUDIT_OUTCOMES, DIAGNOSTIC_SEVERITIES, DiagnosticRecordSchema } from '../observability/envelope.js';
 import {
+  MAX_DURATION_FILTER_MS,
+  MAX_TRACES_PER_OWNER,
+  SLOW_TRACE_MS,
+  SUCCESS_TRACE_SAMPLE_RATIO,
+  TRACE_RETENTION_DAYS,
+  TracePage,
+  TraceView,
+} from '../observability/trace-views.js';
+import {
   ACTION_FILTER_PATTERN,
   AUDIT_POLL_BACKLOG_SECONDS,
   AUDIT_POLL_INTERVAL_SECONDS,
@@ -271,6 +280,8 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   LogEnvelope,
   InvocationView,
   ObservabilityHealth,
+  TracePage,
+  TraceView,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -1362,6 +1373,8 @@ const OBSERVABILITY_ONLY =
   'Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`.';
 const OBSERVABILITY_WINDOW = `\`since\` and \`until\` are RFC 3339 date-times (any offset; answers are UTC). \`until\` defaults to now and never passes it, \`since\` to ${DEFAULT_WINDOW_HOURS} hours before \`until\`, and one window spans at most ${MAX_WINDOW_DAYS} days.`;
 
+const TRACE_STORAGE = `Traces are stored locally, sampled and capped: requests a verified token made only, a failure first, then a refusal or a request of at least ${SLOW_TRACE_MS} ms, then ${SUCCESS_TRACE_SAMPLE_RATIO * 100}% of the rest, at most ${MAX_TRACES_PER_OWNER} per owner, kept ${TRACE_RETENTION_DAYS} days; no trace is guaranteed to be stored.`;
+
 /** The read-only diagnostics API (`observability:read`); every answer is the token subject's own. */
 const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
   {
@@ -1465,6 +1478,40 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
     description: `Names the collector host only, never its headers or path. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_telemetry_status\`.`,
     access: 'observability',
     ok: { 200: 'TelemetryStatus' },
+  },
+  {
+    method: 'get',
+    path: '/observability/traces',
+    operationId: 'searchObservabilityTraces',
+    tag: 'observability',
+    summary: "Trace Explorer: list the caller's stored request traces, newest first",
+    description: `${OBSERVABILITY_WINDOW} ${TRACE_STORAGE} Page with \`nextCursor\` (sealed, bound to the caller, the window and the filters, which a later page may repeat but not change). ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_search_traces\`.`,
+    access: 'observability',
+    query: [
+      'since',
+      'until',
+      'traceId',
+      'spanId',
+      'invocationId',
+      'connectionId',
+      'traceError',
+      'minDurationMs',
+      'pageLimit',
+      'cursor',
+    ],
+    ok: { 200: 'TracePage' },
+    errors: { 400: ['invalid_cursor'] },
+  },
+  {
+    method: 'get',
+    path: '/observability/traces/{traceId}',
+    operationId: 'getObservabilityTrace',
+    tag: 'observability',
+    summary: "Read one of the caller's stored traces as a waterfall with related audit records",
+    description: `Only the caller's own requests of the trace are returned; another owner's requests in a shared or forged trace id never appear, and a trace with none of the caller's requests answers 404 like a missing one. ${TRACE_STORAGE} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_trace\`.`,
+    access: 'observability',
+    ok: { 200: 'TraceView' },
+    errors: { 404: ['not_found'] },
   },
 ];
 
@@ -1605,6 +1652,41 @@ const QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: 'Records whose detail names this upstream tool',
     schema: { type: 'string', minLength: 1, maxLength: 128 },
+  },
+  traceId: {
+    name: 'traceId',
+    in: 'query',
+    required: false,
+    description: 'Only requests of this W3C trace id',
+    schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
+  },
+  spanId: {
+    name: 'spanId',
+    in: 'query',
+    required: false,
+    description: 'Only the request whose root span has this id (`correlation.spanId` of its audit records)',
+    schema: { type: 'string', pattern: '^[0-9a-f]{16}$' },
+  },
+  invocationId: {
+    name: 'invocationId',
+    in: 'query',
+    required: false,
+    description: 'Only the request of this tool invocation (`correlation.invocationId`)',
+    schema: { type: 'string', minLength: 1, maxLength: 128 },
+  },
+  traceError: {
+    name: 'error',
+    in: 'query',
+    required: false,
+    description: '`true`: only failed requests; `false`: only the others',
+    schema: { type: 'boolean' },
+  },
+  minDurationMs: {
+    name: 'minDurationMs',
+    in: 'query',
+    required: false,
+    description: 'Only requests that took at least this many milliseconds',
+    schema: { type: 'integer', minimum: 0, maximum: MAX_DURATION_FILTER_MS },
   },
 };
 

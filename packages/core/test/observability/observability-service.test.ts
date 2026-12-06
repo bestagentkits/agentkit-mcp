@@ -599,8 +599,16 @@ describe('observability query service: telemetry status', () => {
         unauthenticatedSampleRatio: 0.1,
       },
       metrics: { exporting: true },
+      localTraces: {
+        storing: false,
+        successSampleRatio: 0.1,
+        slowThresholdMs: 2000,
+        maxTracesPerOwner: 250,
+        retentionDays: 7,
+      },
     });
     expect(JSON.stringify(status)).not.toMatch(/collector-key|v1\/traces/);
+    expect((await setup({ localTraces: true })).service.telemetryStatus().localTraces.storing).toBe(true);
     const off = (await setup()).service.telemetryStatus();
     expect(off.traces).toEqual({
       exporting: false,
