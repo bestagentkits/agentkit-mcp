@@ -17,6 +17,7 @@ import { DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from '../../net/
 import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
 import { logFailure } from '../../observability/log-line.js';
+import type { TraceStore } from '../../observability/trace-store.js';
 import { type ApprovalService, createApprovalService } from '../../policy/approvals.js';
 import { type BatchExtension, batchChanges, type SqlDatabase } from '../../store/sql.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
@@ -195,6 +196,8 @@ export interface GatewayContext {
   enterprise: EnterpriseRuntime | undefined;
   /** MCP Events webhook delivery; present only with `MCP_EVENTS_ENABLED`. */
   events?: EventsService;
+  /** Local request trace storage, present with `OBSERVABILITY_ENABLED` (its counts feed the status). */
+  traceStore?: TraceStore;
 }
 
 export interface UpstreamFetchOptions {
@@ -371,6 +374,7 @@ async function build(
       ? enterpriseRuntime(db, now, config.ema.adminSubjects, destinationPolicy, options)
       : undefined,
     ...(events ? { events } : {}),
+    ...(services.traceStore ? { traceStore: services.traceStore } : {}),
   };
 }
 

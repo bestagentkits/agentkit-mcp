@@ -64,10 +64,14 @@ export interface TraceStoreOptions {
 
 /** What one runtime's recorder did since it started; per process, not durable. */
 export interface TraceStoreStats {
+  /** When this runtime's recorder started counting, Unix milliseconds. */
+  since: number;
   stored: number;
   sampledOut: number;
   skipped: number;
   failed: number;
+  /** When the last write failed, Unix milliseconds; null when none has. */
+  lastFailureAt: number | null;
 }
 
 export interface TraceStore extends TraceRecorder {
@@ -197,7 +201,7 @@ export function createTraceStore(options: TraceStoreOptions): TraceStore {
   const quota = options.maxTracesPerOwner ?? MAX_TRACES_PER_OWNER;
   if (!Number.isSafeInteger(quota) || quota < 1) throw new RangeError('maxTracesPerOwner must be a positive integer');
   const retentionMs = (options.retentionDays ?? TRACE_RETENTION_DAYS) * DAY_MS;
-  const stats: TraceStoreStats = { stored: 0, sampledOut: 0, skipped: 0, failed: 0 };
+  const stats: TraceStoreStats = { since: now(), stored: 0, sampledOut: 0, skipped: 0, failed: 0, lastFailureAt: null };
   let lastWarning = Number.NEGATIVE_INFINITY;
 
   async function record(trace: FinishedTrace): Promise<void> {
@@ -288,6 +292,7 @@ export function createTraceStore(options: TraceStoreOptions): TraceStore {
       } catch (error) {
         stats.failed += 1;
         const at = now();
+        stats.lastFailureAt = at;
         if (at - lastWarning >= FAILURE_LOG_INTERVAL_MS) {
           lastWarning = at;
           logFailure('gateway.observability', 'trace_write_failed', error);

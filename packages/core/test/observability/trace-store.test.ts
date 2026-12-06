@@ -116,7 +116,7 @@ describe('trace store sampling', () => {
       [spanIdOf(5)]: 'slow',
       [spanIdOf(7)]: 'error',
     });
-    expect(store.stats()).toEqual({ stored: 6, sampledOut: 1, skipped: 0, failed: 0 });
+    expect(store.stats()).toEqual({ since: NOW, stored: 6, sampledOut: 1, skipped: 0, failed: 0, lastFailureAt: null });
   });
 
   it('reads failure from the outcome when one is set, not from a failed attempt it recovered from', async () => {
@@ -279,7 +279,7 @@ describe('trace store failures', () => {
     try {
       await expect(store.record(trace({ seed: 1, outcome: 'error' }))).resolves.toBeUndefined();
       await expect(store.record(trace({ seed: 2, outcome: 'error' }))).resolves.toBeUndefined();
-      expect(store.stats()).toMatchObject({ stored: 0, failed: 2 });
+      expect(store.stats()).toMatchObject({ stored: 0, failed: 2, lastFailureAt: NOW });
       // Logged at most once a minute.
       expect(errors.mock.calls.length + warnings.mock.calls.length).toBeLessThanOrEqual(1);
     } finally {

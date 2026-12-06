@@ -50,7 +50,7 @@ import {
   moduleServes,
 } from './modules/module.js';
 import { DEFAULT_MODULES } from './modules/registry.js';
-import { createTraceStore } from './observability/trace-store.js';
+import { createTraceStore, type TraceStoreOptions } from './observability/trace-store.js';
 import { createCompositeSkillProvider } from './skills/composite-skill-provider.js';
 import { createSkillLibrary } from './skills/skill-library.js';
 import { SKILLX_TIMEOUT_MS } from './skills/skillx-skills.js';
@@ -100,6 +100,8 @@ export interface GatewayAppDeps extends ServerDeps {
    * and {@link LISTEN_REVALIDATE_POLLS}.
    */
   listen?: { intervalMs?: number; maxPolls?: number; revalidateEvery?: number };
+  /** Local trace storage sampling (tests): the success sample draw or ratio; production defaults otherwise. */
+  traceStore?: Pick<TraceStoreOptions, 'random' | 'successSampleRatio'>;
 }
 
 /** Resolve module state once per app. Unknown ids in `MODULES` are a configuration error. */
@@ -135,6 +137,10 @@ export function resolveRuntime(
       ...(deps.artifactStorage ? { storage: deps.artifactStorage } : {}),
       ...(deps.skillLibraryBackground ? { background: deps.skillLibraryBackground } : {}),
     });
+  }
+  // Local trace storage for the Trace Explorer: on with the observability surface and storage.
+  if (config.observabilityEnabled && deps.db) {
+    services.traceStore = createTraceStore({ db: deps.db, ...deps.traceStore });
   }
   const modules: ModuleState[] = registry.map((module) => {
     if (!config.enabledModules.includes(module.id)) {
@@ -454,10 +460,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     );
   }
 
-  // Local trace storage for the Trace Explorer: on with the observability surface and storage.
-  const traceStore =
-    config.observabilityEnabled && runtime.services.db ? createTraceStore({ db: runtime.services.db }) : undefined;
-  const tracer = createGatewayTracer(config, deps.otlpFetch, traceStore);
+  const tracer = createGatewayTracer(config, deps.otlpFetch, runtime.services.traceStore);
   /** Where a trace export runs past the response: Workers `waitUntil`, else the adapter's tracker. */
   const background = (c: Context) => waitUntilOf(c) ?? deps.trackWork;
   const app = new Hono();

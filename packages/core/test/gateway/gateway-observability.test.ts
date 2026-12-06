@@ -29,6 +29,20 @@ async function setup(moduleOptions: Parameters<typeof createGatewayHarness>[1] =
 
 afterEach(() => vi.restoreAllMocks());
 
+/**
+ * An answer without the trace recorder's per-process counts (`localTraces.recording`), which move
+ * with every request, including the two being compared.
+ */
+const withoutCounts = (answer: unknown): unknown =>
+  JSON.parse(
+    JSON.stringify(answer, (key, value) => {
+      if (key !== 'localTraces' || typeof value !== 'object' || value === null) return value;
+      expect(value.recording).toMatchObject({ scope: 'process', failed: 0 });
+      const { recording: _recording, ...settings } = value;
+      return settings;
+    }),
+  );
+
 const toolNames = async (h: Harness, scope: string) =>
   (await (await h.mcp(await h.token(scope))).listTools()).tools.map((tool) => tool.name);
 
@@ -102,9 +116,13 @@ describe('observability surface', () => {
     for (const item of page.items) expect(item.schema).toBe('diagnostics/v1');
     expect(await tool('observability_search_logs', { ...window, action: 'gateway.tool.*' })).toEqual(page);
 
-    expect(await tool('observability_get_overview', window)).toEqual(await rest(`/overview?${qs}`));
+    expect(withoutCounts(await tool('observability_get_overview', window))).toEqual(
+      withoutCounts(await rest(`/overview?${qs}`)),
+    );
     expect(await tool('observability_list_errors', window)).toEqual(await rest(`/errors?${qs}`));
-    expect(await tool('observability_get_telemetry_status', {})).toEqual(await rest('/telemetry'));
+    expect(withoutCounts(await tool('observability_get_telemetry_status', {}))).toEqual(
+      withoutCounts(await rest('/telemetry')),
+    );
 
     const invoke = page.items.find((item: { action: string }) => item.action === 'gateway.tool.invoke');
     expect(await tool('observability_get_log', { id: invoke.id })).toEqual(await rest(`/logs/${invoke.id}`));

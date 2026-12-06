@@ -193,6 +193,18 @@ export const TelemetryStatus = z.object({
   localTraces: z
     .object({
       storing: z.boolean().describe('Whether this instance stores sampled request traces for the Trace Explorer'),
+      recording: z
+        .object({
+          scope: z.literal('process').describe('Counted in memory by the answering Worker isolate or Node process'),
+          since: z.string().describe('When this process started counting'),
+          stored: z.number().int().describe('Traces written'),
+          sampledOut: z.number().int().describe('Successful, fast, unrefused traces the sample left out'),
+          skipped: z.number().int().describe('Traces never stored (listen streams, traces without a valid id)'),
+          failed: z.number().int().describe('Trace writes that failed; the requests themselves were unaffected'),
+          lastFailureAt: z.string().nullable().describe('When the last trace write failed, or null'),
+        })
+        .nullable()
+        .describe('What the trace recorder of this process did; null when traces are not stored. Not specific to you'),
       successSampleRatio: z.number(),
       slowThresholdMs: z.number().int(),
       maxTracesPerOwner: z.number().int(),
