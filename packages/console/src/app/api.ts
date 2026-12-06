@@ -1,0 +1,262 @@
+import type * as T from '@agentkit-mcp/core/console-api';
+
+/**
+ * The console's typed client. Every route it calls is listed in {@link Endpoints} as
+ * `METHOD /path` (relative to `/api/v1`, exactly as `docs/openapi.yaml` names it) with the response
+ * type derived from the schema that generates that document; `test/api-contract.test.ts` fails when
+ * a listed route is not documented. Requests go to `/console/api/v1`, which the gateway replays to
+ * `/api/v1` with the session's token, so the browser never holds a token.
+ */
+export interface Endpoints {
+  'GET /capabilities': T.Capabilities;
+  'GET /connections': T.ConnectionList;
+  'GET /connections/{id}': T.ConnectionEnvelope;
+  'GET /connections/{id}/health': T.HealthEnvelope;
+  'GET /connections/{id}/tools': T.ToolList;
+  'POST /connections/{id}/test': T.ConnectionTestResult;
+  'POST /connections/{id}/refresh': T.RefreshResult;
+  'GET /approvals': T.ApprovalList;
+  'GET /observability/overview': T.ObservabilityOverviewView;
+  'GET /observability/audit': T.AuditPageView;
+  'GET /observability/logs/{id}': T.LogEnvelopeView;
+  'GET /observability/traces': T.TracePageView;
+  'GET /observability/traces/{traceId}': T.TraceViewData;
+  'GET /observability/health': T.ObservabilityHealthView;
+  'GET /observability/telemetry': T.TelemetryStatusView;
+}
+
+export type EndpointKey = keyof Endpoints;
+
+/** Every route the client calls; the contract test checks each against the OpenAPI document. */
+export const ENDPOINT_KEYS: readonly EndpointKey[] = [
+  'GET /capabilities',
+  'GET /connections',
+  'GET /connections/{id}',
+  'GET /connections/{id}/health',
+  'GET /connections/{id}/tools',
+  'POST /connections/{id}/test',
+  'POST /connections/{id}/refresh',
+  'GET /approvals',
+  'GET /observability/overview',
+  'GET /observability/audit',
+  'GET /observability/logs/{id}',
+  'GET /observability/traces',
+  'GET /observability/traces/{traceId}',
+  'GET /observability/health',
+  'GET /observability/telemetry',
+];
+
+/**
+ * Routes a newer gateway may serve and this one may not. The console asks for them and shows
+ * "unavailable" on a 404; they are never assumed to exist.
+ */
+export const OPTIONAL_PATHS = {
+  healthSnapshot: '/observability/health/snapshot',
+  incidents: '/observability/incidents',
+} as const;
+
+export type QueryValue = string | number | boolean | undefined | null;
+export type Query = Readonly<Record<string, QueryValue>>;
+
+/** Why a request did not produce data. Each kind gets its own wording and remedy in the UI. */
+export type FailureKind =
+  | 'signed_out' // 401: the session ended
+  | 'denied' // 403: the session lacks a scope, or the gateway refused this principal
+  | 'unavailable' // the feature is off or not served on this gateway, or the gateway is temporarily down
+  | 'missing' // 404 for one record
+  | 'rate_limited' // 429
+  | 'offline' // no answer at all
+  | 'error'; // anything else
+
+export interface Failure {
+  ok: false;
+  kind: FailureKind;
+  status: number | null;
+  code: string;
+  message: string;
+  retryAfter?: number;
+  receivedAt: number;
+}
+
+export interface Success<T> {
+  ok: true;
+  data: T;
+  status: number;
+  receivedAt: number;
+}
+
+export type ApiResult<T> = Success<T> | Failure;
+
+/** `/healthz`, which is public. */
+export interface HealthzView {
+  status: string;
+  version: string;
+  environment: string;
+  commit?: string;
+}
+
+/** The session as `/console/session` reports it. */
+export type SessionView = T.ConsoleSessionView;
+
+/** Fill `{name}` placeholders (encoded as one path segment each) and append the query. */
+export function buildPath(template: string, params: Readonly<Record<string, string>> = {}, query: Query = {}): string {
+  const path = template.replace(/\{([A-Za-z]+)\}/g, (_, name: string) => {
+    const value = params[name];
+    if (value === undefined || value === '') throw new Error(`Missing path parameter ${name}`);
+    return encodeURIComponent(value);
+  });
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === '') continue;
+    search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text ? `${path}?${text}` : path;
+}
+
+/** Read the error envelope of either shape the gateway answers with. */
+function errorOf(body: unknown): { code: string; message: string } {
+  if (typeof body === 'object' && body !== null) {
+    const { error, message, error_description: description } = body as Record<string, unknown>;
+    if (typeof error === 'string') {
+      return { code: error, message: typeof message === 'string' ? message : String(description ?? error) };
+    }
+    if (typeof error === 'object' && error !== null) {
+      const inner = error as Record<string, unknown>;
+      if (typeof inner.code === 'string') {
+        return { code: inner.code, message: typeof inner.message === 'string' ? inner.message : inner.code };
+      }
+    }
+  }
+  return { code: 'unknown', message: 'The gateway answered without an explanation' };
+}
+
+/** Map an HTTP failure to what the console shows. */
+export function classifyFailure(
+  status: number,
+  body: unknown,
+  receivedAt: number,
+  retryAfterHeader: string | null = null,
+): Failure {
+  const { code, message } = errorOf(body);
+  const base = { ok: false as const, status, code, message, receivedAt };
+  if (status === 401) return { ...base, kind: 'signed_out' };
+  if (status === 403) return { ...base, kind: 'denied' };
+  if (status === 404) {
+    const routeMissing = code === 'observability_disabled' || message === 'No such route';
+    return { ...base, kind: routeMissing ? 'unavailable' : 'missing' };
+  }
+  if (status === 429) {
+    const header = Number(retryAfterHeader);
+    const fromBody = (body as { retryAfter?: unknown } | null)?.retryAfter;
+    const retryAfter = Number.isFinite(header) && header > 0 ? header : typeof fromBody === 'number' ? fromBody : 60;
+    return { ...base, kind: 'rate_limited', retryAfter };
+  }
+  if (status === 503) return { ...base, kind: 'unavailable' };
+  return { ...base, kind: 'error' };
+}
+
+/**
+ * Whether a probe found no such route: a 404, or the management API's scope refusal, which is what
+ * an unknown path under `/observability` falls through to on a gateway without that route.
+ */
+export function isMissingOptionalRoute(result: ApiResult<unknown>): result is Failure {
+  if (result.ok) return false;
+  if (result.status === 404) return true;
+  return result.status === 403 && result.code === 'insufficient_scope' && result.message.includes('mcp:manage');
+}
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface ClientOptions {
+  fetch?: FetchLike;
+  now?: () => number;
+  /** The session's CSRF token, sent on every change; kept in memory only. */
+  csrf?: () => string | undefined;
+}
+
+export const API_BASE = '/console/api/v1';
+
+export function createClient(options: ClientOptions = {}) {
+  const doFetch: FetchLike = options.fetch ?? ((input, init) => fetch(input, init));
+  const now = options.now ?? (() => Date.now());
+
+  async function request<T>(method: string, url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
+    let response: Response;
+    try {
+      response = await doFetch(url, {
+        method,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        ...init,
+        headers: { accept: 'application/json', ...(init.headers as Record<string, string> | undefined) },
+      });
+    } catch {
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      return {
+        ok: false,
+        kind: 'offline',
+        status: null,
+        code: offline ? 'browser_offline' : 'no_answer',
+        message: offline ? 'This browser is offline' : 'The gateway did not answer; it may be down or unreachable',
+        receivedAt: now(),
+      };
+    }
+    const receivedAt = now();
+    let body: unknown = null;
+    const text = await response.text().catch(() => '');
+    if (text) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = null;
+      }
+    }
+    if (response.ok) return { ok: true, data: body as T, status: response.status, receivedAt };
+    return classifyFailure(response.status, body, receivedAt, response.headers.get('retry-after'));
+  }
+
+  const changeHeaders = (): Record<string, string> => {
+    const csrf = options.csrf?.();
+    return { 'content-type': 'application/json', ...(csrf ? { 'x-console-csrf': csrf } : {}) };
+  };
+
+  return {
+    /** A documented read. */
+    get<K extends EndpointKey & `GET ${string}`>(
+      key: K,
+      params: Readonly<Record<string, string>> = {},
+      query: Query = {},
+    ): Promise<ApiResult<Endpoints[K]>> {
+      return request('GET', `${API_BASE}${buildPath(key.slice(4), params, query)}`);
+    },
+    /** A documented change. Never retried automatically: the outcome of a lost answer is unknown. */
+    post<K extends EndpointKey & `POST ${string}`>(
+      key: K,
+      params: Readonly<Record<string, string>> = {},
+      body: unknown = {},
+    ): Promise<ApiResult<Endpoints[K]>> {
+      return request('POST', `${API_BASE}${buildPath(key.slice(5), params)}`, {
+        headers: changeHeaders(),
+        body: JSON.stringify(body),
+      });
+    },
+    /** A route this gateway may not serve; a 404 reads as `unavailable`. */
+    probe(path: (typeof OPTIONAL_PATHS)[keyof typeof OPTIONAL_PATHS], query: Query = {}): Promise<ApiResult<unknown>> {
+      return request('GET', `${API_BASE}${buildPath(path, {}, query)}`).then((result) =>
+        isMissingOptionalRoute(result) ? { ...result, kind: 'unavailable' } : result,
+      );
+    },
+    healthz: () => request<HealthzView>('GET', '/healthz'),
+    session: () => request<{ session: SessionView }>('GET', '/console/session'),
+    signIn: (token: string) =>
+      request<{ session: SessionView }>('POST', '/console/session', {
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token }),
+      }),
+    signOut: () => request<null>('DELETE', '/console/session', { headers: changeHeaders() }),
+  };
+}
+
+export type ConsoleClient = ReturnType<typeof createClient>;
