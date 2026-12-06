@@ -168,14 +168,19 @@ export function traceTiming(spans: readonly SpanRecord[]): { upstreamMs: number;
   };
 }
 
-/** Why a finished trace would be stored, before the sample; null when only the sample can keep it. */
+/**
+ * Why a finished trace would be stored, before the sample; null when only the sample can keep it. A
+ * failure is read from the request outcome when one is set, else from any span that ended as an error.
+ */
 export function priorityReason(trace: FinishedTrace, slowThresholdMs: number): TraceKeptReason | null {
   const root = trace.spans[0];
   if (!root) return null;
+  // The outcome the gateway set decides: a request that succeeded after a failed upstream attempt
+  // (a retried 5xx) is not a failure. Span status decides only when no step set an outcome.
   const failed =
-    root.status === 'error' ||
-    (trace.outcome !== undefined && ERROR_OUTCOMES.has(trace.outcome)) ||
-    trace.spans.some((span) => span.status === 'error');
+    trace.outcome !== undefined
+      ? ERROR_OUTCOMES.has(trace.outcome)
+      : trace.spans.some((span) => span.status === 'error');
   if (failed) return 'error';
   if (trace.outcome !== undefined && REFUSAL_OUTCOMES.has(trace.outcome)) return 'refusal';
   if (root.endMs - root.startMs >= slowThresholdMs) return 'slow';

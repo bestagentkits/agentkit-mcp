@@ -100,7 +100,8 @@ describe('trace store sampling', () => {
   it('keeps failures, refusals and slow requests whatever the sample, and samples the rest', async () => {
     const { db, store } = await setup();
     await store.record(trace({ seed: 1, outcome: 'tool_error' }));
-    await store.record(trace({ seed: 2, outcome: 'success', status: 'error' }));
+    // No outcome set: an error span decides.
+    await store.record(trace({ seed: 2, status: 'error' }));
     await store.record(trace({ seed: 3, outcome: 'outcome_unknown' }));
     await store.record(trace({ seed: 4, outcome: 'policy_denied' }));
     await store.record(trace({ seed: 5, outcome: 'success', durationMs: 2_500 }));
@@ -116,6 +117,19 @@ describe('trace store sampling', () => {
       [spanIdOf(7)]: 'error',
     });
     expect(store.stats()).toEqual({ stored: 6, sampledOut: 1, skipped: 0, failed: 0 });
+  });
+
+  it('reads failure from the outcome when one is set, not from a failed attempt it recovered from', async () => {
+    const { db, store } = await setup();
+    const retried = (root: SpanRecord) => [
+      child(root, 20, 'upstream request', 1, 5, { kind: 'client', status: 'error' }),
+    ];
+    await store.record(trace({ seed: 1, outcome: 'success', extra: retried }));
+    await store.record(trace({ seed: 2, outcome: 'policy_denied', extra: retried }));
+    await store.record(trace({ seed: 3, extra: retried }));
+    const kept = Object.fromEntries((await rows(db)).map((row) => [row.span_id, row.kept]));
+    expect(kept).toEqual({ [spanIdOf(2)]: 'refusal', [spanIdOf(3)]: 'error' });
+    expect(store.stats().sampledOut).toBe(1);
   });
 
   it('keeps a successful request when the sample draws it', async () => {
