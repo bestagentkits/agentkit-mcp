@@ -751,7 +751,16 @@ only what the code in this repository does today.
     upstream time, waits and gateway overhead apart and links to the related audit records.
     Stored locally only for verified tokens, scrubbed, and sampled (errors first, then refusals and
     slow requests, then about 10% of the rest), at most 250 per owner for 7 days, pruned on write.
-  - Owner-scoped only (no user id or `viewAs`), windows of at most 7 days, pages of at most 100
+  - Usage analytics (`usage/v1`): `observability_get_usage`, `observability_list_usage_tools`,
+    `observability_export_usage` (sanitized CSV or JSON) and `observability_get_usage_dictionary`
+    (`/usage`, `/usage/tools`, `/usage/export`, `/usage/dictionary`) report the caller's own tool
+    calls (meta and direct), outcomes, approvals, errors, upstream time percentiles, jobs, MCP
+    Events deliveries, artifact bytes and sampled requests over up to 31 days, computed on read with
+    unit, provenance, freshness and coverage on every figure; unrecorded figures are null, never 0,
+    and cost stays unknown. `observability_get_telemetry_controls` (`/telemetry/controls`) shows
+    local diagnostics, OTLP export per signal and product analytics, which does not exist: no
+    receiver and no outbound call. See the [usage data dictionary](docs/usage-data-dictionary.md).
+  - Owner-scoped only (no user id or `viewAs`), windows of at most 7 days (31 for usage), pages of at most 100
     with sealed cursors, explicit `partial` and `retentionDays`, and an `observability_query` rate
     limit (60 a minute, 5,000 a day). Records carry ids and codes, never arguments, results or
     credentials, scrubbed before storage and on read. Approval decisions and policy changes fail

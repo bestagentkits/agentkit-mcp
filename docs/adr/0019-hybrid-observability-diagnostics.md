@@ -120,14 +120,14 @@ versioned way to read them.
 
 ## Permission matrix
 
-| Caller                                             | Tools | REST routes                               | What it sees                |
-| -------------------------------------------------- | ----- | ----------------------------------------- | --------------------------- |
-| Instance with `OBSERVABILITY_ENABLED` off          | none  | `404 observability_disabled`              | nothing                     |
-| No token                                           | none  | `401 invalid_token`                       | nothing                     |
-| Person (`user`) with `observability:read`          | all 9 | all 10                                    | own rows only, every client |
-| Person without the scope (even with `mcp:manage`)  | none  | `403 insufficient_scope`                  | nothing                     |
-| Delegated actor, service client, enterprise client | none  | `403 insufficient_scope` (scope narrowed) | nothing                     |
-| Expired token (also after its grant was revoked)   | none  | `401 invalid_token`                       | nothing                     |
+| Caller                                             | Tools  | REST routes                               | What it sees                |
+| -------------------------------------------------- | ------ | ----------------------------------------- | --------------------------- |
+| Instance with `OBSERVABILITY_ENABLED` off          | none   | `404 observability_disabled`              | nothing                     |
+| No token                                           | none   | `401 invalid_token`                       | nothing                     |
+| Person (`user`) with `observability:read`          | all 14 | all 15                                    | own rows only, every client |
+| Person without the scope (even with `mcp:manage`)  | none   | `403 insufficient_scope`                  | nothing                     |
+| Delegated actor, service client, enterprise client | none   | `403 insufficient_scope` (scope narrowed) | nothing                     |
+| Expired token (also after its grant was revoked)   | none   | `401 invalid_token`                       | nothing                     |
 
 ## Data dictionary
 
@@ -501,6 +501,92 @@ Local diagnostics still never depend on a collector, and no tool or route can co
 - **Logs export.** The `log/v1` lines described above may also leave as OTLP log records when the
   operator sets `OTEL_LOGS_EXPORTER=otlp`, scrubbed again and with connection ids pseudonymized.
   The searchable diagnostics remain the database records, not the exported copy.
+
+## Addendum: usage analytics and telemetry controls
+
+Added after the exporter health addendum, under the same flag, scope, rate limit and sealed cursors;
+no existing tool or route changed shape. This increment is backend only.
+
+### Data dictionary
+
+- **Versioned, typed.** [`usage-dictionary.ts`](../../packages/core/src/observability/usage-dictionary.ts)
+  defines `usage/v1` (dictionary version 1): every measure's id, unit (`count`, `ratio`, `ms`,
+  `bytes`, `currency`), what one unit counts, its denominator when it is a rate, its source record,
+  its availability and its caveats, plus the event catalog (which record fields feed which measure)
+  and what is never read. The [usage data dictionary](../usage-data-dictionary.md) explains it;
+  `observability_get_usage_dictionary` and `GET /usage/dictionary` serve it. Adding a measure is
+  compatible; changing what an id counts, its unit or denominator bumps the version.
+- **Distinctions kept.** Tool success (`tools.invoke.succeeded`: the upstream answered without an
+  error result) is not task acceptance (`tasks.accepted`, unavailable: no authoritative task
+  evidence reaches the gateway). Approved (`approvals.approved`) is not executed
+  (`approvals.executed`, the approval consumed as the call started). Attempted
+  (`tools.invoke.attempted`) is not billed (no billing data exists). Unavailable is `value: null`
+  with `availability: unavailable`, never 0.
+
+### Rollups
+
+- **On read, from existing records, nothing stored.** A report reads the owner's `audit_events`
+  (tool calls with outcome, `via`, connection, tool, `upstreamError`, `outcomeUnknown` and
+  `durationMs`; approval decisions and consumptions; skill library changes; every error and
+  refusal), `trace_summaries` (sampled requests, searches and inspections), `jobs`,
+  `event_deliveries` (MCP Events on) and `artifacts` (count and declared bytes), all bound to the
+  owner and the window ([`usage-query.ts`](../../packages/core/src/observability/usage-query.ts)). No
+  migration, no rollup table, no write on any request, nothing on the scheduled path: the D1 budget
+  constants and the scheduled run are unchanged. Day buckets are UTC days.
+- **Bounded.** Windows are at most 31 days (default 7); `compare=previous` reads the window of the
+  same length before for the headline counts. A report is at most 10 statements, a drilldown page
+  one. Breakdowns are capped: 20 tools and 20 error codes, the rest folded into `other` (with the
+  number of distinct tools), and the paged tool drilldown (`/usage/tools`, cursor purpose
+  `observability.usage.tools`) stops at 200 tools with `partialReasons: ["capped"]`.
+- **Every figure is qualified.** Each carries `unit`, `availability` (`measured`, `sampled`,
+  `unavailable`), `provenance` (the table), `freshness` (`live`, `after_response` for traces) and
+  `coverage` (`sampled`, `retention`, `expires`, `capped`, `feature_off`, `not_recorded`,
+  `insufficient_sample`). Error and refusal totals include diagnostic rows, so their retention
+  horizon is the diagnostic one. Percentiles of upstream time are nearest rank and given only when
+  `n * (1 - q) >= 5` (p50 10, p95 100, p99 500 executed calls), with the sample size.
+- **Cost.** No measured provider usage (tokens, model, billed amount) reaches the gateway and no
+  infrastructure rate is documented in the codebase, so `cost` is `status: "unknown"` with null
+  amount, currency, basis and rate version, never an estimate or 0.
+
+### Export
+
+`observability_export_usage` and `GET /usage/export?format=csv|json` answer the report as text in a
+JSON envelope (`format`, `mediaType`, `filename`, `content`), the same on both surfaces. It holds the
+owner's aggregates only, never records, so it is served under `observability:read`; the
+diagnostics bundle export in Later work keeps its own scope. Names and codes are scrubbed, cut to
+128 characters and neutralized, and CSV cells that could start a formula get a leading apostrophe.
+
+### Telemetry controls
+
+`observability_get_telemetry_controls` and `GET /telemetry/controls` show the three controls in one
+read-only view: (1) local diagnostics and security audit, always on, with audit and diagnostic
+retention and the local trace quota; (2) operator-configured OTLP export per signal, reusing the
+telemetry status above (collector host, per-signal exporting and process health, no volume);
+(3) product analytics, reported `enabled: false`, `receiver: null`, `outboundCalls: false`,
+`configurable: false`. There is no product analytics receiver, collector call or setting anywhere
+in the gateway. No API changes telemetry settings; they stay operator environment only, so no
+audited write path is needed yet.
+
+### Privacy
+
+Every answer is the caller's own: no instance-wide or per-process volume, no leaderboard, no
+per-record times (only the caller's window, UTC days and the moment of computation), and no
+parameter that names another owner.
+
+### Gaps
+
+- **Requests are not counted.** The gateway writes no per-request record, so `requests.total` is
+  unavailable; `requests.stored_traces` and the search and inspection counts are sampled lower
+  bounds (local traces are sampled, capped at 250 per owner and kept 7 days).
+- **Best-effort audit.** Tool call rows are best effort and a rate limit refusal is recorded once per
+  window, so counts can be low; the dropped-write counters stay in the health answer.
+- **No cache measures.** The gateway keeps no response cache (ADR 0013), so cache figures are
+  unavailable rather than zero.
+- **Overhead vs provider latency** is split per request only in sampled traces; the percentiles
+  measure upstream time as the gateway saw it.
+- **Not covered yet:** skill search and read, active connections over time, Decision Layer routing
+  and model usage, cost per accepted task, per-profile and per-scope breakdowns, a settings UI or
+  admin write API, the CLI, and a D1 or 31-day benchmark of the report queries.
 
 ## Consequences
 
