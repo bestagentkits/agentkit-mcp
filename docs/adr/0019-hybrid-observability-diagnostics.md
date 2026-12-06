@@ -304,7 +304,8 @@ gateway and observability path is unchanged.
 
 ### Durable evidence
 
-- **Fails closed.** Approval decisions and policy add and remove need durable evidence. With the
+- **Fails closed.** Approval decisions and policy add and remove need durable evidence (access
+  changes too, below). With the
   SQL audit sink, the change and its audit row are written in one atomic D1 batch. The row is a
   guarded `INSERT ... SELECT ... WHERE` that inserts only when the change applied, so a change that
   did not apply records nothing. If the batch fails, nothing is applied: the route answers
@@ -312,14 +313,50 @@ gateway and observability path is unchanged.
   ([`audit.ts`](../../packages/core/src/audit/audit.ts) `recordWithChange`).
 - **Which failure.** The database does not say which statement of a failed batch failed, so the
   answer covers any failure to commit the change with its record: a failed change statement or a
-  general database outage on these three routes now answers `503 audit_unavailable` where it
+  general database outage on these routes now answers `503 audit_unavailable` where it
   answered `500 internal_error` before. The message says the two could not be committed together,
   not that the audit record was the cause.
 - **Sinks that cannot batch.** A custom or log-only sink records after the change and turns a
   failure into the same `503`, whose message says the change was applied and must not be repeated.
   It cannot undo a change that was already applied.
-- **Not yet covered.** Other changes (EMA policies, tool and connection access changes, catalog
-  approvals) and tool invocations keep best-effort audit writes; moving them is later work.
+- **Access changes too.** The same batch, guard and `503` now cover every change that widens or
+  narrows what a caller can reach, with unchanged success codes and no row for a change that did
+  not apply (an unknown tool or connection, a stale fingerprint, a taken role):
+  - enabling, disabling or approving a tool (`PATCH /connections/{id}/tools/{name}`,
+    `gateway.tool.update`, detail `enabled`, `approved` and the tool's current `fingerprint`);
+  - updating a connection, including its flags, auto-approval of pending content (with the count
+    of items it approved, read just before the batch) and a replaced credential
+    (`PATCH /connections/{id}`, `gateway.connection.update`), and removing one
+    (`DELETE /connections/{id}`, `gateway.connection.remove`);
+  - approving a resource, resource template or prompt (`POST /resources/approve`,
+    `POST /prompts/approve`, `gateway.catalog_item.approve`, detail with the approved fingerprint
+    and the item's state);
+  - creating, updating and deleting an EMA role policy (`ema.policy.create`, `ema.policy.update`,
+    `ema.policy.delete`).
+- **What happens first.** Some steps only remove access and are not undone by a failed batch: a
+  credential replacement revokes the old upstream grant (best effort) before the batch, and a
+  policy update or delete revokes the affected EMA tokens before it. After a `503` the old grant or
+  tokens may already be gone and the request can simply be repeated; nothing is granted without its
+  row.
+- **Still best effort.** Tool invocations keep best-effort audit writes. A call's audit row is
+  written after the upstream answered, and the upstream's side effect cannot be rolled back with a
+  local batch, so failing closed would refuse the answer to an action that already happened and
+  invite a duplicate retry; it would also put a write on the hot path of every call. The call's
+  outcome is still recorded best effort, and a dropped row is counted. Creating or importing a
+  connection, exposure profiles, the other EMA administration (orgs, issuers, clients, links),
+  events, jobs and artifacts stay best effort too, with a dropped row counted. A created connection
+  remains evident from the stored connection itself, and moving these is separate work.
+- **OAuth renewals.** Every renewal of an upstream OAuth grant this runtime stores writes
+  `gateway.connection.renew` (security retention): the scheduled refresh as the scheduler
+  (`agentkit-mcp-scheduler`), a tool call, resource read, prompt or completion as its caller, a
+  console test or refresh as the person who asked, and any other renewal as the gateway itself
+  (`agentkit-mcp-gateway`) for the owner. It is best effort, since no person's request waits on it
+  and the renewed grant is already stored: a failed write is dropped and counted, never undoing the
+  renewal ([`connection-store.ts`](../../packages/core/src/upstream/connection-store.ts) `onRenewed`).
+  On the scheduled path the row fits inside the documented worst case of a connection (a store
+  that wins the second compare-and-swap round never reads the winner), so a connection still costs
+  at most 17 D1 queries and the run budget is unchanged
+  ([`scheduled-refresh.ts`](../../packages/core/src/modules/gateway/scheduled-refresh.ts)).
 - **Counted drops.** A best-effort write that fails is dropped, counted by retention class, and
   logged as `audit_write_dropped`. The health answer's `recording` section reports the counts
   (`droppedSecurityRecords`, `droppedDiagnosticRecords`, `since`). They are per process and
@@ -330,8 +367,9 @@ gateway and observability path is unchanged.
 - **Retention classes.** Operational checks (`gateway.catalog.scheduled_refresh`,
   `gateway.connection.test`, `gateway.observability.query`) are stored with
   `retention_class = 'diagnostic'`. Every other action is security audit (`NULL`), so a new action
-  defaults to the longer retention. A connection test that renews the upstream OAuth grant also writes
-  `gateway.connection.renew`, a security row, so the credential change outlives the 7-day test row.
+  defaults to the longer retention. A connection test or scheduled refresh that renews the upstream
+  OAuth grant also writes `gateway.connection.renew`, a security row, so the credential change
+  outlives the 7-day diagnostic row.
 - **Purge.** The scheduled purge removes diagnostics older than `diagnosticRetentionDays` (default
   7, never longer than the audit retention) and everything older than the audit retention (default
   90). Both run in the same rounds as one `DELETE`, so the cron's D1 query budget and its tests are
@@ -345,8 +383,8 @@ gateway and observability path is unchanged.
 
 ### Budgets
 
-Audit Explorer page and poll queries cost 1 D1 query each, and nothing new runs on the scheduled
-path. The benchmark measures them against the page budget (same host and data as above, 2026-12-06):
+Audit Explorer page and poll queries cost 1 D1 query each. On the scheduled path only the renewal
+row is new, within the existing per-connection worst case (above). The benchmark measures them against the page budget (same host and data as above, 2026-12-06):
 
 | Query                                       | p50 (ms) | p95 (ms) |
 | ------------------------------------------- | -------- | -------- |

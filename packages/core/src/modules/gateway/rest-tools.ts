@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { durableCommit } from '../../audit/audit.js';
 import { notFound, ownedConnection } from './rest-connections.js';
 import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } from './rest-helpers.js';
 import { toolDetail } from './views.js';
@@ -51,21 +52,28 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
     }
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
-    const result = await gateway.catalog.update(principal.subject, connection.id, c.req.param('name'), {
-      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-      ...(body.approve ? { approve: true } : {}),
-      ...(body.fingerprint !== undefined ? { expectedFingerprint: body.fingerprint } : {}),
-    });
+    const name = c.req.param('name');
+    // The change commits with its audit row (fail closed); a patch that changes nothing records none.
+    const result = await gateway.catalog.update(
+      principal.subject,
+      connection.id,
+      name,
+      {
+        ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+        ...(body.approve ? { approve: true } : {}),
+        ...(body.fingerprint !== undefined ? { expectedFingerprint: body.fingerprint } : {}),
+      },
+      durableCommit(gateway.db, gateway.audit, principal, {
+        action: 'gateway.tool.update',
+        outcome: 'success',
+        target: `${connection.id}/${name}`,
+        detail: { approved: !!body.approve },
+      }),
+    );
     if (!result.ok) {
       const [status, message] = UPDATE_FAILURES[result.reason];
       return apiError(c, status, result.reason, message);
     }
-    await gateway.audit.record(principal, {
-      action: 'gateway.tool.update',
-      outcome: 'success',
-      target: `${connection.id}/${result.tool.name}`,
-      detail: { enabled: result.tool.enabled, approved: !!body.approve, fingerprint: result.tool.fingerprint },
-    });
     return c.json({ tool: toolDetail(result.tool) });
   });
 }

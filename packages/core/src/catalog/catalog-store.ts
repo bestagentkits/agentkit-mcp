@@ -1,5 +1,12 @@
 import { classifyToolRisk } from '../policy/risk.js';
-import type { BatchExtension, SqlDatabase, SqlStatement } from '../store/sql.js';
+import {
+  type BatchExtension,
+  batchChanges,
+  type ChangeCommit,
+  plainCommit,
+  type SqlDatabase,
+  type SqlStatement,
+} from '../store/sql.js';
 import {
   type CatalogRow,
   type CatalogState,
@@ -240,7 +247,18 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         .run();
     },
 
-    async update(owner: string, connectionId: string, name: string, patch: ToolUpdate): Promise<ToolUpdateResult> {
+    /**
+     * Enable, disable or approve one tool. `commit` lets the caller commit audit evidence with the
+     * change (guarded on the tool still existing, at the reviewed fingerprint when approving); a patch
+     * that changes nothing commits nothing.
+     */
+    async update(
+      owner: string,
+      connectionId: string,
+      name: string,
+      patch: ToolUpdate,
+      commit: ChangeCommit = plainCommit(db),
+    ): Promise<ToolUpdateResult> {
       const current = await get(owner, connectionId, name);
       if (!current) return { ok: false, reason: 'not_found' };
       if (patch.approve) {
@@ -248,27 +266,43 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         if (patch.expectedFingerprint === undefined) return { ok: false, reason: 'fingerprint_required' };
         if (patch.expectedFingerprint !== current.fingerprint) return { ok: false, reason: 'fingerprint_mismatch' };
       }
+      // Every statement and the evidence row share one condition: the tool still exists and, when
+      // approving, still has the reviewed fingerprint. A refresh that changed the tool between the
+      // read and the batch therefore leaves both the flag and the approval unchanged and records
+      // nothing, never an access change without its row.
+      const where = `owner = ? AND connection_id = ? AND name = ?${patch.approve ? ' AND fingerprint = ?' : ''}`;
+      const params = [owner, connectionId, name, ...(patch.approve ? [current.fingerprint] : [])];
       const statements: SqlStatement[] = [];
       if (patch.enabled !== undefined) {
         statements.push(
-          db
-            .prepare('UPDATE catalog_tools SET enabled = ? WHERE owner = ? AND connection_id = ? AND name = ?')
-            .bind(patch.enabled ? 1 : 0, owner, connectionId, name),
+          db.prepare(`UPDATE catalog_tools SET enabled = ? WHERE ${where}`).bind(patch.enabled ? 1 : 0, ...params),
         );
       }
       if (patch.approve) {
-        // Bound to the reviewed fingerprint, so a refresh racing this approval is not approved blindly.
         statements.push(
           db
             .prepare(
               `UPDATE catalog_tools SET approved_fingerprint = fingerprint,
                  state = CASE WHEN state = 'quarantined' THEN 'active' ELSE state END
-               WHERE owner = ? AND connection_id = ? AND name = ? AND fingerprint = ?`,
+               WHERE ${where}`,
             )
-            .bind(owner, connectionId, name, current.fingerprint),
+            .bind(...params),
         );
       }
-      if (statements.length > 0) await db.batch(statements);
+      if (statements.length > 0) {
+        const last = statements.length - 1;
+        const results = await commit(statements, {
+          guard: { sql: `EXISTS (SELECT 1 FROM catalog_tools WHERE ${where})`, params },
+          applied: (written) => batchChanges(written[last]) > 0,
+          detail: { enabled: patch.enabled ?? current.enabled, fingerprint: current.fingerprint },
+        });
+        if (batchChanges(results[last]) === 0) {
+          const now = await get(owner, connectionId, name);
+          return now && patch.approve
+            ? { ok: false, reason: 'fingerprint_mismatch' }
+            : { ok: false, reason: 'not_found' };
+        }
+      }
       const tool = await get(owner, connectionId, name);
       return tool ? { ok: true, tool } : { ok: false, reason: 'not_found' };
     },

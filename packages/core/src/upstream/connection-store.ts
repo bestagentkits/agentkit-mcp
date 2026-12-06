@@ -1,5 +1,13 @@
+import type { Principal } from '../auth/verifier.js';
 import { type OwnerScope, ownerScope } from '../store/owner-scope.js';
-import type { BatchExtension, SqlDatabase } from '../store/sql.js';
+import {
+  type BatchExtension,
+  batchChanges,
+  type ChangeCommit,
+  plainCommit,
+  type SqlDatabase,
+  type SqlStatement,
+} from '../store/sql.js';
 import {
   CONNECTION_NAME,
   type ConnectionRow,
@@ -68,6 +76,12 @@ export interface ConnectionStoreOptions {
   revokeOAuth?: (grant: OAuthGrant) => Promise<boolean>;
   /** Most connections one owner scope may hold; enforced atomically inside {@link ConnectionStore.add}. */
   maxConnections?: number;
+  /**
+   * Called after this runtime stored a renewed OAuth grant (the audit's `gateway.connection.renew`),
+   * with the principal whose request caused it when there was one. Best effort: a failure here never
+   * fails the renewal or the request that needed it.
+   */
+  onRenewed?: (owner: string, connectionId: string, by: Principal | undefined) => Promise<void>;
   /** Waits between checks of a renewal another runtime holds the lease for; tests inject their own. */
   sleep?: (ms: number) => Promise<void>;
   /**
@@ -149,18 +163,25 @@ export function createConnectionStore(
 
   /** Apply a partial update. Returns the updated connection, or null when the owner has no such id. */
   async function update(owner: string, id: string, patch: ConnectionUpdate): Promise<UpstreamConnection | null> {
+    // RETURNING reads the updated row in the same statement (one D1 query, not two).
+    const row = await updateStatement(owner, id, patch).first<ConnectionRow>();
+    return row ? toConnection(row) : null;
+  }
+
+  /**
+   * The statement of {@link update}, returning the updated row, for a caller that commits it in a
+   * batch with more (its audit evidence); read the row back with `batchRows` and {@link get}.
+   */
+  function updateStatement(owner: string, id: string, patch: ConnectionUpdate): SqlStatement {
     requireOwner(owner);
     const at = now();
     const columns = updateColumns(patch, at);
     if (columns.length === 0) throw new ConnectionStoreError('invalid_update', 'nothing to update');
     columns.push(['updated_at', at]);
     const assignments = columns.map(([column]) => `${column} = ?`).join(', ');
-    // RETURNING reads the updated row in the same statement (one D1 query, not two).
-    const row = await db
+    return db
       .prepare(`UPDATE upstream_connections SET ${assignments} WHERE owner = ? AND id = ? RETURNING *`)
-      .bind(...columns.map(([, value]) => value), owner, id)
-      .first<ConnectionRow>();
-    return row ? toConnection(row) : null;
+      .bind(...columns.map(([, value]) => value), owner, id);
   }
 
   async function getByName(owner: string, name: string): Promise<UpstreamConnection | null> {
@@ -179,25 +200,37 @@ export function createConnectionStore(
    */
   async function setCredential(owner: string, id: string, input: UpstreamCredential): Promise<boolean> {
     requireOwner(owner);
-    const credential = parseStoredCredential(input);
     if (!(await get(owner, id))) return false;
+    await db.batch(await credentialStatements(owner, id, input));
+    return true;
+  }
+
+  /**
+   * The sealed writes of {@link setCredential}, for a caller that commits them in a batch with more
+   * (its audit evidence). Each statement writes only while the owner has the connection, so one
+   * deleted after the caller's check gets nothing.
+   */
+  async function credentialStatements(owner: string, id: string, input: UpstreamCredential): Promise<SqlStatement[]> {
+    requireOwner(owner);
+    const credential = parseStoredCredential(input);
     const sealed = await vault.encrypt(credential, { owner, connectionId: id });
     const at = now();
-    await db.batch([
+    return [
       db
         .prepare(
+          // Bound to the owner's connection existing, so a connection deleted between the caller's
+          // check and this write gets no orphaned credential row.
           `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)
+           SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)
            ON CONFLICT (connection_id) DO UPDATE SET key_id = excluded.key_id, iv = excluded.iv,
              ciphertext = excluded.ciphertext, created_at = excluded.created_at, refresh_lease_until = NULL
            WHERE upstream_credentials.owner = excluded.owner`,
         )
-        .bind(id, owner, sealed.keyId, sealed.iv, sealed.ciphertext, at),
+        .bind(id, owner, sealed.keyId, sealed.iv, sealed.ciphertext, at, owner, id),
       db
         .prepare('UPDATE upstream_connections SET auth_type = ?, updated_at = ? WHERE owner = ? AND id = ?')
         .bind(credential.type, at, owner, id),
-    ]);
-    return true;
+    ];
   }
 
   async function readCredentialRow(owner: string, id: string): Promise<CredentialRow | null> {
@@ -310,16 +343,18 @@ export function createConnectionStore(
     return openRow(owner, id, latest);
   }
 
+  /** Renew once per connection at a time in this runtime; `by` is the first caller's principal. */
   function refreshOnce(
     owner: string,
     id: string,
     row: CredentialRow,
     credential: UpstreamCredential,
+    by: Principal | undefined,
   ): Promise<UpstreamCredential> {
     const key = `${owner}\n${id}`;
     let pending = refreshing.get(key);
     if (!pending) {
-      pending = refreshGrant(owner, id, row, credential).finally(() => refreshing.delete(key));
+      pending = refreshGrant(owner, id, row, credential, by).finally(() => refreshing.delete(key));
       refreshing.set(key, pending);
     }
     return pending;
@@ -355,10 +390,14 @@ export function createConnectionStore(
     row: CredentialRow,
     from: OAuthGrant,
     next: UpstreamCredential,
+    by: Principal | undefined,
   ): Promise<UpstreamCredential> {
     let expected = row;
     for (let attempt = 0; attempt < STORE_ATTEMPTS; attempt += 1) {
-      if (await reseal(owner, id, expected, next)) return next;
+      if (await reseal(owner, id, expected, next)) {
+        await options.onRenewed?.(owner, id, by).catch(() => undefined);
+        return next;
+      }
       const latestRow = await readCredentialRow(owner, id);
       if (!latestRow) {
         // The connection was deleted meanwhile. Deletion revoked the grant it found, not this
@@ -394,6 +433,7 @@ export function createConnectionStore(
     id: string,
     row: CredentialRow,
     credential: UpstreamCredential,
+    by: Principal | undefined,
   ): Promise<UpstreamCredential> {
     let expected = row;
     let current = credential;
@@ -401,7 +441,7 @@ export function createConnectionStore(
       const lease = await acquireLease(owner, id, expected);
       if (lease !== null) {
         try {
-          return await renewUnderLease(owner, id, expected, current, lease);
+          return await renewUnderLease(owner, id, expected, current, lease, by);
         } catch (error) {
           // The gateway's own failures have already stored, released or lost the lease with the
           // row. Anything else (a storage or sealing error while re-sealing, say) gives it back
@@ -451,6 +491,7 @@ export function createConnectionStore(
     row: CredentialRow,
     credential: UpstreamCredential,
     lease: number,
+    by: Principal | undefined,
   ): Promise<UpstreamCredential> {
     const grant = credential.oauth as OAuthGrant;
     const refresh = options.refreshOAuth as OAuthRefresher;
@@ -471,7 +512,7 @@ export function createConnectionStore(
       const reason = error instanceof OAuthFlowError ? error.message : 'the authorization server failed';
       throw new UpstreamError('transport_error', `Could not renew the upstream access token: ${reason}`);
     }
-    return storeRenewed(owner, id, row, grant, parseStoredCredential({ type: 'oauth', oauth: renewed }));
+    return storeRenewed(owner, id, row, grant, parseStoredCredential({ type: 'oauth', oauth: renewed }), by);
   }
 
   /**
@@ -686,7 +727,7 @@ export function createConnectionStore(
     async getCredential(
       owner: string,
       id: string,
-      read: { reseal?: boolean } = {},
+      read: { reseal?: boolean; by?: Principal } = {},
     ): Promise<UpstreamCredential | null> {
       requireOwner(owner);
       const row = await readCredentialRow(owner, id);
@@ -694,7 +735,7 @@ export function createConnectionStore(
       const envelope = envelopeOf(row);
       const credential = await openRow(owner, id, row);
       if (credential.oauth && options.refreshOAuth && needsRefresh(credential.oauth, row)) {
-        return refreshOnce(owner, id, row, credential);
+        return refreshOnce(owner, id, row, credential, read.by);
       }
       if (read.reseal !== false && vault.needsRotation(envelope)) {
         await reseal(owner, id, row, credential, { endsRenewal: false });
@@ -716,7 +757,7 @@ export function createConnectionStore(
      * false when the connection has no refreshable grant or the renewal failed; the failure is left
      * for the next upstream call to report.
      */
-    async refreshOAuth(owner: string, id: string): Promise<OAuthRenewal> {
+    async refreshOAuth(owner: string, id: string, by?: Principal): Promise<OAuthRenewal> {
       requireOwner(owner);
       if (!options.refreshOAuth) return { renewed: false };
       const row = await readCredentialRow(owner, id);
@@ -724,7 +765,7 @@ export function createConnectionStore(
       const credential = await openRow(owner, id, row);
       if (!credential.oauth?.refreshToken) return { renewed: false };
       try {
-        const renewed = await refreshOnce(owner, id, row, credential);
+        const renewed = await refreshOnce(owner, id, row, credential, by);
         return { renewed: renewed.oauth?.accessToken !== credential.oauth.accessToken };
       } catch (error) {
         if (error instanceof UpstreamError) return { renewed: false, failure: error };
@@ -733,29 +774,40 @@ export function createConnectionStore(
     },
 
     setCredential,
+    credentialStatements,
+    updateStatement,
 
     /**
      * Delete the connection with its credential, catalog (tools, resources and prompts), approvals and connection- or tool-level
-     * policies, atomically. Returns false when the owner has no such id.
+     * policies, atomically. Returns false when the owner has no such id. `commit` lets the caller
+     * commit audit evidence in the same batch, guarded on the connection existing before it.
      */
-    async remove(owner: string, id: string): Promise<boolean> {
+    async remove(owner: string, id: string, commit: ChangeCommit = plainCommit(db)): Promise<boolean> {
       requireOwner(owner);
       if (!(await get(owner, id))) return false;
-      await db.batch([
-        db.prepare('DELETE FROM upstream_credentials WHERE owner = ? AND connection_id = ?').bind(owner, id),
-        db.prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ?').bind(owner, id),
-        db.prepare('DELETE FROM catalog_items WHERE owner = ? AND connection_id = ?').bind(owner, id),
-        db.prepare('DELETE FROM approvals WHERE owner = ? AND connection_id = ?').bind(owner, id),
-        db.prepare('DELETE FROM oauth_flows WHERE owner = ? AND connection_id = ?').bind(owner, id),
-        db
-          .prepare(
-            `DELETE FROM policies WHERE owner = ? AND (
+      const exists = {
+        sql: 'EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)',
+        params: [owner, id],
+      };
+      const results = await commit(
+        [
+          db.prepare('DELETE FROM upstream_credentials WHERE owner = ? AND connection_id = ?').bind(owner, id),
+          db.prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ?').bind(owner, id),
+          db.prepare('DELETE FROM catalog_items WHERE owner = ? AND connection_id = ?').bind(owner, id),
+          db.prepare('DELETE FROM approvals WHERE owner = ? AND connection_id = ?').bind(owner, id),
+          db.prepare('DELETE FROM oauth_flows WHERE owner = ? AND connection_id = ?').bind(owner, id),
+          db
+            .prepare(
+              `DELETE FROM policies WHERE owner = ? AND (
                (level = 'connection' AND target = ?) OR (level = 'tool' AND substr(target, 1, length(?) + 1) = ? || '/'))`,
-          )
-          .bind(owner, id, id, id),
-        db.prepare('DELETE FROM upstream_connections WHERE owner = ? AND id = ?').bind(owner, id),
-      ]);
-      return true;
+            )
+            .bind(owner, id, id, id),
+          db.prepare('DELETE FROM upstream_connections WHERE owner = ? AND id = ?').bind(owner, id),
+        ],
+        { guard: exists, before: true },
+      );
+      // A concurrent delete won: this call removed nothing (and recorded nothing).
+      return batchChanges(results.at(-1)) > 0;
     },
   };
 }

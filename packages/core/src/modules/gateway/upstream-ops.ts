@@ -38,9 +38,12 @@ export async function targetFor(
   ctx: GatewayContext,
   connection: UpstreamConnection,
   budget?: RequestBudget,
+  /** Whose request this is, recorded on a renewal of the connection's OAuth grant it causes. */
+  by?: Principal,
 ): Promise<UpstreamTarget> {
   const credential = await ctx.connections.getCredential(connection.owner, connection.id, {
     reseal: budget?.reseal ?? true,
+    ...(by ? { by } : {}),
   });
   if (!credential) throw new UpstreamError('auth_required', 'The connection has no stored credential; set one');
   const headerNames = describeCredential(credential).headerNames;
@@ -233,13 +236,15 @@ export async function testUpstream(
   ctx: GatewayContext,
   connection: UpstreamConnection,
   trace?: Trace,
+  /** Whose request this is, recorded on a renewal of the connection's OAuth grant it causes. */
+  by?: Principal,
 ): Promise<
   { ok: true; connection: UpstreamConnection } | { ok: false; connection: UpstreamConnection; error: OpFailure }
 > {
   let target: UpstreamTarget | undefined;
   const span = startUpstreamSpan(trace, { operation: 'test', connectionId: connection.id });
   try {
-    target = await targetFor(ctx, connection);
+    target = await targetFor(ctx, connection, undefined, by);
     const result = await testConnection({ ...target, fetch: span.instrumentFetch(target.fetch) });
     span.end('success');
     const updated = await ctx.connections.update(connection.owner, connection.id, {
@@ -281,6 +286,8 @@ export interface RefreshOptions extends CallOptions {
   maxResponseBytes?: number;
   /** The request's trace, when telemetry is on; the refresh records one upstream span in it. */
   trace?: Trace;
+  /** Whose request this is, recorded on a renewal of the connection's OAuth grant it causes. */
+  renewedBy?: Principal;
 }
 
 /**
@@ -299,14 +306,14 @@ export async function refreshConnection(
   connection: UpstreamConnection,
   options: RefreshOptions = {},
 ): Promise<RefreshOutcome> {
-  const { leaseUntil, maxRequests, trace, ...callOptions } = options;
+  const { leaseUntil, maxRequests, trace, renewedBy, ...callOptions } = options;
   const budget = maxRequests === undefined ? undefined : requestBudget(maxRequests);
   const startedAt = ctx.now();
   let outcome: RefreshOutcome;
   let target: UpstreamTarget | undefined;
   const span = startUpstreamSpan(trace, { operation: 'refresh', connectionId: connection.id });
   try {
-    target = await targetFor(ctx, connection, budget);
+    target = await targetFor(ctx, connection, budget, renewedBy);
     const listed = await listAllTools(
       { ...target, fetch: span.instrumentFetch(target.fetch) },
       {

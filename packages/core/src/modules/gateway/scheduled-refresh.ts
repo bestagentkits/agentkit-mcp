@@ -61,7 +61,11 @@ import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.j
  * runtime stored, takes the lease once it is free, or gives up with `renewal_busy`. That is no
  * failure of the connection: the claim is undone (no status, error or backoff change) and the
  * connection counts as deferred (`renewalBusy`), due again on the next run. A re-authorization racing the store costs at most 4 more (a second compare-and-swap round, then a
- * read of the winner). So an OAuth connection costs at most 17 D1 queries and 24 outbound fetches.
+ * read of the winner). A stored renewal also writes its `gateway.connection.renew` audit row (one
+ * insert, best effort), which fits inside that allowance: the store that writes it won a
+ * compare-and-swap round, so it never pays the final read of a winner, and the most it costs is two
+ * writes, a read and the row (4 more), against two writes and two reads before the final read (5).
+ * So an OAuth connection costs at most 17 D1 queries and 24 outbound fetches.
  * A renewal the authorization server refuses for good (`invalid_grant` and the like) moves the
  * connection to `auth_required`, as a manual refresh does. A token the upstream rejects with 401 is
  * not renewed and retried within the run (that would double the request allowance): the connection
@@ -146,7 +150,8 @@ export const SCHEDULED_REFRESH_STEP_COST: RunCost = { queries: 3, fetches: 0 };
 /**
  * D1 queries one connection costs at worst (see the module comment): 7 for the refresh itself, a
  * refused lease write and a re-read before each of the `OAUTH_LEASE_WAITS` pauses, the lease and
- * the write storing the renewed grant, and 4 more for a lost compare-and-swap round: 17.
+ * the write storing the renewed grant, and 4 more for a lost compare-and-swap round (or, when the
+ * second round stores the grant, its read, write and renewal audit row): 17.
  */
 export const SCHEDULED_CONNECTION_QUERIES = 7 + 2 * OAUTH_LEASE_WAITS + 2 + 4;
 
@@ -356,6 +361,7 @@ async function refreshOne(
       leaseUntil,
       maxRequests: run.maxRequests,
       maxResponseBytes: SCHEDULED_MAX_RESPONSE_BYTES,
+      renewedBy: schedulerPrincipal(connection.owner),
     });
   } catch (error) {
     await releaseCatalogRefresh(ctx.db, connection.owner, connection.id, leaseUntil).catch(() => undefined);

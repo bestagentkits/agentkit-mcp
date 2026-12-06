@@ -32,6 +32,31 @@ export interface BatchExtension {
   afterCommit?: (results: readonly unknown[]) => void;
 }
 
+/**
+ * What a store says about one change it commits, so the caller can commit audit evidence with it:
+ * a `guard` true exactly when the change applied (evaluated in the same transaction, after the
+ * change unless `before`), `applied` for the same test on the batch results, and the facts the
+ * store knows that the audit detail records (ids, counts, fingerprints; never secrets).
+ */
+export interface ChangeFacts {
+  guard?: { sql: string; params: SqlValue[] };
+  before?: boolean;
+  applied?: (results: readonly unknown[]) => boolean;
+  detail?: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * Commits one change's statements as one batch. A store takes one so a route can commit durable
+ * audit evidence in the same batch (`durableCommit` in the audit module); the default is
+ * {@link plainCommit}.
+ */
+export type ChangeCommit = (statements: SqlStatement[], facts?: ChangeFacts) => Promise<unknown[]>;
+
+/** Commits a change's statements as one batch, with nothing else. */
+export function plainCommit(db: SqlDatabase): ChangeCommit {
+  return (statements) => db.batch(statements);
+}
+
 /** Rows a batched `RETURNING` statement returned: D1 and the `node:sqlite` adapter both report `results`. */
 export function batchRows<T>(result: unknown): T[] {
   if (result === null || typeof result !== 'object') return [];

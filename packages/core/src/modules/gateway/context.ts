@@ -1,5 +1,6 @@
 import { type ArtifactService, createArtifactService, transferPrincipal } from '../../artifacts/artifact-service.js';
 import { type AuditSink, forwardEvidence, redactPayload, withoutPayloads } from '../../audit/audit.js';
+import type { Principal } from '../../auth/verifier.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { type GatewayConfig, isLoopback } from '../../config.js';
 import { createEmaStore, type EmaStore } from '../../enterprise/ema-store.js';
@@ -279,6 +280,15 @@ async function build(
     maxConnections: MAX_CONNECTIONS_PER_OWNER,
     ...(options.sleep ? { sleep: options.sleep } : {}),
     ...(outbox ? { onFailure: async (failure) => outbox(await serverDisconnectedEvent(db, failure)) } : {}),
+    // A renewed OAuth grant is security evidence, recorded best effort: no person's request waits
+    // on it (the scheduler's, or a call that already holds the renewed token), so a failed write
+    // never undoes the renewal. A renewal no request caused is the gateway's own, for the owner.
+    onRenewed: (owner, connectionId, by) =>
+      audit.record(by ?? renewalPrincipal(owner), {
+        action: 'gateway.connection.renew',
+        outcome: 'success',
+        target: connectionId,
+      }),
   });
   const audit =
     options.recordAuditPayloads === true
@@ -423,6 +433,11 @@ function eventHooks(events: EventsService, background: GatewayModuleOptions['bac
  * before any sink sees them, so an agent echoing its upstream key into an argument does not store
  * it. If the credential cannot be read, the payload is dropped and the event is still recorded.
  */
+/** The audit principal of a renewal no request caused: the connection's owner, under the gateway's client id. */
+function renewalPrincipal(owner: string): Principal {
+  return { subject: owner, clientId: 'agentkit-mcp-gateway', scopes: [], expiresAt: 0, kind: 'system' };
+}
+
 function stripConnectionSecrets(sink: AuditSink, connections: ConnectionStore): AuditSink {
   return {
     async record(principal, event) {

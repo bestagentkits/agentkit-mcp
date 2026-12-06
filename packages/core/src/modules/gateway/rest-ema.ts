@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { durableCommit } from '../../audit/audit.js';
 import type { EmaConfig } from '../../config.js';
 import {
   DEFAULT_EMA_ALGORITHMS,
@@ -221,6 +222,9 @@ export function registerEmaRoutes(api: Hono<ApiEnv>, ema: EmaConfig): void {
     detail: Record<string, string | number | boolean | null> = {},
   ) => c.var.gateway.audit.record(c.var.principal, { action, outcome: 'success', target, detail });
   const owner = (c: ApiContext) => c.var.principal.subject;
+  /** Commits a change with its audit row (fail closed); the store adds the facts it knows to `detail`. */
+  const durably = (c: ApiContext, action: string, target: string) =>
+    durableCommit(c.var.gateway.db, c.var.gateway.audit, c.var.principal, { action, outcome: 'success', target });
 
   // Organizations.
   api.get('/ema/orgs', async (c) => {
@@ -386,12 +390,17 @@ export function registerEmaRoutes(api: Hono<ApiEnv>, ema: EmaConfig): void {
     const body = await readBody(c, NewEmaPolicyBody);
     if (body instanceof Response) return body;
     const orgId = c.req.param('orgId');
-    const created = await enterprise.store.createPolicy(owner(c), orgId, {
-      role: body.role,
-      scopes: unique(body.scopes),
-      servers: unique(body.servers),
-      profile: body.profile,
-    });
+    const created = await enterprise.store.createPolicy(
+      owner(c),
+      orgId,
+      {
+        role: body.role,
+        scopes: unique(body.scopes),
+        servers: unique(body.servers),
+        profile: body.profile,
+      },
+      durably(c, 'ema.policy.create', `org:${orgId}`),
+    );
     if (!created.ok) {
       return writeFailure(c, created.reason, {
         not_found: 'No such organization',
@@ -399,7 +408,6 @@ export function registerEmaRoutes(api: Hono<ApiEnv>, ema: EmaConfig): void {
         limit_reached: `The organization already has ${MAX_EMA_POLICIES_PER_ORG} policies, the most allowed`,
       });
     }
-    await audit(c, 'ema.policy.create', `org:${orgId}`, { policy: created.value.id, role: created.value.role });
     return c.json({ policy: policyView(created.value) }, 201);
   });
 
@@ -410,17 +418,18 @@ export function registerEmaRoutes(api: Hono<ApiEnv>, ema: EmaConfig): void {
     if (body instanceof Response) return body;
     const orgId = c.req.param('orgId');
     const policyId = c.req.param('policyId');
-    const result = await enterprise.store.updatePolicy(owner(c), orgId, policyId, {
-      ...(body.scopes ? { scopes: unique(body.scopes) } : {}),
-      ...(body.servers ? { servers: unique(body.servers) } : {}),
-      ...(body.profile !== undefined ? { profile: body.profile } : {}),
-    });
+    const result = await enterprise.store.updatePolicy(
+      owner(c),
+      orgId,
+      policyId,
+      {
+        ...(body.scopes ? { scopes: unique(body.scopes) } : {}),
+        ...(body.servers ? { servers: unique(body.servers) } : {}),
+        ...(body.profile !== undefined ? { profile: body.profile } : {}),
+      },
+      durably(c, 'ema.policy.update', `org:${orgId}`),
+    );
     if (!result) return apiError(c, 404, 'not_found', 'No such policy');
-    await audit(c, 'ema.policy.update', `org:${orgId}`, {
-      policy: policyId,
-      role: result.policy.role,
-      revoked: result.revoked,
-    });
     return c.json({ policy: policyView(result.policy), revoked: result.revoked });
   });
 
@@ -429,9 +438,13 @@ export function registerEmaRoutes(api: Hono<ApiEnv>, ema: EmaConfig): void {
     if (enterprise instanceof Response) return enterprise;
     const orgId = c.req.param('orgId');
     const policyId = c.req.param('policyId');
-    const result = await enterprise.store.deletePolicy(owner(c), orgId, policyId);
+    const result = await enterprise.store.deletePolicy(
+      owner(c),
+      orgId,
+      policyId,
+      durably(c, 'ema.policy.delete', `org:${orgId}`),
+    );
     if (!result.removed) return apiError(c, 404, 'not_found', 'No such policy');
-    await audit(c, 'ema.policy.delete', `org:${orgId}`, { policy: policyId, revoked: result.revoked });
     return c.json({ removed: true, revoked: result.revoked });
   });
 

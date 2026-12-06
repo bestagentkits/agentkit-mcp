@@ -186,7 +186,7 @@ async function refreshCatalog(
     const recent = refreshedJustNow(gateway, connection, gateway.now());
     if (recent) return recent;
   }
-  const options = { timeoutMs: REFRESH_UPSTREAM_TIMEOUT_MS, ...(signal ? { signal } : {}) };
+  const options = { timeoutMs: REFRESH_UPSTREAM_TIMEOUT_MS, renewedBy: principal, ...(signal ? { signal } : {}) };
   // A bounded attempt (a scheduled run's recovery) refreshes once within the scheduled refresh's
   // limits, as the scheduled refresh does: an upstream 401 is not renewed and retried within the
   // run, since the retry would get a second request allowance and a second renewal.
@@ -196,7 +196,7 @@ async function refreshCatalog(
         maxRequests: SCHEDULED_REFRESH_DEFAULTS.maxRequests,
         maxResponseBytes: SCHEDULED_MAX_RESPONSE_BYTES,
       })
-    : await withRenewal(gateway, connection, (current) => refreshConnection(gateway, current, options));
+    : await withRenewal(gateway, connection, (current) => refreshConnection(gateway, current, options), principal);
   // Another runtime holds the grant's renewal: nothing was sent and nothing changed, so, as in the
   // scheduled refresh, a paused attempt writes no refresh audit row.
   if (bounded && !outcome.ok && isRenewalBusy(outcome.error)) throw new JobDeferred(outcome.error.message);

@@ -414,7 +414,7 @@ export async function invokeTool(
   });
   try {
     const progressToken = request.mcpReq._meta?.progressToken;
-    upstream = await targetFor(ctx, connection, budget);
+    upstream = await targetFor(ctx, connection, budget, principal);
     const result = await callTool(
       { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
       { name: tool.name, arguments: input.arguments },

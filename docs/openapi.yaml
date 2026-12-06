@@ -271,7 +271,7 @@ paths:
       tags:
         - connections
       summary: "Enable or disable a connection, trust its upstream's tool annotations, or replace its credential (which re-tests it)"
-      description: "Without a credential the response is `{connection}`; with one it adds the test and refresh outcome (`catalog` or `error`)."
+      description: "Without a credential the response is `{connection}`; with one it adds the test and refresh outcome (`catalog` or `error`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -339,7 +339,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -351,7 +368,7 @@ paths:
       tags:
         - connections
       summary: "Delete a connection with its credential, catalog, policies and approvals"
-      description: "An OAuth grant is revoked at its authorization server first, best effort (RFC 7009)."
+      description: "An OAuth grant is revoked at its authorization server first, best effort (RFC 7009). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -397,7 +414,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -1062,6 +1096,7 @@ paths:
       tags:
         - tools
       summary: "Enable or disable a tool, or approve the fingerprint you reviewed"
+      description: "The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1142,7 +1177,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -1237,6 +1289,7 @@ paths:
       tags:
         - resources
       summary: "Approve the fingerprint you reviewed for one resource or resource template, clearing its quarantine"
+      description: "The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1305,7 +1358,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -1400,6 +1470,7 @@ paths:
       tags:
         - prompts
       summary: "Approve the fingerprint you reviewed for one prompt, clearing its quarantine"
+      description: "The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1468,7 +1539,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -5350,7 +5438,7 @@ paths:
       tags:
         - enterprise
       summary: "Define a role's scopes, approved upstream servers and exposure profile"
-      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -5426,7 +5514,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -5439,7 +5544,7 @@ paths:
       tags:
         - enterprise
       summary: "Change a role's policy, revoking that role's live grants"
-      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The live grants are revoked first and stay revoked when the transaction fails; repeat the request."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -5511,7 +5616,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -5523,7 +5645,7 @@ paths:
       tags:
         - enterprise
       summary: "Delete a role's policy; its links grant nothing until a policy exists again"
-      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created."
+      description: "Only with EMA_ENABLED. Needs a user principal named in EMA_ADMIN_SUBJECTS (else `principal_not_allowed`), and acts only on organizations that admin created. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The role's live grants are revoked first and stay revoked when the transaction fails; repeat the request."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -5579,7 +5701,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
