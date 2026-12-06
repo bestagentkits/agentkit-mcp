@@ -502,6 +502,98 @@ Local diagnostics still never depend on a collector, and no tool or route can co
   operator sets `OTEL_LOGS_EXPORTER=otlp`, scrubbed again and with connection ids pseudonymized.
   The searchable diagnostics remain the database records, not the exported copy.
 
+## Addendum: health snapshot and Attention Inbox
+
+Added under the same flag, envelope, rate limit and sealed cursors; no existing tool or route
+changed shape. It answers "what needs my attention now" from state the gateway already records,
+without contacting an upstream or calling a tool.
+
+### Health snapshot
+
+- **One tool and one route.** `observability_get_health_snapshot` and
+  `GET /api/v1/observability/health/snapshot` answer `liveness` (this process answered),
+  `readiness` (its database answered), an `instance` aggregate and the owner's `functional`
+  signals. `/healthz` and `server_health` remain the unauthenticated liveness probes.
+- **Signals.** Each signal has a `status` (`healthy`, `degraded`, `failing`, `unknown`,
+  `disabled`), an `observedAt` freshness time and a gateway-written `reason`. A read that fails is
+  `unknown` and a feature that is off is `disabled`; neither counts as healthy, and the functional
+  status is the worst signal that is not disabled. The owner's signals are connections (status and
+  refresh failures, as `server_health` and `mcp_diagnose` see them), auth (rejected credentials and
+  OAuth grants that cannot renew themselves, decrypted in memory only to read their expiry),
+  catalog drift (quarantined tools), catalog refresh freshness, approvals, jobs, MCP Events
+  deliveries, artifact quota and rate limits.
+- **Operator aggregate.** The `instance` section reports the database, audit recording, the OTLP
+  exporter, local trace recording and the scheduler as status, coarse time and reason only: no
+  counts, no other owner's ids and no time finer than the minute, since any `observability:read`
+  caller reads it. The scheduler is always `unknown`, because the gateway keeps no record of
+  scheduled runs; the owner's `catalogRefresh` signal shows whether the runs keep that owner's
+  catalogs current.
+
+### Attention Inbox
+
+- **Migration `0021_attention_incidents`** adds `attention_incidents`: one row per condition,
+  unique per owner and fingerprint (rule, resource type and resource id), with severity, status
+  (`open`, `acknowledged`, `resolved`), first and last seen, acknowledgement, resolution
+  (`recovered`, `manual`, `disabled`) and a reopen count. `detail` holds gateway-written text,
+  evidence (the owner's related audit record ids, a trace id and Audit Explorer filters) and a
+  suggested next step: a link or command naming an existing route or tool, never run by the
+  gateway. No upstream text, argument or credential is stored. Index `(owner, last_seen_at)`.
+- **Rules.** `connection_failure`, `auth_stale`, `auth_expiring`, `schema_drift`,
+  `approval_waiting` (after 5 minutes), `job_stuck` (no live lease for a whole lease),
+  `job_failed` and `event_delivery_failure` (dead letters or retries, per subscription) over the
+  last 24 hours, `artifact_quota` (90% of the count or size), `rate_limited` (a window still
+  refusing) and `exporter_failure`. Each is raised only from a signal the gateway already records.
+  Repeated failures of one resource update its one incident, so a duplicate event delivery never
+  adds a second.
+- **Evaluation on read.** The snapshot and the first page of `observability_list_incidents`
+  (`GET /api/v1/observability/incidents`) evaluate the owner's inbox: one read of the stored
+  incidents, about ten bounded owner-filtered reads, then one batch of only the changes. A
+  condition that holds opens its incident or reopens a resolved one; one that cleared resolves as
+  `recovered`; a feature turned off resolves its incidents as `disabled`; a source that could not
+  be read leaves its incidents as they are and is listed in `attention.unevaluated`. The exporter
+  is process-wide and kept in memory, so only a process that has observed a signal opens or
+  recovers its incident.
+- **Bounds.** At most 40 rows written per evaluation (recoveries first, refreshes of `lastSeenAt`
+  every 5 minutes last), 100 active incidents per owner (`truncated` reports more), and 100
+  resolved incidents kept for 30 days, pruned in the same batch. The scheduled path gains no
+  query: the cron budget constants and `SCHEDULED_CONNECTION_QUERIES` are unchanged, and a test
+  asserts that a scheduled run never touches the table.
+- **Cursor purpose.** Inbox page cursors are sealed under `observability.incidents.page`, bound to
+  the owner and filters.
+
+### Acknowledge and resolve
+
+`POST /api/v1/observability/incidents/{id}/acknowledge` and `/resolve` are the only changes under
+the prefix. Acknowledging keeps an incident until its condition clears; resolving closes it, and
+it reopens at the next evaluation if the condition still holds.
+
+- **Scope: `mcp:manage`, never `observability:read`.** Hiding an alert changes what the owner is
+  shown, so it is a management change like every other: `mcp:manage`, refused with
+  `separation_of_duties` when the token also holds `mcp:invoke` (an agent must not silence the
+  alerts about its own calls), charged to `api_mutation`. `observability:read` stays read-only.
+- **Person only.** Only a person signed in directly may change an incident, refused otherwise with
+  `principal_not_allowed` and audited. Only such a person holds `observability:read`, so no other
+  principal has incidents, and a delegated actor is the agent the alerts may be about.
+- **Durable audit.** Each change commits with its `gateway.observability.incident.acknowledge` or
+  `.resolve` record through `recordWithChange`, guarded on the incident's status before the change;
+  when they cannot commit together nothing changes and the answer is `503 audit_unavailable`. A
+  change out of order (acknowledging an acknowledged incident, resolving a resolved one) is
+  `409 invalid_transition`.
+- **No MCP write tool.** The tools only read; no MCP tool manages the gateway, and
+  `observability_get_incident` names the REST change instead.
+
+### Gaps
+
+- **Entitlement expiry.** The gateway records no owner entitlement with an expiry it could observe
+  (enterprise grants are short-lived tokens, not entitlements), so no entitlement rule is raised.
+- **Scheduler health.** Reported as `unknown`, not inferred; persisting scheduled run state would
+  add queries to the scheduled path.
+- **Quiet owners.** An inbox is evaluated only when its owner reads it, so an incident's
+  `lastSeenAt` and recovery reflect the owner's last read, and nothing notifies an owner who does
+  not look. Notification belongs to a later increment.
+- **Resources and prompts.** Drift is reported for quarantined tools; quarantined resources and
+  prompts are not yet rules.
+
 ## Consequences
 
 - A person or their agent, signed in as that person, can diagnose failures, refusals and connection

@@ -751,6 +751,16 @@ only what the code in this repository does today.
     upstream time, waits and gateway overhead apart and links to the related audit records.
     Stored locally only for verified tokens, scrubbed, and sampled (errors first, then refusals and
     slow requests, then about 10% of the rest), at most 250 per owner for 7 days, pruned on write.
+  - Health snapshot and Attention Inbox: `observability_get_health_snapshot`
+    (`/health/snapshot`) reports liveness, readiness, a gateway-wide aggregate without counts and
+    each of the caller's functions as healthy, degraded, failing, unknown or disabled;
+    `observability_list_incidents` and `observability_get_incident` (`/incidents`,
+    `/incidents/{id}`) list deduplicated incidents (failing connections, stale or expiring auth,
+    quarantined tools, waiting approvals, stuck or failed jobs, failing event deliveries, a full
+    artifact quota, rate limit refusals, a failing exporter) with evidence and a suggested next
+    step. Evaluated passively on read, never on the cron; incidents recover and reopen on their
+    own. Acknowledging or resolving one (`POST /incidents/{id}/acknowledge`, `/resolve`) is a
+    management change: `mcp:manage` without `mcp:invoke`, a person only, durably audited.
   - Owner-scoped only (no user id or `viewAs`), windows of at most 7 days, pages of at most 100
     with sealed cursors, explicit `partial` and `retentionDays`, and an `observability_query` rate
     limit (60 a minute, 5,000 a day). Records carry ids and codes, never arguments, results or
