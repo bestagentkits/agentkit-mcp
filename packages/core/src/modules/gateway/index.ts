@@ -38,6 +38,7 @@ import {
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
+import { registerObservabilityTools } from './observability-tools.js';
 import { createRateLimiter, purgeExpiredRateLimits, resolveRateLimitRules } from './rate-limit.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
@@ -510,7 +511,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
   const module: GatewayModuleWithMaintenance = {
     id: 'gateway',
     description: 'MCP over MCP: policy-governed discovery and invocation of connected upstream MCP tools',
-    scopes: [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage],
+    scopes: [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage, SCOPES.observabilityRead],
+    // observability:read is enforced and advertised only with OBSERVABILITY_ENABLED, so an instance
+    // never advertises a scope its authorization server may not issue yet.
+    scopesFor: (config) =>
+      config.observabilityEnabled
+        ? [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage, SCOPES.observabilityRead]
+        : [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage],
     // A service principal works in its own tenant (its client ID), never its owner's rows, and the
     // invocation path refuses it human approval; see invokeTool and the approval service.
     servicePrincipals: true,
@@ -532,6 +539,10 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerDiagnoseTool(server, principal, context);
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
+      // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
+      if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {
+        registerObservabilityTools(server, principal, context, auditRetentionDays);
+      }
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
       // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.
@@ -578,7 +589,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     },
     scopeChallenge: gatewayScopeChallenge,
     registerRoutes(app, services) {
-      registerGatewayRoutes(app, services, load);
+      registerGatewayRoutes(app, services, load, auditRetentionDays);
     },
     purgeExpired(db) {
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), auditRetentionDays });

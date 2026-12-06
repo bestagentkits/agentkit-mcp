@@ -105,6 +105,8 @@ export interface Env {
   GATEWAY_VERIFICATION_TOKENS?: string;
   /** `true` turns on the MCP Events webhook gateway (needs `MODULES=gateway`); off when unset. */
   MCP_EVENTS_ENABLED?: string;
+  /** `true` serves the observability tools and routes and advertises `observability:read` (needs `MODULES=gateway`); off when unset. */
+  OBSERVABILITY_ENABLED?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -189,6 +191,7 @@ function appFor(env: Env): Promise<App> {
     env.GATEWAY_OWNER_SUBJECT,
     env.GATEWAY_VERIFICATION_TOKENS,
     env.MCP_EVENTS_ENABLED,
+    env.OBSERVABILITY_ENABLED,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;

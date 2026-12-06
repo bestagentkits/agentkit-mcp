@@ -5,7 +5,7 @@ import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/ind
 import { argsDigest } from '../../policy/approvals.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
 import { startUpstreamSpan, tracePolicyDecision } from '../../telemetry/instrument.js';
-import { traceOf } from '../../telemetry/tracer.js';
+import { parseTraceparent, traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { credentialSecrets } from '../../upstream/credential.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
@@ -56,6 +56,8 @@ export interface InvokeVia {
   alias?: string;
   /** The caller already consumed the per-owner call limit for this call (before resolving it). */
   limitConsumed?: boolean;
+  /** The server-issued invocation id the caller already used (for its own rate limit refusal). */
+  invocationId?: string;
 }
 
 /**
@@ -111,11 +113,21 @@ export async function invokeTool(
   via: InvokeVia = {},
 ): Promise<CallToolResult> {
   const owner = principal.subject;
+  // Every record of this invocation carries one server-issued id (and the request's trace and root
+  // span when telemetry is on), so the observability lookup can gather them; ids only, never values.
+  // Issued first, so even a rate limit refusal is recorded under it.
+  const invocationId = via.invocationId ?? crypto.randomUUID();
   if (!via.limitConsumed) {
-    const rateLimited = await consumeToolCall(ctx, principal);
+    const rateLimited = await consumeToolCall(ctx, principal, invocationId);
     if (rateLimited) return rateLimited;
   }
-  const channel: Record<string, string> = via.alias === undefined ? {} : { via: 'direct', alias: via.alias };
+  const trace = traceOf(request.http?.authInfo);
+  const traceIds = trace ? parseTraceparent(trace.root.traceparent() ?? '') : undefined;
+  const channel: Record<string, string> = {
+    invocationId,
+    ...(traceIds ? { traceId: traceIds.traceId, spanId: traceIds.spanId } : {}),
+    ...(via.alias === undefined ? {} : { via: 'direct', alias: via.alias }),
+  };
   // `payload` is recorded only when the deployment opts in (GatewayModuleOptions.recordAuditPayloads).
   const audit = (event: Omit<AuditEvent, 'action'>) =>
     ctx.audit.record(principal, {
@@ -153,7 +165,6 @@ export async function invokeTool(
         : 'List tools again, or inspect it with mcp_get_tool.',
     );
   }
-  const trace = traceOf(request.http?.authInfo);
   const decision = await tracePolicyDecision(trace, 'invoke', () =>
     evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) }),
   );
@@ -202,12 +213,21 @@ export async function invokeTool(
     fingerprint: tool.fingerprint,
     argsDigest: digest,
   };
-  const auditConsume = (approvalId: string, reason?: string) =>
+  // `resolved`: the id names one of the owner's approvals (sealed by the gateway, or found by the
+  // consume), so the record may correlate it; a caller-sent id that matched nothing stays the target
+  // only, and the observability lookup never follows it.
+  const auditConsume = (approvalId: string, reason: string | undefined, resolved: boolean) =>
     ctx.audit.record(principal, {
       action: 'gateway.approval.consume',
       outcome: reason === undefined ? 'success' : 'denied',
       target: approvalId,
-      detail: { ...channel, ...detail, argsDigest: digest, ...(reason === undefined ? {} : { reason }) },
+      detail: {
+        ...channel,
+        ...detail,
+        argsDigest: digest,
+        ...(resolved ? { approvalId } : {}),
+        ...(reason === undefined ? {} : { reason }),
+      },
     });
   // An in-band retry names its approval through the sealed requestState instead of approvalId.
   let approvalId = input.approvalId;
@@ -223,7 +243,7 @@ export async function invokeTool(
       state.argsDigest === digest &&
       (input.approvalId === undefined || input.approvalId === state.approvalId);
     if (!state || !bound) {
-      await auditConsume(state?.approvalId ?? target, 'invalid_state');
+      await auditConsume(state?.approvalId ?? target, 'invalid_state', false);
       return toolError(
         'approval_invalid',
         'The approval state is invalid, expired, or for a different call or caller',
@@ -233,7 +253,7 @@ export async function invokeTool(
     // The approval binds the tool definition it was requested for; once that changed it can never
     // be consumed, so asking the person again would loop.
     if (state.fingerprint !== tuple.fingerprint) {
-      await auditConsume(state.approvalId, 'tool_changed');
+      await auditConsume(state.approvalId, 'tool_changed', true);
       return toolError(
         'approval_invalid',
         'The tool changed after this approval was requested, so the approval cannot be used',
@@ -241,7 +261,7 @@ export async function invokeTool(
       );
     }
     if (approvalAnswer(request) === 'decline') {
-      await auditConsume(state.approvalId, 'declined');
+      await auditConsume(state.approvalId, 'declined', true);
       return toolError(
         'approval_declined',
         `The approval request was declined or cancelled in the client, so approval ${state.approvalId} was not used`,
@@ -265,7 +285,7 @@ export async function invokeTool(
       return approvalInputRequired(ctx, owner, state, true);
     }
     if (status === 'denied') {
-      await auditConsume(approvalId, 'denied');
+      await auditConsume(approvalId, 'denied', true);
       return toolError(
         'approval_denied',
         'A person denied this call',
@@ -278,7 +298,11 @@ export async function invokeTool(
       ...tuple,
       requesterClientId: principal.clientId,
     });
-    await auditConsume(approvalId, consumed.ok ? undefined : consumed.reason);
+    await auditConsume(
+      approvalId,
+      consumed.ok ? undefined : consumed.reason,
+      consumed.ok || consumed.reason !== 'not_found',
+    );
     if (!consumed.ok) {
       return toolError(
         'approval_invalid',

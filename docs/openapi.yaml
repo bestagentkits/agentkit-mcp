@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nEvery operation tagged other than `capabilities`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics.\n\nEvery operation tagged other than `capabilities`, `observability`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -37,6 +37,8 @@ tags:
     description: "Durable background jobs (also served as MCP tasks)"
   - name: skill-library
     description: "Each owner's installed SkillX skills, pinned to verified releases"
+  - name: observability
+    description: "Read-only diagnostics of the caller's own gateway activity (diagnostics/v1, observability:read)"
   - name: events
     description: "MCP Events webhook subscriptions and delivery diagnostics (only with MCP_EVENTS_ENABLED)"
   - name: artifacts
@@ -6347,6 +6349,543 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /observability/overview:
+    get:
+      operationId: getObservabilityOverview
+      tags:
+        - observability
+      summary: "Summarize the caller's activity, connection health, approvals, jobs and latest errors over a window"
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_overview`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 24 hours before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ObservabilityOverview"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/errors:
+    get:
+      operationId: listObservabilityErrors
+      tags:
+        - observability
+      summary: "Group the caller's failed and refused operations by action and error code, most frequent first"
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_errors`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 24 hours before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+        - name: action
+          in: query
+          required: false
+          description: "Exact action, or a dotted prefix ending in `.*`, for example `gateway.tool.*`"
+          schema:
+            type: string
+            maxLength: 100
+            pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*(\\.\\*)?$"
+        - name: outcome
+          in: query
+          required: false
+          description: "Only failures (`error`) or only refusals (`denied`)"
+          schema:
+            type: string
+            enum:
+              - error
+              - denied
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorGroupList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/logs:
+    get:
+      operationId: searchObservabilityLogs
+      tags:
+        - observability
+      summary: "Search the caller's audit records, newest first, as diagnostics/v1 records"
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Page with `nextCursor`: it is sealed, bound to the caller and to the first page's window and filters, which a later page may repeat but not change (`invalid_cursor`). Records never carry arguments, results, payloads or credentials. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_search_logs`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 24 hours before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+        - name: action
+          in: query
+          required: false
+          description: "Exact action, or a dotted prefix ending in `.*`, for example `gateway.tool.*`"
+          schema:
+            type: string
+            maxLength: 100
+            pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*(\\.\\*)?$"
+        - name: outcome
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - allowed
+              - denied
+              - error
+              - success
+              - approval_required
+        - name: target
+          in: query
+          required: false
+          description: "Exact record target"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: connectionId
+          in: query
+          required: false
+          description: "Only this connection's items"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: "`nextCursor` of the previous page"
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/LogPage"
+        "400":
+          description: "Invalid request: `invalid_cursor`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_cursor
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/logs/{id}:
+    get:
+      operationId: getObservabilityLog
+      tags:
+        - observability
+      summary: "Read one of the caller's audit records with its correlation ids"
+      description: "Another owner's record answers 404 like a missing one. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_log`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/LogEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/invocations/{id}:
+    get:
+      operationId: getObservabilityInvocation
+      tags:
+        - observability
+      summary: "Read every record of one tool invocation and the records linked to it through an approval"
+      description: "The id is the `correlation.invocationId` of a record. Another owner's invocation answers 404 like a missing one. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_invocation`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/InvocationView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/health:
+    get:
+      operationId: getObservabilityHealth
+      tags:
+        - observability
+      summary: "Report the gateway's liveness and the health of each of the caller's connections"
+      description: "Never contacts an upstream. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP: the overview's `connections` summary, `server_health` and `mcp_diagnose` for one connection."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ObservabilityHealth"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/telemetry:
+    get:
+      operationId: getObservabilityTelemetry
+      tags:
+        - observability
+      summary: "Report whether traces and metrics are exported to an OTLP collector, and how they are sampled"
+      description: "Names the collector host only, never its headers or path. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_telemetry_status`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TelemetryStatus"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
 components:
   securitySchemes:
     bearerAuth:
@@ -6459,6 +6998,7 @@ components:
         - invalid_client
         - invalid_config
         - invalid_credential
+        - invalid_cursor
         - invalid_grant
         - invalid_intent
         - invalid_link_code
@@ -6479,6 +7019,7 @@ components:
         - not_approved
         - not_found
         - not_pending
+        - observability_disabled
         - payload_too_large
         - principal_not_allowed
         - protocol_error
@@ -8710,6 +9251,33 @@ components:
             - metrics
             - protocol
           additionalProperties: false
+        observability:
+          anyOf:
+            - type: object
+              properties:
+                schema:
+                  type: string
+                  const: diagnostics/v1
+                  description: "Version of the diagnostics envelope the surfaces answer with"
+                api:
+                  type: string
+                  description: "Path prefix of the read-only diagnostics routes"
+                scope:
+                  type: string
+                  description: "Scope every diagnostics route and observability tool needs"
+                maxWindowDays:
+                  type: integer
+                maxPageSize:
+                  type: integer
+              required:
+                - schema
+                - api
+                - scope
+                - maxWindowDays
+                - maxPageSize
+              additionalProperties: false
+            - type: "null"
+          description: "Local diagnostics of the caller's own activity; null without the gateway module or with OBSERVABILITY_ENABLED off"
       required:
         - server
         - protocol
@@ -8722,6 +9290,7 @@ components:
         - artifacts
         - subscriptions
         - telemetry
+        - observability
       additionalProperties: false
       description: "What this gateway instance serves; public, no secrets"
     EmaOrgView:
@@ -9369,6 +9938,660 @@ components:
         - error_description
       additionalProperties: false
       description: "RFC 6749 section 5.2 token error; the description never says which check failed. Rate limiting answers HTTP 429 with Retry-After and invalid_request"
+    DiagnosticRecord:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        id:
+          type: string
+          description: "Opaque record id (the audit event id)"
+        source:
+          type: string
+          enum:
+            - audit
+            - connection
+            - approval
+            - job
+            - event_delivery
+            - artifact
+        eventTime:
+          type: string
+          description: "When the event happened (RFC 3339, UTC)"
+        ingestTime:
+          type: string
+          description: "When the gateway stored the record (RFC 3339, UTC); audit rows are stored as the event happens"
+        severity:
+          type: string
+          enum:
+            - info
+            - warning
+            - error
+          description: "`error` for failures, `warning` for refusals, else `info`"
+        component:
+          type: string
+          description: "The first two segments of the action, for example `gateway.tool`"
+        action:
+          type: string
+        outcome:
+          type: string
+          enum:
+            - allowed
+            - denied
+            - error
+            - success
+            - approval_required
+          description: "Operational outcome of the gateway step, not task success"
+        errorCode:
+          description: "The recorded failure or refusal code for `error` and `denied` outcomes, else null"
+          type:
+            - string
+            - "null"
+        target:
+          type:
+            - string
+            - "null"
+        principal:
+          type: object
+          properties:
+            kind:
+              type:
+                - string
+                - "null"
+            clientId:
+              type:
+                - string
+                - "null"
+            actorChain:
+              anyOf:
+                - type: array
+                  items:
+                    type: string
+                - type: "null"
+            serviceOwner:
+              type:
+                - string
+                - "null"
+            enterprise:
+              type:
+                - string
+                - "null"
+          required:
+            - kind
+            - clientId
+            - actorChain
+            - serviceOwner
+            - enterprise
+          additionalProperties: false
+        correlation:
+          type: object
+          properties:
+            requestId:
+              description: "Request id, or null when not recorded"
+              type:
+                - string
+                - "null"
+            traceId:
+              description: "W3C trace id of the request, recorded only while trace export is on, or null when not recorded"
+              type:
+                - string
+                - "null"
+            spanId:
+              description: "Span id of the request root span, or null when not recorded"
+              type:
+                - string
+                - "null"
+            invocationId:
+              description: "Server-issued id shared by every record of one tool invocation, or null when not recorded"
+              type:
+                - string
+                - "null"
+            connectionId:
+              description: "Upstream connection id, or null when not recorded"
+              type:
+                - string
+                - "null"
+            approvalId:
+              description: "Approval id, or null when not recorded"
+              type:
+                - string
+                - "null"
+            jobId:
+              description: "Durable job id, or null when not recorded"
+              type:
+                - string
+                - "null"
+            eventId:
+              description: "MCP Events event id, or null when not recorded"
+              type:
+                - string
+                - "null"
+            artifactId:
+              description: "Artifact id, or null when not recorded"
+              type:
+                - string
+                - "null"
+          required:
+            - requestId
+            - traceId
+            - spanId
+            - invocationId
+            - connectionId
+            - approvalId
+            - jobId
+            - eventId
+            - artifactId
+          additionalProperties: false
+        detail:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type:
+              - string
+              - number
+              - boolean
+              - "null"
+          description: "Gateway-written, redacted metadata; never arguments, results, payloads or credentials"
+      required:
+        - schema
+        - id
+        - source
+        - eventTime
+        - ingestTime
+        - severity
+        - component
+        - action
+        - outcome
+        - errorCode
+        - target
+        - principal
+        - correlation
+        - detail
+      additionalProperties: false
+    ObservabilityConnectionHealth:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+        enabled:
+          type: boolean
+        healthy:
+          type: boolean
+          description: "Enabled, connected and with no failing scheduled refresh"
+        lastSuccessAt:
+          type:
+            - string
+            - "null"
+        lastErrorAt:
+          type:
+            - string
+            - "null"
+        lastErrorCode:
+          type:
+            - string
+            - "null"
+        lastRefreshedAt:
+          type:
+            - string
+            - "null"
+        staleSince:
+          type:
+            - string
+            - "null"
+        refreshFailures:
+          type: integer
+      required:
+        - id
+        - name
+        - status
+        - enabled
+        - healthy
+        - lastSuccessAt
+        - lastErrorAt
+        - lastErrorCode
+        - lastRefreshedAt
+        - staleSince
+        - refreshFailures
+      additionalProperties: false
+    TelemetryStatus:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        localDiagnostics:
+          type: boolean
+          const: true
+          description: "Local diagnostics never depend on an external collector"
+        traces:
+          type: object
+          properties:
+            exporting:
+              type: boolean
+            protocol:
+              type:
+                - string
+                - "null"
+            endpointHost:
+              description: "Host of the OTLP collector; never its headers or path"
+              type:
+                - string
+                - "null"
+            unauthenticatedSampleRatio:
+              description: "Share of unauthenticated requests exported; authenticated requests and errors are always exported"
+              type:
+                - number
+                - "null"
+          required:
+            - exporting
+            - protocol
+            - endpointHost
+            - unauthenticatedSampleRatio
+          additionalProperties: false
+        metrics:
+          type: object
+          properties:
+            exporting:
+              type: boolean
+          required:
+            - exporting
+          additionalProperties: false
+      required:
+        - schema
+        - localDiagnostics
+        - traces
+        - metrics
+      additionalProperties: false
+    ObservabilityOverview:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        retentionDays:
+          type: integer
+          description: "Days audit records are kept on this instance"
+        partial:
+          type: boolean
+          description: "True when the answer may leave out matching data; partialReasons says why"
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - group_limit
+              - record_limit
+              - approval_unknown
+          description: "`retention`: the window starts before the retention horizon; `group_limit`/`record_limit`: more matched than returned; `approval_unknown`: a linked approval is not among your approvals (purged since)"
+        outcomes:
+          type: object
+          properties:
+            total:
+              type: integer
+            success:
+              type: integer
+            allowed:
+              type: integer
+            approval_required:
+              type: integer
+            denied:
+              type: integer
+            error:
+              type: integer
+          required:
+            - total
+            - success
+            - allowed
+            - approval_required
+            - denied
+            - error
+          additionalProperties: false
+          description: "Audit records in the window by outcome"
+        connections:
+          type: object
+          properties:
+            total:
+              type: integer
+            healthy:
+              type: integer
+            unhealthy:
+              type: integer
+            disabled:
+              type: integer
+            attention:
+              type: array
+              items:
+                "$ref": "#/components/schemas/ObservabilityConnectionHealth"
+          required:
+            - total
+            - healthy
+            - unhealthy
+            - disabled
+            - attention
+          additionalProperties: false
+        approvals:
+          type: object
+          properties:
+            pending:
+              type: integer
+          required:
+            - pending
+          additionalProperties: false
+        jobs:
+          type: object
+          properties:
+            failed:
+              type: integer
+              description: "Jobs that failed in the window and are still kept"
+          required:
+            - failed
+          additionalProperties: false
+        eventDeliveries:
+          anyOf:
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: integer
+            - type: "null"
+          description: "MCP Events deliveries updated in the window, by status; null when MCP Events are off"
+        recentErrors:
+          type: array
+          items:
+            "$ref": "#/components/schemas/DiagnosticRecord"
+        telemetry:
+          "$ref": "#/components/schemas/TelemetryStatus"
+      required:
+        - schema
+        - window
+        - retentionDays
+        - partial
+        - partialReasons
+        - outcomes
+        - connections
+        - approvals
+        - jobs
+        - eventDeliveries
+        - recentErrors
+        - telemetry
+      additionalProperties: false
+    ErrorGroup:
+      type: object
+      properties:
+        action:
+          type: string
+        component:
+          type: string
+        outcome:
+          type: string
+          enum:
+            - error
+            - denied
+        errorCode:
+          type: string
+        count:
+          type: integer
+        lastSeen:
+          type: string
+        sampleId:
+          type: string
+          description: "The latest record of the group; read it with the log route or tool"
+      required:
+        - action
+        - component
+        - outcome
+        - errorCode
+        - count
+        - lastSeen
+        - sampleId
+      additionalProperties: false
+    ErrorGroupList:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        retentionDays:
+          type: integer
+          description: "Days audit records are kept on this instance"
+        partial:
+          type: boolean
+          description: "True when the answer may leave out matching data; partialReasons says why"
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - group_limit
+              - record_limit
+              - approval_unknown
+          description: "`retention`: the window starts before the retention horizon; `group_limit`/`record_limit`: more matched than returned; `approval_unknown`: a linked approval is not among your approvals (purged since)"
+        groups:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ErrorGroup"
+      required:
+        - schema
+        - window
+        - retentionDays
+        - partial
+        - partialReasons
+        - groups
+      additionalProperties: false
+    LogPage:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        retentionDays:
+          type: integer
+          description: "Days audit records are kept on this instance"
+        partial:
+          type: boolean
+          description: "True when the answer may leave out matching data; partialReasons says why"
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - group_limit
+              - record_limit
+              - approval_unknown
+          description: "`retention`: the window starts before the retention horizon; `group_limit`/`record_limit`: more matched than returned; `approval_unknown`: a linked approval is not among your approvals (purged since)"
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/DiagnosticRecord"
+        nextCursor:
+          type:
+            - string
+            - "null"
+      required:
+        - schema
+        - window
+        - retentionDays
+        - partial
+        - partialReasons
+        - items
+        - nextCursor
+      additionalProperties: false
+    LogEnvelope:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        record:
+          "$ref": "#/components/schemas/DiagnosticRecord"
+      required:
+        - schema
+        - record
+      additionalProperties: false
+    InvocationView:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        invocationId:
+          type: string
+        records:
+          type: array
+          items:
+            "$ref": "#/components/schemas/DiagnosticRecord"
+          description: "Records of this invocation, oldest first"
+        trace:
+          type: object
+          properties:
+            traceId:
+              type:
+                - string
+                - "null"
+            availability:
+              type: string
+              enum:
+                - recorded
+                - telemetry_disabled
+                - not_recorded
+              description: "`recorded`: the trace id was recorded and the trace went to the configured collector; `telemetry_disabled`: no exporter is configured; `not_recorded`: no trace id was recorded for this invocation"
+          required:
+            - traceId
+            - availability
+          additionalProperties: false
+        linked:
+          type: array
+          items:
+            type: object
+            properties:
+              relation:
+                type: string
+                const: approval
+                description: "Linked through an approval, never asserted as a parent"
+              approvalId:
+                type: string
+              status:
+                type:
+                  - string
+                  - "null"
+              records:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/DiagnosticRecord"
+            required:
+              - relation
+              - approvalId
+              - status
+              - records
+            additionalProperties: false
+          description: "Records linked to the invocation by an approval it requested or consumed, oldest first"
+        partial:
+          type: boolean
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - group_limit
+              - record_limit
+              - approval_unknown
+      required:
+        - schema
+        - invocationId
+        - records
+        - trace
+        - linked
+        - partial
+        - partialReasons
+      additionalProperties: false
+    ObservabilityHealth:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        checkedAt:
+          type: string
+        server:
+          type: object
+          properties:
+            status:
+              type: string
+              const: ok
+          required:
+            - status
+          additionalProperties: false
+        connections:
+          type: object
+          properties:
+            total:
+              type: integer
+            healthy:
+              type: integer
+            unhealthy:
+              type: integer
+            disabled:
+              type: integer
+            items:
+              type: array
+              items:
+                "$ref": "#/components/schemas/ObservabilityConnectionHealth"
+          required:
+            - total
+            - healthy
+            - unhealthy
+            - disabled
+            - items
+          additionalProperties: false
+      required:
+        - schema
+        - checkedAt
+        - server
+        - connections
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object

@@ -42,6 +42,7 @@ import {
   type ServerDeps,
 } from './mcp-server.js';
 import {
+  enforcedScopes,
   type GatewayModule,
   type ListenAdmission,
   MODULE_ROUTE_PREFIX,
@@ -146,7 +147,7 @@ export function resolveRuntime(
     config,
     modules,
     services,
-    scopes: advertisedScopesOf(modules),
+    scopes: advertisedScopesOf(modules, config),
     protectedResourceMetadata: protectedResourceMetadataUrl(config),
   });
   return { services, modules, capabilities };
@@ -205,8 +206,13 @@ export function isAllowedHost(request: Request, allowedHosts: readonly string[])
 export const SUPPORTED_SCOPES = [SCOPES.skillsRead] as const;
 
 /** Scopes advertised in protected resource metadata: the base ones plus every running module's. */
-function advertisedScopesOf(modules: readonly ModuleState[]): string[] {
-  return [...new Set([...SUPPORTED_SCOPES, ...modules.filter((m) => m.enabled).flatMap((m) => m.module.scopes)])];
+function advertisedScopesOf(modules: readonly ModuleState[], config: GatewayConfig): string[] {
+  return [
+    ...new Set([
+      ...SUPPORTED_SCOPES,
+      ...modules.filter((m) => m.enabled).flatMap((m) => enforcedScopes(m.module, config)),
+    ]),
+  ];
 }
 
 const MCP_CORS_HEADERS = {

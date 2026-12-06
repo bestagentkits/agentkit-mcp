@@ -79,6 +79,14 @@ export const API_MUTATIONS_PER_DAY = 1_000;
 export const CATALOG_REFRESHES_PER_MINUTE = 10;
 /** Daily budget of `mcp_refresh_catalog` calls per owner; it also bounds the job rows they create. */
 export const CATALOG_REFRESHES_PER_DAY = 300;
+/**
+ * Observability queries (`/api/v1/observability` routes and `observability_*` tools) one owner may
+ * make per minute. Each aggregates over a window of the owner's audit rows, so an agent polling in a
+ * loop is bounded; a bucket of its own, so it never spends tool calls or management changes.
+ */
+export const OBSERVABILITY_QUERIES_PER_MINUTE = 60;
+/** Daily budget of observability queries per owner. */
+export const OBSERVABILITY_QUERIES_PER_DAY = 5_000;
 
 /** Days an audit event (and any recorded payload) is kept before the purge removes it. */
 export const DEFAULT_AUDIT_RETENTION_DAYS = 90;

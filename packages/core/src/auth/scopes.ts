@@ -17,6 +17,12 @@ export const SCOPES = {
    */
   mcpManage: 'mcp:manage',
   /**
+   * Read the caller's own diagnostics: audit records, error groups, connection health and the
+   * telemetry exporter status, through `/api/v1/observability` and the `observability_*` tools.
+   * Read only, never a default scope, and it grants no management or invocation right.
+   */
+  observabilityRead: 'observability:read',
+  /**
    * Read the caller's Build with AK listings, blocks, media and analytics through the
    * `build_with_ak` module. Exchanged for a Build with AK API token, never forwarded.
    */

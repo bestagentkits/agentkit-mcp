@@ -137,8 +137,14 @@ export interface GatewayModule {
   id: string;
   /** One line for server_info. */
   description: string;
-  /** Scopes this module enforces; advertised in protected resource metadata while enabled. */
+  /** Every scope this module can enforce; see {@link GatewayModule.scopesFor}. */
   scopes: readonly Scope[];
+  /**
+   * The scopes it enforces under this configuration (a subset of `scopes`), when a feature flag
+   * turns some off; advertised in protected resource metadata and capabilities while enabled.
+   * Defaults to `scopes`.
+   */
+  scopesFor?(config: GatewayConfig): readonly Scope[];
   /**
    * Whether a service principal (OAuth client credentials) may use this module. Off unless a module
    * opts in: for a service principal, a module without it registers no tools, content or scope
@@ -215,3 +221,8 @@ export function moduleServes(module: GatewayModule, principal: Principal | undef
 
 /** Path prefix every module route lives under; the storage guard covers exactly these paths. */
 export const MODULE_ROUTE_PREFIX = '/api/v1/';
+
+/** The scopes `module` enforces under `config`. */
+export function enforcedScopes(module: GatewayModule, config: GatewayConfig): readonly Scope[] {
+  return module.scopesFor ? module.scopesFor(config) : module.scopes;
+}

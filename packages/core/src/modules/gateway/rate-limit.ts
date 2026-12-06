@@ -20,6 +20,8 @@ import {
   MINUTE_MS,
   OAUTH_CALLBACKS_PER_MINUTE,
   OAUTH_STARTS_PER_HOUR,
+  OBSERVABILITY_QUERIES_PER_DAY,
+  OBSERVABILITY_QUERIES_PER_MINUTE,
   PURGE_COUNTER_ROUNDS,
   TOOL_CALLS_PER_DAY,
   TOOL_CALLS_PER_MINUTE,
@@ -28,7 +30,7 @@ import {
 /**
  * What a limit counts: `mcp_call_tool` calls (and federated resource reads and prompt gets),
  * federated completions, management API changes, `mcp_refresh_catalog` calls, upstream OAuth starts,
- * `subscriptions/listen` stream opens or artifact transfer requests per owner, or requests to the
+ * `subscriptions/listen` stream opens, artifact transfer requests or observability queries per owner, or requests to the
  * unauthenticated OAuth callback routes or enterprise token endpoint per client address.
  */
 export type RateLimitBucket =
@@ -40,7 +42,8 @@ export type RateLimitBucket =
   | 'oauth_callback'
   | 'ema_token'
   | 'listen'
-  | 'artifact_transfer';
+  | 'artifact_transfer'
+  | 'observability_query';
 
 export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'tool_call',
@@ -52,6 +55,7 @@ export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'ema_token',
   'listen',
   'artifact_transfer',
+  'observability_query',
 ];
 
 /** At most `limit` consumptions per owner in each fixed, epoch-aligned window of `windowMs`. */
@@ -94,6 +98,10 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
   artifact_transfer: [
     { windowMs: MINUTE_MS, limit: ARTIFACT_TRANSFERS_PER_MINUTE },
     { windowMs: DAY_MS, limit: ARTIFACT_TRANSFERS_PER_DAY },
+  ],
+  observability_query: [
+    { windowMs: MINUTE_MS, limit: OBSERVABILITY_QUERIES_PER_MINUTE },
+    { windowMs: DAY_MS, limit: OBSERVABILITY_QUERIES_PER_DAY },
   ],
 };
 
@@ -345,6 +353,7 @@ export function rateLimitMessage(refusal: RateLimitRefusal): string {
     ema_token: 'enterprise token requests from one address',
     listen: 'listen streams opened',
     artifact_transfer: 'artifact transfer requests',
+    observability_query: 'observability queries',
   }[refusal.bucket];
   return `Rate limit reached: at most ${refusal.limit} ${what} per ${describeWindow(refusal.windowMs)}; retry after ${refusal.retryAfter} s`;
 }
@@ -366,6 +375,7 @@ export async function auditRateLimited(
   action: string,
   refusal: RateLimitRefusal,
   target?: string,
+  correlation: Record<string, string> = {},
 ): Promise<void> {
   if (!refusal.firstRefusal) return;
   await audit.record(principal, {
@@ -373,6 +383,7 @@ export async function auditRateLimited(
     outcome: 'denied',
     ...(target !== undefined ? { target } : {}),
     detail: {
+      ...correlation,
       reason: 'rate_limited',
       bucket: refusal.bucket,
       limit: refusal.limit,
@@ -399,9 +410,17 @@ export function rateLimitedToolResult(refusal: RateLimitRefusal): CallToolResult
 export async function consumeToolCall(
   ctx: { rateLimiter: RateLimiter; audit: AuditSink },
   principal: Principal,
+  invocationId?: string,
 ): Promise<CallToolResult | null> {
   const decision = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
   if (decision.ok) return null;
-  await auditRateLimited(ctx.audit, principal, 'gateway.tool.invoke', decision);
+  await auditRateLimited(
+    ctx.audit,
+    principal,
+    'gateway.tool.invoke',
+    decision,
+    undefined,
+    invocationId === undefined ? {} : { invocationId },
+  );
   return rateLimitedToolResult(decision);
 }

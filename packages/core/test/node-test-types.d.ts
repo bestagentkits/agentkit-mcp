@@ -18,11 +18,13 @@ declare module 'node:url' {
 
 declare const process: {
   env: Record<string, string | undefined>;
+  version: string;
   memoryUsage(): { heapUsed: number; arrayBuffers: number };
 };
 
 declare module 'node:os' {
   export function tmpdir(): string;
+  export function cpus(): { model: string }[];
 }
 
 declare module 'node:path' {

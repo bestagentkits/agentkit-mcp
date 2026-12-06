@@ -140,7 +140,8 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
       if (!name.includes(ALIAS_SEPARATOR)) return undefined;
       return guarded(async () => {
         const ctx = await load();
-        const rateLimited = await consumeToolCall(ctx, principal);
+        const invocationId = crypto.randomUUID();
+        const rateLimited = await consumeToolCall(ctx, principal, invocationId);
         if (rateLimited) return rateLimited;
         const profile = await ctx.profiles.effective(owner);
         const entry = await resolveDirectCall(ctx, owner, profile, name);
@@ -171,7 +172,7 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
             approvalId: metaString(meta, META_APPROVAL_ID),
           },
           request,
-          { profile, alias: name, limitConsumed: true },
+          { profile, alias: name, limitConsumed: true, invocationId },
         );
       });
     },

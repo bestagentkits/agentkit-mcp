@@ -58,6 +58,14 @@ export interface GatewayConfig {
    */
   mcpEventsEnabled: boolean;
   /**
+   * `OBSERVABILITY_ENABLED`: serve the diagnostics surface (the `observability_*` tools and
+   * `/api/v1/observability`) and advertise the `observability:read` scope. Off by default, so an
+   * instance never advertises a scope its authorization server cannot issue; needs the `gateway`
+   * module. Off means no tools, no scope in protected resource metadata or capabilities, and every
+   * route answering `404 observability_disabled`.
+   */
+  observabilityEnabled: boolean;
+  /**
    * `UPSTREAM_MAX_RESULT_BYTES`: cap on the bytes an upstream may send for one tool call; a larger
    * result is refused with `too_large`. Positive integer up to {@link MAX_UPSTREAM_MAX_RESULT_BYTES}.
    */
@@ -274,6 +282,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
     mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
     mcpEventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
+    observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
       env,
       'UPSTREAM_MAX_RESULT_BYTES',
@@ -316,6 +325,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (verificationTokens !== undefined) config.gatewayVerificationTokens = verificationTokens;
   if (config.mcpEventsEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error('MCP_EVENTS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_EVENTS_ENABLED');
+  }
+  if (config.observabilityEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'OBSERVABILITY_ENABLED needs the gateway module: add gateway to MODULES or unset OBSERVABILITY_ENABLED',
+    );
   }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');

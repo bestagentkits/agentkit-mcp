@@ -21,6 +21,8 @@ import {
   MAX_CONNECTIONS_PER_OWNER,
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
+  OBSERVABILITY_QUERIES_PER_DAY,
+  OBSERVABILITY_QUERIES_PER_MINUTE,
 } from '../modules/gateway/limits.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
 import { APPROVAL_STATUSES, DECISION_FAILURES, DecisionBody, PolicyBody } from '../modules/gateway/rest-approvals.js';
@@ -58,6 +60,25 @@ import {
   SkillUpdateBody,
 } from '../modules/gateway/rest-skills.js';
 import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
+import { AUDIT_OUTCOMES, DiagnosticRecordSchema } from '../observability/envelope.js';
+import {
+  ACTION_FILTER_PATTERN,
+  ConnectionHealthItem,
+  DEFAULT_ERROR_GROUPS,
+  DEFAULT_PAGE_SIZE,
+  DEFAULT_WINDOW_HOURS,
+  ErrorGroup,
+  ErrorGroupList,
+  InvocationView,
+  LogEnvelope,
+  LogPage,
+  MAX_ERROR_GROUPS,
+  MAX_PAGE_SIZE,
+  MAX_WINDOW_DAYS,
+  ObservabilityHealth,
+  ObservabilityOverview,
+  TelemetryStatus,
+} from '../observability/views.js';
 import { LIBRARY_RETAINED_VERSIONS, MAX_LIBRARY_PACKAGES } from '../skills/library-store.js';
 import * as S from './schemas.js';
 
@@ -68,7 +89,8 @@ import * as S from './schemas.js';
  */
 
 type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
-type Access = 'manage' | 'public' | 'intent';
+/** `manage`: mcp:manage gate; `observability`: observability:read gate; `public`; `intent`: transfer intent. */
+type Access = 'manage' | 'observability' | 'public' | 'intent';
 
 interface Operation {
   method: Method;
@@ -234,6 +256,16 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   EmaGrantRevoked: S.EmaGrantRevoked,
   EmaTokenResponse: S.EmaTokenResponse,
   EmaTokenError: S.EmaTokenError,
+  DiagnosticRecord: DiagnosticRecordSchema,
+  ObservabilityConnectionHealth: ConnectionHealthItem,
+  TelemetryStatus,
+  ObservabilityOverview,
+  ErrorGroup,
+  ErrorGroupList,
+  LogPage,
+  LogEnvelope,
+  InvocationView,
+  ObservabilityHealth,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -1302,7 +1334,92 @@ const EMA_OPERATIONS: readonly Operation[] = [
   },
 ];
 
-const ALL_OPERATIONS: readonly Operation[] = [...OPERATIONS, ...EMA_OPERATIONS];
+const OBSERVABILITY_RATE = `Every route counts against the owner's \`observability_query\` limit (${OBSERVABILITY_QUERIES_PER_MINUTE} a minute, ${OBSERVABILITY_QUERIES_PER_DAY} a day).`;
+const OBSERVABILITY_ONLY =
+  'Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`.';
+const OBSERVABILITY_WINDOW = `\`since\` and \`until\` are RFC 3339 date-times (any offset; answers are UTC). \`until\` defaults to now and never passes it, \`since\` to ${DEFAULT_WINDOW_HOURS} hours before \`until\`, and one window spans at most ${MAX_WINDOW_DAYS} days.`;
+
+/** The read-only diagnostics API (`observability:read`); every answer is the token subject's own. */
+const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/observability/overview',
+    operationId: 'getObservabilityOverview',
+    tag: 'observability',
+    summary: "Summarize the caller's activity, connection health, approvals, jobs and latest errors over a window",
+    description: `${OBSERVABILITY_WINDOW} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_overview\`.`,
+    access: 'observability',
+    query: ['since', 'until'],
+    ok: { 200: 'ObservabilityOverview' },
+  },
+  {
+    method: 'get',
+    path: '/observability/errors',
+    operationId: 'listObservabilityErrors',
+    tag: 'observability',
+    summary: "Group the caller's failed and refused operations by action and error code, most frequent first",
+    description: `${OBSERVABILITY_WINDOW} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_list_errors\`.`,
+    access: 'observability',
+    query: ['since', 'until', 'action', 'errorOutcome', 'errorLimit'],
+    ok: { 200: 'ErrorGroupList' },
+  },
+  {
+    method: 'get',
+    path: '/observability/logs',
+    operationId: 'searchObservabilityLogs',
+    tag: 'observability',
+    summary: "Search the caller's audit records, newest first, as diagnostics/v1 records",
+    description: `${OBSERVABILITY_WINDOW} Page with \`nextCursor\`: it is sealed, bound to the caller and to the first page's window and filters, which a later page may repeat but not change (\`invalid_cursor\`). Records never carry arguments, results, payloads or credentials. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_search_logs\`.`,
+    access: 'observability',
+    query: ['since', 'until', 'action', 'auditOutcome', 'target', 'connectionId', 'pageLimit', 'cursor'],
+    ok: { 200: 'LogPage' },
+    errors: { 400: ['invalid_cursor'] },
+  },
+  {
+    method: 'get',
+    path: '/observability/logs/{id}',
+    operationId: 'getObservabilityLog',
+    tag: 'observability',
+    summary: "Read one of the caller's audit records with its correlation ids",
+    description: `Another owner's record answers 404 like a missing one. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_log\`.`,
+    access: 'observability',
+    ok: { 200: 'LogEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/observability/invocations/{id}',
+    operationId: 'getObservabilityInvocation',
+    tag: 'observability',
+    summary: 'Read every record of one tool invocation and the records linked to it through an approval',
+    description: `The id is the \`correlation.invocationId\` of a record. Another owner's invocation answers 404 like a missing one. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_invocation\`.`,
+    access: 'observability',
+    ok: { 200: 'InvocationView' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/observability/health',
+    operationId: 'getObservabilityHealth',
+    tag: 'observability',
+    summary: "Report the gateway's liveness and the health of each of the caller's connections",
+    description: `Never contacts an upstream. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP: the overview's \`connections\` summary, \`server_health\` and \`mcp_diagnose\` for one connection.`,
+    access: 'observability',
+    ok: { 200: 'ObservabilityHealth' },
+  },
+  {
+    method: 'get',
+    path: '/observability/telemetry',
+    operationId: 'getObservabilityTelemetry',
+    tag: 'observability',
+    summary: 'Report whether traces and metrics are exported to an OTLP collector, and how they are sampled',
+    description: `Names the collector host only, never its headers or path. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_telemetry_status\`.`,
+    access: 'observability',
+    ok: { 200: 'TelemetryStatus' },
+  },
+];
+
+const ALL_OPERATIONS: readonly Operation[] = [...OPERATIONS, ...EMA_OPERATIONS, ...OBSERVABILITY_OPERATIONS];
 
 const QUERY_PARAMETERS: Record<string, object> = {
   limit: {
@@ -1337,6 +1454,66 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     schema: { type: 'string', enum: [...DELIVERY_STATUSES] },
+  },
+  since: {
+    name: 'since',
+    in: 'query',
+    required: false,
+    description: `Start of the window (inclusive); defaults to ${DEFAULT_WINDOW_HOURS} hours before until`,
+    schema: { type: 'string', format: 'date-time' },
+  },
+  until: {
+    name: 'until',
+    in: 'query',
+    required: false,
+    description: 'End of the window (exclusive); defaults to now and never passes it',
+    schema: { type: 'string', format: 'date-time' },
+  },
+  action: {
+    name: 'action',
+    in: 'query',
+    required: false,
+    description: 'Exact action, or a dotted prefix ending in `.*`, for example `gateway.tool.*`',
+    schema: { type: 'string', maxLength: 100, pattern: ACTION_FILTER_PATTERN.source },
+  },
+  errorOutcome: {
+    name: 'outcome',
+    in: 'query',
+    required: false,
+    description: 'Only failures (`error`) or only refusals (`denied`)',
+    schema: { type: 'string', enum: ['error', 'denied'] },
+  },
+  auditOutcome: {
+    name: 'outcome',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: [...AUDIT_OUTCOMES] },
+  },
+  target: {
+    name: 'target',
+    in: 'query',
+    required: false,
+    description: 'Exact record target',
+    schema: { type: 'string', minLength: 1, maxLength: 128 },
+  },
+  errorLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: MAX_ERROR_GROUPS, default: DEFAULT_ERROR_GROUPS },
+  },
+  pageLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: MAX_PAGE_SIZE, default: DEFAULT_PAGE_SIZE },
+  },
+  cursor: {
+    name: 'cursor',
+    in: 'query',
+    required: false,
+    description: '`nextCursor` of the previous page',
+    schema: { type: 'string', maxLength: 2048 },
   },
 };
 
@@ -1385,6 +1562,18 @@ const isMutation = (op: Operation) => op.method !== 'get';
 
 /** The shared gate's errors, plus the operation's own, by status. */
 function errorTable(op: Operation): Record<number, string[]> {
+  if (op.access === 'observability') {
+    const shared: Record<number, string[]> = {
+      401: ['invalid_token'],
+      403: ['insufficient_scope', 'forbidden_origin', 'forbidden_host'],
+      404: ['observability_disabled'],
+      429: ['rate_limited'],
+      500: ['internal_error'],
+      503: ['temporarily_unavailable', 'storage_unavailable', 'gateway_unavailable'],
+    };
+    if (op.query) shared[400] = ['invalid_request'];
+    return merge(shared, op.errors ?? {});
+  }
   if (op.access !== 'manage') return merge(op.errors ?? {});
   const shared: Record<number, string[]> = {
     401: ['invalid_token'],
@@ -1514,12 +1703,14 @@ function operationObject(op: Operation) {
     ...(op.access === 'intent' ? [INTENT_PARAMETER] : []),
   ];
   const manage = op.access === 'manage';
+  const observability = op.access === 'observability';
+  const required = manage ? SCOPES.mcpManage : observability ? SCOPES.observabilityRead : null;
   return {
     operationId: op.operationId,
     tags: [op.tag],
     summary: op.summary,
     ...(op.description ? { description: op.description } : {}),
-    security: manage ? [{ bearerAuth: [SCOPES.mcpManage] }] : [],
+    security: required ? [{ bearerAuth: [required] }] : [],
     ...(parameters.length > 0 ? { parameters } : {}),
     ...(op.body ? { requestBody: requestBody(op.body) } : {}),
     ...(op.formBody
@@ -1531,7 +1722,8 @@ function operationObject(op: Operation) {
         }
       : {}),
     responses,
-    ...(manage ? { 'x-required-scopes': [SCOPES.mcpManage] } : {}),
+    ...(required ? { 'x-required-scopes': [required] } : {}),
+    ...(observability ? { 'x-rate-limit-buckets': ['observability_query'] } : {}),
     ...(manage && isMutation(op) ? { 'x-forbidden-scopes': [SCOPES.mcpInvoke] } : {}),
     ...(manage && isMutation(op) ? { 'x-rate-limit-buckets': ['api_mutation', ...(op.buckets ?? [])] } : {}),
   };
@@ -1574,7 +1766,8 @@ export function buildOpenApiDocument() {
       version: '1.0.0',
       description: [
         'The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.',
-        `Every operation tagged other than \`capabilities\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Operations tagged \`observability\` need a bearer access token for this gateway's resource holding \`${SCOPES.observabilityRead}\` instead, are read-only and answer only the token subject's own diagnostics.`,
+        `Every operation tagged other than \`capabilities\`, \`observability\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, message}\`; \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -1603,6 +1796,10 @@ export function buildOpenApiDocument() {
       { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },
       { name: 'jobs', description: 'Durable background jobs (also served as MCP tasks)' },
       { name: 'skill-library', description: "Each owner's installed SkillX skills, pinned to verified releases" },
+      {
+        name: 'observability',
+        description: "Read-only diagnostics of the caller's own gateway activity (diagnostics/v1, observability:read)",
+      },
       {
         name: 'events',
         description: 'MCP Events webhook subscriptions and delivery diagnostics (only with MCP_EVENTS_ENABLED)',

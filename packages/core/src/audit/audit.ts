@@ -204,6 +204,15 @@ export const logAuditSink: AuditSink = {
   },
 };
 
+/** Longest invocation id stored in its column; the gateway issues 36-character UUIDs. */
+const MAX_INVOCATION_ID_LENGTH = 128;
+
+/** The event's server-issued `invocationId`, stored in its own indexed column, or null. */
+function invocationIdOf(event: AuditEvent): string | null {
+  const id = event.detail?.invocationId;
+  return typeof id === 'string' && id.length > 0 && id.length <= MAX_INVOCATION_ID_LENGTH ? id : null;
+}
+
 /** Persists audit events; a write failure is logged and never fails the audited request. */
 export function sqlAuditSink(db: SqlDatabase): AuditSink {
   return {
@@ -216,8 +225,8 @@ export function sqlAuditSink(db: SqlDatabase): AuditSink {
           db
             .prepare(
               `INSERT INTO audit_events
-                 (id, at, subject, client_id, principal_kind, actor_chain, service_owner, enterprise, action, target, outcome, detail)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 (id, at, subject, client_id, principal_kind, actor_chain, service_owner, enterprise, action, target, outcome, detail, invocation_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .bind(
               id,
@@ -232,6 +241,7 @@ export function sqlAuditSink(db: SqlDatabase): AuditSink {
               event.target ?? null,
               event.outcome,
               event.detail ? JSON.stringify(redactDetail(event.detail)) : null,
+              invocationIdOf(event),
             ),
         ];
         if (event.payload !== undefined) {

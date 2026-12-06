@@ -399,7 +399,12 @@ describe('rate limiter: rule validation', () => {
       ema_token: DEFAULT_RATE_LIMITS.ema_token,
       listen: DEFAULT_RATE_LIMITS.listen,
       artifact_transfer: DEFAULT_RATE_LIMITS.artifact_transfer,
+      observability_query: DEFAULT_RATE_LIMITS.observability_query,
     });
+    expect(DEFAULT_RATE_LIMITS.observability_query).toEqual([
+      { windowMs: MINUTE, limit: 60 },
+      { windowMs: 24 * 60 * MINUTE, limit: 5_000 },
+    ]);
     expect(DEFAULT_RATE_LIMITS.listen).toEqual([{ windowMs: 60 * MINUTE, limit: 30 }]);
     expect(DEFAULT_RATE_LIMITS.artifact_transfer).toEqual([
       { windowMs: MINUTE, limit: 60 },

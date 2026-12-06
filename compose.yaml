@@ -37,6 +37,9 @@ services:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       DEPLOY_ENV: ${DEPLOY_ENV:-self-hosted}
       MODULES: ${MODULES:-}
+      # true serves the observability tools and /api/v1/observability (needs gateway in MODULES and
+      # an authorization server that issues observability:read).
+      OBSERVABILITY_ENABLED: ${OBSERVABILITY_ENABLED:-}
       # Prefer DATA_ENCRYPTION_KEYS_FILE with a Docker secret: the plain variable shows in `docker inspect`.
       DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:-}
       DATA_ENCRYPTION_KEYS_FILE: ${DATA_ENCRYPTION_KEYS_FILE:-}
