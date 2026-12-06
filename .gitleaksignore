@@ -14,3 +14,5 @@ f8f88d9ef7fb6500af36a16328bfdda7ced948f3:packages/core/test/gateway/gateway-impo
 # The published Standard Webhooks test vector secret and message id (public, never real credentials), since built at runtime instead.
 ce971289963f366539d9cadbd2787b8e94a41026:packages/core/test/events/webhook-signature.test.ts:generic-api-key:23
 ce971289963f366539d9cadbd2787b8e94a41026:packages/core/test/events/webhook-signature.test.ts:generic-api-key:25
+# A synthetic JWT in the audit explorer redaction test (never a real credential), since built at runtime instead.
+1396753c60f2fb785e9160dafbec0cbd84101cfb:packages/core/test/observability/audit-explorer.test.ts:jwt:299
