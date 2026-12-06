@@ -800,6 +800,43 @@ export const MIGRATIONS: readonly Migration[] = [
        ON audit_events (at) WHERE retention_class = 'diagnostic'`,
     ],
   },
+  {
+    id: '0020_trace_store',
+    // Local trace investigation: one row per stored request trace (its root span id), owner-bound,
+    // with the scrubbed, capped span list as JSON in the last column. Rows are sampled and capped per
+    // owner and pruned on write, never on the scheduled path. `(owner, started_at)` serves windows and
+    // the per-owner cap, `(owner, trace_id)` a trace lookup, and `(started_at)` the bounded sweep of
+    // expired rows any write makes. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS trace_summaries (
+        owner TEXT NOT NULL,
+        span_id TEXT NOT NULL,
+        trace_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        outcome TEXT,
+        error INTEGER NOT NULL,
+        kept TEXT NOT NULL,
+        priority INTEGER NOT NULL,
+        invocation_id TEXT,
+        connection_ids TEXT NOT NULL,
+        span_count INTEGER NOT NULL,
+        dropped_spans INTEGER NOT NULL,
+        partial INTEGER NOT NULL,
+        upstream_ms INTEGER NOT NULL,
+        wait_ms INTEGER NOT NULL,
+        overhead_ms INTEGER NOT NULL,
+        stored_at INTEGER NOT NULL,
+        spans TEXT NOT NULL,
+        PRIMARY KEY (owner, span_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS trace_summaries_owner_at ON trace_summaries (owner, started_at)',
+      'CREATE INDEX IF NOT EXISTS trace_summaries_owner_trace ON trace_summaries (owner, trace_id)',
+      'CREATE INDEX IF NOT EXISTS trace_summaries_at ON trace_summaries (started_at)',
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

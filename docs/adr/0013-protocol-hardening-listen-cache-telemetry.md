@@ -136,3 +136,40 @@ recorded in the [evidence report](../phase-0-evidence.md#protocol-hardening-evid
 - Not done: per-resource `notifications/resources/updated`, mirroring `Mcp-Param-*` headers to
   2026-era upstreams, and pushing `list_changed` to 2025-era hosts. Each would need either session
   state or an upstream era the per-call budget does not allow today.
+
+## Addendum: step spans, retry links and local outcomes
+
+Added with the Trace Explorer ([ADR 0019 addendum](0019-hybrid-observability-diagnostics.md#addendum-trace-explorer)).
+The tracer is extended, not replaced; the OTLP export rule (which traces are exported), the
+`traceparent` rules in 5 and the metric labels in 6 are unchanged. What an exported trace contains
+does change, additively: a collector now also receives the step and attempt spans below, their
+`gateway.*` attributes and span links.
+
+- **Step spans.** Internal spans now cover the catalog lookup, each approval step (`approval wait`,
+  which counts as waiting time, `approval consume`, `approval request`), an OAuth refresh-token
+  renewal (`oauth renew`) and a delegated token exchange (`token exchange`, labelled
+  `gateway.cache.result` `hit`, `shared` or `miss`). Each carries a fixed `gateway.step.outcome`
+  code; a thrown step records the error class only, never its message
+  ([`instrument.ts`](../../packages/core/src/telemetry/instrument.ts) `traceStep`).
+- **Upstream attempts.** Every HTTP request of an upstream operation is an `upstream request`
+  client span under the operation span, labelled with the HTTP method, its 1-based attempt number
+  and the JSON-RPC method (read from the first 512 characters of the body, plain method shapes only).
+  A repeat of an earlier attempt's method is linked to it (a span link, at most 4 per span) and
+  marked `gateway.upstream.retry`. Attempt spans carry no `mcp.method.name`, so they add no metric
+  data points. Outgoing `traceparent` still names the operation span.
+- **Outcomes stay local.** The tracer keeps a request outcome code (`success`, `tool_error`,
+  `jsonrpc_error`, `policy_denied`, `approval_required`, `refused`, `rate_limited`, `error`,
+  `outcome_unknown`) and the server-issued invocation and connection ids the request touched, for
+  the local recorder only. None of them is put on a span, so they never reach a collector and the
+  exported body still never carries a raw connection id. A tool call sets its own outcome; otherwise a buffered
+  JSON answer of at most 64 KiB is read from a copy to tell a JSON-RPC error from a tool error, and
+  a 4xx or 5xx sets `refused` or `error`.
+- **Collector volume.** The per-trace span cap stays at 64, so a request with many upstream
+  requests (a paginated catalog refresh makes one attempt span per page) reaches it sooner; spans
+  past the cap are dropped and counted in `gateway.telemetry.dropped_spans` on the root span, as
+  before. Metric data points are unchanged, because attempt and step spans carry no
+  `mcp.method.name`.
+- **The tracer runs for local storage too.** With `OBSERVABILITY_ENABLED=true` and a database, a
+  tracer exists even without an OTLP endpoint, so upstream requests then carry a `traceparent`
+  (with a fresh random trace id unless the caller sent one) where they carried none before. The
+  linkability this gives an upstream is the same as in 5.

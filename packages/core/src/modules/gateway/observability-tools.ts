@@ -2,12 +2,14 @@ import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
-import { sealedAuditCursorCodecs, sealedCursorCodec } from '../../observability/cursor.js';
+import { sealedAuditCursorCodecs, sealedCursorCodec, sealedTraceCursorCodec } from '../../observability/cursor.js';
 import {
   createObservabilityService,
   ObservabilityQueryError,
   type ObservabilityService,
 } from '../../observability/query-service.js';
+import { createTraceQueryService, type TraceQueryService } from '../../observability/trace-query.js';
+import { TraceId, TracePage, TraceSearchQuery, TraceView } from '../../observability/trace-views.js';
 import {
   AuditPage,
   AuditSearchQuery,
@@ -36,6 +38,8 @@ export const OBSERVABILITY_TOOL_NAMES = [
   'observability_get_log',
   'observability_get_invocation',
   'observability_get_telemetry_status',
+  'observability_search_traces',
+  'observability_get_trace',
 ] as const;
 
 /** The audit action a refused observability query is recorded under (first refusal per window). */
@@ -58,7 +62,13 @@ export function observabilityFor(ctx: GatewayContext, retention: RetentionWindow
     diagnosticRetentionDays: retention.diagnosticRetentionDays,
     telemetry: ctx.config.otlp,
     eventsEnabled: ctx.config.mcpEventsEnabled,
+    ...(ctx.traceStore ? { localTraces: ctx.traceStore } : {}),
   });
+}
+
+/** The Trace Explorer over this gateway's stored traces, with cursors sealed by its keyring. */
+export function tracesFor(ctx: GatewayContext): TraceQueryService {
+  return createTraceQueryService({ db: ctx.db, now: ctx.now, cursors: sealedTraceCursorCodec(ctx.vault) });
 }
 
 /**
@@ -82,6 +92,9 @@ const REMEDIATION: Record<ObservabilityQueryError['code'], string> = {
   not_found: 'Find record ids with observability_search_logs or observability_list_errors.',
 };
 
+const TRACE_NOT_FOUND =
+  'Find stored traces with observability_search_traces. Traces are sampled and capped, so a request may not have been stored.';
+
 /**
  * Observability tools; the caller already holds `observability:read`. Every answer covers only the
  * caller's own records (its token subject), the same rows the REST routes return. Read-only: nothing
@@ -94,13 +107,13 @@ export function registerObservabilityTools(
   retention: RetentionWindows,
 ): void {
   const owner = principal.subject;
-  const run = (query: (service: ObservabilityService) => Promise<CallToolResult>) =>
+  const run = (query: (service: ObservabilityService, traces: TraceQueryService) => Promise<CallToolResult>) =>
     guarded(async () => {
       const ctx = await load();
       const limited = await consumeObservabilityQuery(ctx, principal);
       if (limited) return rateLimitedToolResult(limited);
       try {
-        return await query(observabilityFor(ctx, retention));
+        return await query(observabilityFor(ctx, retention), tracesFor(ctx));
       } catch (error) {
         if (error instanceof ObservabilityQueryError) {
           return toolError(error.code, error.message, REMEDIATION[error.code]);
@@ -218,5 +231,42 @@ export function registerObservabilityTools(
       annotations: DISCOVERY_ANNOTATIONS,
     },
     () => run(async (service) => jsonResult(service.telemetryStatus())),
+  );
+
+  server.registerTool(
+    'observability_search_traces',
+    {
+      title: 'Trace Explorer',
+      description:
+        'List your stored request traces (newest first) in a window of at most 7 days, by trace id, root span id, ' +
+        'invocation, connection, error or minimum duration, and page with nextCursor. Each item splits the request ' +
+        'time into upstream, approval wait and gateway overhead. Storage is sampled and capped: errors first, then ' +
+        'refusals and slow requests, then about 10% of the rest, kept 7 days; see sampling in the answer. Read one ' +
+        'trace as a waterfall with observability_get_trace.',
+      inputSchema: TraceSearchQuery,
+      outputSchema: TracePage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (_service, traces) => jsonResult(await traces.searchTraces(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_get_trace',
+    {
+      title: 'Read a trace waterfall',
+      description:
+        'Read one of your stored traces by trace id as a waterfall: your requests in it, every stored span with its ' +
+        'depth, offset, duration, status, scrubbed attributes and retry links, your audit records of its invocations, ' +
+        'and the invocation and connection ids its log lines carry. Spans of other users never appear, whatever trace ' +
+        'id a caller sent.',
+      inputSchema: z.object({ traceId: TraceId }).strict(),
+      outputSchema: TraceView,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    ({ traceId }) =>
+      run(async (_service, traces) => {
+        const view = await traces.getTrace(owner, traceId);
+        return view ? jsonResult(view) : toolError('not_found', 'No stored trace with this id', TRACE_NOT_FOUND);
+      }),
   );
 }

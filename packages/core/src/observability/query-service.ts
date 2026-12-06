@@ -13,6 +13,8 @@ import {
   ERROR_CODE_SQL,
   neutralizeText,
 } from './envelope.js';
+import type { TraceStoreStats } from './trace-store.js';
+import { DEFAULT_TRACE_SAMPLING } from './trace-views.js';
 import {
   AUDIT_POLL_BACKLOG_SECONDS,
   AUDIT_POLL_INTERVAL_SECONDS,
@@ -70,6 +72,8 @@ export interface ObservabilityServiceOptions {
   telemetry: OtlpConfig | undefined;
   /** Whether MCP Events are on, so the overview reports their deliveries. */
   eventsEnabled: boolean;
+  /** The local request trace store (the Trace Explorer), whose counts the status reports; off when absent. */
+  localTraces?: { stats(): TraceStoreStats } | undefined;
 }
 
 /**
@@ -106,6 +110,22 @@ const iso = (ms: number) => new Date(ms).toISOString();
 /** Oldest first, ties broken by id, as the record queries order. */
 const byTime = (a: AuditRow, b: AuditRow) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms));
+
+/**
+ * The trace recorder's per-process health as the telemetry status reports it; null when off. Only
+ * write failures are shown: the volume counts include other owners' requests and would reveal the
+ * instance's traffic to any `observability:read` caller.
+ */
+function localTraceRecording(store: { stats(): TraceStoreStats } | undefined) {
+  if (!store) return null;
+  const stats = store.stats();
+  return {
+    scope: 'process' as const,
+    since: iso(stats.since),
+    failed: stats.failed,
+    lastFailureAt: isoOrNull(stats.lastFailureAt),
+  };
+}
 
 /** The window an input names: `until` defaults to now and never passes it; `since` to 24 hours before. */
 export function resolveWindow(input: WindowQuery, now: number): Window {
@@ -310,6 +330,14 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
         unauthenticatedSampleRatio: otlp ? otlp.unauthenticatedSampleRatio : null,
       },
       metrics: { exporting: otlp?.metricsUrl !== undefined },
+      localTraces: {
+        storing: options.localTraces !== undefined,
+        recording: localTraceRecording(options.localTraces),
+        successSampleRatio: DEFAULT_TRACE_SAMPLING.successSampleRatio,
+        slowThresholdMs: DEFAULT_TRACE_SAMPLING.slowThresholdMs,
+        maxTracesPerOwner: DEFAULT_TRACE_SAMPLING.maxTracesPerOwner,
+        retentionDays: DEFAULT_TRACE_SAMPLING.retentionDays,
+      },
     };
   }
 
@@ -715,7 +743,12 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
         records,
         trace: {
           traceId,
-          availability: traceId !== null ? 'recorded' : options.telemetry ? 'not_recorded' : 'telemetry_disabled',
+          availability:
+            traceId !== null
+              ? 'recorded'
+              : options.telemetry || options.localTraces !== undefined
+                ? 'not_recorded'
+                : 'telemetry_disabled',
         },
         linked,
         partial: reasons.length > 0,

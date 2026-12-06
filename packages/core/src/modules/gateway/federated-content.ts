@@ -404,7 +404,8 @@ async function governed<T, R>(
   }
   const startedAt = Date.now();
   const budget = requestBudget(CALL_MAX_REQUESTS, { maxRedirects: CALL_MAX_REDIRECTS, reseal: true });
-  const span = startUpstreamSpan(traceOf(request.http?.authInfo), {
+  const trace = traceOf(request.http?.authInfo);
+  const span = startUpstreamSpan(trace, {
     operation: SPAN_OPERATION[op.action],
     connectionId: connection.id,
   });
@@ -414,7 +415,7 @@ async function governed<T, R>(
   // (restoring the connection, shaping the answer) is the audit's to record, not the span's.
   let answered = false;
   try {
-    upstream = await targetFor(ctx, connection, budget, principal);
+    upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span });
     const result = await op.run(
       { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
       {

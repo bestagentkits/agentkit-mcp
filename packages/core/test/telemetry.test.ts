@@ -538,16 +538,29 @@ describe('gateway tracing', () => {
     expect(res.status).toBe(200);
     await res.text();
     const call = (await exportsOf(c, before + 1))[before] as Export;
-    expect(call.spans.map((span) => span.name)).toEqual([
+    expect(call.spans.map((span) => span.name).filter((name) => name !== 'upstream request')).toEqual([
       'POST /mcp',
       'authorize',
+      'catalog lookup',
       'policy invoke',
       'upstream call_tool echo',
     ]);
+    const named = (name: string) => call.spans.find((span) => span.name === name);
     expect(attr(call.spans[0], 'mcp.protocol.version')).toBe('2025-11-25');
-    expect(attr(call.spans[1], 'gateway.auth.outcome')).toBe('authenticated');
-    expect(attr(call.spans[2], 'gateway.policy.effect')).toBe('allow');
-    expect(typeof attr(call.spans[2], 'gateway.policy.reason')).toBe('string');
+    expect(attr(named('authorize'), 'gateway.auth.outcome')).toBe('authenticated');
+    expect(attr(named('catalog lookup'), 'gateway.step.outcome')).toBe('found');
+    expect(attr(named('policy invoke'), 'gateway.policy.effect')).toBe('allow');
+    expect(typeof attr(named('policy invoke'), 'gateway.policy.reason')).toBe('string');
+    // Each upstream HTTP request is a child of the upstream span, numbered in order; none is a metric operation.
+    const upstream = named('upstream call_tool echo');
+    const attempts = call.spans.filter((span) => span.name === 'upstream request');
+    expect(attempts.length).toBeGreaterThan(0);
+    for (const [index, attempt] of attempts.entries()) {
+      expect(attempt.parentSpanId).toBe(upstream?.spanId);
+      expect(Number(attr(attempt, 'gateway.upstream.attempt'))).toBe(index + 1);
+      expect(attr(attempt, 'mcp.method.name')).toBeUndefined();
+    }
+    expect(attempts.map((attempt) => attr(attempt, 'gateway.upstream.rpc_method'))).toContain('tools/call');
   });
 
   it('traces management requests by route template, with test and refresh spans', async () => {
@@ -559,14 +572,19 @@ describe('gateway tracing', () => {
     expect((await h.api('GET', `/connections/${id}`, manager)).status).toBe(200);
     expect((await h.api('GET', '/connections/missing', manager)).status).toBe(404);
     const [create, read, missing] = await exportsOf(c, 3);
-    expect(create?.spans.map((span) => span.name)).toEqual([
+    expect(create?.spans.map((span) => span.name).filter((name) => name !== 'upstream request')).toEqual([
       'POST /api/v1/connections',
       'authorize',
       'upstream test',
       'upstream refresh',
     ]);
     expect(attr(create?.spans[0], 'http.response.status_code')).toBe(201);
-    expect(attr(create?.spans[3], 'gateway.outcome')).toBe('success');
+    expect(
+      attr(
+        create?.spans.find((span) => span.name === 'upstream refresh'),
+        'gateway.outcome',
+      ),
+    ).toBe('success');
     expect(read?.spans[0]?.name).toBe('GET /api/v1/connections/:id');
     expect(attr(read?.spans[0], 'http.route')).toBe('/api/v1/connections/:id');
     expect(attr(missing?.spans[0], 'http.response.status_code')).toBe(404);
@@ -603,7 +621,11 @@ describe('gateway tracing', () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('text of file:///notes/readme.md');
     const read = (await exportsOf(c, 4))[3] as Export;
-    expect(read.spans.map((span) => span.name)).toEqual(['POST /mcp', 'authorize', 'upstream read_resource']);
+    expect(read.spans.map((span) => span.name).filter((name) => name !== 'upstream request')).toEqual([
+      'POST /mcp',
+      'authorize',
+      'upstream read_resource',
+    ]);
     const upstream = read.spans[2];
     expect(attr(upstream, 'mcp.method.name')).toBe('resources/read');
     expect(attr(upstream, 'gateway.outcome')).toBe('success');

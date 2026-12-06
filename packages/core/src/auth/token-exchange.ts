@@ -72,6 +72,12 @@ export interface TokenExchangeRequest {
   audience: string;
   /** Scopes to request; each must already be in the principal's token. */
   scopes: readonly string[];
+  /**
+   * Told how the delegated token cache answered: `hit` (a cached token was reused), `shared` (an
+   * exchange already in flight for the same key was joined) or `miss` (a new exchange started). For
+   * tracing only; it never sees a token.
+   */
+  onCache?: (result: 'hit' | 'shared' | 'miss') => void;
 }
 
 export interface TokenExchanger {
@@ -327,10 +333,12 @@ export function createTokenExchanger(
       const nowSeconds = now() / 1000;
       const cached = cache.get(key);
       if (cached && cached.token.expiresAt - DELEGATED_TOKEN_REUSE_MARGIN_SECONDS > nowSeconds) {
+        request.onCache?.('hit');
         return cached.token;
       }
       if (cached) cache.delete(key);
       let pending = inFlight.get(key);
+      request.onCache?.(pending ? 'shared' : 'miss');
       if (!pending) {
         pending = exchangeOnce(request, scopes)
           .then((token) => {

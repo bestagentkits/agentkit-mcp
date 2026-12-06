@@ -119,6 +119,22 @@ describe('token exchange', () => {
     expect(fake.state.counts.token).toBe(1);
   });
 
+  it('reports how the cache answered, for tracing, without exposing a token', async () => {
+    const { exchanger } = setup();
+    const seen: string[] = [];
+    const request = () =>
+      exchanger.exchange({
+        subjectToken: SUBJECT_TOKEN,
+        principal: principal(),
+        audience: AUDIENCE,
+        scopes: [READ],
+        onCache: (result) => seen.push(result),
+      });
+    await Promise.all([request(), request()]);
+    await request();
+    expect(seen).toEqual(['miss', 'shared', 'hit']);
+  });
+
   it('refuses a scope the subject token does not hold before any request', async () => {
     const { fake, exchange } = setup();
     const error = await refusal(exchange({ scopes: [READ] }, [WRITE]));

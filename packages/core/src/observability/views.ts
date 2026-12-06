@@ -48,7 +48,7 @@ const Id = z
   .max(128)
   .regex(/^[A-Za-z0-9._:/-]+$/);
 
-const windowFields = {
+export const windowFields = {
   since: Timestamp.optional().describe(
     `Start of the window (inclusive, RFC 3339); defaults to ${DEFAULT_WINDOW_HOURS} hours before until`,
   ),
@@ -190,6 +190,26 @@ export const TelemetryStatus = z.object({
       .describe('Share of unauthenticated requests exported; authenticated requests and errors are always exported'),
   }),
   metrics: z.object({ exporting: z.boolean() }),
+  localTraces: z
+    .object({
+      storing: z.boolean().describe('Whether this instance stores sampled request traces for the Trace Explorer'),
+      recording: z
+        .object({
+          scope: z.literal('process').describe('Counted in memory by the answering Worker isolate or Node process'),
+          since: z.string().describe('When this process started counting'),
+          failed: z.number().int().describe('Trace writes that failed; the requests themselves were unaffected'),
+          lastFailureAt: z.string().nullable().describe('When the last trace write failed, or null'),
+        })
+        .nullable()
+        .describe('What the trace recorder of this process did; null when traces are not stored. Not specific to you'),
+      successSampleRatio: z.number(),
+      slowThresholdMs: z.number().int(),
+      maxTracesPerOwner: z.number().int(),
+      retentionDays: z.number().int(),
+    })
+    .describe(
+      'Local trace storage, independent of any collector: errors first, then refusals and slow requests, then a sample of the rest, capped per owner',
+    ),
 });
 export type TelemetryStatus = z.infer<typeof TelemetryStatus>;
 
@@ -271,7 +291,7 @@ export const InvocationView = z.object({
     availability: z
       .enum(TRACE_AVAILABILITY)
       .describe(
-        '`recorded`: the trace id was recorded and the trace went to the configured collector; `telemetry_disabled`: no exporter is configured; `not_recorded`: no trace id was recorded for this invocation',
+        '`recorded`: the trace id was recorded; read the trace with observability_get_trace when local storage kept it (sampled), or in the configured collector; `telemetry_disabled`: neither an exporter nor local trace storage is on; `not_recorded`: no trace id was recorded for this invocation',
       ),
   }),
   linked: z

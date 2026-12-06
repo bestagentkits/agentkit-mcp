@@ -1,5 +1,12 @@
 /// <reference path="../../../packages/core/src/store/node-sqlite-types.d.ts" />
-import { type AuditCursorCodecs, type CursorCodec, createObservabilityService, sqlAuditSink } from '@agentkit-mcp/core';
+import {
+  type AuditCursorCodecs,
+  type CursorCodec,
+  createObservabilityService,
+  createTraceQueryService,
+  createTraceStore,
+  sqlAuditSink,
+} from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import worker, { type Env } from '../src/index.js';
@@ -104,5 +111,52 @@ describe('worker observability', () => {
     const errors = await service.searchAudit('user-1', { errorCode: 'timeout', connectionId: 'conn-1' });
     expect(errors.items.map((item) => item.errorCode)).toEqual(['timeout']);
     expect((await service.searchAudit('user-2', {})).items).toEqual([]);
+  });
+
+  it('stores and queries owner-bound traces over the schema the Worker migrates', async () => {
+    const db = openNodeSqlite();
+    const env = { ...baseEnv, OBSERVABILITY_ENABLED: 'true', DB: db };
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    await worker.scheduled({ scheduledTime: Date.now(), cron: '*/15 * * * *' }, env);
+    log.mockRestore();
+    const { results: tables } = await db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'trace_summaries'")
+      .all<{ name: string }>();
+    expect(tables).toHaveLength(1);
+
+    const now = Date.now();
+    const store = createTraceStore({ db, now: () => now, random: () => 0.99 });
+    const traceId = 'ab'.repeat(16);
+    for (const [owner, spanId] of [
+      ['user-1', '1'.repeat(16)],
+      ['user-2', '2'.repeat(16)],
+    ] as const) {
+      await store.record({
+        owner,
+        outcome: 'tool_error',
+        invocationIds: [`inv-${owner}`],
+        connectionIds: ['conn-1'],
+        droppedSpans: 0,
+        spans: [
+          {
+            traceId,
+            spanId,
+            name: 'POST /mcp',
+            kind: 'server',
+            startMs: now - 1000,
+            endMs: now - 900,
+            status: 'ok',
+            attributes: { 'mcp.method.name': 'tools/call' },
+          },
+        ],
+      });
+    }
+    expect(store.stats()).toMatchObject({ stored: 2, failed: 0 });
+    const traces = createTraceQueryService({ db, now: () => now + 1000, cursors: plainCodec() });
+    const page = await traces.searchTraces('user-1', { connectionId: 'conn-1', error: true });
+    expect(page.items.map((item) => item.spanId)).toEqual(['1'.repeat(16)]);
+    const view = await traces.getTrace('user-1', traceId);
+    expect(view?.requests.map((request) => request.spanId)).toEqual(['1'.repeat(16)]);
+    expect(await traces.getTrace('user-3', traceId)).toBeNull();
   });
 });

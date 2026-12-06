@@ -64,12 +64,33 @@ export interface AuditCursorCodecs {
   poll: CursorCodec<AuditPollCursor>;
 }
 
+/** Trace Explorer filters a cursor is bound to; absent filters are null. */
+export interface TraceCursorFilters {
+  traceId: string | null;
+  spanId: string | null;
+  invocationId: string | null;
+  connectionId: string | null;
+  error: boolean | null;
+  minDurationMs: number | null;
+}
+
+/** Where a Trace Explorer page stopped (newest first), with its window and filters. */
+export interface TracePageCursor {
+  at: number;
+  id: string;
+  since: number;
+  until: number;
+  requestedUntil: number | null;
+  filters: TraceCursorFilters;
+}
+
 /** Longest cursor accepted; a sealed cursor is far shorter. */
 export const MAX_CURSOR_LENGTH = 2048;
 
 const PURPOSE = 'observability.cursor';
 const AUDIT_PAGE_PURPOSE = 'observability.audit.page';
 const AUDIT_POLL_PURPOSE = 'observability.audit.poll';
+const TRACE_PAGE_PURPOSE = 'observability.traces.page';
 /** The binding's second half: cursors are bound to the owner and to this fixed label. */
 const BINDING_LABEL = 'observability';
 
@@ -128,6 +149,30 @@ function isAuditPageCursor(value: unknown): value is AuditPageCursor {
 
 function isAuditPollCursor(value: unknown): value is AuditPollCursor {
   return isPosition(value) && isFilters((value as Partial<AuditPollCursor>).filters);
+}
+
+function isTraceFilters(value: unknown): value is TraceCursorFilters {
+  if (value === null || typeof value !== 'object') return false;
+  const filters = value as Record<string, unknown>;
+  return (
+    nullableString(filters.traceId) &&
+    nullableString(filters.spanId) &&
+    nullableString(filters.invocationId) &&
+    nullableString(filters.connectionId) &&
+    (filters.error === null || typeof filters.error === 'boolean') &&
+    (filters.minDurationMs === null || Number.isSafeInteger(filters.minDurationMs))
+  );
+}
+
+function isTracePageCursor(value: unknown): value is TracePageCursor {
+  if (!isPosition(value)) return false;
+  const cursor = value as Partial<TracePageCursor>;
+  return (
+    Number.isSafeInteger(cursor.since) &&
+    Number.isSafeInteger(cursor.until) &&
+    (cursor.requestedUntil === null || Number.isSafeInteger(cursor.requestedUntil)) &&
+    isTraceFilters(cursor.filters)
+  );
 }
 
 function isCursor(value: unknown): value is LogCursor {
@@ -199,4 +244,9 @@ export function sealedAuditCursorCodecs(vault: CredentialVault): AuditCursorCode
     page: sealedCodec(vault, AUDIT_PAGE_PURPOSE, isAuditPageCursor),
     poll: sealedCodec(vault, AUDIT_POLL_PURPOSE, isAuditPollCursor),
   };
+}
+
+/** The Trace Explorer's page cursors, under their own purpose, so no other cursor opens as one. */
+export function sealedTraceCursorCodec(vault: CredentialVault): CursorCodec<TracePageCursor> {
+  return sealedCodec(vault, TRACE_PAGE_PURPOSE, isTracePageCursor);
 }

@@ -17,6 +17,7 @@ import type { AuditSink } from '../audit/audit.js';
 import type { Scope } from '../auth/scopes.js';
 import type { Principal } from '../auth/verifier.js';
 import type { GatewayConfig } from '../config.js';
+import type { TraceStore } from '../observability/trace-store.js';
 import type { ModuleExtensionDeps } from '../protocol/extensions.js';
 import type { SkillLibrary } from '../skills/skill-library.js';
 import type { SqlDatabase } from '../store/sql.js';
@@ -42,6 +43,11 @@ export interface ModuleServices {
    * the runtime binds no database; its management routes then answer 404 `skill_library_unavailable`.
    */
   skillLibrary?: SkillLibrary | undefined;
+  /**
+   * Local request trace storage for the Trace Explorer, present with `OBSERVABILITY_ENABLED` and a
+   * database; the observability status reports its per-process counts.
+   */
+  traceStore?: TraceStore | undefined;
 }
 
 /**

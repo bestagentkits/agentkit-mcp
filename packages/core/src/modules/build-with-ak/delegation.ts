@@ -7,6 +7,8 @@ import type { GatewayConfig } from '../../config.js';
 import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
+import { traceTokenExchange } from '../../telemetry/instrument.js';
+import { traceOf } from '../../telemetry/tracer.js';
 import { destinationPolicyFor } from '../gateway/context.js';
 import type { ModuleServices } from '../module.js';
 import {
@@ -158,12 +160,9 @@ export async function withDelegation<T>(
         'The operator must set BUILD_WITH_AK_AUDIENCE to the audience the authorization server issues for.',
       );
     }
-    const delegated = await ctx.exchanger.exchange({
-      subjectToken: subject,
-      principal,
-      audience,
-      scopes: [scope],
-    });
+    const delegated = await traceTokenExchange(traceOf(request.http?.authInfo), (onCache) =>
+      ctx.exchanger.exchange({ subjectToken: subject, principal, audience, scopes: [scope], onCache }),
+    );
     const secrets = [delegated.accessToken, subject];
     const signal = request.mcpReq.signal;
     const session: DelegatedSession = {

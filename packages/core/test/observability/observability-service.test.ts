@@ -599,8 +599,26 @@ describe('observability query service: telemetry status', () => {
         unauthenticatedSampleRatio: 0.1,
       },
       metrics: { exporting: true },
+      localTraces: {
+        storing: false,
+        recording: null,
+        successSampleRatio: 0.1,
+        slowThresholdMs: 2000,
+        maxTracesPerOwner: 250,
+        retentionDays: 7,
+      },
     });
     expect(JSON.stringify(status)).not.toMatch(/collector-key|v1\/traces/);
+    const counts = { since: NOW - HOUR, stored: 3, sampledOut: 7, skipped: 1, failed: 2, lastFailureAt: NOW - 60_000 };
+    const storing = (await setup({ localTraces: { stats: () => counts } })).service.telemetryStatus().localTraces;
+    // Volume counts include other owners' requests, so only write failures are shown.
+    expect(storing).toMatchObject({ storing: true });
+    expect(storing.recording).toEqual({
+      scope: 'process',
+      since: new Date(NOW - HOUR).toISOString(),
+      failed: 2,
+      lastFailureAt: new Date(NOW - 60_000).toISOString(),
+    });
     const off = (await setup()).service.telemetryStatus();
     expect(off.traces).toEqual({
       exporting: false,
