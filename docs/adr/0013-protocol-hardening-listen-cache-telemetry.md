@@ -199,7 +199,9 @@ Nothing changes for an instance that sets no endpoint.
 - **Metrics no longer follow trace sampling.** This supersedes the sampling caveat in 6: the tracer
   hands every finished trace the export rule leaves out to the exporter's `measure` step, which
   derives the same duration data points without exporting the trace, so the histograms count every
-  MCP operation, authenticated or not. The labels and the per-point delta model in 6 are unchanged.
+  MCP operation, authenticated or not. `measure` only queues: an anonymous request outside the
+  sample never starts a POST or a Worker subrequest itself, and its points leave with the next
+  exported request's flush. The labels and the per-point delta model in 6 are unchanged.
 - **Destination controls.** Every POST passes the egress guard's destination check with this
   instance's policy (the default deny list plus its own names) and uses `redirect: manual`: a 3xx is
   a failure, never a hop, so headers never reach a host the operator did not configure. Node pins

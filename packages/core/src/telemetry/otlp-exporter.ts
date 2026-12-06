@@ -117,6 +117,8 @@ export interface OtlpExporterOptions {
 }
 
 export interface OtlpExporter extends SpanExporter {
+  /** Queue the metric points of a trace left out of export; never sends by itself. Never rejects. */
+  measure(spans: readonly SpanRecord[]): Promise<void>;
   /** Queue one `log/v1` line (scrubbed) when logs export is on; never throws. */
   log(line: LogLine): void;
   /** Send what every signal has queued, within the flush bounds. Never rejects. */
@@ -550,9 +552,10 @@ export function createOtlpExporter(options: OtlpExporterOptions): OtlpExporter {
       }
       await flush();
     },
+    // Only queues: a trace the export rule leaves out (anonymous traffic) never starts a POST or a
+    // Worker subrequest of its own; its points leave with the next exported request's flush.
     async measure(spans) {
       measure(spans);
-      await flush();
     },
     log(line) {
       if (!logs.enabled) return;

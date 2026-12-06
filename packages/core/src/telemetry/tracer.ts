@@ -72,7 +72,8 @@ export interface SpanExporter {
   export(spans: readonly SpanRecord[]): Promise<void>;
   /**
    * Receives every finished trace the export rule leaves out (an unsampled anonymous request), so
-   * operational metrics count every request whatever trace sampling decides. Must never reject.
+   * operational metrics count every request whatever trace sampling decides. Should only queue,
+   * never send, so such a request adds no collector request of its own. Must never reject.
    */
   measure?(spans: readonly SpanRecord[]): Promise<void>;
 }

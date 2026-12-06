@@ -102,6 +102,22 @@ describe('OTLP export pipeline', () => {
     expect(health.logs).toMatchObject({ enabled: true, lastSuccessAt: 6_000, queuePressure: 0 });
   });
 
+  it('queues the metrics of a trace left out of export without sending anything itself', async () => {
+    const c = fakeCollector();
+    const ex = exporter(c, { logsUrl: undefined });
+    await ex.measure([span()]);
+    await ex.measure([span()]);
+    expect(c.posts).toEqual([]);
+    expect(ex.health().metrics.queuePressure).toBeGreaterThan(0);
+    await ex.export([span()]);
+    const metrics = c.to('/v1/metrics');
+    expect(metrics).toHaveLength(1);
+    const points = JSON.parse(metrics[0]?.body ?? '{}').resourceMetrics[0].scopeMetrics[0].metrics[0].histogram
+      .dataPoints;
+    expect(points).toHaveLength(3);
+    expect(c.to('/v1/traces')).toHaveLength(1);
+  });
+
   it('sends nothing for a signal that is not configured', async () => {
     const c = fakeCollector();
     const ex = createOtlpExporter({ metricsUrl: `${ENDPOINT}/v1/metrics`, resource: {}, fetch: c.fetch });
@@ -381,9 +397,9 @@ describe('gateway OTLP pipeline', () => {
     expect((await status.json()).telemetry).toEqual({ traces: false, metrics: false, logs: false, protocol: null });
   });
 
-  it('counts every request in metrics whatever trace sampling decides', async () => {
+  it('counts every request in metrics whatever trace sampling decides, without a POST per anonymous hit', async () => {
     const c = fakeCollector();
-    const { fetchApp } = await createTestApp(
+    const { fetchApp, issuer } = await createTestApp(
       {
         AUTH_MODE: 'optional',
         OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT,
@@ -392,21 +408,29 @@ describe('gateway OTLP pipeline', () => {
       },
       { otlpFetch: c.fetch },
     );
-    // Anonymous MCP requests: the trace sample (0) exports none of their traces.
-    const client = await connectClient(fetchApp);
-    await client.listTools();
-    await client.close();
+    // Anonymous MCP requests: the trace sample (0) exports none of their traces, and they send nothing.
+    const anonymous = await connectClient(fetchApp);
+    await anonymous.listTools();
+    await anonymous.close();
+    await settle();
+    expect(c.posts).toEqual([]);
+    // The next exported request's flush carries the anonymous requests' points too.
+    const signedIn = await connectClient(fetchApp, await issuer.sign({ scope: 'skills:read' }));
+    await signedIn.listTools();
+    await signedIn.close();
     for (let i = 0; i < 100 && c.to('/v1/metrics').length === 0; i++) await settle();
-    expect(c.to('/v1/traces')).toEqual([]);
+    type Point = { attributes: { key: string; value: { stringValue: string } }[] };
     const methods = c
       .to('/v1/metrics')
       .flatMap((post) => JSON.parse(post.body).resourceMetrics[0].scopeMetrics[0].metrics)
-      .flatMap(
-        (metric: { histogram: { dataPoints: { attributes: { key: string; value: { stringValue: string } }[] }[] } }) =>
-          metric.histogram.dataPoints.map((point) => point.attributes.find((a) => a.key === 'mcp.method.name')?.value),
+      .flatMap((metric: { histogram: { dataPoints: Point[] } }) =>
+        metric.histogram.dataPoints.map((point) => point.attributes.find((a) => a.key === 'mcp.method.name')?.value),
       )
       .map((value) => value?.stringValue);
-    expect(methods).toContain('tools/list');
+    expect(methods.filter((method) => method === 'tools/list').length).toBeGreaterThanOrEqual(2);
+    // Only the signed-in requests' traces were exported.
+    const traced = c.to('/v1/traces').length;
+    expect(traced).toBeGreaterThan(0);
   });
 
   it('exports log/v1 lines through the logs exporter only when it is on', async () => {
