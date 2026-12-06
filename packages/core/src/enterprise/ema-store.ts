@@ -612,11 +612,14 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
       );
       const [row] = batchRows<PolicyRow>(inserted);
       if (row) return { ok: true, value: toPolicy(row) };
-      const taken = await db
-        .prepare('SELECT 1 AS taken FROM ema_policies WHERE org_id = ? AND role = ?')
-        .bind(orgId, fields.role)
-        .first<{ taken: number }>();
-      return { ok: false, reason: taken ? 'name_taken' : 'limit_reached' };
+      // A full organization answers `limit_reached` even when the role is also taken, as it did
+      // before the role check moved into the insert.
+      const counts = await db
+        .prepare(`SELECT COUNT(*) AS policies, COALESCE(SUM(role = ?), 0) AS taken FROM ema_policies WHERE org_id = ?`)
+        .bind(fields.role, orgId)
+        .first<{ policies: number; taken: number }>();
+      const full = (counts?.policies ?? 0) >= MAX_EMA_POLICIES_PER_ORG;
+      return { ok: false, reason: !full && (counts?.taken ?? 0) > 0 ? 'name_taken' : 'limit_reached' };
     },
 
     /**

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MAX_EMA_POLICIES_PER_ORG } from '../../src/enterprise/ema-model.js';
 import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
 import { auditRows, CREDENTIAL, createGatewayHarness } from './gateway-harness.js';
 
@@ -270,5 +271,27 @@ describe('durable audit for enterprise policy changes', () => {
     expect(await rows('ema.policy.create')).toEqual([['success', { policy: policyId, role: 'engineer' }]]);
     expect(await rows('ema.policy.update')).toEqual([['success', { policy: policyId, role: 'engineer', revoked: 0 }]]);
     expect(await rows('ema.policy.delete')).toEqual([['success', { policy: policyId, revoked: 0 }]]);
+  });
+
+  it('answers limit_reached for a full organization even when the role is also taken', async () => {
+    const h = await createGatewayHarness({ EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'admin-a' });
+    const admin = await h.token(MANAGE, 'admin-a', 'console');
+    const orgId = (await h.api('POST', '/ema/orgs', admin, { name: 'acme' })).json.org.id as string;
+    const fields = { role: 'engineer', scopes: ['mcp:discover'], servers: ['https://upstream.test'] };
+    expect((await h.api('POST', `/ema/orgs/${orgId}/policies`, admin, fields)).status).toBe(201);
+    const insert = h.db.prepare(
+      `INSERT INTO ema_policies (id, org_id, role, scopes, servers, profile, created_at, updated_at)
+       VALUES (?, ?, ?, '[]', '[]', NULL, 0, 0)`,
+    );
+    for (let index = 1; index < MAX_EMA_POLICIES_PER_ORG - 1; index += 1) {
+      await insert.bind(`policy-${index}`, orgId, `role-${index}`).run();
+    }
+    // One below the limit, a taken role is still `name_taken`.
+    const taken = await h.api('POST', `/ema/orgs/${orgId}/policies`, admin, fields);
+    expect(taken).toMatchObject({ status: 409, json: { error: 'name_taken' } });
+    await insert.bind('policy-last', orgId, 'role-last').run();
+    const full = await h.api('POST', `/ema/orgs/${orgId}/policies`, admin, fields);
+    expect(full).toMatchObject({ status: 409, json: { error: 'limit_reached' } });
+    expect((await auditRows(h, 'ema.policy.create')).map((row) => row.outcome)).toEqual(['success']);
   });
 });
