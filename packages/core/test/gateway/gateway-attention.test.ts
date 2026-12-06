@@ -180,7 +180,8 @@ describe('health snapshot and Attention Inbox', () => {
       { now: Date.now() },
     );
     expect(counter.statements.length).toBeGreaterThan(0);
-    expect(counter.statements.filter((sql) => sql.includes('attention_incidents'))).toEqual([]);
+    const attention = (sql: string) => /attention_(incidents|rule_settings|pending)/.test(sql);
+    expect(counter.statements.filter(attention)).toEqual([]);
     // Also on a fresh database, where the run only migrates: the table is created, never read.
     const fresh = countingDatabase(openNodeSqlite());
     await createGatewayModule().runScheduled(
@@ -192,8 +193,67 @@ describe('health snapshot and Attention Inbox', () => {
       },
       { now: Date.now() },
     );
-    expect(
-      fresh.counter.statements.filter((sql) => sql.includes('attention_incidents') && !sql.startsWith('CREATE')),
-    ).toEqual([]);
+    expect(fresh.counter.statements.filter((sql) => attention(sql) && !sql.startsWith('CREATE'))).toEqual([]);
+  });
+
+  it('reads rule settings on observability:read and changes them only as an audited management change', async () => {
+    const h = await createGatewayHarness(ON);
+    const reader = await h.token(READ);
+    const listed = await h.api('GET', '/observability/attention/rules', reader);
+    expect(listed.status).toBe(200);
+    expect(listed.json.items).toHaveLength(11);
+    const client = await h.mcp(reader);
+    expect(payload(await client.callTool({ name: 'observability_list_attention_rules', arguments: {} }))).toEqual(
+      listed.json,
+    );
+    const path = '/observability/attention/rules/connection_failure';
+    const body = { sustainMinutes: 15, severity: 'warning' };
+
+    const byReader = await h.api('PATCH', path, reader, body);
+    expect(byReader.status).toBe(403);
+    expect(byReader.json.error).toBe('insufficient_scope');
+    const byInvoker = await h.api('PATCH', path, await h.token(`${MANAGE} ${AGENT}`), body);
+    expect(byInvoker.json.error).toBe('separation_of_duties');
+    const delegated = await h.issuer.sign({ sub: 'user-1', client_id: 'console', scope: MANAGE, act: { sub: 'bot' } });
+    expect((await h.api('PATCH', path, delegated, body)).json.error).toBe('principal_not_allowed');
+
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    expect((await h.api('PATCH', '/observability/attention/rules/nope', manager, body)).status).toBe(404);
+    const invalid = await h.api('PATCH', '/observability/attention/rules/auth_stale', manager, { threshold: 2 });
+    expect(invalid.status).toBe(400);
+    expect(invalid.json.error).toBe('invalid_setting');
+    expect((await h.api('PATCH', path, manager, {})).status).toBe(400);
+
+    const changed = await h.api('PATCH', path, manager, body);
+    expect(changed.status).toBe(200);
+    expect(changed.json.rule).toMatchObject({ rule: 'connection_failure', sustainMinutes: 15, severity: 'warning' });
+    const one = await h.api('GET', path, reader);
+    expect(one.json.rule).toEqual(changed.json.rule);
+    // Another owner keeps the defaults.
+    const theirs = await h.api('GET', path, await h.token(READ, 'user-2'));
+    expect(theirs.json.rule).toMatchObject({ sustainMinutes: 0, severity: null });
+    expect((await auditRows(h, 'gateway.observability.attention_rule.update')).map((row) => row.outcome)).toEqual([
+      'denied',
+      'success',
+    ]);
+  });
+
+  it('refuses a rule change whose audit record cannot be stored, changing nothing', async () => {
+    const h = await createGatewayHarness(ON);
+    const reader = await h.token(READ);
+    expect((await h.api('GET', '/observability/attention/rules', reader)).status).toBe(200);
+    await h.db
+      .prepare(
+        `CREATE TRIGGER fail_rule_audit BEFORE INSERT ON audit_events
+         WHEN NEW.action = 'gateway.observability.attention_rule.update' BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`,
+      )
+      .run();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    const refused = await h.api('PATCH', '/observability/attention/rules/job_failed', manager, { minSamples: 4 });
+    expect(refused.status).toBe(503);
+    expect(refused.json.error).toBe('audit_unavailable');
+    const read = await h.api('GET', '/observability/attention/rules/job_failed', reader);
+    expect(read.json.rule.minSamples).toBe(1);
   });
 });

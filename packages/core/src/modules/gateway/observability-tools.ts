@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
+  AttentionRulesPage,
   HealthSnapshot,
   IncidentEnvelope,
   IncidentId,
@@ -39,6 +40,7 @@ import {
 } from '../../observability/views.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { type AttentionInbox, createAttentionInbox } from './attention-inbox.js';
+import { listRuleSettings } from './attention-settings.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { auditRateLimited, type RateLimitRefusal, rateLimitedToolResult } from './rate-limit.js';
@@ -57,6 +59,7 @@ export const OBSERVABILITY_TOOL_NAMES = [
   'observability_get_health_snapshot',
   'observability_list_incidents',
   'observability_get_incident',
+  'observability_list_attention_rules',
 ] as const;
 
 /** The audit action a refused observability query is recorded under (first refusal per window). */
@@ -104,6 +107,7 @@ export function attentionFor(ctx: GatewayContext): AttentionInbox {
     exporter: ctx.telemetry,
     exporterConfigured: ctx.config.otlp !== undefined,
     localTraces: ctx.traceStore,
+    outbox: ctx.outbox,
   });
 }
 
@@ -146,14 +150,19 @@ export function registerObservabilityTools(
 ): void {
   const owner = principal.subject;
   const run = (
-    query: (service: ObservabilityService, traces: TraceQueryService, inbox: AttentionInbox) => Promise<CallToolResult>,
+    query: (
+      service: ObservabilityService,
+      traces: TraceQueryService,
+      inbox: AttentionInbox,
+      ctx: GatewayContext,
+    ) => Promise<CallToolResult>,
   ) =>
     guarded(async () => {
       const ctx = await load();
       const limited = await consumeObservabilityQuery(ctx, principal);
       if (limited) return rateLimitedToolResult(limited);
       try {
-        return await query(observabilityFor(ctx, retention), tracesFor(ctx), attentionFor(ctx));
+        return await query(observabilityFor(ctx, retention), tracesFor(ctx), attentionFor(ctx), ctx);
       } catch (error) {
         if (error instanceof ObservabilityQueryError) {
           return toolError(error.code, error.message, REMEDIATION[error.code]);
@@ -362,5 +371,23 @@ export function registerObservabilityTools(
           ? jsonResult({ schema: DIAGNOSTICS_SCHEMA, incident })
           : toolError('not_found', 'No incident with this id', INCIDENT_NOT_FOUND);
       }),
+  );
+
+  server.registerTool(
+    'observability_list_attention_rules',
+    {
+      title: 'List Attention Inbox rules',
+      description:
+        'List your settings for every Attention Inbox rule: threshold, sustained window, minimum samples, severity ' +
+        'override, cooldown, snooze and notification, defaults filled in. Changing one is a management change: use ' +
+        'PATCH /api/v1/observability/attention/rules/{rule} with a management token.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: AttentionRulesPage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    () =>
+      run(async (_service, _traces, _inbox, ctx) =>
+        jsonResult({ schema: DIAGNOSTICS_SCHEMA, items: await listRuleSettings(ctx.db, owner, ctx.now()) }),
+      ),
   );
 }

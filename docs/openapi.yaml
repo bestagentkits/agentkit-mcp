@@ -7861,6 +7861,219 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /observability/attention/rules:
+    get:
+      operationId: listAttentionRules
+      tags:
+        - observability
+      summary: "List the caller's settings for every Attention Inbox rule, defaults filled in"
+      description: "A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an `attention.incident.opened` event for your subscriptions to that type (signed and delivered like every event), at most 20 per hour; `event_delivery_failure` is never notified, so a failing endpoint cannot feed itself. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_attention_rules`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AttentionRulesPage"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/attention/rules/{rule}:
+    get:
+      operationId: getAttentionRule
+      tags:
+        - observability
+      summary: "Read the caller's settings for one Attention Inbox rule"
+      description: "Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: rule
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AttentionRuleEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+    patch:
+      operationId: updateAttentionRule
+      tags:
+        - incidents
+      summary: "Change the caller's threshold, sustained window, minimum samples, severity, cooldown, snooze or notification of one rule"
+      description: "Only the named settings change; null restores a default. A setting the rule does not support (a threshold on a rule without one, minimum samples on a rule that counts nothing, notification of `event_delivery_failure`) is refused with 400 `invalid_setting`. A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an `attention.incident.opened` event for your subscriptions to that type (signed and delivered like every event), at most 20 per hour; `event_delivery_failure` is never notified, so a failing endpoint cannot feed itself. The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes a rule."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: rule
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AttentionRuleUpdate"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AttentionRuleEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_setting`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_setting
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -7980,6 +8193,7 @@ components:
         - invalid_link_code
         - invalid_name
         - invalid_request
+        - invalid_setting
         - invalid_state
         - invalid_target
         - invalid_token
@@ -12727,6 +12941,109 @@ components:
         - schema
         - incident
       additionalProperties: false
+    AttentionRuleSettings:
+      type: object
+      properties:
+        rule:
+          type: string
+          enum:
+            - connection_failure
+            - auth_stale
+            - auth_expiring
+            - schema_drift
+            - approval_waiting
+            - job_stuck
+            - job_failed
+            - event_delivery_failure
+            - artifact_quota
+            - rate_limited
+            - exporter_failure
+        threshold:
+          description: "The effective threshold; null when the rule has none"
+          type:
+            - number
+            - "null"
+        thresholdDefault:
+          type:
+            - number
+            - "null"
+        thresholdUnit:
+          anyOf:
+            - type: string
+              enum:
+                - minutes
+                - hours
+                - percent
+            - type: "null"
+        sustainMinutes:
+          type: integer
+        minSamples:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Null when the rule counts no items"
+        severity:
+          anyOf:
+            - type: string
+              enum:
+                - info
+                - warning
+                - error
+            - type: "null"
+          description: "The severity override, or null"
+        cooldownMinutes:
+          type: integer
+        snoozedUntil:
+          type:
+            - string
+            - "null"
+        notify:
+          type: boolean
+          description: "False for a rule that is never notified, whatever is set"
+        updatedAt:
+          description: "When you last changed it; null while every value is the default"
+          type:
+            - string
+            - "null"
+      required:
+        - rule
+        - threshold
+        - thresholdDefault
+        - thresholdUnit
+        - sustainMinutes
+        - minSamples
+        - severity
+        - cooldownMinutes
+        - snoozedUntil
+        - notify
+        - updatedAt
+      additionalProperties: false
+    AttentionRulesPage:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/AttentionRuleSettings"
+      required:
+        - schema
+        - items
+      additionalProperties: false
+    AttentionRuleEnvelope:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        rule:
+          "$ref": "#/components/schemas/AttentionRuleSettings"
+      required:
+        - schema
+        - rule
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object
@@ -12956,7 +13273,7 @@ components:
           description: "https endpoint that receives signed deliveries"
         types:
           minItems: 1
-          maxItems: 3
+          maxItems: 4
           type: array
           items:
             type: string
@@ -12964,6 +13281,7 @@ components:
               - approval.required
               - mcp.tool.schema_changed
               - mcp.server.disconnected
+              - attention.incident.opened
           description: "Event types to deliver; see GET /events/types"
       required:
         - url
@@ -13469,4 +13787,53 @@ components:
           description: "Retention after finalize, 300 to 604800 seconds; defaults to 86400 (24 hours)"
       required:
         - url
+      additionalProperties: false
+    AttentionRuleUpdate:
+      type: object
+      properties:
+        threshold:
+          description: "The rule threshold in its unit (see `thresholdUnit`); null restores the default"
+          type:
+            - number
+            - "null"
+        sustainMinutes:
+          description: "Minutes a condition must hold before its incident opens; 0 or null opens at once"
+          anyOf:
+            - type: integer
+              minimum: 0
+              maximum: 1440
+            - type: "null"
+        minSamples:
+          description: "Fewest items behind a finding for it to count, on rules that count them; null restores 1"
+          anyOf:
+            - type: integer
+              minimum: 1
+              maximum: 1000
+            - type: "null"
+        severity:
+          description: "Severity every incident of the rule gets; null keeps the rule's own"
+          anyOf:
+            - type: string
+              enum:
+                - info
+                - warning
+                - error
+            - type: "null"
+        cooldownMinutes:
+          description: "Minutes a resolved incident is kept from re-opening; 0 or null re-opens at once"
+          anyOf:
+            - type: integer
+              minimum: 0
+              maximum: 10080
+            - type: "null"
+        snoozeMinutes:
+          description: "Snooze the rule for this many minutes from now: no incident opens or re-opens and none is notified; 0 or null ends a snooze"
+          anyOf:
+            - type: integer
+              minimum: 0
+              maximum: 43200
+            - type: "null"
+        notify:
+          description: "Whether opening an incident of the rule records an `attention.incident.opened` event for your subscriptions"
+          type: boolean
       additionalProperties: false

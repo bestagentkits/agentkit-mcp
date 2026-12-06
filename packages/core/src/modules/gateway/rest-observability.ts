@@ -2,7 +2,12 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import type * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
-import { IncidentId, IncidentQuery } from '../../observability/attention-views.js';
+import {
+  AttentionRuleUpdate,
+  IncidentId,
+  IncidentQuery,
+  IncidentRuleName,
+} from '../../observability/attention-views.js';
 import { DIAGNOSTICS_SCHEMA } from '../../observability/envelope.js';
 import { logFailure } from '../../observability/log-line.js';
 import { ObservabilityQueryError, type ObservabilityService } from '../../observability/query-service.js';
@@ -11,6 +16,7 @@ import { TraceId, TraceSearchQuery } from '../../observability/trace-views.js';
 import { AuditSearchQuery, ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
 import type { ModuleServices } from '../module.js';
 import { type AttentionInbox, type IncidentTransition, transitionIncident } from './attention-inbox.js';
+import { listRuleSettings, updateRuleSettings } from './attention-settings.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import {
   attentionFor,
@@ -24,6 +30,7 @@ import {
   type ApiEnv,
   apiError,
   auditUnavailable,
+  readBody,
   refuseIfInvoker,
   refuseIfMutationLimited,
   refuseServicePrincipal,
@@ -42,6 +49,7 @@ interface ObservabilityEnv {
 /** Query parameters that are numbers on the wire; everything else is validated as text. */
 const NUMERIC = new Set(['limit', 'minDurationMs']);
 /** The audit action of each incident transition. */
+const RULE_UPDATE_ACTION = 'gateway.observability.attention_rule.update';
 const TRANSITION_ACTION: Record<IncidentTransition, string> = {
   acknowledge: 'gateway.observability.incident.acknowledge',
   resolve: 'gateway.observability.incident.resolve',
@@ -280,6 +288,45 @@ export function registerObservabilityRoutes(
   };
   api.post('/incidents/:id/acknowledge', transition('acknowledge'));
   api.post('/incidents/:id/resolve', transition('resolve'));
+
+  api.get('/attention/rules', (c) =>
+    answer(c, async () => ({
+      schema: DIAGNOSTICS_SCHEMA,
+      items: await listRuleSettings(c.var.gateway.db, c.var.principal.subject, c.var.gateway.now()),
+    })),
+  );
+
+  api.get('/attention/rules/:rule', async (c) => {
+    const rule = IncidentRuleName.safeParse(c.req.param('rule'));
+    if (!rule.success) return apiError(c, 404, 'not_found', 'No such rule');
+    return answer(c, async () => {
+      const items = await listRuleSettings(c.var.gateway.db, c.var.principal.subject, c.var.gateway.now());
+      return { schema: DIAGNOSTICS_SCHEMA, rule: items.find((item) => item.rule === rule.data) };
+    });
+  });
+
+  /**
+   * Change one rule's settings: a management change like acknowledging an incident, made only by a
+   * person signed in directly (an agent must not mute the alerts about its own calls).
+   */
+  api.patch('/attention/rules/:rule', async (c) => {
+    const { gateway, principal } = c.var;
+    const rule = IncidentRuleName.safeParse(c.req.param('rule'));
+    if (!rule.success) return apiError(c, 404, 'not_found', 'No such rule');
+    if (principal.kind !== 'user') {
+      return refuseServicePrincipal(
+        c,
+        RULE_UPDATE_ACTION,
+        'Only a person signed in directly can change Attention Inbox rules; a service principal or delegated actor cannot',
+        { target: rule.data },
+      );
+    }
+    const update = await readBody(c, AttentionRuleUpdate);
+    if (update instanceof Response) return update;
+    const result = await updateRuleSettings(gateway.db, gateway.audit, principal, rule.data, update, gateway.now());
+    if (!result.ok) return apiError(c, 400, result.error, result.message);
+    return c.json({ schema: DIAGNOSTICS_SCHEMA, rule: result.rule });
+  });
 
   api.get('/telemetry', (c) => answer(c, async () => c.var.observability.telemetryStatus()));
 

@@ -62,6 +62,10 @@ import {
 import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import {
   APPROVAL_WAIT_ALERT_MS,
+  AttentionRuleEnvelope,
+  AttentionRuleSettings,
+  AttentionRulesPage,
+  AttentionRuleUpdate,
   HealthSignal,
   HealthSnapshot,
   INCIDENT_FILTER_STATUSES,
@@ -72,6 +76,7 @@ import {
   IncidentPage,
   InstanceSignal,
   MAX_ACTIVE_INCIDENTS,
+  MAX_ALERT_NOTIFICATIONS_PER_HOUR,
   MAX_RESOLVED_INCIDENTS,
   OwnerSignal,
   RESOLVED_INCIDENT_RETENTION_DAYS,
@@ -193,6 +198,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   PullArtifactRequest: PullArtifactBody.safeExtend({
     ttlSeconds: PullArtifactBody.shape.ttlSeconds.unwrap().min(MIN_ARTIFACT_TTL_S).max(MAX_ARTIFACT_TTL_S).optional(),
   }),
+  AttentionRuleUpdate,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -308,6 +314,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   Incident,
   IncidentPage,
   IncidentEnvelope,
+  AttentionRuleSettings,
+  AttentionRulesPage,
+  AttentionRuleEnvelope,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -1544,6 +1553,9 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
 const INBOX = `The Attention Inbox raises an incident only from state the gateway already records, never by contacting an upstream or calling a tool, and is evaluated when you read it or the health snapshot (never on the scheduled path). An incident resolves itself as \`recovered\` when its condition clears and reopens when it recurs; at most ${MAX_ACTIVE_INCIDENTS} are active and ${MAX_RESOLVED_INCIDENTS} resolved ones are kept per owner, each for ${RESOLVED_INCIDENT_RETENTION_DAYS} days.`;
 const INCIDENT_CHANGE = `The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 \`audit_unavailable\`. A management change: needs \`${SCOPES.mcpManage}\` without \`${SCOPES.mcpInvoke}\`, and only a person signed in directly (a service principal or delegated actor is refused with \`principal_not_allowed\`). Answers 404 \`observability_disabled\` when observability is off. No MCP tool changes an incident.`;
 
+const RULE_SETTINGS = `A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an \`attention.incident.opened\` event for your subscriptions to that type (signed and delivered like every event), at most ${MAX_ALERT_NOTIFICATIONS_PER_HOUR} per hour; \`event_delivery_failure\` is never notified, so a failing endpoint cannot feed itself.`;
+const RULE_CHANGE = INCIDENT_CHANGE.replace('No MCP tool changes an incident.', 'No MCP tool changes a rule.');
+
 /** The Attention Inbox: reads behind observability:read, acknowledge and resolve behind mcp:manage. */
 const ATTENTION_OPERATIONS: readonly Operation[] = [
   {
@@ -1608,6 +1620,45 @@ const ATTENTION_OPERATIONS: readonly Operation[] = [
       403: ['principal_not_allowed'],
       404: ['not_found', 'observability_disabled'],
       409: ['invalid_transition'],
+      ...AUDIT_503,
+    },
+  },
+  {
+    method: 'get',
+    path: '/observability/attention/rules',
+    operationId: 'listAttentionRules',
+    tag: 'observability',
+    summary: "List the caller's settings for every Attention Inbox rule, defaults filled in",
+    description: `${RULE_SETTINGS} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_list_attention_rules\`.`,
+    access: 'observability',
+    ok: { 200: 'AttentionRulesPage' },
+  },
+  {
+    method: 'get',
+    path: '/observability/attention/rules/{rule}',
+    operationId: 'getAttentionRule',
+    tag: 'observability',
+    summary: "Read the caller's settings for one Attention Inbox rule",
+    description: `${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY}`,
+    access: 'observability',
+    ok: { 200: 'AttentionRuleEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'patch',
+    path: '/observability/attention/rules/{rule}',
+    operationId: 'updateAttentionRule',
+    tag: 'incidents',
+    summary:
+      "Change the caller's threshold, sustained window, minimum samples, severity, cooldown, snooze or notification of one rule",
+    description: `Only the named settings change; null restores a default. A setting the rule does not support (a threshold on a rule without one, minimum samples on a rule that counts nothing, notification of \`event_delivery_failure\`) is refused with 400 \`invalid_setting\`. ${RULE_SETTINGS} ${RULE_CHANGE}`,
+    access: 'manage',
+    body: 'AttentionRuleUpdate',
+    ok: { 200: 'AttentionRuleEnvelope' },
+    errors: {
+      400: ['invalid_setting'],
+      403: ['principal_not_allowed'],
+      404: ['not_found', 'observability_disabled'],
       ...AUDIT_503,
     },
   },

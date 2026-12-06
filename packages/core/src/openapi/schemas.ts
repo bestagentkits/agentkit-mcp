@@ -119,6 +119,7 @@ export const API_ERROR_CODES = [
     'observability_disabled',
     // Attention Inbox.
     'invalid_transition',
+    'invalid_setting',
     // Limits.
     'limit_reached',
     'rate_limited',
