@@ -63,6 +63,7 @@ export function observabilityFor(ctx: GatewayContext, retention: RetentionWindow
     telemetry: ctx.config.otlp,
     eventsEnabled: ctx.config.mcpEventsEnabled,
     ...(ctx.traceStore ? { localTraces: ctx.traceStore } : {}),
+    ...(ctx.telemetry ? { exporter: ctx.telemetry } : {}),
   });
 }
 

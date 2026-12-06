@@ -1,4 +1,5 @@
 import * as z from 'zod/v4';
+import { EXPORT_FAILURE_CLASSES } from '../telemetry/otlp-exporter.js';
 import { AUDIT_OUTCOMES, DIAGNOSTIC_SEVERITIES, DIAGNOSTICS_SCHEMA, DiagnosticRecordSchema } from './envelope.js';
 
 /**
@@ -177,9 +178,36 @@ const HealthCounts = {
   disabled: z.number().int(),
 };
 
+const ExporterHealth = z
+  .object({
+    scope: z.literal('process').describe('Kept in memory by the answering Worker isolate or Node process'),
+    lastSuccessAt: z.string().nullable().describe('When this process last delivered a batch of the signal, or null'),
+    lastFailureAt: z.string().nullable().describe('When the last export of the signal failed, or null'),
+    lastFailureClass: z
+      .enum(EXPORT_FAILURE_CLASSES)
+      .nullable()
+      .describe('Why the last export failed; a fixed class, never the collector answer'),
+    dropped: z
+      .number()
+      .int()
+      .describe('Items this process dropped since it started: queue full, oversized, or given up after retries'),
+    queuePressure: z.number().describe('How full the export queue is, 0 to 1 in tenths'),
+  })
+  .nullable()
+  .describe(
+    'What the exporter of this process did for the signal; null when the signal is not exported. Not specific to you',
+  );
+
 export const TelemetryStatus = z.object({
   schema: Schema,
   localDiagnostics: z.literal(true).describe('Local diagnostics never depend on an external collector'),
+  collector: z
+    .object({
+      endpointHost: z.string().describe('Host of the OTLP collector; never its headers or path'),
+      headersConfigured: z.boolean().describe('Whether export headers (a collector key) are set; never their values'),
+    })
+    .nullable()
+    .describe('The operator-configured OTLP collector, or null when no signal is exported'),
   traces: z.object({
     exporting: z.boolean(),
     protocol: z.string().nullable(),
@@ -188,8 +216,18 @@ export const TelemetryStatus = z.object({
       .number()
       .nullable()
       .describe('Share of unauthenticated requests exported; authenticated requests and errors are always exported'),
+    health: ExporterHealth,
   }),
-  metrics: z.object({ exporting: z.boolean() }),
+  metrics: z.object({
+    exporting: z
+      .boolean()
+      .describe('Operation duration metrics; every request counts, whatever trace sampling decides'),
+    health: ExporterHealth,
+  }),
+  logs: z.object({
+    exporting: z.boolean().describe('The scrubbed `log/v1` lines'),
+    health: ExporterHealth,
+  }),
   localTraces: z
     .object({
       storing: z.boolean().describe('Whether this instance stores sampled request traces for the Trace Explorer'),

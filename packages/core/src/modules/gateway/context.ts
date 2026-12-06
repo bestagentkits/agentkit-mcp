@@ -2,7 +2,7 @@ import { type ArtifactService, createArtifactService, transferPrincipal } from '
 import { type AuditSink, forwardEvidence, redactPayload, withoutPayloads } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
-import { type GatewayConfig, isLoopback } from '../../config.js';
+import { egressPolicyOf, type GatewayConfig } from '../../config.js';
 import { createEmaStore, type EmaStore } from '../../enterprise/ema-store.js';
 import { createJwksCache, type JwksCache } from '../../enterprise/id-jag.js';
 import {
@@ -13,13 +13,14 @@ import {
   serverDisconnectedEvent,
   toolSchemaChangedEvent,
 } from '../../events/index.js';
-import { DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from '../../net/destination-policy.js';
+import type { DestinationPolicy } from '../../net/destination-policy.js';
 import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
 import { logFailure } from '../../observability/log-line.js';
 import type { TraceStore } from '../../observability/trace-store.js';
 import { type ApprovalService, createApprovalService } from '../../policy/approvals.js';
 import { type BatchExtension, batchChanges, type SqlDatabase } from '../../store/sql.js';
+import type { OtlpExporter } from '../../telemetry/otlp-exporter.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
 import { credentialSecrets } from '../../upstream/credential.js';
 import { type CredentialVault, createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
@@ -198,6 +199,8 @@ export interface GatewayContext {
   events?: EventsService;
   /** Local request trace storage, present with `OBSERVABILITY_ENABLED` (its counts feed the status). */
   traceStore?: TraceStore;
+  /** The OTLP exporter, when export is configured (its health feeds the status). */
+  telemetry?: OtlpExporter;
 }
 
 export interface UpstreamFetchOptions {
@@ -217,12 +220,7 @@ export class GatewayUnavailableError extends Error {
  * a loopback dev instance can still reach a local upstream on another port.
  */
 export function destinationPolicyFor(config: GatewayConfig, resolver: Resolver): DestinationPolicy {
-  const ownHosts = [new URL(config.resourceUrl).hostname, ...config.allowedHosts.filter((host) => !isLoopback(host))];
-  return {
-    allowPrivateNetworks: config.upstreamAllowPrivateNetworks,
-    deniedHostSuffixes: [...new Set([...DEFAULT_DENIED_HOST_SUFFIXES, ...ownHosts])],
-    resolver,
-  };
+  return { ...egressPolicyOf(config), resolver };
 }
 
 /** Returns a per-runtime memoized context loader. A failed keyring import is retried on the next call. */
@@ -375,6 +373,7 @@ async function build(
       : undefined,
     ...(events ? { events } : {}),
     ...(services.traceStore ? { traceStore: services.traceStore } : {}),
+    ...(services.telemetry ? { telemetry: services.telemetry } : {}),
   };
 }
 

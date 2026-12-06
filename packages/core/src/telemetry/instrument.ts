@@ -1,12 +1,18 @@
 import type { Principal } from '../auth/principal.js';
-import type { GatewayConfig } from '../config.js';
+import { collectorPolicyOf, type GatewayConfig } from '../config.js';
 import type { InboundTraceContext, McpRequestFacts } from '../mcp-request.js';
-import { createOtlpExporter } from './otlp-exporter.js';
+import {
+  connectionPseudonym,
+  createOtlpExporter,
+  type OtlpExporter,
+  type OtlpExporterOptions,
+} from './otlp-exporter.js';
 import {
   type AttributeValue,
   createTracer,
   type Span,
   type SpanContext,
+  type SpanExporter,
   type Trace,
   type TraceRecorder,
   type Tracer,
@@ -24,31 +30,53 @@ function instanceId(): string {
   return serviceInstanceId;
 }
 
+/** Exporter tuning the app accepts (tests): queue bounds, timeout and clock. */
+export type TelemetryTuning = Pick<OtlpExporterOptions, 'limits' | 'timeoutMs' | 'now' | 'warn'>;
+
 /**
- * The tracer for this instance: it exports to the OTLP collector when `OTEL_EXPORTER_OTLP_ENDPOINT`
- * is set and hands traces to `recorder` (local trace storage, on with `OBSERVABILITY_ENABLED`) when
- * one is given. Undefined when neither is configured (the default), so tracing then costs nothing.
+ * The OTLP exporter for this instance, when the operator configured at least one signal
+ * (`OTEL_EXPORTER_OTLP_ENDPOINT` with `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` or
+ * `OTEL_LOGS_EXPORTER`); undefined otherwise, so nothing is ever sent. Every export passes this
+ * instance's egress policy. `background` keeps a log flush alive past its call where the runtime
+ * allows it (the Node adapter's tracker).
+ */
+export function createTelemetryExporter(
+  config: GatewayConfig,
+  options: { fetch?: typeof fetch; background?: (work: Promise<unknown>) => void; tuning?: TelemetryTuning } = {},
+): OtlpExporter | undefined {
+  const { otlp } = config;
+  if (!otlp) return undefined;
+  return createOtlpExporter({
+    ...(otlp.tracesUrl ? { url: otlp.tracesUrl } : {}),
+    ...(otlp.metricsUrl ? { metricsUrl: otlp.metricsUrl } : {}),
+    ...(otlp.logsUrl ? { logsUrl: otlp.logsUrl } : {}),
+    headers: otlp.headers,
+    resource: {
+      'service.name': 'agentkit-mcp',
+      'service.version': config.version,
+      'service.instance.id': instanceId(),
+      'deployment.environment.name': config.environment,
+    },
+    destinationPolicy: collectorPolicyOf(config),
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.background ? { background: options.background } : {}),
+    ...options.tuning,
+  });
+}
+
+/**
+ * The tracer for this instance: it hands finished traces to `exporter` (OTLP traces and metrics,
+ * when configured) and to `recorder` (local trace storage, on with `OBSERVABILITY_ENABLED`). The
+ * exporter sends traces only when traces export is on, and counts every request in its metrics
+ * whatever trace sampling decides. Undefined when neither is given (the default), so tracing then
+ * costs nothing.
  */
 export function createGatewayTracer(
   config: GatewayConfig,
-  exportFetch?: typeof fetch,
+  exporter?: SpanExporter,
   recorder?: TraceRecorder,
 ): Tracer | undefined {
-  if (!config.otlp && !recorder) return undefined;
-  const exporter = config.otlp
-    ? createOtlpExporter({
-        url: config.otlp.tracesUrl,
-        ...(config.otlp.metricsUrl ? { metricsUrl: config.otlp.metricsUrl } : {}),
-        headers: config.otlp.headers,
-        resource: {
-          'service.name': 'agentkit-mcp',
-          'service.version': config.version,
-          'service.instance.id': instanceId(),
-          'deployment.environment.name': config.environment,
-        },
-        ...(exportFetch ? { fetch: exportFetch } : {}),
-      })
-    : undefined;
+  if (!exporter && !recorder) return undefined;
   return createTracer({
     ...(exporter ? { exporter } : {}),
     ...(recorder ? { recorder } : {}),
@@ -453,12 +481,6 @@ export function rpcMethodOf(body: BodyInit | null | undefined): string {
   return method !== undefined && MCP_METHOD.test(method) ? method : '(none)';
 }
 
-/** Hex SHA-256 prefix: a stable pseudonym for a connection id that does not reveal it. */
-async function hashId(id: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`connection\n${id}`)));
-  return Array.from(digest.slice(0, 8), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 /**
  * A client span for one upstream operation (a tool call, a health check, a catalog refresh, or a
  * federated resource read, prompt get or completion). It
@@ -487,7 +509,9 @@ export function startUpstreamSpan(trace: Trace | undefined, info: UpstreamSpanIn
     attributes,
   );
   trace.correlate('connection', info.connectionId);
-  trace.defer(hashId(info.connectionId).then((hash) => span.setAttribute('gateway.connection.hash', hash)));
+  trace.defer(
+    connectionPseudonym(info.connectionId).then((hash) => span.setAttribute('gateway.connection.hash', hash)),
+  );
   let bytes = 0;
   let attempts = 0;
   /** The latest attempt of each JSON-RPC method, so a repeat links to it. */

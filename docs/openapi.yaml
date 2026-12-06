@@ -9802,6 +9802,9 @@ components:
             metrics:
               type: boolean
               description: "Whether it also exports MCP operation duration metrics (OTEL_METRICS_EXPORTER=otlp)"
+            logs:
+              type: boolean
+              description: "Whether it exports its scrubbed log/v1 lines (OTEL_LOGS_EXPORTER=otlp)"
             protocol:
               anyOf:
                 - type: string
@@ -9810,6 +9813,7 @@ components:
           required:
             - traces
             - metrics
+            - logs
             - protocol
           additionalProperties: false
         observability:
@@ -10730,6 +10734,22 @@ components:
           type: boolean
           const: true
           description: "Local diagnostics never depend on an external collector"
+        collector:
+          anyOf:
+            - type: object
+              properties:
+                endpointHost:
+                  type: string
+                  description: "Host of the OTLP collector; never its headers or path"
+                headersConfigured:
+                  type: boolean
+                  description: "Whether export headers (a collector key) are set; never their values"
+              required:
+                - endpointHost
+                - headersConfigured
+              additionalProperties: false
+            - type: "null"
+          description: "The operator-configured OTLP collector, or null when no signal is exported"
         traces:
           type: object
           properties:
@@ -10749,19 +10769,173 @@ components:
               type:
                 - number
                 - "null"
+            health:
+              anyOf:
+                - type: object
+                  properties:
+                    scope:
+                      type: string
+                      const: process
+                      description: "Kept in memory by the answering Worker isolate or Node process"
+                    lastSuccessAt:
+                      description: "When this process last delivered a batch of the signal, or null"
+                      type:
+                        - string
+                        - "null"
+                    lastFailureAt:
+                      description: "When the last export of the signal failed, or null"
+                      type:
+                        - string
+                        - "null"
+                    lastFailureClass:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - timeout
+                            - network
+                            - http_429
+                            - http_4xx
+                            - http_5xx
+                            - redirect
+                            - blocked_destination
+                        - type: "null"
+                      description: "Why the last export failed; a fixed class, never the collector answer"
+                    dropped:
+                      type: integer
+                      description: "Items this process dropped since it started: queue full, oversized, or given up after retries"
+                    queuePressure:
+                      type: number
+                      description: "How full the export queue is, 0 to 1 in tenths"
+                  required:
+                    - scope
+                    - lastSuccessAt
+                    - lastFailureAt
+                    - lastFailureClass
+                    - dropped
+                    - queuePressure
+                  additionalProperties: false
+                - type: "null"
+              description: "What the exporter of this process did for the signal; null when the signal is not exported. Not specific to you"
           required:
             - exporting
             - protocol
             - endpointHost
             - unauthenticatedSampleRatio
+            - health
           additionalProperties: false
         metrics:
           type: object
           properties:
             exporting:
               type: boolean
+              description: "Operation duration metrics; every request counts, whatever trace sampling decides"
+            health:
+              anyOf:
+                - type: object
+                  properties:
+                    scope:
+                      type: string
+                      const: process
+                      description: "Kept in memory by the answering Worker isolate or Node process"
+                    lastSuccessAt:
+                      description: "When this process last delivered a batch of the signal, or null"
+                      type:
+                        - string
+                        - "null"
+                    lastFailureAt:
+                      description: "When the last export of the signal failed, or null"
+                      type:
+                        - string
+                        - "null"
+                    lastFailureClass:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - timeout
+                            - network
+                            - http_429
+                            - http_4xx
+                            - http_5xx
+                            - redirect
+                            - blocked_destination
+                        - type: "null"
+                      description: "Why the last export failed; a fixed class, never the collector answer"
+                    dropped:
+                      type: integer
+                      description: "Items this process dropped since it started: queue full, oversized, or given up after retries"
+                    queuePressure:
+                      type: number
+                      description: "How full the export queue is, 0 to 1 in tenths"
+                  required:
+                    - scope
+                    - lastSuccessAt
+                    - lastFailureAt
+                    - lastFailureClass
+                    - dropped
+                    - queuePressure
+                  additionalProperties: false
+                - type: "null"
+              description: "What the exporter of this process did for the signal; null when the signal is not exported. Not specific to you"
           required:
             - exporting
+            - health
+          additionalProperties: false
+        logs:
+          type: object
+          properties:
+            exporting:
+              type: boolean
+              description: "The scrubbed `log/v1` lines"
+            health:
+              anyOf:
+                - type: object
+                  properties:
+                    scope:
+                      type: string
+                      const: process
+                      description: "Kept in memory by the answering Worker isolate or Node process"
+                    lastSuccessAt:
+                      description: "When this process last delivered a batch of the signal, or null"
+                      type:
+                        - string
+                        - "null"
+                    lastFailureAt:
+                      description: "When the last export of the signal failed, or null"
+                      type:
+                        - string
+                        - "null"
+                    lastFailureClass:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - timeout
+                            - network
+                            - http_429
+                            - http_4xx
+                            - http_5xx
+                            - redirect
+                            - blocked_destination
+                        - type: "null"
+                      description: "Why the last export failed; a fixed class, never the collector answer"
+                    dropped:
+                      type: integer
+                      description: "Items this process dropped since it started: queue full, oversized, or given up after retries"
+                    queuePressure:
+                      type: number
+                      description: "How full the export queue is, 0 to 1 in tenths"
+                  required:
+                    - scope
+                    - lastSuccessAt
+                    - lastFailureAt
+                    - lastFailureClass
+                    - dropped
+                    - queuePressure
+                  additionalProperties: false
+                - type: "null"
+              description: "What the exporter of this process did for the signal; null when the signal is not exported. Not specific to you"
+          required:
+            - exporting
+            - health
           additionalProperties: false
         localTraces:
           type: object
@@ -10816,8 +10990,10 @@ components:
       required:
         - schema
         - localDiagnostics
+        - collector
         - traces
         - metrics
+        - logs
         - localTraces
       additionalProperties: false
     ObservabilityOverview:

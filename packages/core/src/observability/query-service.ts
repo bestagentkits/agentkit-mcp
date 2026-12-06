@@ -1,6 +1,7 @@
 import { droppedAuditRecords } from '../audit/audit.js';
-import type { OtlpConfig } from '../config.js';
+import { type OtlpConfig, otlpUrl } from '../config.js';
 import type { SqlDatabase, SqlValue } from '../store/sql.js';
+import type { OtlpSignal, SignalHealth } from '../telemetry/otlp-exporter.js';
 import type { AuditCursorCodecs, AuditCursorFilters, CursorCodec, CursorQuery } from './cursor.js';
 import {
   AUDIT_COLUMNS,
@@ -68,8 +69,10 @@ export interface ObservabilityServiceOptions {
   retentionDays: number;
   /** Days diagnostic records are kept; reported. Defaults to 7, never more than `retentionDays`. */
   diagnosticRetentionDays?: number;
-  /** The OTLP exporter configuration, when trace export is on. Only its host is ever reported. */
+  /** The OTLP exporter configuration, when export is on. Only its host is ever reported. */
   telemetry: OtlpConfig | undefined;
+  /** The running exporter, whose per-process health (never volume) the status reports. */
+  exporter?: { health(): Record<OtlpSignal, SignalHealth> } | undefined;
   /** Whether MCP Events are on, so the overview reports their deliveries. */
   eventsEnabled: boolean;
   /** The local request trace store (the Trace Explorer), whose counts the status reports; off when absent. */
@@ -312,24 +315,46 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
 
   function telemetryStatus(): TelemetryStatus {
     const otlp = options.telemetry;
+    const collector = otlp ? otlpUrl(otlp) : undefined;
     let endpointHost: string | null = null;
-    if (otlp) {
+    if (collector) {
       try {
-        endpointHost = new URL(otlp.tracesUrl).host;
+        endpointHost = new URL(collector).host;
       } catch {
         endpointHost = null;
       }
     }
+    const health = options.exporter?.health();
+    const signal = (name: OtlpSignal) => {
+      const state = health?.[name];
+      if (!state?.enabled) return null;
+      const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+      return {
+        scope: 'process' as const,
+        lastSuccessAt: iso(state.lastSuccessAt),
+        lastFailureAt: iso(state.lastFailureAt),
+        lastFailureClass: state.lastFailureClass,
+        dropped: state.dropped,
+        queuePressure: state.queuePressure,
+      };
+    };
     return {
       schema: DIAGNOSTICS_SCHEMA,
       localDiagnostics: true,
+      // Only whether headers exist: their values are a collector credential.
+      collector:
+        endpointHost !== null && otlp
+          ? { endpointHost, headersConfigured: Object.keys(otlp.headers ?? {}).length > 0 }
+          : null,
       traces: {
-        exporting: otlp !== undefined,
+        exporting: otlp?.tracesUrl !== undefined,
         protocol: otlp ? 'otlp/http-json' : null,
         endpointHost,
         unauthenticatedSampleRatio: otlp ? otlp.unauthenticatedSampleRatio : null,
+        health: signal('traces'),
       },
-      metrics: { exporting: otlp?.metricsUrl !== undefined },
+      metrics: { exporting: otlp?.metricsUrl !== undefined, health: signal('metrics') },
+      logs: { exporting: otlp?.logsUrl !== undefined, health: signal('logs') },
       localTraces: {
         storing: options.localTraces !== undefined,
         recording: localTraceRecording(options.localTraces),

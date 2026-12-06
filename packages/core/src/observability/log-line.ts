@@ -117,13 +117,27 @@ export function logLine(event: LogEvent, now: number = Date.now()): LogLine {
 /** Write one `log/v1` line to stdout or stderr by severity. Never throws. */
 export function writeLog(event: LogEvent): void {
   try {
-    const line = JSON.stringify(logLine(event));
+    const record = logLine(event);
+    const line = JSON.stringify(record);
     if (event.severity === 'error') console.error(line);
     else if (event.severity === 'warning') console.warn(line);
     else console.log(line);
+    logLineSink?.(record);
   } catch {
     // A log line must never fail the step that wrote it.
   }
+}
+
+/** Where every written line is also handed, process-wide: the OTLP logs exporter when it is on. */
+let logLineSink: ((line: LogLine) => void) | undefined;
+
+/**
+ * Hand every line this process writes to `sink` as well as the console (OTLP logs export), or stop
+ * with undefined. One slot per process or isolate: the most recently built app owns it. The sink
+ * must not throw; a throw is swallowed like any other logging failure.
+ */
+export function setLogLineSink(sink: ((line: LogLine) => void) | undefined): void {
+  logLineSink = sink;
 }
 
 /** Shorthand for the common case: an operational step of `component` failed with `error`. */

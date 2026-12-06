@@ -70,6 +70,11 @@ export interface SpanRecord {
 export interface SpanExporter {
   /** Sends one batch. Must never reject; failures are the exporter's to log. */
   export(spans: readonly SpanRecord[]): Promise<void>;
+  /**
+   * Receives every finished trace the export rule leaves out (an unsampled anonymous request), so
+   * operational metrics count every request whatever trace sampling decides. Must never reject.
+   */
+  measure?(spans: readonly SpanRecord[]): Promise<void>;
 }
 
 /**
@@ -332,6 +337,10 @@ export function createTracer(options: TracerOptions): Tracer {
             const work: Promise<unknown>[] = [];
             const { exporter, recorder } = options;
             if (exportable && exporter) work.push(settle(() => exporter.export(records)));
+            else if (exporter?.measure) {
+              const measure = exporter.measure.bind(exporter);
+              work.push(settle(() => measure(records)));
+            }
             // Stored locally only under the owner a verified token named; anonymous traces never are.
             if (owner !== undefined && recorder) {
               const finished: FinishedTrace = {

@@ -266,6 +266,7 @@ export const CapabilitiesDocument = z
       metrics: z
         .boolean()
         .describe('Whether it also exports MCP operation duration metrics (OTEL_METRICS_EXPORTER=otlp)'),
+      logs: z.boolean().describe('Whether it exports its scrubbed log/v1 lines (OTEL_LOGS_EXPORTER=otlp)'),
       protocol: z.literal('otlp/http-json').nullable(),
     }),
     observability: z
@@ -598,8 +599,13 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
       maxStreamsPerOwner: MAX_LISTEN_STREAMS_PER_OWNER,
     },
     telemetry: config.otlp
-      ? { traces: true, metrics: config.otlp.metricsUrl !== undefined, protocol: 'otlp/http-json' }
-      : { traces: false, metrics: false, protocol: null },
+      ? {
+          traces: config.otlp.tracesUrl !== undefined,
+          metrics: config.otlp.metricsUrl !== undefined,
+          logs: config.otlp.logsUrl !== undefined,
+          protocol: 'otlp/http-json',
+        }
+      : { traces: false, metrics: false, logs: false, protocol: null },
     observability:
       gateway && config.observabilityEnabled
         ? {
