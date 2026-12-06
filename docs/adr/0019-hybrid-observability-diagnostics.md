@@ -487,7 +487,8 @@ Local diagnostics still never depend on a collector, and no tool or route can co
   `traces` and `metrics`, and a `health` object on each signal: `scope: "process"`,
   `lastSuccessAt`, `lastFailureAt`, `lastFailureClass` (`timeout`, `network`, `http_429`,
   `http_4xx`, `http_5xx`, `redirect`, `blocked_destination`), `lastDropAt`, `dropping` and `queuePressure` (0 to 1
-  in tenths). A signal that is not exported has `health: null`. `traces.exporting` now follows
+  in tenths). The three times are rounded down to the minute, so a quiet instance does not show
+  when any owner's latest request happened. A signal that is not exported has `health: null`. `traces.exporting` now follows
   `OTEL_TRACES_EXPORTER`, and the capabilities document's `telemetry` gains `logs`. Schemas are in
   [`views.ts`](../../packages/core/src/observability/views.ts).
 - **No volume.** As with `localTraces.recording`, sent and queued counts stay internal: the

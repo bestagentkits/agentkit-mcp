@@ -658,9 +658,10 @@ describe('observability query service: telemetry status', () => {
       logs: { ...quiet, enabled: false },
     };
     const status = (await setup({ telemetry: otlp(), exporter: { health: () => health } })).service.telemetryStatus();
+    // Health times are rounded down to the minute.
     expect(status.traces.health).toEqual({
       scope: 'process',
-      lastSuccessAt: new Date(NOW - 1_000).toISOString(),
+      lastSuccessAt: new Date(NOW - 60_000).toISOString(),
       lastFailureAt: null,
       lastFailureClass: null,
       lastDropAt: null,
@@ -668,9 +669,9 @@ describe('observability query service: telemetry status', () => {
       queuePressure: 0,
     });
     expect(status.metrics.health).toMatchObject({
-      lastFailureAt: new Date(NOW - 500).toISOString(),
+      lastFailureAt: new Date(NOW - 60_000).toISOString(),
       lastFailureClass: 'http_5xx',
-      lastDropAt: new Date(NOW - 400).toISOString(),
+      lastDropAt: new Date(NOW - 60_000).toISOString(),
       dropping: true,
       queuePressure: 0.4,
     });

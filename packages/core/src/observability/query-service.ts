@@ -328,7 +328,9 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
     const signal = (name: OtlpSignal) => {
       const state = health?.[name];
       if (!state?.enabled) return null;
-      const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+      // Rounded down to the minute: exact times on a quiet instance would show when any owner's
+      // latest request happened.
+      const iso = (at: number | null) => (at === null ? null : new Date(at - (at % 60_000)).toISOString());
       return {
         scope: 'process' as const,
         lastSuccessAt: iso(state.lastSuccessAt),
