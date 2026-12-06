@@ -25,7 +25,7 @@ import {
 } from '../../observability/query-service.js';
 import { createTraceQueryService, type TraceQueryService } from '../../observability/trace-query.js';
 import { TraceId, TracePage, TraceSearchQuery, TraceView } from '../../observability/trace-views.js';
-import { createUsageService, type UsageService } from '../../observability/usage-query.js';
+import { createUsageService, type UsageService, usageReportUnits } from '../../observability/usage-query.js';
 import {
   TelemetryControls,
   UsageDictionaryView,
@@ -144,14 +144,16 @@ export function attentionFor(ctx: GatewayContext): AttentionInbox {
 }
 
 /**
- * Charge one query to the owner's `observability_query` limit; the refusal (audited once per window)
- * or null when the query may run.
+ * Charge `units` (default one query) to the owner's `observability_query` limit; the refusal
+ * (audited once per window) or null when the query may run. Zero units charge nothing.
  */
 export async function consumeObservabilityQuery(
   ctx: GatewayContext,
   principal: Principal,
+  units = 1,
 ): Promise<RateLimitRefusal | null> {
-  const decision = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'observability_query');
+  if (units < 1) return null;
+  const decision = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'observability_query', units);
   if (decision.ok) return null;
   await auditRateLimited(ctx.audit, principal, OBSERVABILITY_AUDIT_ACTION, decision);
   return decision;
@@ -367,12 +369,19 @@ export function registerObservabilityTools(
         'percentiles when enough calls support them, error codes, top tools with an other bucket, daily counts, jobs, ' +
         'MCP Events deliveries, artifact bytes and sampled request counts. Every figure states its unit, source, ' +
         'freshness and coverage; a figure the gateway does not record is null, never 0, and cost stays unknown. Pass ' +
-        'compare: previous to compare with the window before. Measures are defined by observability_get_usage_dictionary.',
+        'compare: previous to compare with the window before. Measures are defined by observability_get_usage_dictionary. ' +
+        'Costs 3 observability query units per started week of the window, plus 1 per week compared.',
       inputSchema: UsageQuery,
       outputSchema: UsageReport,
       annotations: DISCOVERY_ANNOTATIONS,
     },
-    (input) => run(async (_service, _traces, usage) => jsonResult(await usage.report(owner, input))),
+    (input) =>
+      run(async (_service, _traces, usage, _inbox, ctx) => {
+        // One unit is charged for every call; the report's window costs the rest.
+        const limited = await consumeObservabilityQuery(ctx, principal, usageReportUnits(input, ctx.now()) - 1);
+        if (limited) return rateLimitedToolResult(limited);
+        return jsonResult(await usage.report(owner, input));
+      }),
   );
 
   server.registerTool(
@@ -395,12 +404,17 @@ export function registerObservabilityTools(
       title: 'Export a usage report',
       description:
         'Export your usage report as sanitized CSV or JSON text (aggregates only: no records, arguments, results, ' +
-        'credentials or other users). Save content under filename.',
+        'credentials or other users). Save content under filename. Costs the same observability query units as the report.',
       inputSchema: UsageExportQuery,
       outputSchema: UsageExport,
       annotations: DISCOVERY_ANNOTATIONS,
     },
-    (input) => run(async (_service, _traces, usage) => jsonResult(await usage.exportReport(owner, input))),
+    (input) =>
+      run(async (_service, _traces, usage, _inbox, ctx) => {
+        const limited = await consumeObservabilityQuery(ctx, principal, usageReportUnits(input, ctx.now()) - 1);
+        if (limited) return rateLimitedToolResult(limited);
+        return jsonResult(await usage.exportReport(owner, input));
+      }),
   );
 
   server.registerTool(

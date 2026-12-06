@@ -13,7 +13,7 @@ import { logFailure } from '../../observability/log-line.js';
 import { ObservabilityQueryError, type ObservabilityService } from '../../observability/query-service.js';
 import type { TraceQueryService } from '../../observability/trace-query.js';
 import { TraceId, TraceSearchQuery } from '../../observability/trace-views.js';
-import type { UsageService } from '../../observability/usage-query.js';
+import { type UsageService, usageReportUnits } from '../../observability/usage-query.js';
 import { UsageExportQuery, UsageQuery, UsageToolsQuery } from '../../observability/usage-views.js';
 import { AuditSearchQuery, ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
 import type { ModuleServices } from '../module.js';
@@ -337,9 +337,20 @@ export function registerObservabilityRoutes(
 
   api.get('/telemetry/controls', (c) => answer(c, async () => c.var.usage.controls()));
 
+  /** The rest of a usage report's charge (the gate charged one unit): the 429 answer, or null. */
+  const chargeUsageReport = async (c: Context<ObservabilityEnv>, input: UsageQuery): Promise<Response | null> => {
+    const { gateway, principal } = c.var;
+    const limited = await consumeObservabilityQuery(gateway, principal, usageReportUnits(input, gateway.now()) - 1);
+    if (!limited) return null;
+    c.header('Retry-After', String(limited.retryAfter));
+    return c.json({ error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter }, 429);
+  };
+
   api.get('/usage', async (c) => {
     const input = parseQuery(c, UsageQuery);
     if (input instanceof Response) return input;
+    const limited = await chargeUsageReport(c, input);
+    if (limited) return limited;
     return answer(c, () => c.var.usage.report(c.var.principal.subject, input));
   });
 
@@ -352,6 +363,8 @@ export function registerObservabilityRoutes(
   api.get('/usage/export', async (c) => {
     const input = parseQuery(c, UsageExportQuery);
     if (input instanceof Response) return input;
+    const limited = await chargeUsageReport(c, input);
+    if (limited) return limited;
     return answer(c, () => c.var.usage.exportReport(c.var.principal.subject, input));
   });
 

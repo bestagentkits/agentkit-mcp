@@ -534,8 +534,15 @@ no existing tool or route changed shape. This increment is backend only.
   migration, no rollup table, no write on any request, nothing on the scheduled path: the D1 budget
   constants and the scheduled run are unchanged. Day buckets are UTC days.
 - **Bounded.** Windows are at most 31 days (default 7); `compare=previous` reads the window of the
-  same length before for the headline counts. A report is at most 10 statements, a drilldown page
-  one. Breakdowns are capped: 20 tools and 20 error codes, the rest folded into `other` (with the
+  same length before for the headline counts. A report is at most 8 statements, a drilldown page
+  one. The headline counts, the top tools and the daily counts come from one pass over the owner's
+  audit records of the window (a materialized CTE parses each row's detail once); the error codes
+  and the latency percentiles are the other two audit passes.
+- **Charged by cost.** A report and its export cost 3 `observability_query` units per started 7
+  days of the window, plus one per started 7 days of the comparison window (a 31-day report with
+  `compare=previous` costs 20 of the 60 a minute), on the REST routes and the tools alike. A larger
+  charge than a configured limit costs that whole window, so a report stays possible; a drilldown
+  page, the dictionary and the controls cost one unit. Breakdowns are capped: 20 tools and 20 error codes, the rest folded into `other` (with the
   number of distinct tools), and the paged tool drilldown (`/usage/tools`, cursor purpose
   `observability.usage.tools`) stops at 200 tools with `partialReasons: ["capped"]`.
 - **Every figure is qualified.** Each carries `unit`, `availability` (`measured`, `sampled`,
@@ -586,7 +593,11 @@ parameter that names another owner.
   measure upstream time as the gateway saw it.
 - **Not covered yet:** skill search and read, active connections over time, Decision Layer routing
   and model usage, cost per accepted task, per-profile and per-scope breakdowns, a settings UI or
-  admin write API, the CLI, and a D1 or 31-day benchmark of the report queries.
+  admin write API, and the CLI.
+- **Open: the 31-day D1 benchmark.** The report queries have not been measured on D1 over a busy
+  owner's 31-day window. That needs staging data; until it is recorded here, the usage routes stay
+  behind `OBSERVABILITY_ENABLED` (off by default), and the charge above bounds how often an owner can
+  run the heaviest report.
 
 ## Addendum: health snapshot and Attention Inbox
 

@@ -27,6 +27,7 @@ import {
   MAX_USAGE_WINDOW_DAYS,
   type TelemetryControls,
   USAGE_PARTIAL_REASONS,
+  USAGE_REPORT_UNITS_PER_WEEK,
   USAGE_TOP_ERROR_CODES,
   USAGE_TOP_TOOLS,
   type UsageDictionaryView,
@@ -109,6 +110,25 @@ export function resolveUsageWindow(
     );
   }
   return { since, until };
+}
+
+/**
+ * What a usage report or export costs in `observability_query` units: {@link USAGE_REPORT_UNITS_PER_WEEK}
+ * per started 7 days of the window, plus one per started 7 days of the comparison window (one more
+ * pass). A window the report will refuse costs one unit, like any refused query.
+ */
+export function usageReportUnits(
+  input: { since?: string | undefined; until?: string | undefined; compare?: string | undefined },
+  now: number,
+): number {
+  let window: Window;
+  try {
+    window = resolveUsageWindow(input, now);
+  } catch {
+    return 1;
+  }
+  const weeks = Math.ceil((window.until - window.since) / (7 * DAY_MS));
+  return weeks * USAGE_REPORT_UNITS_PER_WEEK + (input.compare === 'previous' ? weeks : 0);
 }
 
 /** 1 when a boolean detail field is `true`, else 0; a malformed detail is 0, never an error. */
@@ -205,6 +225,38 @@ interface ToolGroupRow {
   denied: number;
   approval_required: number;
   groups: number;
+}
+
+/** One daily count of tool calls. */
+interface DayRow {
+  d: number;
+  attempted: number;
+  succeeded: number;
+  tool_error: number;
+  failed: number;
+  denied: number;
+}
+
+/** One row of the combined figures pass: `s` summary, `d` daily or `t` top-tool row. */
+interface PassRow {
+  kind: 's' | 'd' | 't';
+  action: string | null;
+  outcome: string | null;
+  decision: string | null;
+  conn: unknown;
+  tool: unknown;
+  d: number | null;
+  direct: number | null;
+  upstream_error: number | null;
+  unknown: number | null;
+  n: number;
+  succeeded: number | null;
+  tool_error: number | null;
+  failed: number | null;
+  denied: number | null;
+  approval_required: number | null;
+  groups: number | null;
+  rk: number | null;
 }
 
 const toolRow = (row: ToolGroupRow): UsageToolRow => ({
@@ -330,6 +382,101 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
     return { rows: results.map(toolRow), groups: results[0]?.groups ?? 0 };
   }
 
+  /**
+   * The headline summary, the top tools and the daily counts of one window from one pass over the
+   * owner's audit records: each row's detail is parsed once, in a materialized CTE, and the three
+   * groupings read it. Each answers exactly what {@link summary}, {@link toolGroups} (unfiltered, first
+   * page of {@link USAGE_TOP_TOOLS}) and a daily grouping of the tool calls would.
+   */
+  async function figuresPass(
+    owner: string,
+    window: Window,
+  ): Promise<{ summary: Summary; top: { rows: UsageToolRow[]; groups: number }; days: DayRow[] }> {
+    const { results } = await db
+      .prepare(
+        `WITH e AS MATERIALIZED (
+           SELECT action, outcome, at,
+                  CASE WHEN action = '${INVOKE}' THEN ${DIRECT_SQL} ELSE 0 END AS direct,
+                  CASE WHEN action = '${INVOKE}' THEN ${flagSql('$.upstreamError')} ELSE 0 END AS upstream_error,
+                  CASE WHEN action = '${INVOKE}' THEN ${flagSql('$.outcomeUnknown')} ELSE 0 END AS unknown,
+                  CASE WHEN action = 'gateway.approval.decide' THEN ${detailFieldSql('$.decision')} END AS decision,
+                  CASE WHEN action = '${INVOKE}' THEN ${detailFieldSql('$.connectionId')} END AS conn,
+                  CASE WHEN action = '${INVOKE}' THEN ${detailFieldSql('$.tool')} END AS tool
+             FROM audit_events
+            WHERE subject = ? AND at >= ? AND at < ?)
+         SELECT 's' AS kind, action, outcome, decision, NULL AS conn, NULL AS tool, NULL AS d, direct,
+                upstream_error, unknown, COUNT(*) AS n, NULL AS succeeded, NULL AS tool_error, NULL AS failed,
+                NULL AS denied, NULL AS approval_required, NULL AS groups, NULL AS rk
+           FROM e GROUP BY action, outcome, direct, upstream_error, unknown, decision
+         UNION ALL
+         SELECT 'd', NULL, NULL, NULL, NULL, NULL, at / ${DAY_MS}, NULL, NULL, NULL, COUNT(*),
+                SUM(outcome = 'success'), SUM(outcome = 'error' AND upstream_error = 1),
+                SUM(outcome = 'error' AND upstream_error = 0), SUM(outcome = 'denied'), NULL, NULL, NULL
+           FROM e WHERE action = '${INVOKE}' GROUP BY at / ${DAY_MS}
+         UNION ALL
+         SELECT * FROM (
+           SELECT 't', NULL, NULL, NULL, conn, tool, NULL, SUM(direct), NULL, NULL, COUNT(*),
+                  SUM(outcome = 'success'), SUM(outcome = 'error' AND upstream_error = 1),
+                  SUM(outcome = 'error' AND upstream_error = 0), SUM(outcome = 'denied'),
+                  SUM(outcome = 'approval_required'), COUNT(*) OVER (),
+                  ROW_NUMBER() OVER (ORDER BY COUNT(*) DESC, conn, tool)
+             FROM e WHERE action = '${INVOKE}'
+            GROUP BY conn, tool
+            ORDER BY COUNT(*) DESC, conn, tool
+            LIMIT ?)`,
+      )
+      .bind(owner, window.since, window.until, USAGE_TOP_TOOLS)
+      .all<PassRow>();
+    const summaryRows: SummaryRow[] = [];
+    const tools: PassRow[] = [];
+    const days: DayRow[] = [];
+    for (const row of results) {
+      if (row.kind === 's') {
+        summaryRows.push({
+          action: String(row.action),
+          outcome: String(row.outcome),
+          direct: Number(row.direct),
+          upstream_error: Number(row.upstream_error),
+          unknown: Number(row.unknown),
+          decision: row.decision === null ? null : String(row.decision),
+          n: row.n,
+        });
+      } else if (row.kind === 'd') {
+        days.push({
+          d: Number(row.d),
+          attempted: row.n,
+          succeeded: row.succeeded ?? 0,
+          tool_error: row.tool_error ?? 0,
+          failed: row.failed ?? 0,
+          denied: row.denied ?? 0,
+        });
+      } else tools.push(row);
+    }
+    tools.sort((a, b) => (a.rk ?? 0) - (b.rk ?? 0));
+    days.sort((a, b) => a.d - b.d);
+    return {
+      summary: summarize(summaryRows),
+      top: {
+        rows: tools.map((row) =>
+          toolRow({
+            conn: row.conn,
+            tool: row.tool,
+            attempted: row.n,
+            direct: Number(row.direct),
+            succeeded: row.succeeded ?? 0,
+            tool_error: row.tool_error ?? 0,
+            failed: row.failed ?? 0,
+            denied: row.denied ?? 0,
+            approval_required: row.approval_required ?? 0,
+            groups: row.groups ?? 0,
+          }),
+        ),
+        groups: tools[0]?.groups ?? 0,
+      },
+      days,
+    };
+  }
+
   async function percentiles(owner: string, window: Window): Promise<{ n: number; values: Map<number, number> }> {
     const ranks = USAGE_PERCENTILES.map((q) => {
       const per100 = Math.round(q * 100);
@@ -365,7 +512,7 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
     const auditReasons: UsageCoverageReason[] = pastRetention(window, retentionDays) ? ['retention'] : [];
     const errorReasons: UsageCoverageReason[] = pastRetention(window, diagnosticRetentionDays) ? ['retention'] : [];
 
-    const s = await summary(owner, window);
+    const { summary: s, top, days: dayRows } = await figuresPass(owner, window);
 
     const { results: codeRows } = await db
       .prepare(
@@ -389,7 +536,6 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
         ? { errors: s.errors - listedErrors, denials: s.denials - listedDenials }
         : null;
 
-    const top = await toolGroups(owner, window, { connectionId: null, via: null }, USAGE_TOP_TOOLS, 0);
     const listed = (key: keyof Omit<UsageToolRow, 'connectionId' | 'tool'>) =>
       top.rows.reduce((sum, row) => sum + row[key], 0);
     const otherTools =
@@ -406,18 +552,6 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
         : null;
 
     const latency = await percentiles(owner, window);
-
-    const { results: dayRows } = await db
-      .prepare(
-        `SELECT at / ${DAY_MS} AS d, COUNT(*) AS attempted, SUM(outcome = 'success') AS succeeded,
-                SUM(outcome = 'error' AND ue = 1) AS tool_error, SUM(outcome = 'error' AND ue = 0) AS failed,
-                SUM(outcome = 'denied') AS denied
-           FROM (SELECT at, outcome, ${flagSql('$.upstreamError')} AS ue FROM audit_events
-                  WHERE subject = ? AND at >= ? AND at < ? AND action = '${INVOKE}')
-          GROUP BY d ORDER BY d`,
-      )
-      .bind(owner, window.since, window.until)
-      .all<{ d: number; attempted: number; succeeded: number; tool_error: number; failed: number; denied: number }>();
 
     let traces: { total: number; search: number; inspect: number } | null = null;
     if (options.localTraces) {

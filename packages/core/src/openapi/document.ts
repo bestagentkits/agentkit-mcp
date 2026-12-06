@@ -97,6 +97,7 @@ import {
   MAX_USAGE_WINDOW_DAYS,
   TelemetryControls,
   USAGE_EXPORT_FORMATS,
+  USAGE_REPORT_UNITS_PER_WEEK,
   USAGE_VIA,
   UsageDictionaryView,
   UsageExport,
@@ -1427,6 +1428,7 @@ const OBSERVABILITY_WINDOW = `\`since\` and \`until\` are RFC 3339 date-times (a
 
 const TRACE_STORAGE = `Traces are stored locally, sampled and capped: requests a verified token made only, a failure first, then a refusal or a request of at least ${SLOW_TRACE_MS} ms, then ${SUCCESS_TRACE_SAMPLE_RATIO * 100}% of the rest, at most ${MAX_TRACES_PER_OWNER} per owner, kept ${TRACE_RETENTION_DAYS} days; no trace is guaranteed to be stored.`;
 
+const USAGE_CHARGE = `A report costs ${USAGE_REPORT_UNITS_PER_WEEK} \`observability_query\` units per started 7 days of its window, plus one per started 7 days of the comparison window (\`compare=previous\`); 429 \`rate_limited\` with \`Retry-After\` when the limit has no room for them.`;
 const USAGE_WINDOW = `\`since\` and \`until\` are RFC 3339 date-times (any offset; answers are UTC). \`until\` defaults to now and never passes it, \`since\` to ${DEFAULT_USAGE_WINDOW_DAYS} days before \`until\`, and one usage window spans at most ${MAX_USAGE_WINDOW_DAYS} days.`;
 const USAGE_FIGURES =
   "Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0), and cost stays unknown.";
@@ -1575,7 +1577,7 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
     operationId: 'getObservabilityUsage',
     tag: 'observability',
     summary: "Report the caller's own usage over a window, optionally compared with the window before",
-    description: `${USAGE_WINDOW} ${USAGE_FIGURES} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_usage\`.`,
+    description: `${USAGE_WINDOW} ${USAGE_FIGURES} ${OBSERVABILITY_RATE} ${USAGE_CHARGE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_usage\`.`,
     access: 'observability',
     query: ['usageSince', 'until', 'compare'],
     ok: { 200: 'UsageReport' },
@@ -1598,7 +1600,7 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
     operationId: 'exportObservabilityUsage',
     tag: 'observability',
     summary: "Export the caller's usage report as sanitized CSV or JSON text",
-    description: `${USAGE_WINDOW} Aggregates only, no records; CSV cells that could start a formula are prefixed with an apostrophe. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_export_usage\`.`,
+    description: `${USAGE_WINDOW} Aggregates only, no records; CSV cells that could start a formula are prefixed with an apostrophe. ${OBSERVABILITY_RATE} ${USAGE_CHARGE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_export_usage\`.`,
     access: 'observability',
     query: ['usageSince', 'until', 'compare', 'exportFormat'],
     ok: { 200: 'UsageExport' },

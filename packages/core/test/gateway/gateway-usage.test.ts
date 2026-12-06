@@ -128,6 +128,45 @@ describe('usage analytics surface', () => {
     expect(format.status).toBe(400);
   });
 
+  it('charges a usage report and export by the weeks they read, on REST and the tools alike', async () => {
+    const h = await createGatewayHarness(ON, {
+      rateLimits: { observability_query: [{ windowMs: 60_000, limit: 10 }] },
+    });
+    const counted = async (sub: string) =>
+      (
+        await h.db
+          .prepare(
+            "SELECT COALESCE(SUM(count), 0) AS n FROM rate_limit_counters WHERE owner = ? AND bucket = 'observability_query'",
+          )
+          .bind(sub)
+          .first<{ n: number }>()
+      )?.n;
+    const month = encodeURIComponent(new Date(Date.now() - 31 * 86_400_000 + 60_000).toISOString());
+    // 31 days: five started weeks at three units each, more than the whole minute allows.
+    const bearer = await h.token(READ, 'user-1');
+    expect((await h.api('GET', '/observability/usage/dictionary', bearer)).status).toBe(200);
+    expect(await counted('user-1')).toBe(1);
+    const week = await h.api('GET', '/observability/usage', bearer);
+    expect(week.status).toBe(200);
+    expect(await counted('user-1')).toBe(4);
+    const refused = await h.api('GET', `/observability/usage/export?since=${month}&format=json`, bearer);
+    expect(refused.status).toBe(429);
+    expect(refused.json.error).toBe('rate_limited');
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+
+    // The tool charges the same way.
+    const agent = await h.mcp(await h.token(READ, 'user-2'));
+    const report = await agent.callTool({ name: 'observability_get_usage', arguments: {} });
+    expect(report.isError).toBeFalsy();
+    expect(await counted('user-2')).toBe(3);
+    const limited = await agent.callTool({
+      name: 'observability_export_usage',
+      arguments: { since: new Date(Date.now() - 8 * 86_400_000).toISOString(), format: 'csv', compare: 'previous' },
+    });
+    expect(limited.isError).toBe(true);
+    expect(payload(limited).error.code).toBe('rate_limited');
+  });
+
   it('needs observability:read and the flag', async () => {
     const h = await setup();
     const refused = await h.api('GET', '/observability/usage', await h.token(`${MANAGE} ${AGENT}`));

@@ -41,6 +41,14 @@ const Compare = z
   .optional()
   .describe('`previous`: also compare the headline figures with the window of the same length just before');
 
+/**
+ * `observability_query` units a usage report (or its export) charges per started 7 days of its
+ * window: the report reads the owner's audit records of the window in three passes (the figures,
+ * the error codes and the latency percentiles), each about as costly as one 7-day diagnostics
+ * query, besides its cheaper reads of jobs, deliveries, artifacts and traces.
+ */
+export const USAGE_REPORT_UNITS_PER_WEEK = 3;
+
 export const UsageQuery = z.object({ ...usageWindowFields, compare: Compare }).strict();
 export type UsageQuery = z.infer<typeof UsageQuery>;
 

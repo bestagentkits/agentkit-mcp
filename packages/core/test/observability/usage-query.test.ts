@@ -10,10 +10,11 @@ import {
   USAGE_MEASURES,
 } from '../../src/observability/usage-dictionary.js';
 import { csvCell } from '../../src/observability/usage-export.js';
-import { createUsageService, type UsageServiceOptions } from '../../src/observability/usage-query.js';
+import { createUsageService, type UsageServiceOptions, usageReportUnits } from '../../src/observability/usage-query.js';
 import {
   MAX_USAGE_DRILLDOWN_TOOLS,
   TelemetryControls,
+  USAGE_REPORT_UNITS_PER_WEEK,
   USAGE_TOP_ERROR_CODES,
   USAGE_TOP_TOOLS,
   UsageReport,
@@ -516,13 +517,47 @@ describe('usage isolation and caps', () => {
     expect(fig(week, 'tools.invoke.attempted').coverage.reasons).toEqual([]);
   });
 
-  it('reads at most ten statements for a report and one for a drilldown page', async () => {
+  it('answers the figures, top tools and daily counts of one pass exactly as their own reads would', async () => {
+    const { db, service } = await setup();
+    const rows: Row[] = [];
+    for (let d = 0; d < 4; d++) {
+      const at = NOW - d * DAY - HOUR;
+      for (let t = 0; t < 14 + d; t++) {
+        rows.push(call(`tool-${t}`, 'success', { durationMs: t, ...(t % 3 === 0 ? { via: 'direct' } : {}) }, { at }));
+        if (t % 4 === 0) rows.push(call(`tool-${t}`, 'error', { upstreamError: true }, { at }));
+        if (t % 5 === 0) rows.push(call(`tool-${t}`, 'error', { code: 'timeout', outcomeUnknown: true }, { at }));
+      }
+      rows.push(call('write', 'denied', {}, { at }), call('write', 'approval_required', {}, { at }));
+      rows.push({ action: 'gateway.approval.decide', outcome: 'success', detail: { decision: 'approved' }, at });
+      rows.push({ action: 'gateway.approval.consume', outcome: 'success', at });
+      rows.push({ action: 'gateway.skill.install', outcome: 'success', at });
+      rows.push({ outcome: 'success', detail: '{not json', at });
+    }
+    await insert(db, rows);
+    const recent = { since: new Date(NOW - 2 * DAY).toISOString(), until: UNTIL };
+    const earlier = { since: new Date(NOW - 4 * DAY).toISOString(), until: recent.since };
+    const report = await service.report('user-1', { ...recent, compare: 'previous' });
+    const before = await service.report('user-1', earlier);
+    // The comparison reads the earlier window with the separate summary statement.
+    for (const change of report.comparison?.changes ?? []) {
+      expect(value(before, change.measure), change.measure).toBe(change.previous);
+      expect(value(report, change.measure), change.measure).toBe(change.current);
+    }
+    // The drilldown reads the ranking with its own statement.
+    const page = await service.tools('user-1', { ...recent, limit: USAGE_TOP_TOOLS });
+    expect(report.tools.items).toEqual(page.items);
+    expect(report.tools.distinctTools).toBe(17);
+    expect(report.daily.map((row) => row.day)).toEqual(['2026-12-05', '2026-12-06']);
+    expect(report.daily.reduce((sum, row) => sum + row.attempted, 0)).toBe(value(report, 'tools.invoke.attempted'));
+  });
+
+  it('reads at most eight statements for a report and one for a drilldown page', async () => {
     const { db, serviceOn } = await setup({ eventsEnabled: true, localTraces: true });
     await insert(db, [call('echo', 'success', { durationMs: 1 })]);
     const { db: counted, counter } = counting(db);
     const service = serviceOn(counted);
     await service.report('user-1', { since: SINCE, until: UNTIL, compare: 'previous' });
-    expect(counter.n).toBeLessThanOrEqual(10);
+    expect(counter.n).toBeLessThanOrEqual(8);
     counter.n = 0;
     await service.tools('user-1', { since: SINCE, until: UNTIL });
     expect(counter.n).toBe(1);
@@ -530,6 +565,24 @@ describe('usage isolation and caps', () => {
     service.dictionary();
     service.controls();
     expect(counter.n).toBe(0);
+  });
+});
+
+describe('usage report charge', () => {
+  it('costs units per started week of the window and of the comparison', () => {
+    const window = (days: number, compare?: 'previous') => ({
+      since: new Date(NOW - days * DAY).toISOString(),
+      until: UNTIL,
+      ...(compare ? { compare } : {}),
+    });
+    expect(usageReportUnits({}, NOW)).toBe(USAGE_REPORT_UNITS_PER_WEEK);
+    expect(usageReportUnits(window(1), NOW)).toBe(USAGE_REPORT_UNITS_PER_WEEK);
+    expect(usageReportUnits(window(8), NOW)).toBe(2 * USAGE_REPORT_UNITS_PER_WEEK);
+    expect(usageReportUnits(window(31), NOW)).toBe(5 * USAGE_REPORT_UNITS_PER_WEEK);
+    expect(usageReportUnits(window(31, 'previous'), NOW)).toBe(5 * USAGE_REPORT_UNITS_PER_WEEK + 5);
+    // A window the report refuses costs one unit, like any refused query.
+    expect(usageReportUnits(window(40), NOW)).toBe(1);
+    expect(usageReportUnits({ since: 'not a date' }, NOW)).toBe(1);
   });
 });
 

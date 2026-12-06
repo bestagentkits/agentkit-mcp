@@ -75,6 +75,50 @@ describe('rate limiter: fixed windows', () => {
     expect(await limiter.checkAndConsume('alice', 'tool_call')).toMatchObject({ ok: false, firstRefusal: true });
   });
 
+  it('charges several units at once, refuses a charge without room and caps one at the whole limit', async () => {
+    const db = await freshDb();
+    const now = T0 + 5_000;
+    const limiter = createRateLimiter(db, {
+      now: () => now,
+      rules: rules([
+        { windowMs: MINUTE, limit: 10 },
+        { windowMs: DAY, limit: 12 },
+      ]),
+    });
+    expect((await limiter.checkAndConsume('alice', 'tool_call', 4)).ok).toBe(true);
+    expect(await counter(db, 'alice', MINUTE)).toBe(4);
+    expect((await limiter.checkAndConsume('alice', 'tool_call', 6)).ok).toBe(true);
+    // The minute is full: a refusal counts nothing.
+    expect(await limiter.checkAndConsume('alice', 'tool_call', 1)).toMatchObject({ ok: false, windowMs: MINUTE });
+    expect(await counter(db, 'alice', MINUTE)).toBe(10);
+    // The minute has room for 3 but the day only for 2: the minute's units are given back.
+    const later = createRateLimiter(db, {
+      now: () => now + MINUTE,
+      rules: rules([
+        { windowMs: MINUTE, limit: 10 },
+        { windowMs: DAY, limit: 12 },
+      ]),
+    });
+    expect(await later.checkAndConsume('alice', 'tool_call', 3)).toMatchObject({ ok: false, windowMs: DAY });
+    const minuteOf = async (start: number) =>
+      (
+        await db
+          .prepare("SELECT count FROM rate_limit_counters WHERE owner = 'alice' AND window_ms = ? AND window_start = ?")
+          .bind(MINUTE, start)
+          .first<{ count: number }>()
+      )?.count;
+    expect(await minuteOf(T0 + MINUTE)).toBe(0);
+    expect(await counter(db, 'alice', DAY)).toBe(10);
+    expect((await later.checkAndConsume('alice', 'tool_call', 2)).ok).toBe(true);
+    expect(await minuteOf(T0 + MINUTE)).toBe(2);
+    expect(await counter(db, 'alice', DAY)).toBe(12);
+    // A charge above a rule's limit costs that whole window instead of never succeeding.
+    expect((await limiter.checkAndConsume('bob', 'tool_call', 50)).ok).toBe(true);
+    expect(await counter(db, 'bob', MINUTE)).toBe(10);
+    expect(await counter(db, 'bob', DAY)).toBe(12);
+    await expect(limiter.checkAndConsume('bob', 'tool_call', 0)).rejects.toThrow(RangeError);
+  });
+
   it('reports retryAfter as whole seconds until the window ends, at least 1', async () => {
     const db = await freshDb();
     let now = T0;

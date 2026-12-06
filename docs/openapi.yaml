@@ -7454,7 +7454,7 @@ paths:
       tags:
         - observability
       summary: "Report the caller's own usage over a window, optionally compared with the window before"
-      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0), and cost stays unknown. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_usage`."
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0), and cost stays unknown. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). A report costs 3 `observability_query` units per started 7 days of its window, plus one per started 7 days of the comparison window (`compare=previous`); 429 `rate_limited` with `Retry-After` when the limit has no room for them. Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_usage`."
       security:
         - bearerAuth:
             - "observability:read"
@@ -7649,7 +7649,7 @@ paths:
       tags:
         - observability
       summary: "Export the caller's usage report as sanitized CSV or JSON text"
-      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. Aggregates only, no records; CSV cells that could start a formula are prefixed with an apostrophe. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_export_usage`."
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. Aggregates only, no records; CSV cells that could start a formula are prefixed with an apostrophe. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). A report costs 3 `observability_query` units per started 7 days of its window, plus one per started 7 days of the comparison window (`compare=previous`); 429 `rate_limited` with `Retry-After` when the limit has no room for them. Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_export_usage`."
       security:
         - bearerAuth:
             - "observability:read"
