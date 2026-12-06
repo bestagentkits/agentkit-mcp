@@ -7,7 +7,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./node-sqlite": "./src/store/node-sqlite.ts",
-    "./fs-storage": "./src/artifacts/fs-storage.ts"
+    "./fs-storage": "./src/artifacts/fs-storage.ts",
+    "./console-api": "./src/console/api-types.ts",
+    "./openapi": "./src/openapi/document.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

@@ -1,5 +1,6 @@
 import { closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { loadConsoleAssets } from '@agentkit-mcp/console';
 import {
   BUILTIN_SKILL_FILES,
   collectorPolicyOf,
@@ -88,6 +89,11 @@ export async function createNodeGateway(
   // the private-network opt-in: the registry is a public service. A long-lived process keeps
   // background refreshes alive on its own, so no onRefresh is needed.
   const builtin = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
+  // The console bundle ships inside the build; without it the console pages answer 503.
+  const consoleAssets = config.consoleEnabled ? await loadConsoleAssets() : undefined;
+  if (config.consoleEnabled && !consoleAssets) {
+    console.warn('CONSOLE_ENABLED is on but this build has no console bundle; /console answers 503');
+  }
   const registryEgress = createPinnedFetch({}, lookupOption(options));
   const skills = withSkillxSkills(builtin, config.skillx, { fetch: registryEgress.fetch });
   // Upstream connections go through the SSRF guard on top of a fetch that pins every socket to an
@@ -136,6 +142,7 @@ export async function createNodeGateway(
       modules,
       ...(artifactStorage ? { artifactStorage } : {}),
       ...(options.trackWork ? { trackWork: options.trackWork } : {}),
+      ...(consoleAssets ? { consoleAssets } : {}),
     });
     const gatewayOn = config.enabledModules.includes(gatewayModule.id) && Boolean(config.dataEncryptionKeys);
     const services: ModuleServices = {

@@ -143,7 +143,10 @@ export async function createGatewayHarness(
   // answers outbound requests it recognizes (for example a fake IdP's JWKS) before the upstream.
   // `extraModules` are served next to the gateway (MODULES must name them).
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
-    Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient' | 'traceStore'> & {
+    Pick<
+      GatewayAppDeps,
+      'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient' | 'traceStore' | 'consoleAssets' | 'consoleNow'
+    > & {
       wrapDb?: (db: SqlDatabase) => SqlDatabase;
       intercept?: (request: Request) => Response | undefined | Promise<Response | undefined>;
       extraModules?: GatewayModule[];
@@ -157,10 +160,17 @@ export async function createGatewayHarness(
     artifactStorage,
     skillxClient,
     traceStore,
+    consoleAssets,
+    consoleNow,
     extraModules = [],
     ...upstreamOptions
   } = extra;
-  const appDeps: Pick<GatewayAppDeps, 'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient' | 'traceStore'> = {
+  const appDeps: Pick<
+    GatewayAppDeps,
+    'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient' | 'traceStore' | 'consoleAssets' | 'consoleNow'
+  > = {
+    ...(consoleAssets ? { consoleAssets } : {}),
+    ...(consoleNow ? { consoleNow } : {}),
     ...(skillxClient ? { skillxClient } : {}),
     ...(otlpFetch ? { otlpFetch } : {}),
     ...(listen ? { listen } : {}),
