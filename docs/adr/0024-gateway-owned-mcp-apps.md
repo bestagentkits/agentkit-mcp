@@ -55,6 +55,10 @@ drill-down. Each one already exists as a tool's structured result.
    - builds the DOM with `createElement` and `textContent` only, so upstream text such as tool
      descriptions and schemas renders as text;
    - accepts messages only from the parent window;
+   - posts to the parent's origin once the parent's first valid message names one, and to `'*'`
+     only before that or while the origin is opaque (`null`);
+   - answers the host's `ping` with `{}`, `ui/resource-teardown` with `{}` and any other request
+     with JSON-RPC `-32601`, and shows a cancelled status on `ui/notifications/tool-cancelled`;
    - never navigates;
    - never calls a tool when it renders or refreshes;
    - calls one of its view's listed read-only tools only when the person clicks a drill-down button.

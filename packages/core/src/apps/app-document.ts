@@ -5,8 +5,10 @@
  * looser: `default-src 'none'`, no connections, frames, forms, images, fonts or base URI.
  *
  * The script speaks the view side of the MCP Apps postMessage dialect (`ui/initialize`,
- * `ui/notifications/initialized`, `ui/notifications/tool-result`, `ui/resource-teardown`, and
- * `tools/call` for an explicit drill-down) with the parent window only. It renders with `textContent`
+ * `ui/notifications/initialized`, `ui/notifications/tool-result`, `ui/notifications/tool-cancelled`,
+ * `ui/resource-teardown`, `ping`, and `tools/call` for an explicit drill-down) with the parent window
+ * only, answering any other request with JSON-RPC `-32601`. It posts to the parent's origin once the
+ * parent's first message names one. It renders with `textContent`
  * and `createElement` alone, never parses markup, never navigates and never calls a tool on its own:
  * it renders the result the host hands it, and calls one of the view's listed read-only tools only
  * when the person clicks a drill-down button.
@@ -55,7 +57,10 @@ const RUNTIME = `
   var nextId = 1;
   var pending = {};
   var MAX_ROWS = 200;
-  function send(message) { host.postMessage(message, '*'); }
+  // The parent's origin, once its first valid message names one; '*' only until then, or when the
+  // origin is opaque ('null'), since the target window is fixed as the parent either way.
+  var target = '*';
+  function send(message) { host.postMessage(message, target); }
   function request(method, params) {
     var id = nextId++;
     return new Promise(function (resolve, reject) {
@@ -161,15 +166,24 @@ const RUNTIME = `
     if (event.source !== host) return;
     var m = event.data;
     if (!m || typeof m !== 'object' || m.jsonrpc !== '2.0') return;
+    if (target === '*' && typeof event.origin === 'string' && event.origin !== '' && event.origin !== 'null') {
+      target = event.origin;
+    }
     if (m.method === undefined && m.id !== undefined && pending[m.id]) {
       var waiter = pending[m.id];
       delete pending[m.id];
       if (m.error) waiter.reject(m.error); else waiter.resolve(m.result);
       return;
     }
-    if (m.method === 'ui/notifications/tool-result') show(m.params);
-    else if (m.method === 'ui/notifications/host-context-changed') applyTheme(m.params);
-    else if (m.method === 'ui/resource-teardown' && m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, result: {} });
+    if (typeof m.method !== 'string') return;
+    if (m.id === undefined || m.id === null) {
+      if (m.method === 'ui/notifications/tool-result') show(m.params);
+      else if (m.method === 'ui/notifications/tool-cancelled') { status('The tool call was cancelled.'); resize(); }
+      else if (m.method === 'ui/notifications/host-context-changed') applyTheme(m.params);
+      return;
+    }
+    if (m.method === 'ui/resource-teardown' || m.method === 'ping') send({ jsonrpc: '2.0', id: m.id, result: {} });
+    else send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });
   });
   status('Waiting for the tool result...');
   request('ui/initialize', {

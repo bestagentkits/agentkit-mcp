@@ -110,14 +110,23 @@ interface Message {
   id?: number;
   method?: string;
   params?: Record<string, unknown>;
+  result?: unknown;
+  error?: { code: number; message: string };
 }
 
 /** Run a view's script against a fake parent window; returns its root and what it posted. */
 function runView(script: string) {
   const root = new FakeNode('main');
   const posted: Message[] = [];
-  const parent = { postMessage: (message: Message) => posted.push(message) };
-  let onMessage: ((event: { source: unknown; data: unknown }) => void) | undefined;
+  /** The target origin of each posted message, in order. */
+  const targets: string[] = [];
+  const parent = {
+    postMessage: (message: Message, targetOrigin: string) => {
+      posted.push(message);
+      targets.push(targetOrigin);
+    },
+  };
+  let onMessage: ((event: { source: unknown; data: unknown; origin: string }) => void) | undefined;
   const win = {
     parent,
     addEventListener: (_type: string, listener: typeof onMessage) => {
@@ -131,11 +140,11 @@ function runView(script: string) {
   };
   new Function('window', 'document', script)(win, doc);
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
-  const deliver = async (data: unknown, source: unknown = parent) => {
-    onMessage?.({ source, data });
+  const deliver = async (data: unknown, source: unknown = parent, origin = 'https://host.example') => {
+    onMessage?.({ source, data, origin });
     await flush();
   };
-  return { root, posted, deliver };
+  return { root, posted, targets, deliver };
 }
 
 describe('MCP Apps negotiation', () => {
@@ -218,6 +227,55 @@ describe('MCP Apps view documents', () => {
     });
     expect(read.contents[0]?._meta?.ui).not.toHaveProperty('permissions');
     expect(read.contents[0]?._meta?.ui).not.toHaveProperty('domain');
+  });
+});
+
+describe('MCP Apps view runtime', () => {
+  const start = async () => {
+    const view = APP_VIEWS[0];
+    if (!view) throw new Error('no view');
+    return runView(appScript(view));
+  };
+
+  it('answers ping with an empty result and any other request with method not found', async () => {
+    const { posted, deliver } = await start();
+    await deliver({ jsonrpc: '2.0', id: 'p1', method: 'ping' });
+    expect(posted.at(-1)).toEqual({ jsonrpc: '2.0', id: 'p1', result: {} });
+    await deliver({ jsonrpc: '2.0', id: 7, method: 'ui/resource-teardown', params: {} });
+    expect(posted.at(-1)).toEqual({ jsonrpc: '2.0', id: 7, result: {} });
+    await deliver({ jsonrpc: '2.0', id: 8, method: 'ui/unknown-request', params: {} });
+    expect(posted.at(-1)).toEqual({ jsonrpc: '2.0', id: 8, error: { code: -32601, message: 'Method not found' } });
+    // An unknown notification and a response to nothing pending get no answer.
+    const count = posted.length;
+    await deliver({ jsonrpc: '2.0', method: 'ui/notifications/unknown', params: {} });
+    await deliver({ jsonrpc: '2.0', id: 999, result: {} });
+    expect(posted).toHaveLength(count);
+  });
+
+  it('shows a cancelled tool call instead of waiting for its result', async () => {
+    const { root, posted, deliver } = await start();
+    expect(root.textContent).toContain('Waiting for the tool result');
+    await deliver({ jsonrpc: '2.0', id: posted[0]?.id, result: {} });
+    await deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-cancelled', params: { reason: 'user' } });
+    expect(root.textContent).toBe('The tool call was cancelled.');
+  });
+
+  it('posts to the parent origin once the parent named one, and to any origin before or when opaque', async () => {
+    const opaque = await start();
+    await opaque.deliver({ jsonrpc: '2.0', id: 'p', method: 'ping' }, undefined, 'null');
+    expect(opaque.targets).toEqual(['*', '*']);
+
+    const { posted, targets, deliver } = await start();
+    expect(targets).toEqual(['*']);
+    // A message from another window names no origin for the view.
+    await deliver({ jsonrpc: '2.0', id: 'x', method: 'ping' }, {}, 'https://evil.example');
+    expect(targets).toEqual(['*']);
+    await deliver({ jsonrpc: '2.0', id: posted[0]?.id, result: {} }, undefined, 'https://host.example');
+    expect(posted.at(-1)?.method).toBe('ui/notifications/initialized');
+    expect(targets.at(-1)).toBe('https://host.example');
+    // A later message cannot move the target elsewhere.
+    await deliver({ jsonrpc: '2.0', id: 'p2', method: 'ping' }, undefined, 'https://other.example');
+    expect(targets.at(-1)).toBe('https://host.example');
   });
 });
 
