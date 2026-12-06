@@ -330,7 +330,8 @@ gateway and observability path is unchanged.
 - **Retention classes.** Operational checks (`gateway.catalog.scheduled_refresh`,
   `gateway.connection.test`, `gateway.observability.query`) are stored with
   `retention_class = 'diagnostic'`. Every other action is security audit (`NULL`), so a new action
-  defaults to the longer retention.
+  defaults to the longer retention. A connection test that renews the upstream OAuth grant also writes
+  `gateway.connection.renew`, a security row, so the credential change outlives the 7-day test row.
 - **Purge.** The scheduled purge removes diagnostics older than `diagnosticRetentionDays` (default
   7, never longer than the audit retention) and everything older than the audit retention (default
   90). Both run in the same rounds as one `DELETE`, so the cron's D1 query budget and its tests are

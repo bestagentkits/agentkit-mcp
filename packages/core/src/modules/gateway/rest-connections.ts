@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import type { Principal } from '../../auth/verifier.js';
 import { approvePendingCatalogItems } from '../../catalog/catalog-items.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
@@ -111,15 +112,26 @@ async function noteFailure(gateway: GatewayContext, connection: UpstreamConnecti
  * Run an upstream operation; when it fails with `auth_required` on an `oauth` connection, renew the
  * grant once and retry. A 401 is answered before the upstream acts, so retrying is safe. When the
  * authorization server refuses the renewal for good, its reason replaces the upstream's 401.
+ *
+ * With `auditRenewalFor`, a renewal also writes its own `gateway.connection.renew` row (security
+ * retention), for a caller whose own audit action is a diagnostic one kept only briefly.
  */
 export async function withRenewal<T extends TestOutcome | RefreshOutcome>(
   gateway: GatewayContext,
   connection: UpstreamConnection,
   run: (connection: UpstreamConnection) => Promise<T>,
+  auditRenewalFor?: Principal,
 ): Promise<T> {
   let outcome = await run(connection);
   if (!outcome.ok && outcome.error.code === 'auth_required' && connection.authType === 'oauth') {
     const renewal = await gateway.connections.refreshOAuth(connection.owner, connection.id);
+    if (renewal.renewed && auditRenewalFor) {
+      await gateway.audit.record(auditRenewalFor, {
+        action: 'gateway.connection.renew',
+        outcome: 'success',
+        target: connection.id,
+      });
+    }
     if (renewal.renewed) outcome = await run(outcome.connection);
     else if (renewal.failure?.code === 'auth_required' || renewal.failure?.code === 'renewal_busy') {
       outcome = { ...outcome, error: describeFailure(renewal.failure) };
@@ -315,7 +327,14 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     if (!connection) return notFound(c);
     const startedAt = gateway.now();
     const trace = traceOf(c.req.raw);
-    const outcome = await withRenewal(gateway, connection, (current) => testUpstream(gateway, current, trace));
+    // The test's own row is diagnostic (kept briefly); a credential renewal it causes is recorded
+    // apart, with security retention.
+    const outcome = await withRenewal(
+      gateway,
+      connection,
+      (current) => testUpstream(gateway, current, trace),
+      principal,
+    );
     await gateway.audit.record(principal, {
       action: 'gateway.connection.test',
       outcome: outcome.ok ? 'success' : 'error',
