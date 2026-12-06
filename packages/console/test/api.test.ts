@@ -1,13 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  API_BASE,
-  buildPath,
-  classifyFailure,
-  createClient,
-  type FetchLike,
-  isMissingOptionalRoute,
-  OPTIONAL_PATHS,
-} from '../src/app/api.js';
+import { API_BASE, buildPath, classifyFailure, createClient, type FetchLike } from '../src/app/api.js';
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
@@ -57,20 +49,6 @@ describe('classifyFailure', () => {
   });
 });
 
-describe('isMissingOptionalRoute', () => {
-  it('treats a 404 or the management fall-through as a missing route, nothing else', () => {
-    expect(isMissingOptionalRoute(classifyFailure(404, {}, 1))).toBe(true);
-    expect(
-      isMissingOptionalRoute(classifyFailure(403, { error: 'insufficient_scope', message: 'requires mcp:manage' }, 1)),
-    ).toBe(true);
-    expect(isMissingOptionalRoute(classifyFailure(403, { error: 'insufficient_scope', message: 'other' }, 1))).toBe(
-      false,
-    );
-    expect(isMissingOptionalRoute(classifyFailure(500, {}, 1))).toBe(false);
-    expect(isMissingOptionalRoute({ ok: true, data: {}, status: 200, receivedAt: 1 })).toBe(false);
-  });
-});
-
 describe('createClient', () => {
   it('reads documented routes through the console proxy, same-origin and uncached', async () => {
     const { calls, fetch } = recorder(() => json(200, { items: [] }));
@@ -110,11 +88,5 @@ describe('createClient', () => {
     const { fetch } = recorder(() => new Response('<html>gateway error</html>', { status: 502 }));
     const answer = await createClient({ fetch }).get('GET /capabilities');
     expect(answer).toMatchObject({ ok: false, kind: 'error', status: 502, code: 'unknown' });
-  });
-
-  it('reads a missing optional route as unavailable', async () => {
-    const { fetch } = recorder(() => json(404, { error: { code: 'not_found', message: 'No such route' } }));
-    const answer = await createClient({ fetch }).probe(OPTIONAL_PATHS.incidents);
-    expect(answer).toMatchObject({ ok: false, kind: 'unavailable' });
   });
 });

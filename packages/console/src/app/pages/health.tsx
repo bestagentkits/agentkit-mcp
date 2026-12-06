@@ -1,4 +1,3 @@
-import { OPTIONAL_PATHS } from '../api.js';
 import { DataTable, KeyValues, Locked, Panel, RefreshButton, Resource, Status, Time, useNow } from '../components.js';
 import { connectionTone, holds, signalTone, type Tone } from '../format.js';
 import { readIncidents, readSnapshot, type SignalView } from '../optional-views.js';
@@ -10,7 +9,7 @@ const READ = 'observability:read';
 const severityTone = (severity: string): Tone =>
   severity === 'error' ? 'error' : severity === 'warning' ? 'warn' : severity === 'info' ? 'ok' : 'unknown';
 
-/** The Attention Inbox incidents of a probe answer. */
+/** The Attention Inbox incidents of an inbox answer. */
 export function IncidentList({ data, now }: { data: unknown; now: number }) {
   const { items, dropped, truncated } = readIncidents(data);
   return (
@@ -66,8 +65,8 @@ export function HealthPage() {
   const now = useNow();
   const read = holds(session.scopes, READ);
   const health = useResource(read ? () => client.get('GET /observability/health') : null, [read], 60_000);
-  const snapshot = useResource(read ? () => client.probe(OPTIONAL_PATHS.healthSnapshot) : null, [read]);
-  const incidents = useResource(read ? () => client.probe(OPTIONAL_PATHS.incidents) : null, [read]);
+  const snapshot = useResource(read ? () => client.get('GET /observability/health/snapshot') : null, [read]);
+  const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read]);
 
   if (!read) {
     return (

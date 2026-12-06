@@ -23,6 +23,8 @@ export interface Endpoints {
   'GET /observability/traces/{traceId}': T.TraceViewData;
   'GET /observability/health': T.ObservabilityHealthView;
   'GET /observability/telemetry': T.TelemetryStatusView;
+  'GET /observability/health/snapshot': T.HealthSnapshotView;
+  'GET /observability/incidents': T.IncidentPageView;
 }
 
 export type EndpointKey = keyof Endpoints;
@@ -44,16 +46,9 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /observability/traces/{traceId}',
   'GET /observability/health',
   'GET /observability/telemetry',
+  'GET /observability/health/snapshot',
+  'GET /observability/incidents',
 ];
-
-/**
- * Routes a newer gateway may serve and this one may not. The console asks for them and shows
- * "unavailable" on a 404; they are never assumed to exist.
- */
-export const OPTIONAL_PATHS = {
-  healthSnapshot: '/observability/health/snapshot',
-  incidents: '/observability/incidents',
-} as const;
 
 export type QueryValue = string | number | boolean | undefined | null;
 export type Query = Readonly<Record<string, QueryValue>>;
@@ -156,16 +151,6 @@ export function classifyFailure(
   return { ...base, kind: 'error' };
 }
 
-/**
- * Whether a probe found no such route: a 404, or the management API's scope refusal, which is what
- * an unknown path under `/observability` falls through to on a gateway without that route.
- */
-export function isMissingOptionalRoute(result: ApiResult<unknown>): result is Failure {
-  if (result.ok) return false;
-  if (result.status === 404) return true;
-  return result.status === 403 && result.code === 'insufficient_scope' && result.message.includes('mcp:manage');
-}
-
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface ClientOptions {
@@ -241,12 +226,6 @@ export function createClient(options: ClientOptions = {}) {
         headers: changeHeaders(),
         body: JSON.stringify(body),
       });
-    },
-    /** A route this gateway may not serve; a 404 reads as `unavailable`. */
-    probe(path: (typeof OPTIONAL_PATHS)[keyof typeof OPTIONAL_PATHS], query: Query = {}): Promise<ApiResult<unknown>> {
-      return request('GET', `${API_BASE}${buildPath(path, {}, query)}`).then((result) =>
-        isMissingOptionalRoute(result) ? { ...result, kind: 'unavailable' } : result,
-      );
     },
     healthz: () => request<HealthzView>('GET', '/healthz'),
     session: () => request<{ session: SessionView }>('GET', '/console/session'),

@@ -27,7 +27,7 @@ Every page is a deep link under `/console`; filters are kept in the query string
 | `/console/observability/audit`                          | `observability:read` | Audit and log explorer with a record detail panel                                                                                 |
 | `/console/observability/traces` and `/traces/{traceId}` | `observability:read` | Stored requests, and one trace as a waterfall with related audit records                                                          |
 | `/console/observability/telemetry`                      | `observability:read` | OTLP collector and per-signal exporter health, local trace storage                                                                |
-| `/console/observability/health`                         | `observability:read` | Health snapshot and Attention Inbox when the gateway serves them, recording counts and connection health                          |
+| `/console/observability/health`                         | `observability:read` | Health snapshot and Attention Inbox, recording counts and connection health                                                       |
 | `/console/connections` and `/connections/{id}`          | `mcp:manage`         | Connections, their health and tools; the connection test and catalog refresh                                                      |
 
 A page the session may not open is shown as locked with the scope it needs. A feature the instance

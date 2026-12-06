@@ -1,6 +1,6 @@
 import { documentedOperations } from '@agentkit-mcp/core/openapi';
 import { describe, expect, it } from 'vitest';
-import { ENDPOINT_KEYS, OPTIONAL_PATHS } from '../src/app/api.js';
+import { ENDPOINT_KEYS } from '../src/app/api.js';
 
 describe('console API contract', () => {
   it('calls only routes the OpenAPI document describes', () => {
@@ -13,8 +13,8 @@ describe('console API contract', () => {
     expect(new Set(ENDPOINT_KEYS).size).toBe(ENDPOINT_KEYS.length);
   });
 
-  it('only probes routes outside the typed contract', () => {
-    const documented = new Set(documentedOperations());
-    for (const path of Object.values(OPTIONAL_PATHS)) expect(documented.has(`GET ${path}`)).toBe(false);
+  it('reads the health snapshot and Attention Inbox through the typed contract', () => {
+    expect(ENDPOINT_KEYS).toContain('GET /observability/health/snapshot');
+    expect(ENDPOINT_KEYS).toContain('GET /observability/incidents');
   });
 });

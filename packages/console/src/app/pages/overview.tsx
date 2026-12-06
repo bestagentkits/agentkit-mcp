@@ -1,5 +1,4 @@
 import type { ApprovalView, ConnectionView, DiagnosticRecord } from '@agentkit-mcp/core/console-api';
-import { OPTIONAL_PATHS } from '../api.js';
 import { DataTable, KeyValues, Locked, Panel, RefreshButton, Resource, Status, Time, useNow } from '../components.js';
 import { connectionTone, holds, outcomeTone } from '../format.js';
 import { href, segment } from '../router.js';
@@ -32,7 +31,7 @@ export function OverviewPage() {
     REFRESH_MS,
   );
   const audit = useResource(read ? () => client.get('GET /observability/audit', {}, { limit: 10 }) : null, [read]);
-  const incidents = useResource(read ? () => client.probe(OPTIONAL_PATHS.incidents) : null, [read]);
+  const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read]);
 
   const busy = healthz.loading || overview.loading || health.loading || approvals.loading;
   const refreshAll = () => {

@@ -5,6 +5,7 @@
  */
 import type * as z from 'zod/v4';
 import type { CapabilitiesDocument } from '../capabilities.js';
+import type { HealthSnapshot, IncidentPage } from '../observability/attention-views.js';
 import type { TracePage, TraceSearchQuery, TraceView } from '../observability/trace-views.js';
 import type {
   AuditPage,
@@ -44,3 +45,5 @@ export type TraceSpan = TraceViewData['spans'][number];
 export type ErrorEnvelope = z.infer<typeof S.ErrorEnvelope>;
 export type AuditQuery = z.input<typeof AuditSearchQuery>;
 export type TraceQuery = z.input<typeof TraceSearchQuery>;
+export type HealthSnapshotView = z.infer<typeof HealthSnapshot>;
+export type IncidentPageView = z.infer<typeof IncidentPage>;
