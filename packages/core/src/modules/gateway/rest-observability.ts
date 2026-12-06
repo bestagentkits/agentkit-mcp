@@ -6,6 +6,8 @@ import { logFailure } from '../../observability/log-line.js';
 import { ObservabilityQueryError, type ObservabilityService } from '../../observability/query-service.js';
 import type { TraceQueryService } from '../../observability/trace-query.js';
 import { TraceId, TraceSearchQuery } from '../../observability/trace-views.js';
+import type { UsageService } from '../../observability/usage-query.js';
+import { UsageExportQuery, UsageQuery, UsageToolsQuery } from '../../observability/usage-views.js';
 import { AuditSearchQuery, ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
@@ -14,13 +16,18 @@ import {
   observabilityFor,
   type RetentionWindows,
   tracesFor,
+  usageFor,
 } from './observability-tools.js';
 import { rateLimitMessage } from './rate-limit.js';
 import { type ApiEnv, apiError } from './rest-helpers.js';
 
 /** The management API's variables plus the caller's observability service. */
 interface ObservabilityEnv {
-  Variables: ApiEnv['Variables'] & { observability: ObservabilityService; traces: TraceQueryService };
+  Variables: ApiEnv['Variables'] & {
+    observability: ObservabilityService;
+    traces: TraceQueryService;
+    usage: UsageService;
+  };
 }
 
 /** Query parameters that are numbers on the wire; everything else is validated as text. */
@@ -134,6 +141,7 @@ export function registerObservabilityRoutes(
     }
     c.set('observability', observabilityFor(gateway, retention));
     c.set('traces', tracesFor(gateway));
+    c.set('usage', usageFor(gateway, retention));
     await next();
   });
 
@@ -192,6 +200,28 @@ export function registerObservabilityRoutes(
   api.get('/health', (c) => answer(c, () => c.var.observability.health(c.var.principal.subject)));
 
   api.get('/telemetry', (c) => answer(c, async () => c.var.observability.telemetryStatus()));
+
+  api.get('/telemetry/controls', (c) => answer(c, async () => c.var.usage.controls()));
+
+  api.get('/usage', async (c) => {
+    const input = parseQuery(c, UsageQuery);
+    if (input instanceof Response) return input;
+    return answer(c, () => c.var.usage.report(c.var.principal.subject, input));
+  });
+
+  api.get('/usage/tools', async (c) => {
+    const input = parseQuery(c, UsageToolsQuery);
+    if (input instanceof Response) return input;
+    return answer(c, () => c.var.usage.tools(c.var.principal.subject, input));
+  });
+
+  api.get('/usage/export', async (c) => {
+    const input = parseQuery(c, UsageExportQuery);
+    if (input instanceof Response) return input;
+    return answer(c, () => c.var.usage.exportReport(c.var.principal.subject, input));
+  });
+
+  api.get('/usage/dictionary', (c) => answer(c, async () => c.var.usage.dictionary()));
 
   // Anything else under this prefix is answered here, after the gate, never by the management API.
   api.all('*', (c) => apiError(c, 404, 'not_found', 'No such route'));

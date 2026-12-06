@@ -71,6 +71,18 @@ import {
   TraceView,
 } from '../observability/trace-views.js';
 import {
+  DEFAULT_USAGE_WINDOW_DAYS,
+  MAX_USAGE_DRILLDOWN_TOOLS,
+  MAX_USAGE_WINDOW_DAYS,
+  TelemetryControls,
+  USAGE_EXPORT_FORMATS,
+  USAGE_VIA,
+  UsageDictionaryView,
+  UsageExport,
+  UsageReport,
+  UsageToolPage,
+} from '../observability/usage-views.js';
+import {
   ACTION_FILTER_PATTERN,
   AUDIT_POLL_BACKLOG_SECONDS,
   AUDIT_POLL_INTERVAL_SECONDS,
@@ -282,6 +294,11 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ObservabilityHealth,
   TracePage,
   TraceView,
+  UsageReport,
+  UsageToolPage,
+  UsageExport,
+  UsageDictionaryView,
+  TelemetryControls,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -1375,6 +1392,10 @@ const OBSERVABILITY_WINDOW = `\`since\` and \`until\` are RFC 3339 date-times (a
 
 const TRACE_STORAGE = `Traces are stored locally, sampled and capped: requests a verified token made only, a failure first, then a refusal or a request of at least ${SLOW_TRACE_MS} ms, then ${SUCCESS_TRACE_SAMPLE_RATIO * 100}% of the rest, at most ${MAX_TRACES_PER_OWNER} per owner, kept ${TRACE_RETENTION_DAYS} days; no trace is guaranteed to be stored.`;
 
+const USAGE_WINDOW = `\`since\` and \`until\` are RFC 3339 date-times (any offset; answers are UTC). \`until\` defaults to now and never passes it, \`since\` to ${DEFAULT_USAGE_WINDOW_DAYS} days before \`until\`, and one usage window spans at most ${MAX_USAGE_WINDOW_DAYS} days.`;
+const USAGE_FIGURES =
+  "Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0), and cost stays unknown.";
+
 /** The read-only diagnostics API (`observability:read`); every answer is the token subject's own. */
 const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
   {
@@ -1512,6 +1533,60 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
     access: 'observability',
     ok: { 200: 'TraceView' },
     errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/observability/usage',
+    operationId: 'getObservabilityUsage',
+    tag: 'observability',
+    summary: "Report the caller's own usage over a window, optionally compared with the window before",
+    description: `${USAGE_WINDOW} ${USAGE_FIGURES} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_usage\`.`,
+    access: 'observability',
+    query: ['usageSince', 'until', 'compare'],
+    ok: { 200: 'UsageReport' },
+  },
+  {
+    method: 'get',
+    path: '/observability/usage/tools',
+    operationId: 'listObservabilityUsageTools',
+    tag: 'observability',
+    summary: "List the caller's tool call counts by connection and tool, most attempted first",
+    description: `${USAGE_WINDOW} At most ${MAX_USAGE_DRILLDOWN_TOOLS} tools; page with \`nextCursor\` (sealed, bound to the caller, the window and the filters, which a later page may repeat but not change). ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_list_usage_tools\`.`,
+    access: 'observability',
+    query: ['usageSince', 'until', 'usageConnectionId', 'usageVia', 'pageLimit', 'cursor'],
+    ok: { 200: 'UsageToolPage' },
+    errors: { 400: ['invalid_cursor'] },
+  },
+  {
+    method: 'get',
+    path: '/observability/usage/export',
+    operationId: 'exportObservabilityUsage',
+    tag: 'observability',
+    summary: "Export the caller's usage report as sanitized CSV or JSON text",
+    description: `${USAGE_WINDOW} Aggregates only, no records; CSV cells that could start a formula are prefixed with an apostrophe. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_export_usage\`.`,
+    access: 'observability',
+    query: ['usageSince', 'until', 'compare', 'exportFormat'],
+    ok: { 200: 'UsageExport' },
+  },
+  {
+    method: 'get',
+    path: '/observability/usage/dictionary',
+    operationId: 'getObservabilityUsageDictionary',
+    tag: 'observability',
+    summary: 'Read the versioned usage data dictionary and event catalog',
+    description: `${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_usage_dictionary\`.`,
+    access: 'observability',
+    ok: { 200: 'UsageDictionaryView' },
+  },
+  {
+    method: 'get',
+    path: '/observability/telemetry/controls',
+    operationId: 'getObservabilityTelemetryControls',
+    tag: 'observability',
+    summary: 'Show local diagnostics, OTLP export and product analytics (off and absent) in one view',
+    description: `Read-only: settings are operator environment only. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_telemetry_controls\`.`,
+    access: 'observability',
+    ok: { 200: 'TelemetryControls' },
   },
 ];
 
@@ -1687,6 +1762,40 @@ const QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: 'Only requests that took at least this many milliseconds',
     schema: { type: 'integer', minimum: 0, maximum: MAX_DURATION_FILTER_MS },
+  },
+  usageSince: {
+    name: 'since',
+    in: 'query',
+    required: false,
+    description: `Start of the window (inclusive); defaults to ${DEFAULT_USAGE_WINDOW_DAYS} days before until`,
+    schema: { type: 'string', format: 'date-time' },
+  },
+  compare: {
+    name: 'compare',
+    in: 'query',
+    required: false,
+    description: '`previous`: also compare the headline figures with the window of the same length just before',
+    schema: { type: 'string', enum: ['previous'] },
+  },
+  usageConnectionId: {
+    name: 'connectionId',
+    in: 'query',
+    required: false,
+    description: 'Only calls to this connection',
+    schema: { type: 'string', minLength: 1, maxLength: 128 },
+  },
+  usageVia: {
+    name: 'via',
+    in: 'query',
+    required: false,
+    description: 'Only calls through mcp_call_tool (`meta`) or a direct tool (`direct`)',
+    schema: { type: 'string', enum: [...USAGE_VIA] },
+  },
+  exportFormat: {
+    name: 'format',
+    in: 'query',
+    required: true,
+    schema: { type: 'string', enum: [...USAGE_EXPORT_FORMATS] },
   },
 };
 

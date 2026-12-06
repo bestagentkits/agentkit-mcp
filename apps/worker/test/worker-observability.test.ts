@@ -5,7 +5,9 @@ import {
   createObservabilityService,
   createTraceQueryService,
   createTraceStore,
+  createUsageService,
   sqlAuditSink,
+  type UsageToolsCursor,
 } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { describe, expect, it, vi } from 'vitest';
@@ -158,5 +160,37 @@ describe('worker observability', () => {
     const view = await traces.getTrace('user-1', traceId);
     expect(view?.requests.map((request) => request.spanId)).toEqual(['1'.repeat(16)]);
     expect(await traces.getTrace('user-3', traceId)).toBeNull();
+
+    // Usage reads the same records on the same schema, owner-bound and with every source on.
+    await sqlAuditSink(db).record(
+      { subject: 'user-1', clientId: 'client-1', scopes: [], expiresAt: 0, kind: 'user' },
+      {
+        action: 'gateway.tool.invoke',
+        outcome: 'success',
+        detail: { connectionId: 'conn-1', tool: 'echo', durationMs: 4 },
+      },
+    );
+    const usage = createUsageService({
+      db,
+      now: () => now + 1000,
+      cursors: plainCodec<UsageToolsCursor>(),
+      retentionDays: 90,
+      diagnosticRetentionDays: 7,
+      eventsEnabled: true,
+      localTraces: true,
+      // The controls view is not read here; this test checks the SQL on the Worker schema.
+      telemetryStatus: () => {
+        throw new Error('not read');
+      },
+    });
+    const report = await usage.report('user-1', { compare: 'previous' });
+    const value = (measure: string) => report.figures.find((entry) => entry.measure === measure)?.value;
+    expect(value('tools.invoke.attempted')).toBe(1);
+    expect(value('requests.stored_traces')).toBe(1);
+    expect(value('events.deliveries.delivered')).toBe(0);
+    expect((await usage.tools('user-1', {})).items.map((row) => row.tool)).toEqual(['echo']);
+    expect(value('cost.attributed')).toBeNull();
+    const other = await usage.report('user-3', {});
+    expect(other.figures.find((entry) => entry.measure === 'requests.stored_traces')?.value).toBe(0);
   });
 });

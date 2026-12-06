@@ -7446,6 +7446,402 @@ paths:
         - "observability:read"
       x-rate-limit-buckets:
         - observability_query
+  /observability/usage:
+    get:
+      operationId: getObservabilityUsage
+      tags:
+        - observability
+      summary: "Report the caller's own usage over a window, optionally compared with the window before"
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0), and cost stays unknown. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_usage`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 7 days before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+        - name: compare
+          in: query
+          required: false
+          description: "`previous`: also compare the headline figures with the window of the same length just before"
+          schema:
+            type: string
+            enum:
+              - previous
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/UsageReport"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/usage/tools:
+    get:
+      operationId: listObservabilityUsageTools
+      tags:
+        - observability
+      summary: "List the caller's tool call counts by connection and tool, most attempted first"
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. At most 200 tools; page with `nextCursor` (sealed, bound to the caller, the window and the filters, which a later page may repeat but not change). Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_usage_tools`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 7 days before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+        - name: connectionId
+          in: query
+          required: false
+          description: "Only calls to this connection"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: via
+          in: query
+          required: false
+          description: "Only calls through mcp_call_tool (`meta`) or a direct tool (`direct`)"
+          schema:
+            type: string
+            enum:
+              - meta
+              - direct
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: "`nextCursor` of the previous page"
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/UsageToolPage"
+        "400":
+          description: "Invalid request: `invalid_cursor`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_cursor
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/usage/export:
+    get:
+      operationId: exportObservabilityUsage
+      tags:
+        - observability
+      summary: "Export the caller's usage report as sanitized CSV or JSON text"
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. Aggregates only, no records; CSV cells that could start a formula are prefixed with an apostrophe. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_export_usage`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 7 days before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+        - name: compare
+          in: query
+          required: false
+          description: "`previous`: also compare the headline figures with the window of the same length just before"
+          schema:
+            type: string
+            enum:
+              - previous
+        - name: format
+          in: query
+          required: true
+          schema:
+            type: string
+            enum:
+              - csv
+              - json
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/UsageExport"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/usage/dictionary:
+    get:
+      operationId: getObservabilityUsageDictionary
+      tags:
+        - observability
+      summary: "Read the versioned usage data dictionary and event catalog"
+      description: "Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_usage_dictionary`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/UsageDictionaryView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/telemetry/controls:
+    get:
+      operationId: getObservabilityTelemetryControls
+      tags:
+        - observability
+      summary: "Show local diagnostics, OTLP export and product analytics (off and absent) in one view"
+      description: "Read-only: settings are operator environment only. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_telemetry_controls`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TelemetryControls"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
 components:
   securitySchemes:
     bearerAuth:
@@ -11915,6 +12311,977 @@ components:
         - sampling
         - partial
         - partialReasons
+      additionalProperties: false
+    UsageReport:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: usage/v1
+        dictionaryVersion:
+          type: integer
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        computedAt:
+          type: string
+          description: "When this answer was computed from the records (on read, not a cached rollup)"
+        retentionDays:
+          type: integer
+          description: "Days audit records are kept on this instance"
+        figures:
+          type: array
+          items:
+            type: object
+            properties:
+              measure:
+                type: string
+                description: "Measure id in the usage data dictionary"
+              value:
+                description: "null when unavailable; never 0 in place of unknown"
+                type:
+                  - number
+                  - "null"
+              unit:
+                type: string
+                enum:
+                  - count
+                  - ratio
+                  - ms
+                  - bytes
+                  - currency
+              availability:
+                type: string
+                enum:
+                  - measured
+                  - sampled
+                  - unavailable
+              provenance:
+                type: string
+                enum:
+                  - audit_events
+                  - trace_summaries
+                  - jobs
+                  - event_deliveries
+                  - artifacts
+                  - none
+                description: "The operational record the figure is read from"
+              freshness:
+                type: string
+                enum:
+                  - live
+                  - after_response
+                  - not_applicable
+              coverage:
+                type: object
+                properties:
+                  complete:
+                    type: boolean
+                    description: "False when the figure may leave out activity; reasons says why"
+                  reasons:
+                    type: array
+                    items:
+                      type: string
+                      enum:
+                        - sampled
+                        - retention
+                        - expires
+                        - capped
+                        - feature_off
+                        - not_recorded
+                        - insufficient_sample
+                required:
+                  - complete
+                  - reasons
+                additionalProperties: false
+              denominator:
+                description: "Measure id a rate divides by; null for anything but a rate"
+                type:
+                  - string
+                  - "null"
+              sampleSize:
+                anyOf:
+                  - type: integer
+                  - type: "null"
+                description: "Observations behind a percentile; null for other figures"
+            required:
+              - measure
+              - value
+              - unit
+              - availability
+              - provenance
+              - freshness
+              - coverage
+              - denominator
+              - sampleSize
+            additionalProperties: false
+        tools:
+          type: object
+          properties:
+            items:
+              type: array
+              items:
+                type: object
+                properties:
+                  connectionId:
+                    description: "null for refusals recorded before a connection was resolved"
+                    type:
+                      - string
+                      - "null"
+                  tool:
+                    description: "Scrubbed and neutralized tool name; null when none was resolved"
+                    type:
+                      - string
+                      - "null"
+                  attempted:
+                    type: integer
+                  direct:
+                    type: integer
+                    description: "Attempts through a directly listed tool; the rest went through mcp_call_tool"
+                  succeeded:
+                    type: integer
+                  toolError:
+                    type: integer
+                  failed:
+                    type: integer
+                  denied:
+                    type: integer
+                  approvalRequired:
+                    type: integer
+                required:
+                  - connectionId
+                  - tool
+                  - attempted
+                  - direct
+                  - succeeded
+                  - toolError
+                  - failed
+                  - denied
+                  - approvalRequired
+                additionalProperties: false
+              description: "At most 20 tools, most attempted first"
+            distinctTools:
+              type: integer
+              description: "Distinct (connection, tool) pairs with attempts in the window"
+            other:
+              anyOf:
+                - type: object
+                  properties:
+                    attempted:
+                      type: integer
+                    direct:
+                      type: integer
+                      description: "Attempts through a directly listed tool; the rest went through mcp_call_tool"
+                    succeeded:
+                      type: integer
+                    toolError:
+                      type: integer
+                    failed:
+                      type: integer
+                    denied:
+                      type: integer
+                    approvalRequired:
+                      type: integer
+                  required:
+                    - attempted
+                    - direct
+                    - succeeded
+                    - toolError
+                    - failed
+                    - denied
+                    - approvalRequired
+                  additionalProperties: false
+                - type: "null"
+              description: "Everything past the listed tools; null when nothing was folded"
+          required:
+            - items
+            - distinctTools
+            - other
+          additionalProperties: false
+        errorCodes:
+          type: object
+          properties:
+            items:
+              type: array
+              items:
+                type: object
+                properties:
+                  errorCode:
+                    type: string
+                  errors:
+                    type: integer
+                  denials:
+                    type: integer
+                required:
+                  - errorCode
+                  - errors
+                  - denials
+                additionalProperties: false
+              description: "At most 20 codes, most frequent first"
+            other:
+              anyOf:
+                - type: object
+                  properties:
+                    errors:
+                      type: integer
+                    denials:
+                      type: integer
+                  required:
+                    - errors
+                    - denials
+                  additionalProperties: false
+                - type: "null"
+              description: "Everything past the listed codes; null when nothing was folded"
+          required:
+            - items
+            - other
+          additionalProperties: false
+        daily:
+          type: array
+          items:
+            type: object
+            properties:
+              day:
+                type: string
+                description: "UTC day, YYYY-MM-DD"
+              attempted:
+                type: integer
+              succeeded:
+                type: integer
+              toolError:
+                type: integer
+              failed:
+                type: integer
+              denied:
+                type: integer
+            required:
+              - day
+              - attempted
+              - succeeded
+              - toolError
+              - failed
+              - denied
+            additionalProperties: false
+          description: "Tool call attempts by UTC day; days without attempts are left out"
+        comparison:
+          anyOf:
+            - type: object
+              properties:
+                window:
+                  type: object
+                  properties:
+                    since:
+                      type: string
+                    until:
+                      type: string
+                  required:
+                    - since
+                    - until
+                  additionalProperties: false
+                partial:
+                  type: boolean
+                  description: "True when the earlier window reaches past the retention horizon"
+                changes:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      measure:
+                        type: string
+                      current:
+                        type:
+                          - number
+                          - "null"
+                      previous:
+                        type:
+                          - number
+                          - "null"
+                      delta:
+                        description: "current minus previous; null when either is unavailable"
+                        type:
+                          - number
+                          - "null"
+                    required:
+                      - measure
+                      - current
+                      - previous
+                      - delta
+                    additionalProperties: false
+              required:
+                - window
+                - partial
+                - changes
+              additionalProperties: false
+            - type: "null"
+        cost:
+          type: object
+          properties:
+            status:
+              type: string
+              enum:
+                - unknown
+              description: "Always `unknown` today: no measured provider usage or documented rate exists"
+            amount:
+              type: "null"
+            currency:
+              type: "null"
+            basis:
+              type: "null"
+              description: "`measured` or `estimate` once a source exists; null while unknown"
+            rateVersion:
+              type: "null"
+            reason:
+              type: string
+          required:
+            - status
+            - amount
+            - currency
+            - basis
+            - rateVersion
+            - reason
+          additionalProperties: false
+          description: "Cost attribution. Unknown cost stays unknown: never estimated from inferred billing and never zero"
+        partial:
+          type: boolean
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - capped
+              - sampled
+              - feature_off
+      required:
+        - schema
+        - dictionaryVersion
+        - window
+        - computedAt
+        - retentionDays
+        - figures
+        - tools
+        - errorCodes
+        - daily
+        - comparison
+        - cost
+        - partial
+        - partialReasons
+      additionalProperties: false
+    UsageToolPage:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: usage/v1
+        dictionaryVersion:
+          type: integer
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        retentionDays:
+          type: integer
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              connectionId:
+                description: "null for refusals recorded before a connection was resolved"
+                type:
+                  - string
+                  - "null"
+              tool:
+                description: "Scrubbed and neutralized tool name; null when none was resolved"
+                type:
+                  - string
+                  - "null"
+              attempted:
+                type: integer
+              direct:
+                type: integer
+                description: "Attempts through a directly listed tool; the rest went through mcp_call_tool"
+              succeeded:
+                type: integer
+              toolError:
+                type: integer
+              failed:
+                type: integer
+              denied:
+                type: integer
+              approvalRequired:
+                type: integer
+            required:
+              - connectionId
+              - tool
+              - attempted
+              - direct
+              - succeeded
+              - toolError
+              - failed
+              - denied
+              - approvalRequired
+            additionalProperties: false
+        nextCursor:
+          type:
+            - string
+            - "null"
+        partial:
+          type: boolean
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - capped
+              - sampled
+              - feature_off
+          description: "`capped`: more than 200 tools had attempts, and the drilldown stops there"
+      required:
+        - schema
+        - dictionaryVersion
+        - window
+        - retentionDays
+        - items
+        - nextCursor
+        - partial
+        - partialReasons
+      additionalProperties: false
+    UsageExport:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: usage/v1
+        format:
+          type: string
+          enum:
+            - csv
+            - json
+        mediaType:
+          type: string
+          enum:
+            - text/csv
+            - application/json
+        filename:
+          type: string
+        content:
+          type: string
+          description: "The sanitized report: aggregates only, no records, ids of other owners or instance-wide counts; CSV cells that could start a formula are prefixed with an apostrophe"
+      required:
+        - schema
+        - format
+        - mediaType
+        - filename
+        - content
+      additionalProperties: false
+    UsageDictionaryView:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: usage/v1
+        dictionaryVersion:
+          type: integer
+        units:
+          type: array
+          items:
+            type: string
+        availability:
+          type: array
+          items:
+            type: string
+        coverageReasons:
+          type: array
+          items:
+            type: string
+        percentiles:
+          type: array
+          items:
+            type: object
+            properties:
+              percentile:
+                type: number
+              minSampleSize:
+                type: integer
+            required:
+              - percentile
+              - minSampleSize
+            additionalProperties: false
+        measures:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              unit:
+                type: string
+                enum:
+                  - count
+                  - ratio
+                  - ms
+                  - bytes
+                  - currency
+              counts:
+                type:
+                  - string
+                  - "null"
+              description:
+                type: string
+              denominator:
+                type:
+                  - string
+                  - "null"
+              provenance:
+                type: string
+                enum:
+                  - audit_events
+                  - trace_summaries
+                  - jobs
+                  - event_deliveries
+                  - artifacts
+                  - none
+              availability:
+                type: string
+                enum:
+                  - measured
+                  - sampled
+                  - unavailable
+              caveats:
+                type: array
+                items:
+                  type: string
+            required:
+              - id
+              - unit
+              - counts
+              - description
+              - denominator
+              - provenance
+              - availability
+              - caveats
+            additionalProperties: false
+        events:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              source:
+                type: string
+                enum:
+                  - audit_events
+                  - trace_summaries
+                  - jobs
+                  - event_deliveries
+                  - artifacts
+                  - none
+              fields:
+                type: array
+                items:
+                  type: string
+              measures:
+                type: array
+                items:
+                  type: string
+            required:
+              - name
+              - source
+              - fields
+              - measures
+            additionalProperties: false
+        neverRead:
+          type: array
+          items:
+            type: string
+      required:
+        - schema
+        - dictionaryVersion
+        - units
+        - availability
+        - coverageReasons
+        - percentiles
+        - measures
+        - events
+        - neverRead
+      additionalProperties: false
+    TelemetryControls:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: usage/v1
+        localDiagnostics:
+          type: object
+          properties:
+            enabled:
+              type: boolean
+              const: true
+              description: "Security audit and local diagnostics are always on; turning export off never disables them"
+            auditRetentionDays:
+              type: integer
+            diagnosticRetentionDays:
+              type: integer
+            localTraces:
+              type: object
+              properties:
+                storing:
+                  type: boolean
+                  description: "Whether this instance stores sampled request traces for the Trace Explorer"
+                recording:
+                  anyOf:
+                    - type: object
+                      properties:
+                        scope:
+                          type: string
+                          const: process
+                          description: "Counted in memory by the answering Worker isolate or Node process"
+                        since:
+                          type: string
+                          description: "When this process started counting"
+                        failed:
+                          type: integer
+                          description: "Trace writes that failed; the requests themselves were unaffected"
+                        lastFailureAt:
+                          description: "When the last trace write failed, or null"
+                          type:
+                            - string
+                            - "null"
+                      required:
+                        - scope
+                        - since
+                        - failed
+                        - lastFailureAt
+                      additionalProperties: false
+                    - type: "null"
+                  description: "What the trace recorder of this process did; null when traces are not stored. Not specific to you"
+                successSampleRatio:
+                  type: number
+                slowThresholdMs:
+                  type: integer
+                maxTracesPerOwner:
+                  type: integer
+                retentionDays:
+                  type: integer
+              required:
+                - storing
+                - recording
+                - successSampleRatio
+                - slowThresholdMs
+                - maxTracesPerOwner
+                - retentionDays
+              additionalProperties: false
+              description: "Local trace storage, independent of any collector: errors first, then refusals and slow requests, then a sample of the rest, capped per owner"
+            configuredBy:
+              type: string
+              const: operator_env
+          required:
+            - enabled
+            - auditRetentionDays
+            - diagnosticRetentionDays
+            - localTraces
+            - configuredBy
+          additionalProperties: false
+          description: "Control 1: the necessary security audit and local operational diagnostics, with their retention and quotas"
+        otlpExport:
+          type: object
+          properties:
+            collector:
+              anyOf:
+                - type: object
+                  properties:
+                    endpointHost:
+                      type: string
+                      description: "Host of the OTLP collector; never its headers or path"
+                    headersConfigured:
+                      type: boolean
+                      description: "Whether export headers (a collector key) are set; never their values"
+                  required:
+                    - endpointHost
+                    - headersConfigured
+                  additionalProperties: false
+                - type: "null"
+              description: "The operator-configured OTLP collector, or null when no signal is exported"
+            traces:
+              type: object
+              properties:
+                exporting:
+                  type: boolean
+                protocol:
+                  type:
+                    - string
+                    - "null"
+                endpointHost:
+                  description: "Host of the OTLP collector; never its headers or path"
+                  type:
+                    - string
+                    - "null"
+                unauthenticatedSampleRatio:
+                  description: "Share of unauthenticated requests exported; authenticated requests and errors are always exported"
+                  type:
+                    - number
+                    - "null"
+                health:
+                  anyOf:
+                    - type: object
+                      properties:
+                        scope:
+                          type: string
+                          const: process
+                          description: "Kept in memory by the answering Worker isolate or Node process"
+                        lastSuccessAt:
+                          description: "When this process last delivered a batch of the signal, or null"
+                          type:
+                            - string
+                            - "null"
+                        lastFailureAt:
+                          description: "When the last export of the signal failed, or null"
+                          type:
+                            - string
+                            - "null"
+                        lastFailureClass:
+                          anyOf:
+                            - type: string
+                              enum:
+                                - timeout
+                                - network
+                                - http_429
+                                - http_4xx
+                                - http_5xx
+                                - redirect
+                                - blocked_destination
+                            - type: "null"
+                          description: "Why the last export failed; a fixed class, never the collector answer"
+                        lastDropAt:
+                          description: "When this process last dropped an item of the signal (queue full, oversized or given up), or null"
+                          type:
+                            - string
+                            - "null"
+                        dropping:
+                          type: boolean
+                          description: "Whether export is losing data now: the last drop is no older than the last delivery"
+                        queuePressure:
+                          type: number
+                          description: "How full the export queue is, 0 to 1 in tenths"
+                      required:
+                        - scope
+                        - lastSuccessAt
+                        - lastFailureAt
+                        - lastFailureClass
+                        - lastDropAt
+                        - dropping
+                        - queuePressure
+                      additionalProperties: false
+                    - type: "null"
+                  description: "What the exporter of this process did for the signal; null when the signal is not exported. Not specific to you"
+              required:
+                - exporting
+                - protocol
+                - endpointHost
+                - unauthenticatedSampleRatio
+                - health
+              additionalProperties: false
+            metrics:
+              type: object
+              properties:
+                exporting:
+                  type: boolean
+                  description: "Operation duration metrics; every request counts, whatever trace sampling decides"
+                health:
+                  anyOf:
+                    - type: object
+                      properties:
+                        scope:
+                          type: string
+                          const: process
+                          description: "Kept in memory by the answering Worker isolate or Node process"
+                        lastSuccessAt:
+                          description: "When this process last delivered a batch of the signal, or null"
+                          type:
+                            - string
+                            - "null"
+                        lastFailureAt:
+                          description: "When the last export of the signal failed, or null"
+                          type:
+                            - string
+                            - "null"
+                        lastFailureClass:
+                          anyOf:
+                            - type: string
+                              enum:
+                                - timeout
+                                - network
+                                - http_429
+                                - http_4xx
+                                - http_5xx
+                                - redirect
+                                - blocked_destination
+                            - type: "null"
+                          description: "Why the last export failed; a fixed class, never the collector answer"
+                        lastDropAt:
+                          description: "When this process last dropped an item of the signal (queue full, oversized or given up), or null"
+                          type:
+                            - string
+                            - "null"
+                        dropping:
+                          type: boolean
+                          description: "Whether export is losing data now: the last drop is no older than the last delivery"
+                        queuePressure:
+                          type: number
+                          description: "How full the export queue is, 0 to 1 in tenths"
+                      required:
+                        - scope
+                        - lastSuccessAt
+                        - lastFailureAt
+                        - lastFailureClass
+                        - lastDropAt
+                        - dropping
+                        - queuePressure
+                      additionalProperties: false
+                    - type: "null"
+                  description: "What the exporter of this process did for the signal; null when the signal is not exported. Not specific to you"
+              required:
+                - exporting
+                - health
+              additionalProperties: false
+            logs:
+              type: object
+              properties:
+                exporting:
+                  type: boolean
+                  description: "The scrubbed `log/v1` lines"
+                health:
+                  anyOf:
+                    - type: object
+                      properties:
+                        scope:
+                          type: string
+                          const: process
+                          description: "Kept in memory by the answering Worker isolate or Node process"
+                        lastSuccessAt:
+                          description: "When this process last delivered a batch of the signal, or null"
+                          type:
+                            - string
+                            - "null"
+                        lastFailureAt:
+                          description: "When the last export of the signal failed, or null"
+                          type:
+                            - string
+                            - "null"
+                        lastFailureClass:
+                          anyOf:
+                            - type: string
+                              enum:
+                                - timeout
+                                - network
+                                - http_429
+                                - http_4xx
+                                - http_5xx
+                                - redirect
+                                - blocked_destination
+                            - type: "null"
+                          description: "Why the last export failed; a fixed class, never the collector answer"
+                        lastDropAt:
+                          description: "When this process last dropped an item of the signal (queue full, oversized or given up), or null"
+                          type:
+                            - string
+                            - "null"
+                        dropping:
+                          type: boolean
+                          description: "Whether export is losing data now: the last drop is no older than the last delivery"
+                        queuePressure:
+                          type: number
+                          description: "How full the export queue is, 0 to 1 in tenths"
+                      required:
+                        - scope
+                        - lastSuccessAt
+                        - lastFailureAt
+                        - lastFailureClass
+                        - lastDropAt
+                        - dropping
+                        - queuePressure
+                      additionalProperties: false
+                    - type: "null"
+                  description: "What the exporter of this process did for the signal; null when the signal is not exported. Not specific to you"
+              required:
+                - exporting
+                - health
+              additionalProperties: false
+            configuredBy:
+              type: string
+              const: operator_env
+          required:
+            - collector
+            - traces
+            - metrics
+            - logs
+            - configuredBy
+          additionalProperties: false
+          description: "Control 2: optional, operator-configured OTLP export per signal; unset means off"
+        productAnalytics:
+          type: object
+          properties:
+            enabled:
+              type: boolean
+              const: false
+            receiver:
+              type: "null"
+              description: "No product analytics receiver exists"
+            outboundCalls:
+              type: boolean
+              const: false
+              description: "Nothing is sent to any analytics collector"
+            configurable:
+              type: boolean
+              const: false
+              description: "There is no setting that turns it on"
+            description:
+              type: string
+          required:
+            - enabled
+            - receiver
+            - outboundCalls
+            - configurable
+            - description
+          additionalProperties: false
+          description: "Control 3: first-party product analytics, off and absent"
+        changes:
+          type: object
+          properties:
+            api:
+              type: "null"
+              description: "No API changes telemetry settings"
+            description:
+              type: string
+          required:
+            - api
+            - description
+          additionalProperties: false
+          description: "How these settings change"
+      required:
+        - schema
+        - localDiagnostics
+        - otlpExport
+        - productAnalytics
+        - changes
       additionalProperties: false
     CredentialInput:
       oneOf:

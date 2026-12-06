@@ -2,7 +2,12 @@ import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
-import { sealedAuditCursorCodecs, sealedCursorCodec, sealedTraceCursorCodec } from '../../observability/cursor.js';
+import {
+  sealedAuditCursorCodecs,
+  sealedCursorCodec,
+  sealedTraceCursorCodec,
+  sealedUsageCursorCodec,
+} from '../../observability/cursor.js';
 import {
   createObservabilityService,
   ObservabilityQueryError,
@@ -10,6 +15,17 @@ import {
 } from '../../observability/query-service.js';
 import { createTraceQueryService, type TraceQueryService } from '../../observability/trace-query.js';
 import { TraceId, TracePage, TraceSearchQuery, TraceView } from '../../observability/trace-views.js';
+import { createUsageService, type UsageService } from '../../observability/usage-query.js';
+import {
+  TelemetryControls,
+  UsageDictionaryView,
+  UsageExport,
+  UsageExportQuery,
+  UsageQuery,
+  UsageReport,
+  UsageToolPage,
+  UsageToolsQuery,
+} from '../../observability/usage-views.js';
 import {
   AuditPage,
   AuditSearchQuery,
@@ -40,6 +56,11 @@ export const OBSERVABILITY_TOOL_NAMES = [
   'observability_get_telemetry_status',
   'observability_search_traces',
   'observability_get_trace',
+  'observability_get_usage',
+  'observability_list_usage_tools',
+  'observability_export_usage',
+  'observability_get_usage_dictionary',
+  'observability_get_telemetry_controls',
 ] as const;
 
 /** The audit action a refused observability query is recorded under (first refusal per window). */
@@ -70,6 +91,21 @@ export function observabilityFor(ctx: GatewayContext, retention: RetentionWindow
 /** The Trace Explorer over this gateway's stored traces, with cursors sealed by its keyring. */
 export function tracesFor(ctx: GatewayContext): TraceQueryService {
   return createTraceQueryService({ db: ctx.db, now: ctx.now, cursors: sealedTraceCursorCodec(ctx.vault) });
+}
+
+/** Usage analytics of the caller, computed on read from this gateway's own records of that owner. */
+export function usageFor(ctx: GatewayContext, retention: RetentionWindows): UsageService {
+  const status = observabilityFor(ctx, retention);
+  return createUsageService({
+    db: ctx.db,
+    now: ctx.now,
+    cursors: sealedUsageCursorCodec(ctx.vault),
+    retentionDays: retention.auditRetentionDays,
+    diagnosticRetentionDays: retention.diagnosticRetentionDays,
+    eventsEnabled: ctx.config.mcpEventsEnabled,
+    localTraces: ctx.traceStore !== undefined,
+    telemetryStatus: () => status.telemetryStatus(),
+  });
 }
 
 /**
@@ -108,13 +144,15 @@ export function registerObservabilityTools(
   retention: RetentionWindows,
 ): void {
   const owner = principal.subject;
-  const run = (query: (service: ObservabilityService, traces: TraceQueryService) => Promise<CallToolResult>) =>
+  const run = (
+    query: (service: ObservabilityService, traces: TraceQueryService, usage: UsageService) => Promise<CallToolResult>,
+  ) =>
     guarded(async () => {
       const ctx = await load();
       const limited = await consumeObservabilityQuery(ctx, principal);
       if (limited) return rateLimitedToolResult(limited);
       try {
-        return await query(observabilityFor(ctx, retention), tracesFor(ctx));
+        return await query(observabilityFor(ctx, retention), tracesFor(ctx), usageFor(ctx, retention));
       } catch (error) {
         if (error instanceof ObservabilityQueryError) {
           return toolError(error.code, error.message, REMEDIATION[error.code]);
@@ -269,5 +307,79 @@ export function registerObservabilityTools(
         const view = await traces.getTrace(owner, traceId);
         return view ? jsonResult(view) : toolError('not_found', 'No stored trace with this id', TRACE_NOT_FOUND);
       }),
+  );
+  server.registerTool(
+    'observability_get_usage',
+    {
+      title: 'Usage report',
+      description:
+        'Report your own gateway usage over a window (default the last 7 days, at most 31): tool call attempts, ' +
+        'executions, successes, tool errors, failures, refusals and approvals (meta and direct), upstream time ' +
+        'percentiles when enough calls support them, error codes, top tools with an other bucket, daily counts, jobs, ' +
+        'MCP Events deliveries, artifact bytes and sampled request counts. Every figure states its unit, source, ' +
+        'freshness and coverage; a figure the gateway does not record is null, never 0, and cost stays unknown. Pass ' +
+        'compare: previous to compare with the window before. Measures are defined by observability_get_usage_dictionary.',
+      inputSchema: UsageQuery,
+      outputSchema: UsageReport,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (_service, _traces, usage) => jsonResult(await usage.report(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_list_usage_tools',
+    {
+      title: 'Usage by tool',
+      description:
+        'List your tool call counts by connection and tool in a window of at most 31 days, most attempted first, ' +
+        'optionally for one connection or only meta or direct calls, and page with nextCursor (at most 200 tools).',
+      inputSchema: UsageToolsQuery,
+      outputSchema: UsageToolPage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (_service, _traces, usage) => jsonResult(await usage.tools(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_export_usage',
+    {
+      title: 'Export a usage report',
+      description:
+        'Export your usage report as sanitized CSV or JSON text (aggregates only: no records, arguments, results, ' +
+        'credentials or other users). Save content under filename.',
+      inputSchema: UsageExportQuery,
+      outputSchema: UsageExport,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (_service, _traces, usage) => jsonResult(await usage.exportReport(owner, input))),
+  );
+
+  server.registerTool(
+    'observability_get_usage_dictionary',
+    {
+      title: 'Usage data dictionary',
+      description:
+        'Read the versioned usage data dictionary: every measure with its unit, denominator, source record and ' +
+        'caveats, the event catalog it is derived from, and what is never read.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: UsageDictionaryView,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    () => run(async (_service, _traces, usage) => jsonResult(usage.dictionary())),
+  );
+
+  server.registerTool(
+    'observability_get_telemetry_controls',
+    {
+      title: 'Telemetry controls',
+      description:
+        'Show the three telemetry controls in one view: local diagnostics and audit (always on) with their retention ' +
+        'and quotas, the operator-configured OTLP export per signal, and product analytics, which is off and absent. ' +
+        'Settings are operator environment only; nothing here changes them.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: TelemetryControls,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    () => run(async (_service, _traces, usage) => jsonResult(usage.controls())),
   );
 }
