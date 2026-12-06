@@ -5,7 +5,7 @@ import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/ind
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
-import { startUpstreamSpan, tracePolicyDecision } from '../../telemetry/instrument.js';
+import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { credentialSecrets } from '../../upstream/credential.js';
@@ -118,11 +118,15 @@ export async function invokeTool(
   // span when telemetry is on), so the observability lookup can gather them; ids only, never values.
   // Issued first, so even a rate limit refusal is recorded under it.
   const invocationId = via.invocationId ?? crypto.randomUUID();
+  const trace = traceOf(request.http?.authInfo);
+  trace?.correlate('invocation', invocationId);
   if (!via.limitConsumed) {
     const rateLimited = await consumeToolCall(ctx, principal, invocationId);
-    if (rateLimited) return rateLimited;
+    if (rateLimited) {
+      trace?.setOutcome('rate_limited');
+      return rateLimited;
+    }
   }
-  const trace = traceOf(request.http?.authInfo);
   const traceIds = trace ? parseTraceparent(trace.root.traceparent() ?? '') : undefined;
   const channel: Record<string, string> = {
     invocationId,
@@ -130,23 +134,40 @@ export async function invokeTool(
     ...(via.alias === undefined ? {} : { via: 'direct', alias: via.alias }),
   };
   // `payload` is recorded only when the deployment opts in (GatewayModuleOptions.recordAuditPayloads).
-  const audit = (event: Omit<AuditEvent, 'action'>) =>
-    ctx.audit.record(principal, {
+  // The request outcome for the local trace: a step that knows the exact code sets it first, and
+  // any other refusal this path audits is a plain `refused`.
+  const audit = (event: Omit<AuditEvent, 'action'>) => {
+    if (event.outcome === 'denied') trace?.setOutcome('refused', 'default');
+    return ctx.audit.record(principal, {
       action: 'gateway.tool.invoke',
       payload: { arguments: input.arguments },
       ...event,
       detail: { ...channel, ...event.detail },
     });
-  const profile = via.profile ?? (await ctx.profiles.effective(owner));
-  const connection = await enabledServer(ctx, owner, input.server, profile);
+  };
+  // One span for resolving the call against the stored catalog: profile, connection, tool and the
+  // discover filter, labelled with the fixed reason a tool is hidden or `found`.
+  const lookup = await traceStep(
+    trace,
+    'catalog lookup',
+    async () => {
+      const profile = via.profile ?? (await ctx.profiles.effective(owner));
+      const connection = await enabledServer(ctx, owner, input.server, profile);
+      if (isToolResult(connection)) return { connection, tool: null, hidden: 'server_not_found' };
+      const tool = await ctx.catalog.get(owner, connection.id, input.tool);
+      // Only a tool the caller could discover can be called: the same filter as search and listing.
+      const hidden = tool ? await hiddenReason(ctx, owner, profile, tool) : 'tool_not_found';
+      return { connection, tool, hidden };
+    },
+    { label: (found) => ({ outcome: found.hidden ?? 'found' }) },
+  );
+  const { connection } = lookup;
   if (isToolResult(connection)) {
     await audit({ outcome: 'denied', target: input.server, detail: { reason: 'server_not_found' } });
     return connection;
   }
   const target = `${connection.id}/${input.tool}`;
-  const tool = await ctx.catalog.get(owner, connection.id, input.tool);
-  // Only a tool the caller could discover can be called: the same filter as search and listing.
-  const hidden = tool ? await hiddenReason(ctx, owner, profile, tool) : 'tool_not_found';
+  const { tool, hidden } = lookup;
   if (!tool || hidden) {
     await audit({
       outcome: 'denied',
@@ -170,6 +191,7 @@ export async function invokeTool(
     evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) }),
   );
   if (decision.effect === 'deny') {
+    trace?.setOutcome('policy_denied');
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
     return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
   }
@@ -217,8 +239,9 @@ export async function invokeTool(
   // `resolved`: the id names one of the owner's approvals (sealed by the gateway, or found by the
   // consume), so the record may correlate it; a caller-sent id that matched nothing stays the target
   // only, and the observability lookup never follows it.
-  const auditConsume = (approvalId: string, reason: string | undefined, resolved: boolean) =>
-    ctx.audit.record(principal, {
+  const auditConsume = (approvalId: string, reason: string | undefined, resolved: boolean) => {
+    if (reason !== undefined) trace?.setOutcome('refused', 'default');
+    return ctx.audit.record(principal, {
       action: 'gateway.approval.consume',
       outcome: reason === undefined ? 'success' : 'denied',
       target: approvalId,
@@ -230,6 +253,7 @@ export async function invokeTool(
         ...(reason === undefined ? {} : { reason }),
       },
     });
+  };
   // An in-band retry names its approval through the sealed requestState instead of approvalId.
   let approvalId = input.approvalId;
   const rawState = request.mcpReq.requestState();
@@ -272,12 +296,19 @@ export async function invokeTool(
     }
     approvalId = state.approvalId;
     // The person may still be on the page: wait a little for the decision before asking again.
-    const status = await awaitDecision(ctx, owner, approvalId, request.mcpReq.signal);
+    const waitedFor = approvalId;
+    const status = await traceStep(
+      trace,
+      'approval wait',
+      () => awaitDecision(ctx, owner, waitedFor, request.mcpReq.signal),
+      { wait: true, label: (decided) => ({ outcome: String(decided) }) },
+    );
     // A caller that cancelled while waiting is gone: no audit row and no fresh state for it.
     if (request.mcpReq.signal.aborted) {
       return toolError('cancelled', 'The request was cancelled while waiting for the decision');
     }
     if (status === 'pending') {
+      trace?.setOutcome('approval_required');
       await audit({
         outcome: 'approval_required',
         target,
@@ -295,10 +326,13 @@ export async function invokeTool(
     }
   }
   if (approvalId !== undefined) {
-    const consumed = await ctx.approvals.consumeApproval(approvalId, owner, {
-      ...tuple,
-      requesterClientId: principal.clientId,
-    });
+    const consumedId = approvalId;
+    const consumed = await traceStep(
+      trace,
+      'approval consume',
+      () => ctx.approvals.consumeApproval(consumedId, owner, { ...tuple, requesterClientId: principal.clientId }),
+      { label: (result) => ({ outcome: result.ok ? 'consumed' : result.reason }) },
+    );
     await auditConsume(
       approvalId,
       consumed.ok ? undefined : consumed.reason,
@@ -341,12 +375,16 @@ export async function invokeTool(
     } catch {
       argsSealed = undefined;
     }
-    const requested = await ctx.approvals.requestApproval({
-      ...tuple,
-      owner,
-      requesterClientId: principal.clientId,
-      ...(argsSealed === undefined ? {} : { argsSealed }),
-    });
+    const sealedArgs = argsSealed;
+    const requested = await traceStep(trace, 'approval request', () =>
+      ctx.approvals.requestApproval({
+        ...tuple,
+        owner,
+        requesterClientId: principal.clientId,
+        ...(sealedArgs === undefined ? {} : { argsSealed: sealedArgs }),
+      }),
+    );
+    trace?.setOutcome('approval_required');
     const inBand = clientSupportsUrlElicitation(request);
     await audit({
       outcome: 'approval_required',
@@ -414,7 +452,7 @@ export async function invokeTool(
   });
   try {
     const progressToken = request.mcpReq._meta?.progressToken;
-    upstream = await targetFor(ctx, connection, budget, principal);
+    upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span });
     const result = await callTool(
       { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
       { name: tool.name, arguments: input.arguments },
@@ -444,6 +482,7 @@ export async function invokeTool(
       },
     );
     span.end(result.isError ? 'tool_error' : 'success');
+    trace?.setOutcome(result.isError ? 'tool_error' : 'success');
     // The upstream accepted the credential (a tool-level error is still an authenticated
     // answer), so a connection marked rejected earlier works again, if it still holds it.
     if (connection.status === 'auth_required') {
@@ -474,6 +513,7 @@ export async function invokeTool(
     // broken response stream) leaves the outcome as open as a broken connection does. A call
     // refused while it was still being redirected never reached a handler, so nothing ran.
     const unknown = refused ? callAnswered : isOutcomeUnknown(error);
+    trace?.setOutcome(unknown ? 'outcome_unknown' : 'error');
     await audit({
       outcome: 'error',
       target,

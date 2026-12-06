@@ -9,11 +9,19 @@
  * results, tokens, credentials and client addresses are never recorded. A trace is exported only
  * once its request resolved a principal, when its root span ended as an error (a server failure),
  * or when it falls in the configured sample of the other requests, so anonymous traffic cannot
- * drive collector volume.
+ * drive collector volume. Independently of that export rule, a {@link TraceRecorder} receives every
+ * trace whose request a verified token resolved to an owner, for bounded local storage under that
+ * owner; an inbound `traceparent` never names an owner or grants access to a stored trace.
  */
 
 export type AttributeValue = string | number | boolean;
 export type SpanKind = 'server' | 'client' | 'internal';
+
+/** The ids naming one span, for a link or a child. */
+export interface SpanContext {
+  traceId: string;
+  spanId: string;
+}
 
 /** Most spans one trace exports; later spans are counted on the root span and dropped. */
 export const MAX_SPANS_PER_TRACE = 64;
@@ -32,7 +40,17 @@ export interface Span {
    * things stand (an authenticated or sampled request).
    */
   traceparent(): string | undefined;
+  /** This span's ids, or undefined for a span dropped by the per-trace cap. */
+  context(): SpanContext | undefined;
+  /**
+   * Link another span of the same request to this one, for example an earlier attempt this one
+   * retries. At most {@link MAX_LINKS_PER_SPAN} links are kept.
+   */
+  addLink(link: SpanContext | undefined): void;
 }
+
+/** Most links one span keeps. */
+export const MAX_LINKS_PER_SPAN = 4;
 
 /** A finished span as the exporter receives it. */
 export interface SpanRecord {
@@ -45,6 +63,8 @@ export interface SpanRecord {
   endMs: number;
   status: 'unset' | 'ok' | 'error';
   attributes: Record<string, AttributeValue>;
+  /** Spans this one is linked to (retries of an earlier attempt); absent when none. */
+  links?: SpanContext[];
 }
 
 export interface SpanExporter {
@@ -52,13 +72,61 @@ export interface SpanExporter {
   export(spans: readonly SpanRecord[]): Promise<void>;
 }
 
+/**
+ * A finished trace as the local recorder receives it: the same spans the exporter gets, plus the
+ * facts only the gateway knows and never exports (the owner the verified token named and the
+ * server-issued ids the request touched), so the recorder can store it under that owner.
+ */
+export interface FinishedTrace {
+  spans: readonly SpanRecord[];
+  /** The verified token subject the trace belongs to. */
+  owner: string;
+  /** The request outcome code the gateway set ({@link Trace.setOutcome}), if any. */
+  outcome: string | undefined;
+  invocationIds: readonly string[];
+  connectionIds: readonly string[];
+  /** Spans the per-trace cap dropped. */
+  droppedSpans: number;
+}
+
+/** Stores finished traces locally. Must never reject; failures are the recorder's to count. */
+export interface TraceRecorder {
+  record(trace: FinishedTrace): Promise<void>;
+}
+
+/** Server-issued ids a trace may be correlated with. */
+export type CorrelationKind = 'invocation' | 'connection';
+
+/** Most ids of each kind one trace keeps. */
+export const MAX_CORRELATION_IDS = 8;
+/** The shape of a server-issued id the gateway correlates with (UUIDs and similar). */
+const CORRELATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
 export interface Trace {
   readonly root: Span;
-  startSpan(name: string, kind: SpanKind, attributes?: Record<string, AttributeValue>): Span;
+  /** Whether a local recorder receives this trace (once a verified token names its owner). */
+  readonly recorded: boolean;
+  /** A span under `parent` (or the root span when there is none, or it was dropped). */
+  startSpan(name: string, kind: SpanKind, attributes?: Record<string, AttributeValue>, parent?: Span): Span;
   /** Work whose result completes a span attribute (for example a hash); awaited before export. */
   defer(work: Promise<unknown>): void;
-  /** Record that the request resolved a principal, which makes the trace exportable. */
-  markAuthenticated(): void;
+  /**
+   * Record that the request resolved a principal, which makes the trace exportable, and, when given,
+   * the verified token subject it is recorded under locally. Only gateway code that verified the
+   * token calls this; nothing a caller sends (a `traceparent`, `baggage`) names an owner.
+   */
+  markAuthenticated(owner?: string): void;
+  /**
+   * Note a server-issued id the request touched (an invocation or a connection), for the local
+   * recorder only: it is never put on a span, so it never reaches a collector. Ids of another shape
+   * and those past {@link MAX_CORRELATION_IDS} per kind are ignored.
+   */
+  correlate(kind: CorrelationKind, id: string): void;
+  /**
+   * Set the request's outcome code (for example `tool_error` or `policy_denied`), recorded locally.
+   * `default` sets it only when none was set yet, so the step that knows best wins.
+   */
+  setOutcome(outcome: string, mode?: 'replace' | 'default'): void;
   /**
    * Join the trace an inbound W3C `traceparent` names: every span takes its trace id and the root
    * span its parent. Applies once, before export; a malformed or all-zero value is ignored (the trace
@@ -78,7 +146,10 @@ export interface Tracer {
 }
 
 export interface TracerOptions {
-  exporter: SpanExporter;
+  /** The OTLP exporter, when one is configured. */
+  exporter?: SpanExporter;
+  /** The local trace recorder, when local trace storage is on. */
+  recorder?: TraceRecorder;
   now?: () => number;
   maxSpans?: number;
   /**
@@ -117,6 +188,15 @@ function clean(value: AttributeValue): AttributeValue {
   return value;
 }
 
+/** Runs an exporter or recorder call; they must not reject, and a broken one never fails a request. */
+async function settle(run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch {
+    // Swallowed on purpose: telemetry is best effort.
+  }
+}
+
 export function createTracer(options: TracerOptions): Tracer {
   const now = options.now ?? Date.now;
   const maxSpans = options.maxSpans ?? MAX_SPANS_PER_TRACE;
@@ -136,27 +216,46 @@ export function createTracer(options: TracerOptions): Tracer {
       /** Set once the batch is handed to the exporter; deferred attributes land before that. */
       let sealed = false;
       let authenticated = false;
+      let owner: string | undefined;
+      let outcome: string | undefined;
+      const correlation: Record<CorrelationKind, string[]> = { invocation: [], connection: [] };
+      /** The record behind each span handed out, so a child or link can name it. */
+      const recordOf = new WeakMap<Span, SpanRecord>();
       // Decided up front, so the sample is a fraction of requests, not of export attempts.
       const sampled = ratio > 0 && random() < ratio;
 
-      const makeSpan = (record: SpanRecord | null): Span => ({
-        setAttribute(key, value) {
-          if (record && !sealed) record.attributes[key] = clean(value);
-        },
-        rename(name) {
-          if (record && !sealed) record.name = clean(name) as string;
-        },
-        end(status) {
-          if (!record || !open.has(record)) return;
-          open.delete(record);
-          record.endMs = now();
-          if (status) record.status = status;
-        },
-        traceparent() {
-          if (!record) return undefined;
-          return `00-${traceId}-${record.spanId}-${authenticated || sampled ? '01' : '00'}`;
-        },
-      });
+      const makeSpan = (record: SpanRecord | null): Span => {
+        const span: Span = {
+          setAttribute(key, value) {
+            if (record && !sealed) record.attributes[key] = clean(value);
+          },
+          rename(name) {
+            if (record && !sealed) record.name = clean(name) as string;
+          },
+          end(status) {
+            if (!record || !open.has(record)) return;
+            open.delete(record);
+            record.endMs = now();
+            if (status) record.status = status;
+          },
+          traceparent() {
+            if (!record) return undefined;
+            return `00-${traceId}-${record.spanId}-${authenticated || sampled ? '01' : '00'}`;
+          },
+          context() {
+            return record ? { traceId, spanId: record.spanId } : undefined;
+          },
+          addLink(link) {
+            if (!record || sealed || !link) return;
+            record.links ??= [];
+            if (record.links.length < MAX_LINKS_PER_SPAN) {
+              record.links.push({ traceId: link.traceId, spanId: link.spanId });
+            }
+          },
+        };
+        if (record) recordOf.set(span, record);
+        return span;
+      };
 
       const begin = (spanName: string, kind: SpanKind, attrs: Record<string, AttributeValue>, parent?: string) => {
         if (finishing || records.length >= maxSpans) {
@@ -183,14 +282,28 @@ export function createTracer(options: TracerOptions): Tracer {
       const rootRecord = begin(name, 'server', attributes) as SpanRecord;
       return {
         root: makeSpan(rootRecord),
-        startSpan(spanName, kind, attrs = {}) {
-          return makeSpan(begin(spanName, kind, attrs, rootRecord.spanId));
+        get recorded() {
+          return options.recorder !== undefined && owner !== undefined;
+        },
+        startSpan(spanName, kind, attrs = {}, parent) {
+          const parentRecord = (parent && recordOf.get(parent)) ?? rootRecord;
+          return makeSpan(begin(spanName, kind, attrs, parentRecord.spanId));
         },
         defer(work) {
           deferred.push(work.catch(() => undefined));
         },
-        markAuthenticated() {
+        markAuthenticated(subject) {
           authenticated = true;
+          if (subject !== undefined && subject.length > 0 && !sealed) owner = subject;
+        },
+        correlate(kind, id) {
+          const ids = correlation[kind];
+          if (sealed || !CORRELATION_ID.test(id) || ids.includes(id) || ids.length >= MAX_CORRELATION_IDS) return;
+          ids.push(id);
+        },
+        setOutcome(code, mode = 'replace') {
+          if (sealed || (mode === 'default' && outcome !== undefined)) return;
+          outcome = code;
         },
         continueFrom(traceparent) {
           if (continued || sealed) return false;
@@ -215,12 +328,23 @@ export function createTracer(options: TracerOptions): Tracer {
             sealed = true;
             // A failed answer (the root span ended as an error: a 5xx or a thrown handler) is always
             // exported: the instance, not an anonymous caller, decides when that happens.
-            if (!authenticated && !sampled && rootRecord.status !== 'error') return;
-            try {
-              await options.exporter.export(records);
-            } catch {
-              // Exporters must not reject; a broken one still never fails a request.
+            const exportable = authenticated || sampled || rootRecord.status === 'error';
+            const work: Promise<unknown>[] = [];
+            const { exporter, recorder } = options;
+            if (exportable && exporter) work.push(settle(() => exporter.export(records)));
+            // Stored locally only under the owner a verified token named; anonymous traces never are.
+            if (owner !== undefined && recorder) {
+              const finished: FinishedTrace = {
+                spans: records,
+                owner,
+                outcome,
+                invocationIds: [...correlation.invocation],
+                connectionIds: [...correlation.connection],
+                droppedSpans: dropped,
+              };
+              work.push(settle(() => recorder.record(finished)));
             }
+            await Promise.all(work);
           })();
           return finishing;
         },

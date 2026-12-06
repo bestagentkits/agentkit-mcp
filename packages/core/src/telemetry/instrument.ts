@@ -1,7 +1,16 @@
+import type { Principal } from '../auth/principal.js';
 import type { GatewayConfig } from '../config.js';
 import type { InboundTraceContext, McpRequestFacts } from '../mcp-request.js';
 import { createOtlpExporter } from './otlp-exporter.js';
-import { type AttributeValue, createTracer, type Span, type Trace, type Tracer } from './tracer.js';
+import {
+  type AttributeValue,
+  createTracer,
+  type Span,
+  type SpanContext,
+  type Trace,
+  type TraceRecorder,
+  type Tracer,
+} from './tracer.js';
 
 /**
  * `service.instance.id`: random once per process or isolate, so a collector tells the delta metric
@@ -15,22 +24,46 @@ function instanceId(): string {
   return serviceInstanceId;
 }
 
-/** The tracer for this instance, or undefined when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset (the default). */
-export function createGatewayTracer(config: GatewayConfig, exportFetch?: typeof fetch): Tracer | undefined {
-  if (!config.otlp) return undefined;
-  const exporter = createOtlpExporter({
-    url: config.otlp.tracesUrl,
-    ...(config.otlp.metricsUrl ? { metricsUrl: config.otlp.metricsUrl } : {}),
-    headers: config.otlp.headers,
-    resource: {
-      'service.name': 'agentkit-mcp',
-      'service.version': config.version,
-      'service.instance.id': instanceId(),
-      'deployment.environment.name': config.environment,
-    },
-    ...(exportFetch ? { fetch: exportFetch } : {}),
+/**
+ * The tracer for this instance: it exports to the OTLP collector when `OTEL_EXPORTER_OTLP_ENDPOINT`
+ * is set and hands traces to `recorder` (local trace storage, on with `OBSERVABILITY_ENABLED`) when
+ * one is given. Undefined when neither is configured (the default), so tracing then costs nothing.
+ */
+export function createGatewayTracer(
+  config: GatewayConfig,
+  exportFetch?: typeof fetch,
+  recorder?: TraceRecorder,
+): Tracer | undefined {
+  if (!config.otlp && !recorder) return undefined;
+  const exporter = config.otlp
+    ? createOtlpExporter({
+        url: config.otlp.tracesUrl,
+        ...(config.otlp.metricsUrl ? { metricsUrl: config.otlp.metricsUrl } : {}),
+        headers: config.otlp.headers,
+        resource: {
+          'service.name': 'agentkit-mcp',
+          'service.version': config.version,
+          'service.instance.id': instanceId(),
+          'deployment.environment.name': config.environment,
+        },
+        ...(exportFetch ? { fetch: exportFetch } : {}),
+      })
+    : undefined;
+  return createTracer({
+    ...(exporter ? { exporter } : {}),
+    ...(recorder ? { recorder } : {}),
+    unauthenticatedSampleRatio: config.otlp?.unauthenticatedSampleRatio ?? 0,
   });
-  return createTracer({ exporter, unauthenticatedSampleRatio: config.otlp.unauthenticatedSampleRatio });
+}
+
+/**
+ * The owner a principal's traces are stored under locally: its token subject. A service principal's
+ * subject is its own client tenant, which no person reads (`observability:read` is person only), so
+ * its traces are not stored.
+ */
+export function traceOwner(principal: Principal | undefined): string | undefined {
+  if (!principal || principal.kind === 'service') return undefined;
+  return principal.subject;
 }
 
 const MCP_METHOD = /^[a-z][a-zA-Z_]*(?:\/[a-zA-Z_]+){0,3}$/;
@@ -123,6 +156,87 @@ export function recordListenPoll(trace: Trace | undefined, outcome: 'unchanged' 
   span.end(outcome === 'error' ? 'error' : 'ok');
 }
 
+/** How a traced step ended, as {@link traceStep} records it. */
+export interface StepLabel {
+  /** A fixed outcome code, recorded as `gateway.step.outcome`. */
+  outcome: string;
+  /** Marks the span an error. */
+  error?: boolean;
+  attributes?: Record<string, AttributeValue>;
+}
+
+export interface StepOptions<T> {
+  /** The span the step runs under; the root span when absent. */
+  parent?: Span | undefined;
+  attributes?: Record<string, AttributeValue>;
+  /**
+   * Time spent waiting on something outside the gateway that is not an upstream call (a person's
+   * approval), so the local trace summary counts it apart from gateway overhead.
+   */
+  wait?: boolean;
+  /** The outcome of a step that returned; `ok` when absent. */
+  label?: (result: T) => StepLabel;
+}
+
+/**
+ * An internal span around one gateway step (a catalog lookup, an approval wait, a credential
+ * renewal, a token exchange). Its outcome is a fixed label; a thrown step records the error class
+ * only, never its message. Without a trace it only runs the step.
+ */
+export async function traceStep<T>(
+  trace: Trace | undefined,
+  name: string,
+  run: () => Promise<T>,
+  options: StepOptions<T> = {},
+): Promise<T> {
+  if (!trace) return run();
+  const span = trace.startSpan(
+    name,
+    'internal',
+    { ...options.attributes, ...(options.wait ? { 'gateway.wait': true } : {}) },
+    options.parent,
+  );
+  try {
+    const result = await run();
+    const label = options.label?.(result) ?? { outcome: 'ok' };
+    for (const [key, value] of Object.entries(label.attributes ?? {})) span.setAttribute(key, value);
+    span.setAttribute('gateway.step.outcome', label.outcome);
+    span.end(label.error ? 'error' : 'ok');
+    return result;
+  } catch (error) {
+    span.setAttribute('gateway.step.outcome', 'error');
+    span.setAttribute('error.type', error instanceof Error ? error.name : 'unknown');
+    span.end('error');
+    throw error;
+  }
+}
+
+/**
+ * A `token exchange` span around one delegated token exchange, labelled with how the delegated token
+ * cache answered (`gateway.cache.result`: `hit`, `shared` or `miss`). It never records a token.
+ */
+export function traceTokenExchange<T>(
+  trace: Trace | undefined,
+  exchange: (onCache: (result: 'hit' | 'shared' | 'miss') => void) => Promise<T>,
+): Promise<T> {
+  let cache: 'hit' | 'shared' | 'miss' | undefined;
+  return traceStep(
+    trace,
+    'token exchange',
+    () =>
+      exchange((result) => {
+        cache = result;
+      }),
+    {
+      label: (): StepLabel => {
+        const attributes: Record<string, AttributeValue> = {};
+        if (cache) attributes['gateway.cache.result'] = cache;
+        return { outcome: 'ok', attributes };
+      },
+    },
+  );
+}
+
 function observeBody(body: ReadableStream<Uint8Array>, onDone: () => void): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   let settled = false;
@@ -179,6 +293,7 @@ export function finishTraceWithResponse(
   trace.root.setAttribute('http.response.status_code', response.status);
   if (response.status >= 500) trace.root.setAttribute('error.type', String(response.status));
   const status = response.status >= 500 ? 'error' : undefined;
+  trace.defer(classifyResponse(trace, response));
   let finished: () => void = () => undefined;
   const done = new Promise<void>((resolve) => {
     finished = resolve;
@@ -203,6 +318,70 @@ export function finishTraceWithResponse(
   });
 }
 
+/** Longest buffered JSON answer read to tell a JSON-RPC error or a tool error result apart. */
+export const MAX_CLASSIFIED_BODY_BYTES = 64 * 1024;
+
+/** The request outcome a JSON-RPC answer states, or undefined when it states none of these. */
+export function jsonRpcOutcome(text: string): 'jsonrpc_error' | 'tool_error' | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  const field = (value: unknown, key: string) =>
+    typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined;
+  if (messages.some((message) => field(message, 'error') !== undefined)) return 'jsonrpc_error';
+  if (messages.some((message) => field(field(message, 'result'), 'isError') === true)) return 'tool_error';
+  return undefined;
+}
+
+/**
+ * Sets the request's default outcome from its answer: `error` for a 5xx, `refused` for another 4xx,
+ * and for a buffered JSON answer (HTTP 200 carrying a JSON-RPC error or a tool error result) what
+ * the JSON-RPC body says, read from a copy of at most {@link MAX_CLASSIFIED_BODY_BYTES}. A streamed
+ * answer is not read; a step that knows better (a tool call) has already set its own outcome.
+ */
+async function classifyResponse(trace: Trace, response: Response): Promise<void> {
+  if (!trace.recorded) return;
+  if (response.status >= 500) return trace.setOutcome('error', 'default');
+  if (response.status >= 400) return trace.setOutcome('refused', 'default');
+  const type = response.headers.get('content-type')?.toLowerCase() ?? '';
+  if (!response.body || !type.startsWith('application/json') || isEventStream(response)) return;
+  let copy: Response;
+  try {
+    copy = response.clone();
+  } catch {
+    return;
+  }
+  const reader = copy.body?.getReader();
+  if (!reader) return;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_CLASSIFIED_BODY_BYTES) return;
+      chunks.push(value);
+    }
+  } catch {
+    return;
+  } finally {
+    reader.cancel().catch(() => undefined);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const outcome = jsonRpcOutcome(new TextDecoder().decode(bytes));
+  if (outcome) trace.setOutcome(outcome, 'default');
+}
+
 /** End a trace whose handler threw and export it the same way as a normal response. */
 export function finishTraceWithError(
   trace: Trace,
@@ -211,6 +390,7 @@ export function finishTraceWithError(
 ): void {
   trace.root.setAttribute('error.type', error instanceof Error ? error.name : 'unknown');
   trace.root.end('error');
+  trace.setOutcome('error', 'default');
   exportInBackground(trace.finish(), background);
 }
 
@@ -233,17 +413,21 @@ export interface UpstreamSpanInfo {
 export interface UpstreamSpan {
   /**
    * Wrap the upstream fetch: each request carries a W3C `traceparent` naming this span (never the
-   * caller's `tracestate` or `baggage`), and the bytes of every response body are counted.
+   * caller's `tracestate` or `baggage`), the bytes of every response body are counted, and each
+   * HTTP request is an `upstream request` child span (a repeat of an earlier request's JSON-RPC
+   * method is linked to that attempt).
    */
   instrumentFetch(inner: UpstreamFetch): UpstreamFetch;
   /** End with `success`, `tool_error` or a gateway failure code (which marks the span an error). */
   end(outcome: string): void;
+  /** The span itself, so a step inside the operation (a credential renewal) can nest under it. */
+  readonly span: Span | undefined;
 }
 
 /** The upstream MCP client's fetch shape. */
 export type UpstreamFetch = (url: string | URL, init?: RequestInit) => Promise<Response>;
 
-const NOOP_UPSTREAM_SPAN: UpstreamSpan = { instrumentFetch: (inner) => inner, end: () => undefined };
+const NOOP_UPSTREAM_SPAN: UpstreamSpan = { instrumentFetch: (inner) => inner, end: () => undefined, span: undefined };
 const MCP_METHOD_OF: Record<UpstreamSpanInfo['operation'], string> = {
   call_tool: 'tools/call',
   test: 'initialize',
@@ -252,6 +436,22 @@ const MCP_METHOD_OF: Record<UpstreamSpanInfo['operation'], string> = {
   get_prompt: 'prompts/get',
   complete: 'completion/complete',
 };
+
+/** How far into a request body the JSON-RPC method is looked for; the SDK writes it near the start. */
+const RPC_METHOD_SCAN_CHARS = 512;
+const RPC_METHOD_IN_BODY = /"method"\s*:\s*"([^"]{1,64})"/;
+
+/**
+ * The JSON-RPC method of an outgoing request body, when it has the plain shape of an MCP method;
+ * `(batch)` for a batch, `(none)` for no body or another shape. Never a parameter value.
+ */
+export function rpcMethodOf(body: BodyInit | null | undefined): string {
+  if (typeof body !== 'string') return '(none)';
+  const head = body.slice(0, RPC_METHOD_SCAN_CHARS);
+  if (head.trimStart().startsWith('[')) return '(batch)';
+  const method = RPC_METHOD_IN_BODY.exec(head)?.[1];
+  return method !== undefined && MCP_METHOD.test(method) ? method : '(none)';
+}
 
 /** Hex SHA-256 prefix: a stable pseudonym for a connection id that does not reveal it. */
 async function hashId(id: string): Promise<string> {
@@ -263,7 +463,12 @@ async function hashId(id: string): Promise<string> {
  * A client span for one upstream operation (a tool call, a health check, a catalog refresh, or a
  * federated resource read, prompt get or completion). It
  * records the hashed connection id, the tool name when it has a plain shape, the outcome and the
- * response bytes; duration is the span's own. Without a trace it costs nothing.
+ * response bytes; duration is the span's own. Each HTTP request of the operation is a child
+ * `upstream request` span ending when its response headers arrive (or it fails), labelled with the
+ * HTTP method, its 1-based attempt number, the JSON-RPC method and the status; a repeat of an earlier
+ * request's JSON-RPC method (a handshake retried in another protocol era, a resumed stream) links to
+ * that earlier attempt. The raw connection id is noted for the local recorder only, never on a span.
+ * Without a trace it costs nothing.
  */
 export function startUpstreamSpan(trace: Trace | undefined, info: UpstreamSpanInfo): UpstreamSpan {
   if (!trace) return NOOP_UPSTREAM_SPAN;
@@ -281,11 +486,35 @@ export function startUpstreamSpan(trace: Trace | undefined, info: UpstreamSpanIn
     'client',
     attributes,
   );
+  trace.correlate('connection', info.connectionId);
   trace.defer(hashId(info.connectionId).then((hash) => span.setAttribute('gateway.connection.hash', hash)));
   let bytes = 0;
+  let attempts = 0;
+  /** The latest attempt of each JSON-RPC method, so a repeat links to it. */
+  const lastAttempt = new Map<string, SpanContext | undefined>();
   return {
+    span,
     instrumentFetch(inner) {
       return async (url, init) => {
+        attempts += 1;
+        const rpcMethod = rpcMethodOf(init?.body);
+        const httpMethod = (init?.method ?? 'GET').toUpperCase();
+        const attempt = trace.startSpan(
+          'upstream request',
+          'client',
+          {
+            'http.request.method': /^[A-Z]{1,10}$/.test(httpMethod) ? httpMethod : 'OTHER',
+            'gateway.upstream.attempt': attempts,
+            'gateway.upstream.rpc_method': rpcMethod,
+          },
+          span,
+        );
+        const key = `${httpMethod} ${rpcMethod}`;
+        if (lastAttempt.has(key)) {
+          attempt.addLink(lastAttempt.get(key));
+          attempt.setAttribute('gateway.upstream.retry', true);
+        }
+        lastAttempt.set(key, attempt.context());
         const traceparent = span.traceparent();
         let outgoing = init;
         if (traceparent) {
@@ -295,7 +524,16 @@ export function startUpstreamSpan(trace: Trace | undefined, info: UpstreamSpanIn
           headers.delete('baggage');
           outgoing = { ...init, headers };
         }
-        const response = await inner(url, outgoing);
+        let response: Response;
+        try {
+          response = await inner(url, outgoing);
+        } catch (error) {
+          attempt.setAttribute('error.type', error instanceof Error ? error.name : 'unknown');
+          attempt.end('error');
+          throw error;
+        }
+        attempt.setAttribute('http.response.status_code', response.status);
+        attempt.end(response.status >= 500 ? 'error' : 'ok');
         if (!response.body) return response;
         const counted = response.body.pipeThrough(
           new TransformStream<Uint8Array, Uint8Array>({

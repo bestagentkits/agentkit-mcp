@@ -4,6 +4,8 @@ import type { Scope } from '../../auth/scopes.js';
 import { createTokenExchanger, TokenExchangeError, type TokenExchanger } from '../../auth/token-exchange.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayConfig } from '../../config.js';
+import { traceTokenExchange } from '../../telemetry/instrument.js';
+import { traceOf } from '../../telemetry/tracer.js';
 import type { ModuleServices } from '../module.js';
 import {
   API_TIMEOUT_MS,
@@ -177,7 +179,9 @@ export async function withDelegation<T>(
         `The operator must set ${target.audienceVariable} to the audience the authorization server issues for.`,
       );
     }
-    const delegated = await ctx.exchanger.exchange({ subjectToken: subject, principal, audience, scopes });
+    const delegated = await traceTokenExchange(traceOf(request.http?.authInfo), (onCache) =>
+      ctx.exchanger.exchange({ subjectToken: subject, principal, audience, scopes: scopes, onCache }),
+    );
     const secrets = [delegated.accessToken, subject];
     const signal = request.mcpReq.signal;
     const session: DelegatedSession = {

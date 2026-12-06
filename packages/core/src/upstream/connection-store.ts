@@ -727,7 +727,12 @@ export function createConnectionStore(
     async getCredential(
       owner: string,
       id: string,
-      read: { reseal?: boolean; by?: Principal } = {},
+      read: {
+        reseal?: boolean;
+        by?: Principal;
+        /** Wraps a renewal this read starts (the caller's trace times it); it must run `renew` once. */
+        aroundRenewal?: <T>(renew: () => Promise<T>) => Promise<T>;
+      } = {},
     ): Promise<UpstreamCredential | null> {
       requireOwner(owner);
       const row = await readCredentialRow(owner, id);
@@ -735,7 +740,8 @@ export function createConnectionStore(
       const envelope = envelopeOf(row);
       const credential = await openRow(owner, id, row);
       if (credential.oauth && options.refreshOAuth && needsRefresh(credential.oauth, row)) {
-        return refreshOnce(owner, id, row, credential, read.by);
+        const renew = () => refreshOnce(owner, id, row, credential, read.by);
+        return read.aroundRenewal ? read.aroundRenewal(renew) : renew();
       }
       if (read.reseal !== false && vault.needsRotation(envelope)) {
         await reseal(owner, id, row, credential, { endsRenewal: false });

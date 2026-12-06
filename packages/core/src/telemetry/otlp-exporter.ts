@@ -64,6 +64,9 @@ export function encodeOtlpTraces(spans: readonly SpanRecord[], resource: Record<
               startTimeUnixNano: nanos(span.startMs),
               endTimeUnixNano: nanos(span.endMs),
               attributes: attributes(span.attributes),
+              ...(span.links && span.links.length > 0
+                ? { links: span.links.map((link) => ({ traceId: link.traceId, spanId: link.spanId })) }
+                : {}),
               status: { code: STATUS[span.status] },
             })),
           },

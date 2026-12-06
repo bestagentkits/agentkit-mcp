@@ -4,8 +4,8 @@ import type { RefreshSummary } from '../../catalog/index.js';
 import { resetRefreshFailures, settleCatalogRefresh } from '../../catalog/refresh-state.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { logFailure } from '../../observability/log-line.js';
-import { startUpstreamSpan } from '../../telemetry/instrument.js';
-import type { Trace } from '../../telemetry/tracer.js';
+import { startUpstreamSpan, traceStep } from '../../telemetry/instrument.js';
+import type { Span, Trace } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { credentialSecrets, describeCredential, type UpstreamCredential } from '../../upstream/credential.js';
 import type { OAuthGrant } from '../../upstream/oauth-grant.js';
@@ -40,10 +40,22 @@ export async function targetFor(
   budget?: RequestBudget,
   /** Whose request this is, recorded on a renewal of the connection's OAuth grant it causes. */
   by?: Principal,
+  /** The request's trace and the upstream span, so a grant renewal is an `oauth renew` span under it. */
+  observe?: { trace: Trace | undefined; parent: Span | undefined },
 ): Promise<UpstreamTarget> {
+  const trace = observe?.trace;
   const credential = await ctx.connections.getCredential(connection.owner, connection.id, {
     reseal: budget?.reseal ?? true,
     ...(by ? { by } : {}),
+    ...(trace
+      ? {
+          aroundRenewal: <T>(renew: () => Promise<T>) =>
+            traceStep(trace, 'oauth renew', renew, {
+              parent: observe?.parent,
+              attributes: { 'gateway.oauth.grant': 'refresh_token' },
+            }),
+        }
+      : {}),
   });
   if (!credential) throw new UpstreamError('auth_required', 'The connection has no stored credential; set one');
   const headerNames = describeCredential(credential).headerNames;
@@ -244,7 +256,7 @@ export async function testUpstream(
   let target: UpstreamTarget | undefined;
   const span = startUpstreamSpan(trace, { operation: 'test', connectionId: connection.id });
   try {
-    target = await targetFor(ctx, connection, undefined, by);
+    target = await targetFor(ctx, connection, undefined, by, { trace, parent: span.span });
     const result = await testConnection({ ...target, fetch: span.instrumentFetch(target.fetch) });
     span.end('success');
     const updated = await ctx.connections.update(connection.owner, connection.id, {
@@ -313,7 +325,7 @@ export async function refreshConnection(
   let target: UpstreamTarget | undefined;
   const span = startUpstreamSpan(trace, { operation: 'refresh', connectionId: connection.id });
   try {
-    target = await targetFor(ctx, connection, budget, renewedBy);
+    target = await targetFor(ctx, connection, budget, renewedBy, { trace, parent: span.span });
     const listed = await listAllTools(
       { ...target, fetch: span.instrumentFetch(target.fetch) },
       {
