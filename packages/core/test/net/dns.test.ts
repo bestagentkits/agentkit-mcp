@@ -53,6 +53,8 @@ describe('createDohResolver', () => {
     ['SERVFAIL', () => dohAnswer(2)],
     ['HTTP error', () => new Response('nope', { status: 502 })],
     ['redirect', () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/' } })],
+    // An opaque redirect (status 0, as browser-style runtimes answer `manual`) is not ok either.
+    ['opaque redirect', () => Response.error()],
     ['non-JSON body', () => new Response('<html>')],
     ['malformed A record', () => dohAnswer(0, [{ type: 1, data: '999.1.1.1' }])],
     ['network error', () => Promise.reject(new TypeError('fetch failed'))],
