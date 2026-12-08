@@ -855,8 +855,9 @@ only what the code in this repository does today.
   (`observability_get_usage`, `observability_list_usage_tools`) and artifacts (`artifact_list`,
   `artifact_get`). Each view needs the scope of the tools it renders. Tool results do not change.
   The approvals view decides nothing: its button asks the host to open the approval page. Views
-  render from the console's design tokens. `node scripts/apps-host-smoke.mjs` renders every view in
-  headless Chromium. See [ADR 0024](docs/adr/0024-gateway-owned-mcp-apps.md).
+  render from the console's design tokens. `pnpm apps:reference-host` renders every view through the
+  official ext-apps host bridge (`AppBridge`) in headless Chromium, and
+  `node scripts/apps-host-smoke.mjs` renders them in a fake host. See [ADR 0024](docs/adr/0024-gateway-owned-mcp-apps.md).
 - Web console at `/console` (gateway module with `CONSOLE_ENABLED=true`, off by default; staging sets
   it): a management console for the people who run the gateway, built with Preact into static,
   content-hashed files that both adapters embed and serve under a strict CSP (no inline script or

@@ -2,7 +2,9 @@
 
 Status: accepted (#65). The first increment covers four read-only views. The
 [addendum](#addendum-approval-cards-p1-views-shared-tokens-and-a-browser-check) adds approval cards,
-three P1 views, the shared design tokens and a browser check. A view still never decides an approval.
+three P1 views, the shared design tokens and a browser check. The
+[reference host addendum](#addendum-reference-host-check) renders every view through the official
+ext-apps host bridge. A view still never decides an approval.
 
 ## Context
 
@@ -89,8 +91,9 @@ drill-down. Each one already exists as a tool's structured result.
   The model relies on parts of it, such as fingerprints and input schemas, and tool results must
   stay unchanged for hosts without MCP Apps. The views add nothing to model context except the
   `_meta.ui.resourceUri` of the tools they link.
-- **Host verification.** Narrowed by the addendum's headless Chromium check; a real host is still
-  unverified. As first recorded: no host rendering is verified. The tests run the view script against a fake
+- **Host verification.** Narrowed by the addendum's headless Chromium check, then by the
+  [reference host check](#addendum-reference-host-check) on the official ext-apps host bridge; no
+  shipping host product is verified yet. As first recorded: no host rendering is verified. The tests run the view script against a fake
   parent window and real tool results. They do not run it in a browser sandbox.
 - **Audit of view-initiated calls.** The specification suggests logging the RPC calls a view makes.
   Those calls cannot be told apart from the model's on the server. They get exactly the
@@ -174,6 +177,58 @@ records why the rest stay open.
 
    It is not part of `pnpm test`, and it is not a real MCP Apps host: real host rendering stays
    unverified and recorded as a gap.
+
+## Addendum: reference host check
+
+The views now render in a host built on the official MCP Apps host SDK, not only in a page written
+to match them.
+
+1. **What the host is.** [`apps-reference-host.mjs`](../../scripts/apps-reference-host.mjs)
+   (`pnpm apps:reference-host`) bundles `AppBridge` and `PostMessageTransport` from
+   `@modelcontextprotocol/ext-apps`, pinned to 2.1.0 (MCP Apps revision `2026-01-26`, the revision
+   the views send). It copies the double-iframe layout of the ext-apps `basic-host` example:
+   - the host page frames a [sandbox proxy](../../scripts/apps-reference-host/sandbox.html) on
+     another loopback origin, with `allow-scripts allow-same-origin allow-forms`;
+   - the proxy's Content-Security-Policy header is built from the view resource's `_meta.ui.csp`
+     the way `basic-host` builds it;
+   - the proxy writes the view into an inner frame, so the view runs at the proxy's origin, not at
+     an opaque one. The fake-host smoke still covers the opaque origin.
+
+   The host follows `basic-host`'s start-up order: proxy ready, connect, `sandbox-resource-ready`,
+   `initialized`, tool input, tool result. It reads each view as `basic-host` does: one content,
+   the app MIME type, HTML and `_meta.ui`. One part differs from `basic-host`. A view's `tools/call`
+   goes from the bridge to the check's own MCP client, which sends it to the gateway with the
+   agent's token. `basic-host` would forward it from an MCP client in the browser.
+2. **What it proved,** against a local Node gateway and a loopback upstream with one unannotated
+   tool, at the commit that adds the check. For each of the eight views:
+   - the bridge completes `ui/initialize` and reads back the view's `appInfo`;
+   - the view renders the linked tool's real result and reports `size-changed`;
+   - rendering calls no tool;
+   - the view follows a `host-context-changed` theme and answers `ui/resource-teardown` with `{}`;
+   - a keyboard drill-down's `tools/call` goes through the bridge to the gateway and back, and the
+     result renders;
+   - there is no bridge error, page error or CSP violation.
+
+   For the approval card, the check holds a real upstream call for approval and renders the
+   pending card. The hand-off sends `ui/open-link` for the exact `approvalUrl`. It is tried twice:
+   once opened, and once refused with `{ isError: true }`. The person then approves outside the
+   view, through the decision API that the approval page calls. After that:
+   - the exact call runs once at the upstream;
+   - a replay of the same approval is refused;
+   - the card renders as consumed, and its Details drill-down reads that one approval.
+
+   A view whose script no longer matches its digest does not run under the proxy's policy and its
+   own policy together. A client that does not declare MCP Apps gets no view link and no view
+   document, but the same structured approval result.
+3. **The bug it found.** The specification lets a host refuse `ui/open-link` either with a JSON-RPC
+   error or with a result that sets `isError`. The view runtime treated any result as success. A
+   refusal therefore told the person the approval page had opened, which is a false success. It
+   now handles both kinds of refusal the same way and shows the address for the person to open.
+   [`mcp-apps.test.ts`](../../packages/core/test/apps/mcp-apps.test.ts) covers both.
+4. **Still a gap.** A harness on the official host SDK is not a shipping host. No shipping host,
+   such as Claude, ChatGPT, VS Code or the AgentKit ADE, has rendered the views, so each one stays
+   Unverified in the [support matrix](../support-matrix.md#mcp-apps-audit). The check is not part
+   of `pnpm test`. It needs Playwright with Chromium and the built Node adapter.
 
 ## Consequences
 
