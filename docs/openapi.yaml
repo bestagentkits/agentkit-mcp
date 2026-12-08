@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics.\n\nEvery operation tagged other than `capabilities`, `observability`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -39,6 +39,10 @@ tags:
     description: "Each owner's installed SkillX skills, pinned to verified releases"
   - name: observability
     description: "Read-only diagnostics of the caller's own gateway activity (diagnostics/v1, observability:read)"
+  - name: tenant-diagnostics
+    description: "Read-only diagnostics of an enterprise organization's activity across its active members (observability:tenant, only with OBSERVABILITY_ENABLED and EMA_ENABLED)"
+  - name: operator-diagnostics
+    description: "Read-only instance-wide diagnostic aggregates for named operators (observability:operator, only with OBSERVABILITY_OPERATOR_SUBJECTS)"
   - name: incidents
     description: "Acknowledge or resolve Attention Inbox incidents (management changes, only with OBSERVABILITY_ENABLED)"
   - name: diagnostics-sharing
@@ -7846,6 +7850,404 @@ paths:
         - "observability:read"
       x-rate-limit-buckets:
         - observability_query
+  /observability/tenant/{orgId}/overview:
+    get:
+      operationId: getTenantObservabilityOverview
+      tags:
+        - tenant-diagnostics
+      summary: "Summarize an organization's activity across its active members over a window"
+      description: "Only the records the organization's grants produced (their `principal.enterprise` names the organization) for people whose link to it is active now: never a member's activity outside the organization, never another organization's. Audit outcomes, member link counts, the most frequent error groups and the latest failures; no process-wide figure. `since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Needs a bearer token for this resource holding `observability:tenant` (`observability:read` is neither needed nor enough), which only a person signed in directly can exercise (delegated, service and enterprise tokens have it narrowed away). The caller must be named in `EMA_ADMIN_SUBJECTS` (otherwise 403 `principal_not_allowed`, recorded in the caller's audit trail) and must have registered the organization: another admin's organization answers 404 `not_found` like a missing one. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Answers 404 `view_disabled` when this instance does not serve the view, and 404 `observability_disabled` when observability is off. MCP twin: `observability_tenant_get_overview`."
+      security:
+        - bearerAuth:
+            - "observability:tenant"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 24 hours before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/TenantOverview"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`, `view_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+            - view_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:tenant"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/tenant/{orgId}/audit:
+    get:
+      operationId: searchTenantObservabilityAudit
+      tags:
+        - tenant-diagnostics
+      summary: "Tenant Audit Explorer: search an organization's audit records across its active members"
+      description: "Only the records the organization's grants produced (their `principal.enterprise` names the organization) for people whose link to it is active now: never a member's activity outside the organization, never another organization's. The same filters, pages and polls as the caller's own Audit Explorer; cursors are sealed to this view and organization and never open elsewhere. Records never carry arguments, results, payloads or credentials. `since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Needs a bearer token for this resource holding `observability:tenant` (`observability:read` is neither needed nor enough), which only a person signed in directly can exercise (delegated, service and enterprise tokens have it narrowed away). The caller must be named in `EMA_ADMIN_SUBJECTS` (otherwise 403 `principal_not_allowed`, recorded in the caller's audit trail) and must have registered the organization: another admin's organization answers 404 `not_found` like a missing one. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Answers 404 `view_disabled` when this instance does not serve the view, and 404 `observability_disabled` when observability is off. MCP twin: `observability_tenant_search_audit`."
+      security:
+        - bearerAuth:
+            - "observability:tenant"
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 24 hours before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+        - name: action
+          in: query
+          required: false
+          description: "Exact action, or a dotted prefix ending in `.*`, for example `gateway.tool.*`"
+          schema:
+            type: string
+            maxLength: 100
+            pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*(\\.\\*)?$"
+        - name: outcome
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - allowed
+              - denied
+              - error
+              - success
+              - approval_required
+        - name: severity
+          in: query
+          required: false
+          description: "`error` (failures), `warning` (refusals) or `info` (everything else)"
+          schema:
+            type: string
+            enum:
+              - info
+              - warning
+              - error
+        - name: errorCode
+          in: query
+          required: false
+          description: "Failures and refusals with this error code"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+            pattern: "^[A-Za-z0-9_.:-]+$"
+        - name: clientId
+          in: query
+          required: false
+          description: "Records made through this OAuth client"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: actor
+          in: query
+          required: false
+          description: "Records whose delegated actor chain names this actor"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: connectionId
+          in: query
+          required: false
+          description: "Only this connection's items"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: tool
+          in: query
+          required: false
+          description: "Records whose detail names this upstream tool"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: "`nextCursor` of the previous page"
+          schema:
+            type: string
+            maxLength: 2048
+        - name: after
+          in: query
+          required: false
+          description: "`pollCursor` of a previous answer: only records newer than it, oldest first"
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AuditPage"
+        "400":
+          description: "Invalid request: `invalid_cursor`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_cursor
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`, `view_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+            - view_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:tenant"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/operator/overview:
+    get:
+      operationId: getOperatorObservabilityOverview
+      tags:
+        - operator-diagnostics
+      summary: "Summarize the whole instance over a window: instance-wide aggregates only"
+      description: "The one place instance-wide figures appear: audit outcomes of every owner, the number of active owners, the most frequent error groups (without record ids), connection health counts, pending approvals, failed jobs and MCP Events deliveries. Never one owner's records or ids. `since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Needs a bearer token for this resource holding `observability:operator` (`observability:read` is neither needed nor enough), which only a person signed in directly can exercise (delegated, service and enterprise tokens have it narrowed away). The caller must be named in `OBSERVABILITY_OPERATOR_SUBJECTS` (otherwise 403 `principal_not_allowed`, recorded in the caller's audit trail). Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Answers 404 `view_disabled` when this instance does not serve the view, and 404 `observability_disabled` when observability is off. MCP twin: `observability_operator_get_overview`."
+      security:
+        - bearerAuth:
+            - "observability:operator"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 24 hours before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OperatorOverview"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `observability_disabled`, `view_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+            - view_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:operator"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/operator/health:
+    get:
+      operationId: getOperatorObservabilityHealth
+      tags:
+        - operator-diagnostics
+      summary: "Exact per-process recording, exporter and trace recorder health, and the instance's connection counts"
+      description: "Process figures are exact and come from the answering Worker isolate or Node process only. Needs a bearer token for this resource holding `observability:operator` (`observability:read` is neither needed nor enough), which only a person signed in directly can exercise (delegated, service and enterprise tokens have it narrowed away). The caller must be named in `OBSERVABILITY_OPERATOR_SUBJECTS` (otherwise 403 `principal_not_allowed`, recorded in the caller's audit trail). Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Answers 404 `view_disabled` when this instance does not serve the view, and 404 `observability_disabled` when observability is off. MCP twin: `observability_operator_get_health`."
+      security:
+        - bearerAuth:
+            - "observability:operator"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OperatorHealth"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `observability_disabled`, `view_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+            - view_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:operator"
+      x-rate-limit-buckets:
+        - observability_query
   /observability/health/snapshot:
     get:
       operationId: getHealthSnapshot
@@ -9280,6 +9682,7 @@ components:
         - unavailable
         - unknown_role
         - unsupported_server
+        - view_disabled
       description: "Machine-readable error code; the operation lists the codes it can answer with in x-error-codes"
     ErrorEnvelope:
       type: object
@@ -12816,6 +13219,526 @@ components:
         - recentErrors
         - telemetry
       additionalProperties: false
+    TenantOverview:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        retentionDays:
+          type: integer
+          description: "Days audit records are kept on this instance"
+        partial:
+          type: boolean
+          description: "True when the answer may leave out matching data; partialReasons says why"
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - group_limit
+              - record_limit
+              - approval_unknown
+          description: "`retention`: the window starts before the retention horizon; `group_limit`/`record_limit`: more matched than returned; `approval_unknown`: a linked approval is not among your approvals (purged since)"
+        organization:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            disabled:
+              type: boolean
+              description: "The organization is disabled; its grants are refused, its history stays readable"
+          required:
+            - id
+            - name
+            - disabled
+          additionalProperties: false
+        members:
+          type: object
+          properties:
+            active:
+              type: integer
+              description: "Links a person confirmed; their activity through this organization is shown"
+            pending:
+              type: integer
+              description: "Links still waiting for the person to confirm them; never shown"
+          required:
+            - active
+            - pending
+          additionalProperties: false
+          description: "The organization's links, as GET /api/v1/ema/orgs/{id}/links lists them"
+        outcomes:
+          type: object
+          properties:
+            total:
+              type: integer
+            success:
+              type: integer
+            allowed:
+              type: integer
+            approval_required:
+              type: integer
+            denied:
+              type: integer
+            error:
+              type: integer
+          required:
+            - total
+            - success
+            - allowed
+            - approval_required
+            - denied
+            - error
+          additionalProperties: false
+          description: "Audit records this organization's grants produced for active members in the window, by outcome"
+        errors:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ErrorGroup"
+          description: "The 10 most frequent failure and refusal groups; find their records with the tenant Audit Explorer and errorCode"
+        recentErrors:
+          type: array
+          items:
+            "$ref": "#/components/schemas/DiagnosticRecord"
+      required:
+        - schema
+        - window
+        - retentionDays
+        - partial
+        - partialReasons
+        - organization
+        - members
+        - outcomes
+        - errors
+        - recentErrors
+      additionalProperties: false
+    OperatorOverview:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        retentionDays:
+          type: integer
+          description: "Days audit records are kept on this instance"
+        partial:
+          type: boolean
+          description: "True when the answer may leave out matching data; partialReasons says why"
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - group_limit
+              - record_limit
+              - approval_unknown
+          description: "`retention`: the window starts before the retention horizon; `group_limit`/`record_limit`: more matched than returned; `approval_unknown`: a linked approval is not among your approvals (purged since)"
+        outcomes:
+          type: object
+          properties:
+            total:
+              type: integer
+            success:
+              type: integer
+            allowed:
+              type: integer
+            approval_required:
+              type: integer
+            denied:
+              type: integer
+            error:
+              type: integer
+          required:
+            - total
+            - success
+            - allowed
+            - approval_required
+            - denied
+            - error
+          additionalProperties: false
+          description: "Audit records of every owner in the window, by outcome"
+        activeOwners:
+          type: integer
+          description: "Distinct owners with at least one audit record in the window"
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              action:
+                type: string
+              component:
+                type: string
+              outcome:
+                type: string
+                enum:
+                  - error
+                  - denied
+              errorCode:
+                type: string
+              count:
+                type: integer
+              lastSeen:
+                type: string
+            required:
+              - action
+              - component
+              - outcome
+              - errorCode
+              - count
+              - lastSeen
+            additionalProperties: false
+          description: "The 10 most frequent failure and refusal groups across every owner"
+        connections:
+          type: object
+          properties:
+            total:
+              type: integer
+            healthy:
+              type: integer
+            unhealthy:
+              type: integer
+            disabled:
+              type: integer
+          required:
+            - total
+            - healthy
+            - unhealthy
+            - disabled
+          additionalProperties: false
+          description: "Every upstream connection on the instance"
+        approvals:
+          type: object
+          properties:
+            pending:
+              type: integer
+          required:
+            - pending
+          additionalProperties: false
+        jobs:
+          type: object
+          properties:
+            failed:
+              type: integer
+              description: "Jobs that failed in the window and are still kept"
+          required:
+            - failed
+          additionalProperties: false
+        eventDeliveries:
+          anyOf:
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: integer
+            - type: "null"
+          description: "MCP Events deliveries updated in the window, by status; null when MCP Events are off"
+      required:
+        - schema
+        - window
+        - retentionDays
+        - partial
+        - partialReasons
+        - outcomes
+        - activeOwners
+        - errors
+        - connections
+        - approvals
+        - jobs
+        - eventDeliveries
+      additionalProperties: false
+    OperatorHealth:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        checkedAt:
+          type: string
+        server:
+          type: object
+          properties:
+            status:
+              type: string
+              const: ok
+          required:
+            - status
+          additionalProperties: false
+        recording:
+          type: object
+          properties:
+            scope:
+              type: string
+              const: process
+              description: "Counted in memory by the answering Worker isolate or Node process"
+            since:
+              type: string
+              description: "When this process started counting, rounded down to the hour"
+            droppedSecurityRecords:
+              type: integer
+              description: "Best-effort security audit writes that failed, rounded down to 0 or a power of ten; changes that need durable evidence are refused instead. Exact counts are in the operator view"
+            droppedDiagnosticRecords:
+              type: integer
+              description: "Diagnostic audit writes that failed, rounded down to 0 or a power of ten"
+            auditRetentionDays:
+              type: integer
+            diagnosticRetentionDays:
+              type: integer
+          required:
+            - scope
+            - since
+            - droppedSecurityRecords
+            - droppedDiagnosticRecords
+            - auditRetentionDays
+            - diagnosticRetentionDays
+          additionalProperties: false
+          description: "Audit recording health of this gateway instance; not specific to your records"
+        exporter:
+          type: object
+          properties:
+            traces:
+              anyOf:
+                - type: object
+                  properties:
+                    scope:
+                      type: string
+                      const: process
+                      description: "Kept in memory by the answering Worker isolate or Node process"
+                    lastSuccessAt:
+                      type:
+                        - string
+                        - "null"
+                    lastFailureAt:
+                      type:
+                        - string
+                        - "null"
+                    lastFailureClass:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - timeout
+                            - network
+                            - http_429
+                            - http_4xx
+                            - http_5xx
+                            - redirect
+                            - blocked_destination
+                        - type: "null"
+                    dropped:
+                      type: integer
+                      description: "Items this process dropped since it started (exact)"
+                    lastDropAt:
+                      type:
+                        - string
+                        - "null"
+                    dropping:
+                      type: boolean
+                    queuePressure:
+                      type: number
+                  required:
+                    - scope
+                    - lastSuccessAt
+                    - lastFailureAt
+                    - lastFailureClass
+                    - dropped
+                    - lastDropAt
+                    - dropping
+                    - queuePressure
+                  additionalProperties: false
+                - type: "null"
+              description: "null when the signal is not exported"
+            metrics:
+              anyOf:
+                - type: object
+                  properties:
+                    scope:
+                      type: string
+                      const: process
+                      description: "Kept in memory by the answering Worker isolate or Node process"
+                    lastSuccessAt:
+                      type:
+                        - string
+                        - "null"
+                    lastFailureAt:
+                      type:
+                        - string
+                        - "null"
+                    lastFailureClass:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - timeout
+                            - network
+                            - http_429
+                            - http_4xx
+                            - http_5xx
+                            - redirect
+                            - blocked_destination
+                        - type: "null"
+                    dropped:
+                      type: integer
+                      description: "Items this process dropped since it started (exact)"
+                    lastDropAt:
+                      type:
+                        - string
+                        - "null"
+                    dropping:
+                      type: boolean
+                    queuePressure:
+                      type: number
+                  required:
+                    - scope
+                    - lastSuccessAt
+                    - lastFailureAt
+                    - lastFailureClass
+                    - dropped
+                    - lastDropAt
+                    - dropping
+                    - queuePressure
+                  additionalProperties: false
+                - type: "null"
+              description: "null when the signal is not exported"
+            logs:
+              anyOf:
+                - type: object
+                  properties:
+                    scope:
+                      type: string
+                      const: process
+                      description: "Kept in memory by the answering Worker isolate or Node process"
+                    lastSuccessAt:
+                      type:
+                        - string
+                        - "null"
+                    lastFailureAt:
+                      type:
+                        - string
+                        - "null"
+                    lastFailureClass:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - timeout
+                            - network
+                            - http_429
+                            - http_4xx
+                            - http_5xx
+                            - redirect
+                            - blocked_destination
+                        - type: "null"
+                    dropped:
+                      type: integer
+                      description: "Items this process dropped since it started (exact)"
+                    lastDropAt:
+                      type:
+                        - string
+                        - "null"
+                    dropping:
+                      type: boolean
+                    queuePressure:
+                      type: number
+                  required:
+                    - scope
+                    - lastSuccessAt
+                    - lastFailureAt
+                    - lastFailureClass
+                    - dropped
+                    - lastDropAt
+                    - dropping
+                    - queuePressure
+                  additionalProperties: false
+                - type: "null"
+              description: "null when the signal is not exported"
+          required:
+            - traces
+            - metrics
+            - logs
+          additionalProperties: false
+        localTraces:
+          anyOf:
+            - type: object
+              properties:
+                scope:
+                  type: string
+                  const: process
+                since:
+                  type: string
+                stored:
+                  type: integer
+                sampledOut:
+                  type: integer
+                skipped:
+                  type: integer
+                failed:
+                  type: integer
+                lastFailureAt:
+                  type:
+                    - string
+                    - "null"
+              required:
+                - scope
+                - since
+                - stored
+                - sampledOut
+                - skipped
+                - failed
+                - lastFailureAt
+              additionalProperties: false
+            - type: "null"
+          description: "Exact counts of this process's trace recorder; null when traces are not stored"
+        connections:
+          type: object
+          properties:
+            total:
+              type: integer
+            healthy:
+              type: integer
+            unhealthy:
+              type: integer
+            disabled:
+              type: integer
+          required:
+            - total
+            - healthy
+            - unhealthy
+            - disabled
+          additionalProperties: false
+          description: "Every upstream connection on the instance"
+      required:
+        - schema
+        - checkedAt
+        - server
+        - recording
+        - exporter
+        - localTraces
+        - connections
+      additionalProperties: false
     ErrorGroup:
       type: object
       properties:
@@ -13130,13 +14053,13 @@ components:
               description: "Counted in memory by the answering Worker isolate or Node process"
             since:
               type: string
-              description: "When this process started counting"
+              description: "When this process started counting, rounded down to the hour"
             droppedSecurityRecords:
               type: integer
-              description: "Best-effort security audit writes that failed; changes that need durable evidence are refused instead"
+              description: "Best-effort security audit writes that failed, rounded down to 0 or a power of ten; changes that need durable evidence are refused instead. Exact counts are in the operator view"
             droppedDiagnosticRecords:
               type: integer
-              description: "Diagnostic audit writes that failed"
+              description: "Diagnostic audit writes that failed, rounded down to 0 or a power of ten"
             auditRetentionDays:
               type: integer
             diagnosticRetentionDays:

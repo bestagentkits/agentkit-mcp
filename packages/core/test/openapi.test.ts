@@ -140,7 +140,7 @@ describe('OpenAPI contract', () => {
   it('mounts no observability route with OBSERVABILITY_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'a' });
     const observability = documentedOperations().filter((op) => op.includes(' /observability/'));
-    expect(observability.length).toBe(30);
+    expect(observability.length).toBe(34);
     expect(observability.filter((op) => mounted.has(op))).toEqual([]);
   });
 
@@ -173,11 +173,16 @@ describe('OpenAPI contract', () => {
         }
         // The diagnostics routes have their own read-only gate and change nothing; exporting and
         // sharing them is a management change that needs both scopes.
+        // The tenant and operator views each have their own scope, never observability:read.
         const required = tags.includes('observability')
           ? ['observability:read']
-          : tags.includes('diagnostics-sharing')
-            ? ['mcp:manage', 'observability:read']
-            : ['mcp:manage'];
+          : tags.includes('tenant-diagnostics')
+            ? ['observability:tenant']
+            : tags.includes('operator-diagnostics')
+              ? ['observability:operator']
+              : tags.includes('diagnostics-sharing')
+                ? ['mcp:manage', 'observability:read']
+                : ['mcp:manage'];
         expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: required }]);
         expect(op['x-required-scopes'], `${method} ${path}`).toEqual(required);
         const shared = doc.components.responses as Record<string, { 'x-error-codes'?: string[] }>;

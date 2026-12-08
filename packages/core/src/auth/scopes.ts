@@ -23,6 +23,22 @@ export const SCOPES = {
    */
   observabilityRead: 'observability:read',
   /**
+   * Read an enterprise organization's diagnostics: what the organization's grants did for its linked
+   * members (overview and Audit Explorer), through `/api/v1/observability/tenant` and the
+   * `observability_tenant_*` tools. Only for a person signed in directly who registered the
+   * organization and is named in `EMA_ADMIN_SUBJECTS`. Read only, never a default scope, and it
+   * grants nothing of `observability:read`: the admin's own diagnostics stay behind that scope.
+   */
+  observabilityTenant: 'observability:tenant',
+  /**
+   * Read instance-wide diagnostic aggregates (activity counts, error groups, exact per-process
+   * recording and exporter health) through `/api/v1/observability/operator` and the
+   * `observability_operator_*` tools. Only for a person signed in directly who is named in
+   * `OBSERVABILITY_OPERATOR_SUBJECTS`. Read only, never a default scope, and never any one owner's
+   * records.
+   */
+  observabilityOperator: 'observability:operator',
+  /**
    * Read the caller's Build with AK listings, blocks, media and analytics through the
    * `build_with_ak` module. Exchanged for a Build with AK API token, never forwarded.
    */

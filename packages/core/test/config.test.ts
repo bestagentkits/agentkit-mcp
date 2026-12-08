@@ -510,6 +510,44 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
   });
 });
 
+describe('parseConfig OBSERVABILITY_OPERATOR_SUBJECTS', () => {
+  const on = { ...base, MODULES: 'gateway', OBSERVABILITY_ENABLED: 'true' };
+
+  it('names no operator by default', () => {
+    expect(parseConfig(on, { version: '1' }).observabilityOperatorSubjects).toBeUndefined();
+    expect(
+      parseConfig({ ...on, OBSERVABILITY_OPERATOR_SUBJECTS: ' , ' }, { version: '1' }).observabilityOperatorSubjects,
+    ).toBeUndefined();
+  });
+
+  it('deduplicates the operators', () => {
+    const config = parseConfig({ ...on, OBSERVABILITY_OPERATOR_SUBJECTS: 'op-1, op-2,op-1' }, { version: '1' });
+    expect(config.observabilityOperatorSubjects).toEqual(['op-1', 'op-2']);
+  });
+
+  it('needs observability on, real token checks and valid, bounded entries, naming no value', () => {
+    expect(() => parseConfig({ ...base, OBSERVABILITY_OPERATOR_SUBJECTS: 'op-1' }, { version: '1' })).toThrow(
+      'OBSERVABILITY_OPERATOR_SUBJECTS is set but OBSERVABILITY_ENABLED is not true',
+    );
+    expect(() =>
+      parseConfig(
+        {
+          ...on,
+          MCP_RESOURCE_URL: 'http://localhost:8787/mcp',
+          AUTH_MODE: 'disabled',
+          OBSERVABILITY_OPERATOR_SUBJECTS: 'op-1',
+        },
+        { version: '1' },
+      ),
+    ).toThrow('AUTH_MODE=disabled');
+    expect(() => parseConfig({ ...on, OBSERVABILITY_OPERATOR_SUBJECTS: 'op 1' }, { version: '1' })).toThrow(
+      /^OBSERVABILITY_OPERATOR_SUBJECTS entry 1 must be one subject id without whitespace$/,
+    );
+    const many = Array.from({ length: 21 }, (_, index) => `op-${index}`).join(',');
+    expect(() => parseConfig({ ...on, OBSERVABILITY_OPERATOR_SUBJECTS: many }, { version: '1' })).toThrow('at most 20');
+  });
+});
+
 describe('parseConfig EMA_*', () => {
   const ema = { ...base, MODULES: 'gateway', EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'admin-1, admin-2,admin-1' };
 

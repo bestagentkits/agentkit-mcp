@@ -90,6 +90,7 @@ import {
   RESOLVED_INCIDENT_RETENTION_DAYS,
 } from '../observability/attention-views.js';
 import { AUDIT_OUTCOMES, DIAGNOSTIC_SEVERITIES, DiagnosticRecordSchema } from '../observability/envelope.js';
+import { OperatorHealth, OperatorOverview, TenantOverview } from '../observability/scoped-views.js';
 import {
   DEFAULT_SHARE_PAGE_SIZE,
   DEFAULT_SHARE_TTL_S,
@@ -347,6 +348,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ObservabilityConnectionHealth: ConnectionHealthItem,
   TelemetryStatus,
   ObservabilityOverview,
+  TenantOverview,
+  OperatorOverview,
+  OperatorHealth,
   ErrorGroup,
   ErrorGroupList,
   LogPage,
@@ -1906,10 +1910,94 @@ const APPROVAL_CARD_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const VIEW_GATE = (scope: string, who: string) =>
+  `Needs a bearer token for this resource holding \`${scope}\` (\`${SCOPES.observabilityRead}\` is neither needed nor enough), which only a person signed in directly can exercise (delegated, service and enterprise tokens have it narrowed away). ${who} ${OBSERVABILITY_RATE} Answers 404 \`view_disabled\` when this instance does not serve the view, and 404 \`observability_disabled\` when observability is off.`;
+const NOT_NAMED = "otherwise 403 `principal_not_allowed`, recorded in the caller's audit trail";
+const TENANT_GATE = VIEW_GATE(
+  SCOPES.observabilityTenant,
+  `The caller must be named in \`EMA_ADMIN_SUBJECTS\` (${NOT_NAMED}) and must have registered the organization: another admin's organization answers 404 \`not_found\` like a missing one.`,
+);
+const OPERATOR_GATE = VIEW_GATE(
+  SCOPES.observabilityOperator,
+  `The caller must be named in \`OBSERVABILITY_OPERATOR_SUBJECTS\` (${NOT_NAMED}).`,
+);
+const TENANT_ROWS =
+  "Only the records the organization's grants produced (their `principal.enterprise` names the organization) for people whose link to it is active now: never a member's activity outside the organization, never another organization's.";
+
+/** The enterprise tenant and instance operator diagnostics views, each behind its own scope. */
+const VIEW_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/observability/tenant/{orgId}/overview',
+    operationId: 'getTenantObservabilityOverview',
+    tag: 'tenant-diagnostics',
+    summary: "Summarize an organization's activity across its active members over a window",
+    description: `${TENANT_ROWS} Audit outcomes, member link counts, the most frequent error groups and the latest failures; no process-wide figure. ${OBSERVABILITY_WINDOW} ${TENANT_GATE} MCP twin: \`observability_tenant_get_overview\`.`,
+    access: 'observability',
+    scopes: [SCOPES.observabilityTenant],
+    query: ['since', 'until'],
+    ok: { 200: 'TenantOverview' },
+    errors: { 403: ['principal_not_allowed'], 404: ['view_disabled', 'not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/observability/tenant/{orgId}/audit',
+    operationId: 'searchTenantObservabilityAudit',
+    tag: 'tenant-diagnostics',
+    summary: "Tenant Audit Explorer: search an organization's audit records across its active members",
+    description: `${TENANT_ROWS} The same filters, pages and polls as the caller's own Audit Explorer; cursors are sealed to this view and organization and never open elsewhere. Records never carry arguments, results, payloads or credentials. ${OBSERVABILITY_WINDOW} ${TENANT_GATE} MCP twin: \`observability_tenant_search_audit\`.`,
+    access: 'observability',
+    scopes: [SCOPES.observabilityTenant],
+    query: [
+      'since',
+      'until',
+      'action',
+      'auditOutcome',
+      'severity',
+      'errorCode',
+      'clientId',
+      'actor',
+      'connectionId',
+      'tool',
+      'pageLimit',
+      'cursor',
+      'after',
+    ],
+    ok: { 200: 'AuditPage' },
+    errors: { 400: ['invalid_cursor'], 403: ['principal_not_allowed'], 404: ['view_disabled', 'not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/observability/operator/overview',
+    operationId: 'getOperatorObservabilityOverview',
+    tag: 'operator-diagnostics',
+    summary: 'Summarize the whole instance over a window: instance-wide aggregates only',
+    description: `The one place instance-wide figures appear: audit outcomes of every owner, the number of active owners, the most frequent error groups (without record ids), connection health counts, pending approvals, failed jobs and MCP Events deliveries. Never one owner's records or ids. ${OBSERVABILITY_WINDOW} ${OPERATOR_GATE} MCP twin: \`observability_operator_get_overview\`.`,
+    access: 'observability',
+    scopes: [SCOPES.observabilityOperator],
+    query: ['since', 'until'],
+    ok: { 200: 'OperatorOverview' },
+    errors: { 403: ['principal_not_allowed'], 404: ['view_disabled'] },
+  },
+  {
+    method: 'get',
+    path: '/observability/operator/health',
+    operationId: 'getOperatorObservabilityHealth',
+    tag: 'operator-diagnostics',
+    summary: "Exact per-process recording, exporter and trace recorder health, and the instance's connection counts",
+    description: `Process figures are exact and come from the answering Worker isolate or Node process only. ${OPERATOR_GATE} MCP twin: \`observability_operator_get_health\`.`,
+    access: 'observability',
+    scopes: [SCOPES.observabilityOperator],
+    ok: { 200: 'OperatorHealth' },
+    errors: { 403: ['principal_not_allowed'], 404: ['view_disabled'] },
+  },
+];
+
 const ALL_OPERATIONS: readonly Operation[] = [
   ...OPERATIONS,
   ...EMA_OPERATIONS,
   ...OBSERVABILITY_OPERATIONS,
+  ...VIEW_OPERATIONS,
   ...ATTENTION_OPERATIONS,
   ...SHARING_OPERATIONS,
   ...APPROVAL_CARD_OPERATIONS,
@@ -2417,8 +2505,8 @@ export function buildOpenApiDocument() {
       version: '1.0.0',
       description: [
         'The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.',
-        `Operations tagged \`observability\` need a bearer access token for this gateway's resource holding \`${SCOPES.observabilityRead}\` instead, are read-only and answer only the token subject's own diagnostics.`,
-        `Every operation tagged other than \`capabilities\`, \`observability\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Operations tagged \`observability\` need a bearer access token for this gateway's resource holding \`${SCOPES.observabilityRead}\` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged \`tenant-diagnostics\` and \`operator-diagnostics\` need \`${SCOPES.observabilityTenant}\` and \`${SCOPES.observabilityOperator}\` respectively, are read-only, and answer only to a person the instance names for that view.`,
+        `Every operation tagged other than \`capabilities\`, \`observability\`, \`tenant-diagnostics\`, \`operator-diagnostics\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, message}\`; \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -2450,6 +2538,16 @@ export function buildOpenApiDocument() {
       {
         name: 'observability',
         description: "Read-only diagnostics of the caller's own gateway activity (diagnostics/v1, observability:read)",
+      },
+      {
+        name: 'tenant-diagnostics',
+        description:
+          "Read-only diagnostics of an enterprise organization's activity across its active members (observability:tenant, only with OBSERVABILITY_ENABLED and EMA_ENABLED)",
+      },
+      {
+        name: 'operator-diagnostics',
+        description:
+          'Read-only instance-wide diagnostic aggregates for named operators (observability:operator, only with OBSERVABILITY_OPERATOR_SUBJECTS)',
       },
       {
         name: 'incidents',

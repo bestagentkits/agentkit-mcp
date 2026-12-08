@@ -41,6 +41,7 @@ import {
   refuseServicePrincipal,
 } from './rest-helpers.js';
 import { registerSharingRoutes, SHARING_WRITE_PATH } from './rest-observability-sharing.js';
+import { registerViewRoutes } from './rest-observability-views.js';
 import { touchServiceTenant } from './service-tenants.js';
 
 /** The management API's variables plus the caller's observability service. */
@@ -151,6 +152,10 @@ export function registerObservabilityRoutes(
     app.route('/api/v1/observability', api);
     return;
   }
+
+  // The tenant and operator views have gates of their own and are mounted first, so a path under
+  // them is never answered by this API's observability:read gate, and the reverse.
+  registerViewRoutes(app, services, load, retention, { parseQuery, answer, withNoStore });
 
   api.use('*', async (c, next) => {
     // Set first, so the refusals below (401, 403, 429, 503) are not cached either.
