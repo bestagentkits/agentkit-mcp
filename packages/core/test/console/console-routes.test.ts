@@ -131,7 +131,8 @@ describe('console shell and assets', () => {
       const res = await req(h, 'GET', path);
       expect(res.status).toBe(200);
       expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
-      expectSecurityHeaders(res, 'no-store');
+      // no-transform keeps an edge from injecting scripts the CSP would refuse.
+      expectSecurityHeaders(res, 'no-store, no-transform');
       expect(await res.text()).toBe(ASSETS.index);
     }
     expect(CONSOLE_CSP).not.toMatch(/unsafe-inline|unsafe-eval|https?:/);

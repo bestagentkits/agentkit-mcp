@@ -55,6 +55,11 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 };
 
 const NO_STORE = 'no-store';
+/**
+ * The shell page: never stored, and never rewritten on the way. `no-transform` keeps an edge such as
+ * Cloudflare from injecting its analytics beacon, which the strict CSP would only refuse and report.
+ */
+const HTML_NO_STORE = 'no-store, no-transform';
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 /** Largest sign-in body: the token plus JSON framing. */
 const MAX_SESSION_BODY_BYTES = 8 * 1024;
@@ -545,7 +550,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
         503,
       );
     }
-    secure(c, NO_STORE);
+    secure(c, HTML_NO_STORE);
     c.header('Content-Type', 'text/html; charset=utf-8');
     return c.body(deps.assets.index);
   };

@@ -201,7 +201,7 @@ describe('upstream OAuth: discovery and the authorization code flow', () => {
     expect(h.formOf(callbackPage.text).action).toBe(new URL(CALLBACK).pathname);
     for (const headers of [callbackPage.headers]) {
       expect(headers.get('referrer-policy')).toBe('no-referrer');
-      expect(headers.get('cache-control')).toBe('no-store');
+      expect(headers.get('cache-control')).toBe('no-store, no-transform');
       expect(headers.get('x-content-type-options')).toBe('nosniff');
       expect(headers.get('content-security-policy')).toBe(
         "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -213,7 +213,7 @@ describe('upstream OAuth: discovery and the authorization code flow', () => {
     expect(confirmed.code).toMatch(/^[0-9A-Z]{5}-[0-9A-Z]{5}$/);
     expect(confirmed.text).toContain(`/connections/${id}/oauth/complete`);
     expect(confirmed.headers.get('content-security-policy')).toContain("form-action 'none'");
-    expect(confirmed.headers.get('cache-control')).toBe('no-store');
+    expect(confirmed.headers.get('cache-control')).toBe('no-store, no-transform');
     expect(confirmed.headers.get('referrer-policy')).toBe('no-referrer');
     // Nothing was exchanged by the browser steps.
     expect(h.as.tokenRequests).toHaveLength(0);
