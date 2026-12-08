@@ -240,3 +240,16 @@ These are rough local figures, not a production baseline:
 
 No deployed load test has been run. Workers CPU time and D1 rows written under listen traffic are
 unmeasured.
+
+## Host run: Claude Desktop against staging (2026-12-08)
+
+- **Host:** Claude Desktop 18.35363.2, chat, custom connector `https://staging.mcp.agentkit.best/mcp`.
+- **Gateway:** staging commit a799d66, `AUTH_MODE=required`, `MCP_APPS_ENABLED=true`.
+- **Steps:** add the connector, sign in on the staging authorization server and allow, then ask
+  Claude to call `server_info`, `mcp_list_servers`, `mcp_list_tools`, `observability_get_overview`,
+  `observability_list_approvals`, `observability_get_health_snapshot`, `observability_get_usage`
+  and `artifact_list`, then a `send_note` call that needs approval.
+- **Outcome:** OAuth done (principal kind `user`, seven scopes); era 2026-07-28 per Worker logs;
+  all eight views rendered; the host offered to open the exact approval page; the call approved on
+  that page was consumed once and ran once upstream. Not checked: the 2025-11-25 era, native
+  skills calls and the compat tools. Record: [issue comment](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545).

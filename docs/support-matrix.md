@@ -247,11 +247,12 @@ capabilities the MCP server advertises.
 - **Staging requires sign-in.** Staging runs `AUTH_MODE=required`, so a request without a token
   gets the `401` challenge and a host starts OAuth against the staging authorization server, which
   now issues tokens for the staging audience (a PKCE loopback client signed in and called the
-  gateway on 2026-12-08). The
-  OAuth column stays Unverified for a host until its run is recorded here.
-- **Gateway meta-tools are untested on staging with a host.** They need `mcp:discover` or
-  `mcp:invoke`, and no host run holding them is recorded yet. The meta-tools and approval flow are covered
-  in-process (UNIT) and against the fixture upstream (LIVE) only.
+  gateway on 2026-12-08). Claude Desktop completed that sign-in on 2026-12-08; the OAuth column
+  stays Unverified for every other host until its run is recorded here.
+- **Gateway meta-tools are checked in one host only.** Claude Desktop, signed in with
+  `mcp:discover` and `mcp:invoke`, listed and reviewed upstream tools and ran a held call through
+  the approval page on staging ([run](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545)). Every other host is covered only in-process (UNIT)
+  and against the fixture upstream (LIVE).
 - **Tool-call behavior is verified in-process only.** Argument validation, the result size cap,
   cancellation and progress relay are covered by UNIT
   ([`schema-validate.test.ts`](../packages/core/test/gateway/schema-validate.test.ts),
