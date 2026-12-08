@@ -449,6 +449,17 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
+  it('keeps the decision rerank off by default and refuses it without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).decisionRerankEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', DECISION_RERANK_ENABLED: 'true' }, { version: '1' })
+        .decisionRerankEnabled,
+    ).toBe(true);
+    expect(() => parseConfig({ ...base, MODULES: '', DECISION_RERANK_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'DECISION_RERANK_ENABLED needs the gateway module',
+    );
+  });
+
   it('keeps artifacts and the draft file transfer extension off by default', () => {
     expect(parseConfig(base, { version: '1' })).toMatchObject({
       artifactsEnabled: false,

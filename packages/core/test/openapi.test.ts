@@ -133,8 +133,20 @@ describe('OpenAPI contract', () => {
       EMA_ADMIN_SUBJECTS: 'admin-1',
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
+      DECISION_RERANK_ENABLED: 'true',
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
+  });
+
+  it('mounts no rerank provider route with DECISION_RERANK_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const provider = documentedOperations().filter((op) => op.endsWith(' /decisions/provider'));
+    expect(provider.sort()).toEqual([
+      'DELETE /decisions/provider',
+      'GET /decisions/provider',
+      'PUT /decisions/provider',
+    ]);
+    expect(provider.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no observability route with OBSERVABILITY_ENABLED off', async () => {
@@ -146,7 +158,11 @@ describe('OpenAPI contract', () => {
 
   it('mounts no enterprise route with Enterprise-Managed Authorization off', async () => {
     // MCP Events and observability stay on, so the enterprise routes are the only difference.
-    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const mounted = await mountedRoutes({
+      MCP_EVENTS_ENABLED: 'true',
+      OBSERVABILITY_ENABLED: 'true',
+      DECISION_RERANK_ENABLED: 'true',
+    });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
     expect(enterprise.length).toBeGreaterThan(10);
     expect(enterprise.filter((op) => mounted.has(op))).toEqual([]);

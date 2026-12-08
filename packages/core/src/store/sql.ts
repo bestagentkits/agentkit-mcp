@@ -980,6 +980,27 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS jobs_status_updated_at ON jobs (status, updated_at)',
     ],
   },
+  {
+    id: '0028_decision_providers',
+    // Per-owner bring-your-own-key rerank providers for the Decision Layer: one row per owner,
+    // absent until the owner configures one. `config` holds the non-secret targets and limits;
+    // the provider keys are sealed with the data keyring (`key_id`, `iv`, `ciphertext`) and bound
+    // to the owner. `revision` and `change_id` serve the optimistic concurrency check and the
+    // durable audit guard, as for `decision_configs`. Written only by the owner's management
+    // change, read by routing, never on the scheduled path. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS decision_providers (
+        owner TEXT PRIMARY KEY,
+        config TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        change_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

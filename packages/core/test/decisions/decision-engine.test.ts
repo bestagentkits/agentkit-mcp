@@ -7,7 +7,9 @@ import {
 } from '../../src/decisions/decision-config.js';
 import {
   type RankedCapability,
+  RerankError,
   type Reranker,
+  type RerankRequest,
   rankCandidates,
   routeResultView,
   routeTask,
@@ -189,6 +191,35 @@ describe('optional reranker slot', () => {
       expect(result.fallback).toBe(fallback);
       expect(ids(result.recommendations)).toEqual(deterministic);
     }
+  });
+
+  it('answers the fallback a reranker error names, such as a spent budget', async () => {
+    for (const fallback of ['budget_exhausted', 'invalid_output', 'provider_error'] as const) {
+      const result = await routeTask('search', CANDIDATES, config(), {
+        reranker: reranker(async () => {
+          throw new RerankError(fallback, 'refused');
+        }),
+      });
+      expect(result).toMatchObject({ strategy: 'deterministic', fallback });
+    }
+  });
+
+  it('shows at most rerankCandidates and keeps the unshown ones in deterministic order after the answer', async () => {
+    const task = 'search pull requests and issues';
+    const deterministic = ids((await routeTask(task, CANDIDATES, config())).recommendations);
+    expect(deterministic.length).toBeGreaterThan(2);
+    let shown: RerankRequest | undefined;
+    const result = await routeTask(task, CANDIDATES, config(), {
+      rerankCandidates: 2,
+      reranker: reranker(async (request) => {
+        shown = request;
+        return [...request.candidates.map((candidate) => candidate.id)].reverse();
+      }),
+    });
+    expect(shown?.candidates).toHaveLength(2);
+    expect(shown?.limit).toBe(2);
+    expect(result.strategy).toBe('reranked');
+    expect(ids(result.recommendations)).toEqual([deterministic[1], deterministic[0], ...deterministic.slice(2)]);
   });
 });
 
