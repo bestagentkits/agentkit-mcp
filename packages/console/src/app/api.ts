@@ -151,6 +151,9 @@ export interface HealthzView {
 /** The session as `/console/session` reports it. */
 export type SessionView = T.ConsoleSessionView;
 
+/** The sign-in methods this gateway offers, as `/console/session/options` reports them. */
+export type SignInOptions = T.ConsoleSignInOptions;
+
 /**
  * Fill `{name}` placeholders (encoded as one path segment each) and append the query. A missing,
  * empty, `.` or `..` parameter throws.
@@ -317,6 +320,7 @@ export function createClient(options: ClientOptions = {}) {
     },
     healthz: () => request<HealthzView>('GET', '/healthz'),
     session: () => request<{ session: SessionView }>('GET', '/console/session'),
+    signInOptions: () => request<SignInOptions>('GET', '/console/session/options'),
     signIn: (token: string) =>
       request<{ session: SessionView }>('POST', '/console/session', {
         headers: { 'content-type': 'application/json' },

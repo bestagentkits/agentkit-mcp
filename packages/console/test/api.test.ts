@@ -94,6 +94,13 @@ describe('createClient', () => {
     expect(new Headers(calls[0]?.init?.headers).get('x-console-csrf')).toBe('csrf-1');
   });
 
+  it('reads the sign-in options from the console session route', async () => {
+    const { calls, fetch } = recorder(() => json(200, { authorizationServer: true }));
+    const answer = await createClient({ fetch }).signInOptions();
+    expect(answer).toMatchObject({ ok: true, data: { authorizationServer: true } });
+    expect(calls[0]?.url).toBe('/console/session/options');
+  });
+
   it('signs out with the CSRF token and signs in with the token only in the body', async () => {
     const { calls, fetch } = recorder(() => json(200, { session: {} }));
     const client = createClient({ fetch, csrf: () => 'csrf-2' });

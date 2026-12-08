@@ -1,10 +1,11 @@
+import { CONSOLE_SIGNIN_ERRORS } from '@agentkit-mcp/core';
 import { describe, expect, it } from 'vitest';
 import { classifyFailure } from '../src/app/api.js';
 import { NAV, navLock } from '../src/app/app.js';
 import { readIncidents, readSnapshot } from '../src/app/optional-views.js';
 import { auditQuery, readAuditFilters } from '../src/app/pages/audit.js';
 import { readTraceFilters, traceQuery } from '../src/app/pages/traces.js';
-import { signInMessage } from '../src/app/sign-in.js';
+import { signInErrorMessage, signInMessage } from '../src/app/sign-in.js';
 
 const NOW = Date.parse('2026-12-06T10:00:00Z');
 
@@ -66,5 +67,10 @@ describe('sign-in messages', () => {
     expect(signInMessage(classifyFailure(403, { error: 'separation_of_duties' }, 1))).toMatch(/mcp:invoke/);
     expect(signInMessage(classifyFailure(403, { error: 'principal_not_allowed' }, 1))).toMatch(/person/);
     expect(signInMessage(classifyFailure(401, { error: 'invalid_token' }, 1))).toMatch(/expired/);
+  });
+
+  it('words every error the sign-in callback can report, and nothing else', () => {
+    for (const code of CONSOLE_SIGNIN_ERRORS) expect(signInErrorMessage(code)).toEqual(expect.any(String));
+    expect(signInErrorMessage('<script>')).toBeUndefined();
   });
 });

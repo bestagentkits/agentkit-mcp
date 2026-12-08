@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { href, parseRoute, segment } from '../src/app/router.js';
+import { href, onLinkClick, parseRoute, segment } from '../src/app/router.js';
 import { parseTheme } from '../src/app/theme.js';
 
 describe('parseRoute', () => {
@@ -64,5 +64,36 @@ describe('parseTheme', () => {
     expect(parseTheme('light')).toBe('light');
     expect(parseTheme('neon')).toBe('system');
     expect(parseTheme(null)).toBe('system');
+  });
+});
+
+describe('onLinkClick', () => {
+  /** A plain left click on an anchor, with only what the handler reads. */
+  function click(href: string, attributes: string[] = []) {
+    const anchor = {
+      target: '',
+      getAttribute: (name: string) => (name === 'href' ? href : null),
+      hasAttribute: (name: string) => attributes.includes(name),
+    };
+    const event = {
+      defaultPrevented: false,
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      target: { closest: () => anchor },
+      prevented: false,
+      preventDefault() {
+        this.prevented = true;
+      },
+    };
+    return event;
+  }
+
+  it('leaves a link the gateway answers itself to the browser', () => {
+    const event = click('/console/login', ['data-native']);
+    onLinkClick(event as unknown as MouseEvent);
+    expect(event.prevented).toBe(false);
   });
 });

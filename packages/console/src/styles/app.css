@@ -433,6 +433,20 @@ dl.kv dd {
   gap: var(--ak-space-3);
 }
 
+/* "Sign in with AgentKit" is a full navigation, so it is a link styled as the primary button. */
+.sign-in a.button-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.25rem;
+  padding: var(--ak-space-1) var(--ak-space-3);
+  border: 1px solid var(--ak-color-accent);
+  border-radius: var(--ak-radius-sm);
+  background: var(--ak-color-accent);
+  color: var(--ak-color-accent-text);
+  text-decoration: none;
+}
+
 /* Management workflows */
 .actions {
   display: inline-flex;
@@ -504,4 +518,9 @@ summary {
     /* biome-ignore lint/complexity/noImportantStyles: a reduced-motion preference must win over every rule. */
     animation: none !important;
   }
+}
+
+/* The pasted-token fallback below "Sign in with AgentKit". */
+.sign-in-fallback {
+  margin-top: var(--ak-space-4);
 }
