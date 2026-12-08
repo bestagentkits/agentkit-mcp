@@ -11,6 +11,24 @@ export interface UpstreamToolDefinition {
   inputSchema: object;
   outputSchema?: object | undefined;
   annotations?: object | undefined;
+  _meta?: object | undefined;
+}
+
+/**
+ * Whether the upstream marked the tool callable only by its own MCP Apps view: `_meta.ui.visibility`
+ * is present (not absent or null) and is not an array naming `"model"`. The MCP Apps specification
+ * says a host must not list such a tool to the model, and the gateway forwards no upstream view, so
+ * the catalog never stores it. A malformed visibility counts as app-only rather than as visible.
+ * A tool without `_meta.ui.visibility` (visible to the model by default) is unaffected.
+ */
+export function isAppOnlyTool(tool: unknown): boolean {
+  const meta = (tool as { _meta?: unknown } | null | undefined)?._meta;
+  if (!meta || typeof meta !== 'object') return false;
+  const ui = (meta as { ui?: unknown }).ui;
+  if (!ui || typeof ui !== 'object') return false;
+  const visibility = (ui as { visibility?: unknown }).visibility;
+  if (visibility === undefined || visibility === null) return false;
+  return !(Array.isArray(visibility) && visibility.includes('model'));
 }
 
 /** One cached upstream tool of one owner's connection. */

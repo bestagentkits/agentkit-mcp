@@ -175,6 +175,35 @@ records why the rest stay open.
    It is not part of `pnpm test`, and it is not a real MCP Apps host: real host rendering stays
    unverified and recorded as a gap.
 
+## Addendum: upstream app-only tools and views
+
+Dropping an upstream tool's `_meta` kept upstream view references away from hosts, but it also
+dropped the upstream's own statement of who may call the tool. MCP Apps lets a server mark a tool
+callable only by its view: `_meta.ui.visibility` without `"model"`. A host must not list such a tool
+to the model. The gateway forwards no upstream view, so no caller of the gateway can be that view.
+
+1. **App-only tools are not catalogued.** The refresh skips a tool whose `_meta.ui.visibility` is
+   present and is not an array naming `"model"`. A malformed visibility counts as app-only rather
+   than visible. The tool is therefore not listed, not in `mcp_search_tools`,
+   `capabilities_search` or the decision candidates, and a call by its name, direct or through
+   `mcp_call_tool`, is refused as an unknown tool before the upstream is contacted. A tool without
+   that field, or whose visibility names `"model"`, is catalogued and fingerprinted exactly as
+   before; `_meta` is still not part of the fingerprint and is still dropped from listings.
+2. **A tool that becomes app-only leaves the catalog.** A stored row would go `stale`, and stale rows
+   stay visible to discovery, so the refresh deletes the row, approval included, in the batch that
+   already replaces the connection's catalog. No query is added. If the upstream later lists the
+   tool for the model again, it is a new tool and waits for approval when the deployment requires
+   that. Until a connection's next refresh, a row stored before this change is still served.
+3. **Upstream views are not federated.** Resources and resource templates with a `ui:` URI (any
+   case) are skipped when the refresh stores the catalog. Listing, `capabilities_search`, reads and
+   completions also skip any such row stored before, so it is never served while it waits for the
+   next refresh to mark it stale. A servable template's scheme is literal, so no expansion of
+   another template can reach a `ui:` URI.
+
+No migration is needed: nothing new is stored, and the [extension
+registry](../../packages/core/src/protocol/extensions.ts) and [bridge
+rules](../../packages/core/src/protocol/bridge.ts) record the treatment.
+
 ## Consequences
 
 - Hosts that support MCP Apps can render the four views when an owner turns the flag on. Every other

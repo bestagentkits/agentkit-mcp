@@ -12,6 +12,7 @@ import {
   type CatalogState,
   type CatalogTool,
   capText,
+  isAppOnlyTool,
   MAX_DESCRIPTION_CHARS,
   MAX_TITLE_CHARS,
   TOOL_NAME,
@@ -38,7 +39,7 @@ export interface RefreshSummary {
   changed: number;
   /** Tools that are quarantined after this refresh (drifted or awaiting first approval). */
   quarantined: number;
-  /** Tools no longer listed upstream, now `stale`. */
+  /** Tools no longer listed upstream, now `stale`, or now listed app-only and deleted. */
   removed: number;
   /** Definitions skipped for an invalid or duplicate name. */
   skipped: number;
@@ -84,7 +85,10 @@ export interface SchemaChange {
  * Per-owner cache of upstream tool metadata in `catalog_tools`. Every query filters on `owner`. A
  * refresh replaces one connection's rows atomically: new tools are added, a changed fingerprint
  * quarantines the tool until its new fingerprint is approved, and tools that disappeared become
- * `stale` (kept for display, never invocable). Titles and descriptions are stored capped
+ * `stale` (kept for display, never invocable). A tool the upstream marks app-only (see
+ * {@link isAppOnlyTool}) is never stored, and a stored row of it is deleted, approval included,
+ * because stale rows stay visible to discovery; listed for the model again later, it is a new tool.
+ * Titles and descriptions are stored capped
  * ({@link MAX_TITLE_CHARS}, {@link MAX_DESCRIPTION_CHARS}); fingerprints cover the full text.
  *
  * Concurrent refreshes of one connection are safe: inserts upsert on the primary key, and the state
@@ -131,11 +135,17 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         .all<CatalogRow>();
       const existing = new Map(results.map((row) => [row.name, row]));
       const seen = new Set<string>();
+      // Names the upstream now lists app-only; their stored rows are deleted, not kept as stale.
+      const appOnly = new Set<string>();
       const statements: SqlStatement[] = [];
       const summary: RefreshSummary = { total: 0, added: 0, changed: 0, quarantined: 0, removed: 0, skipped: 0 };
       const changes: SchemaChange[] = [];
 
       for (const tool of tools) {
+        if (isAppOnlyTool(tool)) {
+          if (typeof tool?.name === 'string') appOnly.add(tool.name);
+          continue;
+        }
         if (typeof tool?.name !== 'string' || !TOOL_NAME.test(tool.name) || seen.has(tool.name)) {
           summary.skipped += 1;
           continue;
@@ -199,7 +209,18 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         );
       }
       for (const row of results) {
-        if (seen.has(row.name) || row.state === 'stale') continue;
+        if (seen.has(row.name)) continue;
+        if (appOnly.has(row.name)) {
+          // A stale row stays visible to discovery, so an app-only tool's row leaves the catalog.
+          summary.removed += 1;
+          statements.push(
+            db
+              .prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ? AND name = ?')
+              .bind(owner, connectionId, row.name),
+          );
+          continue;
+        }
+        if (row.state === 'stale') continue;
         summary.removed += 1;
         statements.push(
           db

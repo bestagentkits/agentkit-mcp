@@ -11,6 +11,9 @@ import { toolNameHash } from './fingerprint.js';
  * it could read in the same batch as the tools; a list it could not read keeps its previous rows.
  * Listing them therefore costs D1 reads only, never an upstream request.
  *
+ * Resources and templates with a `ui:` URI (MCP Apps view documents, see {@link isViewUri}) are
+ * skipped like malformed ones, since the gateway forwards no upstream view.
+ *
  * Everything stored is untrusted upstream text: names must be well formed, text fields are capped
  * and stripped of hidden characters and of the connection's own credential values on the way in.
  *
@@ -133,6 +136,17 @@ function isUri(value: unknown): value is string {
   );
 }
 
+const VIEW_URI = /^ui:/i;
+
+/**
+ * Whether a resource URI or URI template names an MCP Apps view document (`ui:` scheme, which like
+ * every URI scheme is case-insensitive). The gateway forwards no upstream view, so such an item is
+ * neither stored nor served.
+ */
+export function isViewUri(uri: string): boolean {
+  return VIEW_URI.test(uri);
+}
+
 function mimeType(value: unknown): string | null {
   return typeof value === 'string' && MIME_TYPE.test(value) ? value : null;
 }
@@ -147,7 +161,7 @@ const asRecord = (value: unknown): Untrusted | null =>
 
 export function sanitizeResource(value: unknown, secrets: readonly string[]): ResourceDefinition | null {
   const item = asRecord(value);
-  if (!item || !isUri(item.uri)) return null;
+  if (!item || !isUri(item.uri) || isViewUri(item.uri)) return null;
   const size = typeof item.size === 'number' && Number.isSafeInteger(item.size) && item.size >= 0 ? item.size : null;
   return {
     uri: item.uri,
@@ -164,7 +178,9 @@ export function sanitizeResourceTemplate(
   secrets: readonly string[],
 ): ResourceTemplateDefinition | null {
   const item = asRecord(value);
-  if (!item || !isUri(item.uriTemplate) || !parseUriTemplate(item.uriTemplate)) return null;
+  if (!item || !isUri(item.uriTemplate) || isViewUri(item.uriTemplate) || !parseUriTemplate(item.uriTemplate)) {
+    return null;
+  }
   return {
     uriTemplate: item.uriTemplate,
     name: itemName(item.name, item.uriTemplate.slice(0, 128), secrets),
