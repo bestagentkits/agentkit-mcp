@@ -444,8 +444,13 @@ describe('rate limiter: rule validation', () => {
       listen: DEFAULT_RATE_LIMITS.listen,
       artifact_transfer: DEFAULT_RATE_LIMITS.artifact_transfer,
       observability_query: DEFAULT_RATE_LIMITS.observability_query,
+      decision_query: DEFAULT_RATE_LIMITS.decision_query,
     });
     expect(DEFAULT_RATE_LIMITS.observability_query).toEqual([
+      { windowMs: MINUTE, limit: 60 },
+      { windowMs: 24 * 60 * MINUTE, limit: 5_000 },
+    ]);
+    expect(DEFAULT_RATE_LIMITS.decision_query).toEqual([
       { windowMs: MINUTE, limit: 60 },
       { windowMs: 24 * 60 * MINUTE, limit: 5_000 },
     ]);

@@ -9,6 +9,7 @@ import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerArtifactRoutes, registerArtifactTransferRoutes } from './rest-artifacts.js';
 import { registerCatalogItemRoutes } from './rest-catalog-items.js';
 import { registerConnectionRoutes } from './rest-connections.js';
+import { registerDecisionRoutes } from './rest-decisions.js';
 import { registerEmaRoutes } from './rest-ema.js';
 import { registerEmaTokenRoute } from './rest-ema-token.js';
 import { registerEventRoutes } from './rest-events.js';
@@ -83,6 +84,7 @@ export function registerGatewayRoutes(
   registerJobRoutes(api);
   registerArtifactRoutes(api);
   registerSkillLibraryRoutes(api, services);
+  registerDecisionRoutes(api, services);
   if (services.config.ema) registerEmaRoutes(api, services.config.ema);
   // MCP Events stay unmounted (404) unless the operator turns them on.
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);

@@ -14,6 +14,8 @@ import {
   COMPLETIONS_PER_DAY,
   COMPLETIONS_PER_MINUTE,
   DAY_MS,
+  DECISION_QUERIES_PER_DAY,
+  DECISION_QUERIES_PER_MINUTE,
   EMA_TOKEN_REQUESTS_PER_MINUTE,
   HOUR_MS,
   LISTEN_OPENS_PER_HOUR,
@@ -30,7 +32,8 @@ import {
 /**
  * What a limit counts: `mcp_call_tool` calls (and federated resource reads and prompt gets),
  * federated completions, management API changes, `mcp_refresh_catalog` calls, upstream OAuth starts,
- * `subscriptions/listen` stream opens, artifact transfer requests or observability queries per owner, or requests to the
+ * `subscriptions/listen` stream opens, artifact transfer requests, observability queries or capability searches and routing
+ * decisions per owner, or requests to the
  * unauthenticated OAuth callback routes or enterprise token endpoint per client address.
  */
 export type RateLimitBucket =
@@ -43,7 +46,8 @@ export type RateLimitBucket =
   | 'ema_token'
   | 'listen'
   | 'artifact_transfer'
-  | 'observability_query';
+  | 'observability_query'
+  | 'decision_query';
 
 export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'tool_call',
@@ -56,6 +60,7 @@ export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'listen',
   'artifact_transfer',
   'observability_query',
+  'decision_query',
 ];
 
 /** At most `limit` consumptions per owner in each fixed, epoch-aligned window of `windowMs`. */
@@ -102,6 +107,10 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
   observability_query: [
     { windowMs: MINUTE_MS, limit: OBSERVABILITY_QUERIES_PER_MINUTE },
     { windowMs: DAY_MS, limit: OBSERVABILITY_QUERIES_PER_DAY },
+  ],
+  decision_query: [
+    { windowMs: MINUTE_MS, limit: DECISION_QUERIES_PER_MINUTE },
+    { windowMs: DAY_MS, limit: DECISION_QUERIES_PER_DAY },
   ],
 };
 
@@ -363,6 +372,7 @@ export function rateLimitMessage(refusal: RateLimitRefusal): string {
     listen: 'listen streams opened',
     artifact_transfer: 'artifact transfer requests',
     observability_query: 'observability queries',
+    decision_query: 'capability searches and routing decisions',
   }[refusal.bucket];
   return `Rate limit reached: at most ${refusal.limit} ${what} per ${describeWindow(refusal.windowMs)}; retry after ${refusal.retryAfter} s`;
 }

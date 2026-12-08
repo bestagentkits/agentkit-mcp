@@ -38,6 +38,8 @@ const withoutCounts = (answer: unknown): unknown =>
     JSON.stringify(answer, (key, value) => {
       if (key !== 'localTraces' || typeof value !== 'object' || value === null) return value;
       expect(value.recording).toMatchObject({ scope: 'process', failed: 0 });
+      // The start of the trace store is another owner's request, so the person view rounds it.
+      expect(Date.parse(value.recording.since) % 3_600_000).toBe(0);
       const { recording: _recording, ...settings } = value;
       return settings;
     }),
@@ -466,6 +468,11 @@ describe('observability surface: audit explorer', () => {
       auditRetentionDays: 90,
       diagnosticRetentionDays: 5,
     });
+    const { droppedSecurityRecords, droppedDiagnosticRecords, since } = health.json.recording;
+    for (const count of [droppedSecurityRecords, droppedDiagnosticRecords]) {
+      expect(count === 0 || Number.isInteger(Math.log10(count))).toBe(true);
+    }
+    expect(Date.parse(since) % 3_600_000).toBe(0);
   });
 
   it('answers the route with observability_disabled when the flag is off', async () => {

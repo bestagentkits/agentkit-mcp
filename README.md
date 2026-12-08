@@ -89,7 +89,7 @@ only what the code in this repository does today.
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
   and metadata addresses refused, this instance's own hosts including `ALLOWED_HOSTS` refused,
   credentialed cross-origin redirects refused). Agents use six
-  meta-tools instead of loading every upstream tool, plus the upstream tools their exposure
+  meta-tools and four discovery and routing tools instead of loading every upstream tool, plus the upstream tools their exposure
   profile lists directly (see **Exposure profiles** below):
   - `mcp_list_servers`, `mcp_search_tools` (BM25), `mcp_list_tools`, `mcp_get_tool` need `mcp:discover`;
   - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the secret-free view of
@@ -97,6 +97,19 @@ only what the code in this repository does today.
     upstream), with the error code and a hint naming the exact REST route to fix it. It is
     read-only: it never contacts the upstream, refreshes a token or changes state, so a person still
     makes every fix through the management API;
+  - `capabilities_search`, `decisions_route`, `decisions_test` and `decisions_get_config` (also
+    `mcp:discover`) are unified discovery and the deterministic Decision Layer
+    ([ADR 0025](docs/adr/0025-unified-discovery-and-decision-layer.md)). One keyword search ranks the
+    upstream tools, skills, resources and prompts the caller may use, and routing recommends the best
+    few for a task with an explanation: identity and version, matched terms, applied preference rules,
+    trust, risk, whether approval is needed and how to use each one. Only capabilities that pass the
+    token's scopes, the enabled state, the exposure profile, the owner's policies and the tool state
+    gates are ranked, so a result can never name one the caller cannot use. It grants nothing:
+    using a tool still runs every policy and approval. The owner's preference rules (`prefer` or
+    `avoid` by kind, connection or tag, with a weight) reorder relevant candidates only; a person
+    changes them with `PUT /api/v1/decisions/config` and `decisions_test` dry-runs a config without
+    storing it. Routing needs no model key, contacts no model or upstream MCP server and counts against the
+    `decision_query` limit;
   - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
     return `approval_required`, and a different client of the owner approves the exact call once.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
@@ -471,7 +484,11 @@ only what the code in this repository does today.
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which
   reaches every connection, so removing a restrictive default widens what agents can reach) and
-  `jobs` (durable background jobs: list, create, read, cancel). The
+  `jobs` (durable background jobs: list, create, read, cancel) and decisions
+  (`GET /capability-search`, `GET /decisions/route` and `POST /decisions/test` preview what the
+  owner's agents may use; `GET` and `PUT /decisions/config` read and change the preference rules,
+  with an optional `revision` that answers `409 conflict` when it is stale, committed with a durable
+  audit record or not at all). The
   OpenAPI 3.1 contract is [`docs/openapi.yaml`](docs/openapi.yaml), generated from the route
   validators with `pnpm openapi` (a test fails when it is stale); it declares each operation's scope,
   error codes and rate limit buckets for API clients such as the `ak` CLI.
@@ -498,7 +515,9 @@ only what the code in this repository does today.
     tool calls; federated completions have their own bucket of 300 per minute and 20,000 per day.
     Requests to the artifact transfer routes count against the artifact owner's `artifact_transfer`
     bucket, 60 per minute and 5,000 per day, once their intent checks out.
-    Discovery tools and reads are not limited. Embedders tune or disable the
+    Capability searches, routes and dry runs (`capabilities_search`, `decisions_route`,
+    `decisions_test` and their REST routes) share the `decision_query` bucket, 60 per minute and
+    5,000 per day. Other discovery tools and reads are not limited. Embedders tune or disable the
     limits with the `rateLimits` option of `createGatewayModule`.
   - Refused requests and every gateway decision are audited with error codes, never credentials.
     Argument values are left out unless the embedder sets `recordAuditPayloads`: then arguments are
@@ -797,6 +816,23 @@ only what the code in this repository does today.
     separate health tool. Turn it on only where the authorization server issues
     `observability:read` (registered by bestagentkits/ak-web#961); staging sets it. See
     [ADR 0019](docs/adr/0019-hybrid-observability-diagnostics.md).
+  - Tenant and operator views, beside the person's own on their own routes, tools and scopes, never
+    mixed into it. Each needs a person signed in directly whose subject the instance names, charges
+    one `observability_query` unit, audits refusals and is read only; a view the instance does not
+    serve answers `404 view_disabled` and its scope is not advertised.
+    - Tenant (`observability:tenant`, served with `EMA_ENABLED`): an admin named in
+      `EMA_ADMIN_SUBJECTS` reads what an organization they registered did for its active members.
+      `observability_tenant_get_overview` and `observability_tenant_search_audit`
+      (`GET /api/v1/observability/tenant/{orgId}/overview`, `/audit`) answer outcomes, member links,
+      error groups, recent failures and the Audit Explorer over the rows the organization's grants
+      produced; never a member's activity outside it, never another organization (`404 not_found`).
+    - Operator (`observability:operator`, served with `OBSERVABILITY_OPERATOR_SUBJECTS`):
+      `observability_operator_get_overview` and `observability_operator_get_health`
+      (`GET /api/v1/observability/operator/overview`, `/health`) answer instance-wide aggregates
+      (outcomes, active owners, error groups, connection, approval, job and delivery counts) and
+      this process's exact exporter, trace recorder and dropped-record counts. Aggregates only: no
+      owner's records or ids. The only place instance-wide figures appear. See the
+      [addendum](docs/adr/0019-hybrid-observability-diagnostics.md#addendum-tenant-and-operator-views).
 - MCP Apps views (gateway module with `MCP_APPS_ENABLED=true`, off by default; 2026-07-28 era
   only): to a host that declares `io.modelcontextprotocol/ui`, eight read-only gateway-owned views
   are linked from existing tools. They cover capabilities and skills (`server_info`, `skills_*`),
@@ -908,6 +944,7 @@ Configuration (Worker vars or environment):
 | `UPSTREAM_MAX_RESULT_BYTES`                 | Bytes one `mcp_call_tool` result may use: whole bytes, 1 to 33554432 (32 MiB), default 2097152 (2 MiB)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `MCP_EVENTS_ENABLED`                        | `true` mounts the `/api/v1/events` webhook subscription routes, records events and delivers them right after their commit, with cron retries; needs `gateway` in `MODULES`. Off by default: no routes, no outbox writes ([ADR 0015](docs/adr/0015-mcp-events-webhook-gateway.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `OBSERVABILITY_ENABLED`                     | `true` serves the `observability_*` tools and `/api/v1/observability` and advertises `observability:read` in protected resource metadata and capabilities; needs the gateway module and an authorization server that issues the scope. Off by default: no tools, no scope, every route answers `404 observability_disabled` ([ADR 0019](docs/adr/0019-hybrid-observability-diagnostics.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `OBSERVABILITY_OPERATOR_SUBJECTS`           | Comma-separated AgentKit user ids (1 to 20) who may read the operator diagnostics view with `observability:operator`; needs `OBSERVABILITY_ENABLED` and real token checks (not `AUTH_MODE=disabled`). Unset (default), the view answers `404 view_disabled` and the scope is not advertised                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `AUDIT_RETENTION_DAYS`                      | Days the scheduled purge keeps security audit records and recorded payloads, 1 to 3650; default 90. Diagnostic records are kept by `DIAGNOSTIC_RETENTION_DAYS`. A `createGatewayModule` option overrides it. The purge runs the same statements with this cutoff, so a longer retention only keeps more rows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `DIAGNOSTIC_RETENTION_DAYS`                 | Days the purge keeps diagnostic audit records (operational checks that decide nothing), 1 to the audit retention; default 7. A larger value than the audit retention is refused at startup                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `LOCAL_TRACE_RETENTION_DAYS`                | Days a locally stored request trace is kept (with `OBSERVABILITY_ENABLED`), 1 to 7; default 7. An expired trace is deleted on the next trace write, and usage figures never count it; it can only shorten the default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |

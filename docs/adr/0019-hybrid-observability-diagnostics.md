@@ -79,8 +79,9 @@ versioned way to read them.
    and enterprise principals have their scopes narrowed to the gateway's own set, and a delegated
    principal (an actor in the token's `act` chain) has it narrowed away too
    ([`principal.ts`](../../packages/core/src/auth/principal.ts) `PERSON_ONLY_SCOPES`), because the
-   audit trail covers every client of the person. Tenant (service owner, organization) and
-   operator views are out of v1 and need their own design and scope.
+   audit trail covers every client of the person. Tenant (enterprise organization) and operator
+   views were out of v1; they now have their own routes, tools and scopes
+   ([addendum](#addendum-tenant-and-operator-views)).
 8. **Scope `observability:read`**, separate from `mcp:manage` and `mcp:discover`: reading the audit
    trail is neither managing connections nor discovering tools, and a dashboard or support agent
    should get it without either. The tools are registered only when the scope is held, and the
@@ -121,15 +122,16 @@ versioned way to read them.
 
 ## Permission matrix
 
-| Caller                                                                  | Tools  | REST routes                               | What it sees                    |
-| ----------------------------------------------------------------------- | ------ | ----------------------------------------- | ------------------------------- |
-| Instance with `OBSERVABILITY_ENABLED` off                               | none   | `404 observability_disabled`              | nothing                         |
-| No token                                                                | none   | `401 invalid_token`                       | nothing                         |
-| Person (`user`) with `observability:read`                               | all 20 | all 22 reads                              | own rows only, every client     |
-| Person without the scope (even with `mcp:manage`)                       | none   | `403 insufficient_scope`                  | nothing                         |
-| Person with `mcp:manage` and `observability:read`, without `mcp:invoke` | all 20 | reads, plus export, share and revoke      | own rows; shares named for them |
-| Delegated actor, service client, enterprise client                      | none   | `403 insufficient_scope` (scope narrowed) | nothing                         |
-| Expired token (also after its grant was revoked)                        | none   | `401 invalid_token`                       | nothing                         |
+| Caller                                                                      | Tools                   | REST routes                               | What it sees                                                          |
+| --------------------------------------------------------------------------- | ----------------------- | ----------------------------------------- | --------------------------------------------------------------------- |
+| Instance with `OBSERVABILITY_ENABLED` off                                   | none                    | `404 observability_disabled`              | nothing                                                               |
+| No token                                                                    | none                    | `401 invalid_token`                       | nothing                                                               |
+| Person (`user`) with `observability:read`                                   | all 20                  | all 22 reads                              | own rows only, every client                                           |
+| Person without the scope (even with `mcp:manage`)                           | none                    | `403 insufficient_scope`                  | nothing                                                               |
+| Person with `mcp:manage` and `observability:read`, without `mcp:invoke`     | all 20                  | reads, plus export, share and revoke      | own rows; shares named for them                                       |
+| Delegated actor, service client, enterprise client                          | none                    | `403 insufficient_scope` (scope narrowed) | nothing                                                               |
+| Tenant admin or operator (`observability:tenant`, `observability:operator`) | their view's tools only | their view's routes only                  | see the [tenant and operator matrix](#permission-matrix-of-the-views) |
+| Expired token (also after its grant was revoked)                            | none                    | `401 invalid_token`                       | nothing                                                               |
 
 ## Data dictionary
 
@@ -241,7 +243,8 @@ measured; the Worker test runs every query over the schema the Worker migrates, 
 - **Export and sharing.** Delivered in the export and sharing addendum below. A dedicated
   `observability:export` scope remains later work: it needs the authorization server to advertise
   it first.
-- **Tenant and operator views, metrics, incidents and usage tools** need their own design.
+- **Tenant and operator views, metrics, incidents and usage tools** need their own design. The
+  tenant and operator views are delivered in [their addendum](#addendum-tenant-and-operator-views).
 
 ## Addendum: Audit Explorer, structured logs and durable evidence
 
@@ -363,7 +366,9 @@ gateway and observability path is unchanged.
 - **Counted drops.** A best-effort write that fails is dropped, counted by retention class, and
   logged as `audit_write_dropped`. The health answer's `recording` section reports the counts
   (`droppedSecurityRecords`, `droppedDiagnosticRecords`, `since`). They are per process and
-  instance-wide, reset on restart, carry no owner data and are not a durable metric.
+  instance-wide, reset on restart, carry no owner data and are not a durable metric. The person
+  view rounds each count down to 0 or a power of ten and `since` down to the hour; the exact
+  figures appear only in the operator view.
 
 ### Independent retention
 
@@ -953,6 +958,112 @@ effect on restart or redeploy; no route or tool changes them, so no audited writ
 - **Settings UI, admin write API and CLI** are not part of this increment; the Dashboard and the
   `ak` CLI read the same view.
 - **Open: the 31-day D1 benchmark** from the first increment still applies.
+
+## Addendum: tenant and operator views
+
+Two views beside the person's own: an enterprise tenant admin's view of what an organization they
+registered ([ADR 0018](0018-enterprise-managed-authorization.md)) did for its linked members, and an
+instance operator's view of instance-wide totals and process health. Each has its own scope, routes
+and tools; neither is mixed into the person's view, whose answers, tools and routes are unchanged.
+Both are read only, reuse the person view's query service, and need no migration.
+
+### Decisions
+
+1. **Own scopes.** `observability:tenant` and `observability:operator`, neither implied by nor
+   implying `observability:read` or `mcp:manage`. Both are person-only scopes
+   ([`principal.ts`](../../packages/core/src/auth/principal.ts) `PERSON_ONLY_SCOPES`): narrowed away
+   from delegated actors, and never in the service or enterprise principals' scope sets. The gateway
+   accepts them only from a token it verified for this resource, like every other scope.
+2. **Off unless the instance names the reader.** The tenant view is served only with
+   `OBSERVABILITY_ENABLED` and `EMA_ENABLED`, and reads only for an admin named in
+   `EMA_ADMIN_SUBJECTS`; the operator view is served only with `OBSERVABILITY_ENABLED` and the new
+   `OBSERVABILITY_OPERATOR_SUBJECTS` (1 to 20 AgentKit user ids, refused with `AUTH_MODE=disabled`).
+   A view that is not served registers no tool, leaves its scope out of `scopes_supported` and
+   capabilities, and answers `404 view_disabled` on every path without reading the token; with
+   observability off, the existing `404 observability_disabled` answers these paths too.
+3. **Gate order.** Authentication (`401`), the view's scope (`403 insufficient_scope` naming it),
+   one `observability_query` unit (`429`), then entitlement: a person signed in directly whose
+   subject the instance names for the view, else `403 principal_not_allowed`, audited as
+   `gateway.observability.tenant.query` or `gateway.observability.operator.query` with outcome
+   `denied`. Charging before entitlement makes probing cost the prober. Only `GET` and `HEAD` are
+   served; every answer carries `Cache-Control: no-store`. The MCP tools follow the same order and
+   are listed by scope and configuration, with entitlement checked on each call.
+4. **Tenant rows.** `GET /api/v1/observability/tenant/{orgId}/overview` and `/audit`
+   (`observability_tenant_get_overview`, `observability_tenant_search_audit`) read the organization
+   only when the caller registered it (`ema_orgs.owner`); any other id, a missing or malformed one
+   answers the same `404 not_found`. They select audit rows whose `enterprise` label names the
+   organization (`org:<id>/...`) for subjects with an `active` link to it now. A member's activity
+   outside the organization carries no organization label and is never selected, a pending link is
+   never shown, and a member who unlinks leaves the view, history included. The overview adds the
+   organization's active and pending link counts, outcomes, the 10 most frequent error groups and the
+   5 latest failures; the audit search is the Audit Explorer with its filters, redaction, windows and
+   pages.
+5. **Operator aggregates only.** `GET /api/v1/observability/operator/overview` and `/health`
+   (`observability_operator_get_overview`, `observability_operator_get_health`) answer outcomes of
+   every owner, the number of active owners (people signed in directly or through a delegated agent; service clients, the scheduler and enterprise rows are not counted), the 10 most frequent error groups without sample record
+   ids, connection health counts, pending approvals, failed jobs and MCP Events deliveries by status,
+   and this process's exact exporter health per signal (with drop counts), local trace recorder
+   counts and dropped audit records. Never a record, record id, subject or owner. There is no
+   operator audit search.
+6. **Where instance-wide figures appear.** The operator view is the only surface that answers
+   instance-wide aggregates and exact per-process counts and activity times, and only to named
+   operators. The tenant view answers only its organization's rows; the person view answers only the
+   caller's own; its `recording` section and the trace recorder's start time are rounded (counts
+   down to 0 or a power of ten, times down to the hour), so exact process figures reach only named
+   operators (see the threat model).
+7. **Shared query service.** The person view's `summarize`, `errors` and `searchAudit` take an
+   audit scope (a `WHERE` fragment, its bound values and the cursor owner) instead of one owner,
+   so the views share its windows, filters, redaction, cursors and bounds. Person cursors are sealed to a namespaced owner (`observability-person:<subject>`), so no subject can collide with a view's cursor owner
+   ([`query-service.ts`](../../packages/core/src/observability/query-service.ts),
+   [`scoped-query.ts`](../../packages/core/src/observability/scoped-query.ts)). A person's scope is
+   still their subject alone.
+8. **Constant bound values.** Members are read by a subquery on `ema_links`, never bound as a
+   list, so a tenant statement binds the same three values for one member or a thousand and stays
+   far below D1's 100-parameter limit; a test pages a 150-member organization and checks every
+   statement's bound values.
+9. **Cursors per view.** Tenant Audit Explorer cursors are sealed to the view, the organization and
+   the admin, so one opens neither in the person view, for another organization nor for another
+   admin (`invalid_cursor`).
+10. **Budgets.** A tenant overview is the organization lookup plus 4 reads, a tenant audit page the
+    lookup plus 1, an operator overview 7 and operator health 1; all are window-bound (at most 7
+    days) except the current counts of links, connections and pending approvals. Nothing runs on the
+    scheduled path and the scheduled budget constants are unchanged.
+
+### Permission matrix of the views
+
+| Caller                                                           | Tenant view                 | Operator view                  |
+| ---------------------------------------------------------------- | --------------------------- | ------------------------------ |
+| Instance not serving the view                                    | `404 view_disabled`         | `404 view_disabled`            |
+| No token                                                         | `401 invalid_token`         | `401 invalid_token`            |
+| Person without the view's scope (even with `observability:read`) | `403 insufficient_scope`    | `403 insufficient_scope`       |
+| Delegated actor, service client, enterprise client               | `403 insufficient_scope`    | `403 insufficient_scope`       |
+| Person with the scope, not named for the view                    | `403 principal_not_allowed` | `403 principal_not_allowed`    |
+| Named admin, organization they registered                        | its active members' rows    | n/a                            |
+| Named admin, any other organization                              | `404 not_found`             | n/a                            |
+| Named operator                                                   | n/a                         | instance aggregates and health |
+
+### Gaps
+
+- **Authorization server.** ak-web must register `observability:tenant` and
+  `observability:operator` for gateway resources (person consent only, never for service clients or
+  enterprise grants) before an instance serves either view. Proposed consent text: tenant, "Read
+  diagnostics of enterprise organizations you administer on this gateway: what each organization's
+  access did for its linked members."; operator, "Read instance-wide diagnostic totals and health of
+  this gateway you operate."
+- **Person view recording counters.** The person view's `recording` section now rounds its
+  per-process dropped-record counters down to 0 or a power of ten and its start time down to the
+  hour, so exact process figures reach only named operators. The field names and types are
+  unchanged.
+- **Successful reads are not audited.** As for the person view, only refusals are recorded, so a
+  member cannot see when an admin read their organization's activity; a member-visible access log
+  needs its own design.
+- **No operator audit search.** Operators read aggregates only; finding one owner's records stays
+  with that owner or the database.
+- **Console and CLI.** The web console has no tenant or operator page, and the `ak` CLI has no
+  commands for them yet; the REST routes are ready for both.
+- **Open: the D1 benchmark.** An operator overview scans every owner's audit rows of the window,
+  which grows with instance volume and has not been benchmarked on D1. Its pending-approval and
+  failed-job counts use the indexes of migration `0027_operator_view_indexes`.
 
 ## Consequences
 

@@ -144,7 +144,7 @@ const Schema = z.literal(DIAGNOSTICS_SCHEMA);
 const Window = z.object({ since: z.string(), until: z.string() });
 
 /** Fields every windowed answer carries. */
-const windowed = {
+export const windowed = {
   schema: Schema,
   window: Window,
   retentionDays: z.number().int().describe('Days audit records are kept on this instance'),
@@ -171,7 +171,7 @@ export const ConnectionHealthItem = z.object({
 });
 export type ConnectionHealthItem = z.infer<typeof ConnectionHealthItem>;
 
-const HealthCounts = {
+export const HealthCounts = {
   total: z.number().int(),
   healthy: z.number().int(),
   unhealthy: z.number().int(),
@@ -262,18 +262,20 @@ export const TelemetryStatus = z.object({
 });
 export type TelemetryStatus = z.infer<typeof TelemetryStatus>;
 
+export const OutcomeCountsView = z
+  .object({
+    total: z.number().int(),
+    success: z.number().int(),
+    allowed: z.number().int(),
+    approval_required: z.number().int(),
+    denied: z.number().int(),
+    error: z.number().int(),
+  })
+  .describe('Audit records in the window by outcome');
+
 export const ObservabilityOverview = z.object({
   ...windowed,
-  outcomes: z
-    .object({
-      total: z.number().int(),
-      success: z.number().int(),
-      allowed: z.number().int(),
-      approval_required: z.number().int(),
-      denied: z.number().int(),
-      error: z.number().int(),
-    })
-    .describe('Audit records in the window by outcome'),
+  outcomes: OutcomeCountsView,
   connections: z.object({ ...HealthCounts, attention: z.array(ConnectionHealthItem) }),
   approvals: z.object({ pending: z.number().int() }),
   jobs: z.object({ failed: z.number().int().describe('Jobs that failed in the window and are still kept') }),
@@ -361,14 +363,17 @@ export type InvocationView = z.infer<typeof InvocationView>;
 export const RecordingHealth = z
   .object({
     scope: z.literal('process').describe('Counted in memory by the answering Worker isolate or Node process'),
-    since: z.string().describe('When this process started counting'),
+    since: z.string().describe('When this process started counting, rounded down to the hour'),
     droppedSecurityRecords: z
       .number()
       .int()
       .describe(
-        'Best-effort security audit writes that failed; changes that need durable evidence are refused instead',
+        'Best-effort security audit writes that failed, rounded down to 0 or a power of ten; changes that need durable evidence are refused instead. Exact counts are in the operator view',
       ),
-    droppedDiagnosticRecords: z.number().int().describe('Diagnostic audit writes that failed'),
+    droppedDiagnosticRecords: z
+      .number()
+      .int()
+      .describe('Diagnostic audit writes that failed, rounded down to 0 or a power of ten'),
     auditRetentionDays: z.number().int(),
     diagnosticRetentionDays: z.number().int(),
   })

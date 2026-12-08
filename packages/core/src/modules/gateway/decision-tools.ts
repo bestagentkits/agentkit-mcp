@@ -1,0 +1,130 @@
+import type { McpServer } from '@modelcontextprotocol/server';
+import * as z from 'zod/v4';
+import type { Principal } from '../../auth/verifier.js';
+import { RouteResultView, SearchResultView } from '../../decisions/decision-engine.js';
+import type { SkillProvider } from '../../skills/skill-provider.js';
+import { jsonResult } from '../../tools/tool-results.js';
+import { mcpAccess } from './capability-candidates.js';
+import type { GatewayContext } from './context.js';
+import {
+  chargeDecisionQuery,
+  type DecisionCaller,
+  DecisionTestInput,
+  DecisionTestResultView,
+  RouteInput,
+  readVisibleDecisionConfig,
+  routeDecision,
+  SearchInput,
+  searchCapabilities,
+  testDecision,
+} from './decision-service.js';
+import { DecisionConfigView } from './decision-store.js';
+import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
+import { rateLimitedToolResult } from './rate-limit.js';
+
+/** The unified discovery and Decision Layer tools; each needs `mcp:discover`. */
+export const DECISION_TOOL_NAMES = [
+  'capabilities_search',
+  'decisions_route',
+  'decisions_test',
+  'decisions_get_config',
+] as const;
+const [SEARCH, ROUTE, TEST, GET_CONFIG] = DECISION_TOOL_NAMES;
+
+const NOT_A_GRANT = 'A result never grants permission: using it still passes every policy and approval.';
+
+/**
+ * Register the unified capability search and the Decision Layer for one caller holding
+ * `mcp:discover`. Every answer is built from the caller's own candidate set, which the token's scopes
+ * narrow further: upstream tools and content need `mcp:invoke`, skills `skills:read`. Searches and
+ * routes count against the `decision_query` limit. No upstream MCP server and no model is contacted;
+ * listing skills may warm library releases from the public skills registry, as `skills/list` does.
+ */
+export function registerDecisionTools(
+  server: McpServer,
+  principal: Principal,
+  load: () => Promise<GatewayContext>,
+  skills: SkillProvider | undefined,
+): void {
+  const caller = async (): Promise<DecisionCaller> => ({
+    ctx: await load(),
+    principal,
+    skills,
+    access: mcpAccess(principal),
+  });
+
+  server.registerTool(
+    SEARCH,
+    {
+      title: 'Search every capability',
+      description:
+        'One keyword search across the upstream tools, skills, resources and prompts you may use, best first. ' +
+        `Each result says how to use it. ${NOT_A_GRANT}`,
+      inputSchema: SearchInput,
+      outputSchema: SearchResultView,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) =>
+      guarded(async () => {
+        const call = await caller();
+        const limited = await chargeDecisionQuery(call.ctx, principal, 'gateway.decisions.search');
+        if (limited) return rateLimitedToolResult(limited);
+        return jsonResult(await searchCapabilities(call, input));
+      }),
+  );
+
+  server.registerTool(
+    ROUTE,
+    {
+      title: 'Recommend capabilities for a task',
+      description:
+        'Recommend the tools, skills, resources and prompts you may use for a task, ranked deterministically with ' +
+        'an explanation (identity and version, matched terms, applied preference rules, trust and compatibility). ' +
+        `Uses your decision config (decisions_get_config). ${NOT_A_GRANT}`,
+      inputSchema: RouteInput,
+      outputSchema: RouteResultView,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) =>
+      guarded(async () => {
+        const call = await caller();
+        const limited = await chargeDecisionQuery(call.ctx, principal, 'gateway.decisions.route');
+        if (limited) return rateLimitedToolResult(limited);
+        return jsonResult(await routeDecision(call, input));
+      }),
+  );
+
+  server.registerTool(
+    TEST,
+    {
+      title: 'Dry-run a decision config',
+      description:
+        'Route a sample task with a decision config you supply (or your stored one) without changing anything, ' +
+        'to see how preference rules reorder recommendations. Change the stored config through the management API.',
+      inputSchema: DecisionTestInput,
+      outputSchema: DecisionTestResultView,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) =>
+      guarded(async () => {
+        const call = await caller();
+        const limited = await chargeDecisionQuery(call.ctx, principal, 'gateway.decisions.test');
+        if (limited) return rateLimitedToolResult(limited);
+        return jsonResult(await testDecision(call, input));
+      }),
+  );
+
+  server.registerTool(
+    GET_CONFIG,
+    {
+      title: 'Read your decision config',
+      description:
+        'Your Decision Layer config: preference rules (prefer or avoid by kind, connection or tag), the kinds routing ' +
+        'recommends and the most recommendations. Preferences only; they never widen what you may use.',
+      inputSchema: z.object({}).strict(),
+      outputSchema: DecisionConfigView,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    () => guarded(async () => jsonResult(await readVisibleDecisionConfig(await load(), principal))),
+  );
+}

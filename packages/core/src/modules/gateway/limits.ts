@@ -87,6 +87,15 @@ export const CATALOG_REFRESHES_PER_DAY = 300;
 export const OBSERVABILITY_QUERIES_PER_MINUTE = 60;
 /** Daily budget of observability queries per owner. */
 export const OBSERVABILITY_QUERIES_PER_DAY = 5_000;
+/**
+ * Capability searches and routing decisions (`capabilities_search`, `decisions_route`,
+ * `decisions_test` and their REST twins) one owner may make per minute. Each gathers the caller's
+ * whole candidate set (several queries), so a bucket of its own bounds an agent routing in a loop
+ * without spending tool calls or management changes.
+ */
+export const DECISION_QUERIES_PER_MINUTE = 60;
+/** Daily budget of capability searches and routing decisions per owner. */
+export const DECISION_QUERIES_PER_DAY = 5_000;
 
 /** Days an audit event (and any recorded payload) is kept before the purge removes it. */
 export const DEFAULT_AUDIT_RETENTION_DAYS = 90;

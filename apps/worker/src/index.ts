@@ -114,6 +114,8 @@ export interface Env {
   MCP_EVENTS_ENABLED?: string;
   /** `true` serves the observability tools and routes and advertises `observability:read` (needs `MODULES=gateway`); off when unset. */
   OBSERVABILITY_ENABLED?: string;
+  /** 1 to 20 user ids allowed to read the instance-wide operator diagnostics view (needs `OBSERVABILITY_ENABLED`); off when unset. */
+  OBSERVABILITY_OPERATOR_SUBJECTS?: string;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
   /** Days the scheduled purge keeps security audit records (1 to 3650); defaults to 90. */
@@ -216,6 +218,7 @@ function appFor(env: Env): Promise<App> {
     env.GATEWAY_VERIFICATION_TOKENS,
     env.MCP_EVENTS_ENABLED,
     env.OBSERVABILITY_ENABLED,
+    env.OBSERVABILITY_OPERATOR_SUBJECTS,
     env.CONSOLE_ENABLED,
     env.AUDIT_RETENTION_DAYS,
     env.DIAGNOSTIC_RETENTION_DAYS,

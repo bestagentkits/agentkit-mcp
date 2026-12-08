@@ -57,6 +57,7 @@ import { createTraceStore, type TraceStoreOptions } from './observability/trace-
 import { traceSamplingOf } from './observability/trace-views.js';
 import { createCompositeSkillProvider } from './skills/composite-skill-provider.js';
 import { createSkillLibrary } from './skills/skill-library.js';
+import { requireSkillsRead } from './skills/skill-provider.js';
 import { SKILLX_TIMEOUT_MS } from './skills/skillx-skills.js';
 import { SkillxClient } from './skillx/client.js';
 import { ensureSchemaCounted, type SqlDatabase } from './store/sql.js';
@@ -156,6 +157,12 @@ export function resolveRuntime(
       ...(deps.skillLibraryBackground ? { background: deps.skillLibraryBackground } : {}),
     });
   }
+  // Installed library skills are served after the instance's own skills, which win URI collisions.
+  // One provider for the MCP server and the modules, so both see the same skills and source state.
+  const library = services.skillLibrary;
+  services.skills = requireSkillsRead(
+    library ? createCompositeSkillProvider({ providers: [deps.skills, library.provider] }) : deps.skills,
+  );
   // OTLP export, one exporter per app: its queues and health are shared by every request.
   const telemetry = createTelemetryExporter(config, {
     ...(deps.otlpFetch ? { fetch: deps.otlpFetch } : {}),
@@ -410,11 +417,8 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       m.enabled ? { ...m, enabled: false, status: 'unavailable: storage is not ready' } : m,
     ),
   };
-  // Installed library skills are served after the instance's own skills, which win URI collisions.
-  const library = runtime.services.skillLibrary;
-  const serverDeps: GatewayAppDeps = library
-    ? { ...deps, skills: createCompositeSkillProvider({ providers: [deps.skills, library.provider] }) }
-    : deps;
+  // The skills resolveRuntime composed (instance skills, then the owner's library).
+  const serverDeps: GatewayAppDeps = runtime.services.skills ? { ...deps, skills: runtime.services.skills } : deps;
   const factoryFor = (resolved: ResolvedRuntime) => (ctx: McpRequestContext | undefined) =>
     buildMcpServer(serverDeps, resolved, { authInfo: ctx?.authInfo, era: ctx?.era });
   const handlerFor = (resolved: ResolvedRuntime) =>

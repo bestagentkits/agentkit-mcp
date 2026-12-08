@@ -85,19 +85,28 @@ export interface ObservabilityServiceOptions {
  * Read-only diagnostics over the tables the gateway already writes: `audit_events`, `approvals`,
  * `jobs`, `upstream_connections` with `catalog_refresh_state`, and `event_deliveries`. Every method
  * takes the owner (the caller's token subject) and filters every statement by it, so no input can
- * reach another owner's rows; there is no user or "view as" parameter. Windows are capped at
+ * reach another owner's rows; there is no user or "view as" parameter. The tenant and operator views
+ * pass an {@link AuditScope} the gateway builds from the caller's verified entitlement, never from
+ * request input. Windows are capped at
  * {@link MAX_WINDOW_DAYS} days and pages at 100 records. It never writes and never reads recorded
  * payloads.
  */
 export interface ObservabilityService {
   overview(owner: string, input: WindowQuery): Promise<ObservabilityOverview>;
-  errors(owner: string, input: ErrorsQuery): Promise<ErrorGroupList>;
+  /** Error groups of the owner, or of the rows an {@link AuditScope} selects. */
+  errors(owner: string | AuditScope, input: ErrorsQuery): Promise<ErrorGroupList>;
   searchLogs(owner: string, input: LogSearchQuery): Promise<LogPage>;
   /**
-   * The Audit Explorer: the owner's audit records by allowlisted filters, newest first in pages, or,
-   * with `after`, only the records newer than an earlier answer, oldest first, in a capped batch.
+   * The Audit Explorer: the owner's audit records (or those an {@link AuditScope} selects) by
+   * allowlisted filters, newest first in pages, or, with `after`, only the records newer than an
+   * earlier answer, oldest first, in a capped batch. Cursors are bound to the scope's cursor owner.
    */
-  searchAudit(owner: string, input: AuditSearchQuery): Promise<AuditPage>;
+  searchAudit(owner: string | AuditScope, input: AuditSearchQuery): Promise<AuditPage>;
+  /**
+   * Audit outcomes and the latest `recentErrors` failures and refusals of the rows `scope` selects
+   * in one window: the summary the tenant and operator views share with the person's overview.
+   */
+  summarize(scope: AuditScope, input: WindowQuery, recentErrors: number): Promise<AuditSummary>;
   /**
    * Up to `limit` of the owner's audit records matching Audit Explorer filters over one window,
    * newest first, read in pages of at most `pageSize` records (one statement each); `more` when more
@@ -116,6 +125,49 @@ interface Window {
   since: number;
   until: number;
 }
+
+/**
+ * Which audit rows a query may read, for the views that read more than one owner. `where` is a SQL
+ * condition over `audit_events` whose every value is in `params` (a constant number of them, never
+ * a list of owners, so a statement stays far below D1's 100 bound parameters); `cursorOwner` is what
+ * page and poll cursors are sealed to, so a cursor of one view or tenant never opens in another.
+ * The person's own view is {@link ownerScope}.
+ */
+export interface AuditScope {
+  where: string;
+  params: SqlValue[];
+  cursorOwner: string;
+}
+
+/** The rows of one owner: the person's own view. */
+export function ownerScope(owner: string): AuditScope {
+  return { where: 'subject = ?', params: [owner], cursorOwner: `observability-person:${owner}` };
+}
+
+/** Audit records in a window by outcome. */
+export interface OutcomeCounts {
+  total: number;
+  success: number;
+  allowed: number;
+  approval_required: number;
+  denied: number;
+  error: number;
+}
+
+/** What {@link ObservabilityService.summarize} answers. */
+export interface AuditSummary {
+  meta: {
+    schema: typeof DIAGNOSTICS_SCHEMA;
+    window: { since: string; until: string };
+    retentionDays: number;
+    partial: boolean;
+    partialReasons: PartialReason[];
+  };
+  outcomes: OutcomeCounts;
+  recentErrors: DiagnosticRecord[];
+}
+
+const scopeOf = (owner: string | AuditScope): AuditScope => (typeof owner === 'string' ? ownerScope(owner) : owner);
 
 /** The window and Audit Explorer filters of a query, without paging. */
 export type AuditFilterInput = Omit<AuditSearchQuery, 'limit' | 'cursor' | 'after'>;
@@ -136,6 +188,7 @@ const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms));
 
 /** Rounds a time down to the minute. */
 const floorToMinute = (at: number) => at - (at % 60_000);
+const floorToHour = (at: number) => at - (at % 3_600_000);
 
 /** Rounds a count down to 0 or a power of ten (1, 10, 100, ...), a lower bound. */
 export function coarseCount(n: number): number {
@@ -152,7 +205,8 @@ function localTraceRecording(store: { stats(): TraceStoreStats } | undefined) {
   const stats = store.stats();
   return {
     scope: 'process' as const,
-    since: iso(stats.since),
+    // The store starts with an isolate's first request, so the exact time is another owner's request.
+    since: iso(floorToHour(stats.since)),
     // Coarse on purpose: the exact count and time track every owner's request rate and activity.
     failed: coarseCount(stats.failed),
     lastFailureAt: stats.lastFailureAt === null ? null : iso(floorToMinute(stats.lastFailureAt)),
@@ -400,35 +454,50 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
     };
   }
 
-  async function failures(owner: string, window: Window, limit: number): Promise<DiagnosticRecord[]> {
+  async function failures(scope: AuditScope, window: Window, limit: number): Promise<DiagnosticRecord[]> {
+    if (limit < 1) return [];
     const { results } = await db
       .prepare(
         `SELECT ${AUDIT_COLUMNS} FROM audit_events
-          WHERE subject = ? AND at >= ? AND at < ? AND outcome IN ('error', 'denied')
+          WHERE ${scope.where} AND at >= ? AND at < ? AND outcome IN ('error', 'denied')
           ORDER BY at DESC, id DESC LIMIT ?`,
       )
-      .bind(owner, window.since, window.until, limit)
+      .bind(...scope.params, window.since, window.until, limit)
       .all<AuditRow>();
     return results.map(auditRecord);
+  }
+
+  async function outcomeCounts(scope: AuditScope, window: Window): Promise<OutcomeCounts> {
+    const { results } = await db
+      .prepare(
+        `SELECT outcome, COUNT(*) AS n FROM audit_events WHERE ${scope.where} AND at >= ? AND at < ? GROUP BY outcome`,
+      )
+      .bind(...scope.params, window.since, window.until)
+      .all<{ outcome: string; n: number }>();
+    const outcomes: OutcomeCounts = { total: 0, success: 0, allowed: 0, approval_required: 0, denied: 0, error: 0 };
+    for (const row of results) {
+      outcomes.total += row.n;
+      if (row.outcome in outcomes && row.outcome !== 'total') outcomes[row.outcome as keyof OutcomeCounts] += row.n;
+    }
+    return outcomes;
   }
 
   return {
     telemetryStatus,
 
+    async summarize(scope, input, recentErrors) {
+      const window = resolveWindow(input, options.now());
+      return {
+        meta: meta(window, []),
+        outcomes: await outcomeCounts(scope, window),
+        recentErrors: await failures(scope, window, recentErrors),
+      };
+    },
+
     async overview(owner, input) {
       const window = resolveWindow(input, options.now());
       const now = options.now();
-      const { results: outcomeRows } = await db
-        .prepare(
-          'SELECT outcome, COUNT(*) AS n FROM audit_events WHERE subject = ? AND at >= ? AND at < ? GROUP BY outcome',
-        )
-        .bind(owner, window.since, window.until)
-        .all<{ outcome: string; n: number }>();
-      const outcomes = { total: 0, success: 0, allowed: 0, approval_required: 0, denied: 0, error: 0 };
-      for (const row of outcomeRows) {
-        outcomes.total += row.n;
-        if (row.outcome in outcomes && row.outcome !== 'total') outcomes[row.outcome as keyof typeof outcomes] += row.n;
-      }
+      const outcomes = await outcomeCounts(ownerScope(owner), window);
       const connections = await connectionHealth(owner);
       const pending = await db
         .prepare("SELECT COUNT(*) AS n FROM approvals WHERE owner = ? AND status = 'pending' AND expires_at > ?")
@@ -454,7 +523,7 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
           .all<{ status: string; n: number }>();
         eventDeliveries = Object.fromEntries(results.map((row) => [row.status, row.n]));
       }
-      const recentErrors = await failures(owner, window, OVERVIEW_RECENT_ERRORS);
+      const recentErrors = await failures(ownerScope(owner), window, OVERVIEW_RECENT_ERRORS);
       const attention = connections.filter((item) => item.enabled && !item.healthy);
       return {
         ...meta(window, []),
@@ -469,6 +538,7 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
     },
 
     async errors(owner, input) {
+      const scope = scopeOf(owner);
       const window = resolveWindow(input, options.now());
       const limit = input.limit ?? DEFAULT_ERROR_GROUPS;
       const action = actionClause(input.action);
@@ -479,12 +549,19 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
         .prepare(
           `SELECT action, outcome, ${ERROR_CODE_SQL} AS error_code, COUNT(*) AS n, MAX(at) AS last_at, id AS sample_id
              FROM audit_events
-            WHERE subject = ? AND at >= ? AND at < ?${outcomeSql}${action.sql}
+            WHERE ${scope.where} AND at >= ? AND at < ?${outcomeSql}${action.sql}
             GROUP BY action, outcome, error_code
             ORDER BY n DESC, last_at DESC, action, error_code
             LIMIT ?`,
         )
-        .bind(owner, window.since, window.until, ...(input.outcome ? [input.outcome] : []), ...action.params, limit + 1)
+        .bind(
+          ...scope.params,
+          window.since,
+          window.until,
+          ...(input.outcome ? [input.outcome] : []),
+          ...action.params,
+          limit + 1,
+        )
         .all<{
           action: string;
           outcome: 'error' | 'denied';
@@ -587,6 +664,8 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
     },
 
     async searchAudit(owner, input) {
+      const scope = scopeOf(owner);
+      const sealedTo = scope.cursorOwner;
       const limit = input.limit ?? DEFAULT_PAGE_SIZE;
       const now = options.now();
       // A poll never reads the last few seconds, which may still be being written.
@@ -594,10 +673,10 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
       const select = (where: string, params: SqlValue[], order: 'ASC' | 'DESC') =>
         db
           .prepare(
-            `SELECT ${AUDIT_COLUMNS} FROM audit_events WHERE subject = ? ${where}
+            `SELECT ${AUDIT_COLUMNS} FROM audit_events WHERE ${scope.where} ${where}
               ORDER BY at ${order}, id ${order} LIMIT ?`,
           )
-          .bind(owner, ...params, limit + 1)
+          .bind(...scope.params, ...params, limit + 1)
           .all<AuditRow>();
       const answer = async (
         mode: 'page' | 'poll',
@@ -613,7 +692,7 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
         mode,
         items: items.map(auditRecord),
         nextCursor,
-        pollCursor: await options.auditCursors.poll.seal(owner, { ...poll, filters }),
+        pollCursor: await options.auditCursors.poll.seal(sealedTo, { ...poll, filters }),
         more,
         pollIntervalSeconds: more ? AUDIT_POLL_BACKLOG_SECONDS : AUDIT_POLL_INTERVAL_SECONDS,
       });
@@ -625,7 +704,7 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
             'after polls for newer records and carries its own position; leave out cursor, since and until',
           );
         }
-        const cursor = await options.auditCursors.poll.open(owner, input.after);
+        const cursor = await options.auditCursors.poll.open(sealedTo, input.after);
         if (!cursor) {
           throw new ObservabilityQueryError('invalid_cursor', 'The poll cursor is invalid; start again without after');
         }
@@ -674,7 +753,7 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
       let filters: Filters;
       let after: Position | null = null;
       if (input.cursor !== undefined) {
-        const cursor = await options.auditCursors.page.open(owner, input.cursor);
+        const cursor = await options.auditCursors.page.open(sealedTo, input.cursor);
         if (!cursor) {
           throw new ObservabilityQueryError('invalid_cursor', 'The cursor is invalid; start again without cursor');
         }
@@ -708,7 +787,7 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
       const last = items.at(-1);
       const nextCursor =
         results.length > limit && last
-          ? await options.auditCursors.page.seal(owner, {
+          ? await options.auditCursors.page.seal(sealedTo, {
               at: last.at,
               id: last.id,
               since: window.since,
@@ -867,9 +946,10 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
           const dropped = droppedAuditRecords();
           return {
             scope: 'process' as const,
-            since: dropped.since,
-            droppedSecurityRecords: dropped.security,
-            droppedDiagnosticRecords: dropped.diagnostic,
+            // Exact process-wide counts and the process start belong to the operator view only.
+            since: iso(floorToHour(Date.parse(dropped.since))),
+            droppedSecurityRecords: coarseCount(dropped.security),
+            droppedDiagnosticRecords: coarseCount(dropped.diagnostic),
             auditRetentionDays: retentionDays,
             diagnosticRetentionDays,
           };

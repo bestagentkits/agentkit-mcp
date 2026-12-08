@@ -20,6 +20,7 @@ import type { GatewayConfig } from '../config.js';
 import type { TraceStore } from '../observability/trace-store.js';
 import type { ModuleExtensionDeps } from '../protocol/extensions.js';
 import type { SkillLibrary } from '../skills/skill-library.js';
+import type { SkillProvider } from '../skills/skill-provider.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { OtlpExporter } from '../telemetry/otlp-exporter.js';
 
@@ -44,6 +45,12 @@ export interface ModuleServices {
    * the runtime binds no database; its management routes then answer 404 `skill_library_unavailable`.
    */
   skillLibrary?: SkillLibrary | undefined;
+  /**
+   * Every skill this instance serves (its own skills, then each owner's library), behind the same
+   * `skills:read` check as the native methods and compatibility tools. Unified capability discovery
+   * reads skills through it; a module never bypasses its per-caller filtering.
+   */
+  skills?: SkillProvider | undefined;
   /**
    * Local request trace storage for the Trace Explorer, present with `OBSERVABILITY_ENABLED` and a
    * database; the observability status reports its per-process counts.
