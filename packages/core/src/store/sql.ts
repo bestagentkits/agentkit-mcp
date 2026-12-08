@@ -970,6 +970,16 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0027_operator_view_indexes',
+    // The operator overview counts pending approvals and failed jobs across every owner; without
+    // these each read would scan both tables. Read only by named operators, never on the scheduled
+    // path. Idempotent.
+    statements: [
+      'CREATE INDEX IF NOT EXISTS approvals_status_expires_at ON approvals (status, expires_at)',
+      'CREATE INDEX IF NOT EXISTS jobs_status_updated_at ON jobs (status, updated_at)',
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

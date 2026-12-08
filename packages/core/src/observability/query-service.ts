@@ -141,7 +141,7 @@ export interface AuditScope {
 
 /** The rows of one owner: the person's own view. */
 export function ownerScope(owner: string): AuditScope {
-  return { where: 'subject = ?', params: [owner], cursorOwner: owner };
+  return { where: 'subject = ?', params: [owner], cursorOwner: `observability-person:${owner}` };
 }
 
 /** Audit records in a window by outcome. */
@@ -205,7 +205,8 @@ function localTraceRecording(store: { stats(): TraceStoreStats } | undefined) {
   const stats = store.stats();
   return {
     scope: 'process' as const,
-    since: iso(stats.since),
+    // The store starts with an isolate's first request, so the exact time is another owner's request.
+    since: iso(floorToHour(stats.since)),
     // Coarse on purpose: the exact count and time track every owner's request rate and activity.
     failed: coarseCount(stats.failed),
     lastFailureAt: stats.lastFailureAt === null ? null : iso(floorToMinute(stats.lastFailureAt)),

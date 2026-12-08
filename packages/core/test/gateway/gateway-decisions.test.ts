@@ -1,7 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_DECISION_CONFIG } from '../../src/decisions/decision-config.js';
+import { sqlAuditSink } from '../../src/audit/audit.js';
+import type { Principal } from '../../src/auth/principal.js';
+import { parseConfig } from '../../src/config.js';
+import { DEFAULT_DECISION_CONFIG, type DecisionRule } from '../../src/decisions/decision-config.js';
+import { MAX_TOOL_CANDIDATES, mcpAccess } from '../../src/modules/gateway/capability-candidates.js';
+import { contextLoader, type GatewayContext } from '../../src/modules/gateway/context.js';
+import { readVisibleDecisionConfig, testDecision } from '../../src/modules/gateway/decision-service.js';
 import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
-import { auditRows, countRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import { RESOURCE } from '../helpers.js';
+import {
+  auditRows,
+  countRows,
+  createGatewayHarness,
+  KEYRING,
+  type Payload,
+  payload,
+  stubResolver,
+} from './gateway-harness.js';
 
 /**
  * Unified capability search and the Decision Layer, end to end: answers only ever name capabilities
@@ -339,5 +354,148 @@ describe('decision rate limits', () => {
     expect(refused.json.error).toBe('rate_limited');
     expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
     expect((await h.api('POST', '/decisions/test', h.manager, { task: 'echo' })).status).toBe(429);
+  });
+});
+
+describe('decision service principals', () => {
+  /** A client credentials token of a service client owned by OWNER, working in its own tenant. */
+  const serviceToken = (h: Harness, scope: string) =>
+    h.issuer.sign(
+      {
+        sub: SERVICE_CLIENT,
+        client_id: SERVICE_CLIENT,
+        principal_type: 'service',
+        owner_type: 'user',
+        owner_id: OWNER,
+        scope,
+      },
+      { expiresIn: '60s' },
+    );
+
+  it('never recommends a tool that needs approval, over MCP or in the REST preview', async () => {
+    const h = await createGatewayHarness({}, {}, { content: { calls: [] } });
+    const manager = await serviceToken(h, MANAGE);
+    expect((await h.addConnection(manager)).status).toBe(201);
+    const agent = await h.mcp(await serviceToken(h, AGENT));
+    const tools = async () => {
+      const found = payload(
+        await agent.callTool({
+          name: 'capabilities_search',
+          arguments: { query: 'echo text unknown risk', kinds: ['tool'] },
+        }),
+      );
+      const routed = payload(
+        await agent.callTool({
+          name: 'decisions_route',
+          arguments: { task: 'echo text unknown risk', kinds: ['tool'] },
+        }),
+      );
+      const preview = await h.api('GET', '/capability-search?query=echo%20text%20unknown%20risk&kinds=tool', manager);
+      expect(preview.status).toBe(200);
+      return { mcp: idsOf(found.results), route: idsOf(routed.recommendations), rest: idsOf(preview.json.results) };
+    };
+    // `fails` has no risk hint, so calling it needs approval, which the invoke path refuses a service.
+    const before = await tools();
+    for (const ids of Object.values(before)) {
+      expect(ids).toContain('tool:upstream/echo');
+      expect(ids).not.toContain('tool:upstream/fails');
+    }
+    // A rule that puts echo behind approval drops it too.
+    const approve = await h.api('POST', '/policies', manager, { action: 'invoke', effect: 'approve' });
+    expect(approve.status).toBe(201);
+    for (const ids of Object.values(await tools())) expect(ids).toEqual([]);
+  });
+});
+
+describe('decision config of an enterprise principal', () => {
+  it('leaves out rules naming a connection its organization does not approve', async () => {
+    const h = await setup();
+    const rules: DecisionRule[] = [
+      { effect: 'prefer', kind: 'skill', weight: 2 },
+      { effect: 'prefer', connection: 'upstream' },
+      { effect: 'avoid', connection: 'private-crm', weight: 5 },
+      { effect: 'avoid', connection: 'private-crm', tag: 'risk:write' },
+    ];
+    expect((await h.api('PUT', '/decisions/config', h.manager, { ...DEFAULT_DECISION_CONFIG, rules })).status).toBe(
+      200,
+    );
+
+    const ctx = await contextLoader({ resolver: stubResolver })({
+      config: parseConfig(
+        {
+          MCP_RESOURCE_URL: RESOURCE,
+          OAUTH_ISSUER: 'https://as.test',
+          MODULES: 'gateway',
+          DATA_ENCRYPTION_KEYS: KEYRING,
+        },
+        { version: '0.0.0-test' },
+      ),
+      db: h.db,
+      audit: sqlAuditSink(h.db),
+      authenticate: async () => new Response(null, { status: 401 }),
+    });
+    // The organization approves only `upstream`, as enterpriseScopedContext narrows the listing.
+    const scoped: GatewayContext = {
+      ...ctx,
+      connections: {
+        ...ctx.connections,
+        list: async (owner) => (await ctx.connections.list(owner)).filter((c) => c.name === 'upstream'),
+      },
+    };
+    const base = { subject: OWNER, clientId: 'acme-agent', scopes: AGENT.split(' '), expiresAt: 0 };
+    const enterprise: Principal = {
+      ...base,
+      kind: 'enterprise',
+      enterprise: { orgId: 'org', linkId: 'link', grantId: 'grant' },
+    };
+    const person: Principal = { ...base, kind: 'user' };
+
+    const visible = rules.slice(0, 2);
+    const read = await readVisibleDecisionConfig(scoped, enterprise);
+    expect(read).toMatchObject({ revision: 1, isDefault: false, config: { rules: visible } });
+    expect(JSON.stringify(read)).not.toContain('private-crm');
+    expect((await readVisibleDecisionConfig(scoped, person)).config.rules).toEqual(rules);
+
+    const caller = { ctx: scoped, principal: enterprise, skills: undefined, access: mcpAccess(enterprise) };
+    const dryRun = await testDecision(caller, { task: 'search pull requests' });
+    expect(dryRun).toMatchObject({ configSource: 'stored', config: { rules: visible } });
+    expect(JSON.stringify(dryRun)).not.toContain('private-crm');
+    // A supplied config is the caller's own and comes back as sent.
+    const supplied = { ...DEFAULT_DECISION_CONFIG, rules };
+    expect((await testDecision(caller, { task: 'echo', config: supplied })).config).toEqual(supplied);
+  });
+});
+
+describe('decision tool cap', () => {
+  it('holds at most MAX_TOOL_CANDIDATES upstream tools and says the set was truncated', async () => {
+    const h = await setup();
+    // Copies of the approved `echo` tool, named to sort before every original tool.
+    await h.db
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO catalog_tools (connection_id, owner, name, revision, title, description, input_schema,
+           output_schema, annotations, fingerprint, approved_fingerprint, risk, state, enabled, pinned, discovered_at)
+         SELECT t.connection_id, t.owner, printf('bulk_%05d', n.i), t.revision, t.title, 'bulk copy',
+           t.input_schema, t.output_schema, t.annotations, t.fingerprint, t.approved_fingerprint, t.risk, t.state,
+           t.enabled, t.pinned, t.discovered_at
+         FROM catalog_tools t, n WHERE t.owner = ? AND t.name = 'echo'`,
+      )
+      .bind(MAX_TOOL_CANDIDATES, OWNER)
+      .run();
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM catalog_tools WHERE owner = ?', OWNER)).toBeGreaterThan(
+      MAX_TOOL_CANDIDATES,
+    );
+    const agent = await h.mcp(await h.token(AGENT, OWNER, 'agent'));
+    const bulk = payload(
+      await agent.callTool({ name: 'capabilities_search', arguments: { query: 'bulk copy', kinds: ['tool'] } }),
+    );
+    expect(bulk.truncated).toBe(true);
+    expect(bulk.results[0].id).toMatch(/^tool:upstream\/bulk_\d{5}$/);
+    // The originals sort after the copies, past the cap, so they drop out of this set.
+    const original = payload(
+      await agent.callTool({ name: 'decisions_route', arguments: { task: 'search pull requests', kinds: ['tool'] } }),
+    );
+    expect(original.truncated).toBe(true);
+    expect(idsOf(original.recommendations)).not.toContain(SEARCH_PR);
   });
 });

@@ -110,7 +110,7 @@ export function createScopedViews(options: ScopedViewOptions) {
         organization: org,
         members: { active: links('active'), pending: links('pending') },
         outcomes: summary.outcomes,
-        errors: groups,
+        errors: groups.map(({ sampleId: _sampleId, ...group }) => group),
         recentErrors: summary.recentErrors,
       };
     },
@@ -125,7 +125,7 @@ export function createScopedViews(options: ScopedViewOptions) {
       const { groups } = await service.errors(INSTANCE_SCOPE, { ...input, limit: VIEW_ERROR_GROUPS });
       const owners = await db
         .prepare(
-          'SELECT COUNT(DISTINCT subject) AS n FROM audit_events WHERE at >= ? AND at < ? AND subject IS NOT NULL',
+          "SELECT COUNT(DISTINCT subject) AS n FROM audit_events WHERE at >= ? AND at < ? AND subject IS NOT NULL AND principal_kind IN ('user', 'delegated')",
         )
         .bind(window.since, window.until)
         .first<{ n: number }>();

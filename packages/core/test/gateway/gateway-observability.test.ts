@@ -38,6 +38,8 @@ const withoutCounts = (answer: unknown): unknown =>
     JSON.stringify(answer, (key, value) => {
       if (key !== 'localTraces' || typeof value !== 'object' || value === null) return value;
       expect(value.recording).toMatchObject({ scope: 'process', failed: 0 });
+      // The start of the trace store is another owner's request, so the person view rounds it.
+      expect(Date.parse(value.recording.since) % 3_600_000).toBe(0);
       const { recording: _recording, ...settings } = value;
       return settings;
     }),

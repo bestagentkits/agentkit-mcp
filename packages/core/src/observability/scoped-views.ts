@@ -31,6 +31,9 @@ export const OrgId = z
   .describe('Id of an organization you registered (from GET /api/v1/ema/orgs)');
 
 /** The tenant overview tool's input: the organization and the window. */
+/** An error group without `sampleId`: the person log route never opens another owner's record. */
+export const ViewErrorGroup = ErrorGroup.omit({ sampleId: true });
+
 export const TenantOverviewInput = z.object({ orgId: OrgId, ...windowFields }).strict();
 /** The tenant Audit Explorer tool's input: the organization and the Audit Explorer's own filters. */
 export const TenantAuditInput = AuditSearchQuery.extend({ orgId: OrgId }).strict();
@@ -52,7 +55,7 @@ export const TenantOverview = z.object({
     "Audit records this organization's grants produced for active members in the window, by outcome",
   ),
   errors: z
-    .array(ErrorGroup)
+    .array(ViewErrorGroup)
     .describe(
       `The ${VIEW_ERROR_GROUPS} most frequent failure and refusal groups; find their records with the tenant Audit Explorer and errorCode`,
     ),
@@ -61,14 +64,18 @@ export const TenantOverview = z.object({
 export type TenantOverview = z.infer<typeof TenantOverview>;
 
 /** An error group without a record id: the operator view never points at one owner's record. */
-export const OperatorErrorGroup = ErrorGroup.omit({ sampleId: true });
 
 export const OperatorOverview = z.object({
   ...windowed,
   outcomes: OutcomeCountsView.describe('Audit records of every owner in the window, by outcome'),
-  activeOwners: z.number().int().describe('Distinct owners with at least one audit record in the window'),
+  activeOwners: z
+    .number()
+    .int()
+    .describe(
+      'Distinct people (signed in directly or through a delegated agent) with at least one audit record in the window; service clients, the scheduler and enterprise rows are not counted',
+    ),
   errors: z
-    .array(OperatorErrorGroup)
+    .array(ViewErrorGroup)
     .describe(`The ${VIEW_ERROR_GROUPS} most frequent failure and refusal groups across every owner`),
   connections: z.object(HealthCounts).describe('Every upstream connection on the instance'),
   approvals: z.object({ pending: z.number().int() }),
@@ -99,7 +106,11 @@ export const OperatorHealth = z.object({
   schema: z.literal(DIAGNOSTICS_SCHEMA),
   checkedAt: z.string(),
   server: z.object({ status: z.literal('ok') }),
-  recording: RecordingHealth,
+  recording: RecordingHealth.extend({
+    since: z.string().describe('When this process started counting, exact'),
+    droppedSecurityRecords: z.number().int().describe('Best-effort security audit writes that failed, exact'),
+    droppedDiagnosticRecords: z.number().int().describe('Diagnostic audit writes that failed, exact'),
+  }).describe('Exact audit recording health of the answering process'),
   exporter: z.object({ traces: OperatorSignalHealth, metrics: OperatorSignalHealth, logs: OperatorSignalHealth }),
   localTraces: z
     .object({

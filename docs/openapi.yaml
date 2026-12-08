@@ -13664,7 +13664,31 @@ components:
         errors:
           type: array
           items:
-            "$ref": "#/components/schemas/ErrorGroup"
+            type: object
+            properties:
+              action:
+                type: string
+              component:
+                type: string
+              outcome:
+                type: string
+                enum:
+                  - error
+                  - denied
+              errorCode:
+                type: string
+              count:
+                type: integer
+              lastSeen:
+                type: string
+            required:
+              - action
+              - component
+              - outcome
+              - errorCode
+              - count
+              - lastSeen
+            additionalProperties: false
           description: "The 10 most frequent failure and refusal groups; find their records with the tenant Audit Explorer and errorCode"
         recentErrors:
           type: array
@@ -13741,7 +13765,7 @@ components:
           description: "Audit records of every owner in the window, by outcome"
         activeOwners:
           type: integer
-          description: "Distinct owners with at least one audit record in the window"
+          description: "Distinct people (signed in directly or through a delegated agent) with at least one audit record in the window; service clients, the scheduler and enterprise rows are not counted"
         errors:
           type: array
           items:
@@ -13855,13 +13879,13 @@ components:
               description: "Counted in memory by the answering Worker isolate or Node process"
             since:
               type: string
-              description: "When this process started counting, rounded down to the hour"
+              description: "When this process started counting, exact"
             droppedSecurityRecords:
               type: integer
-              description: "Best-effort security audit writes that failed, rounded down to 0 or a power of ten; changes that need durable evidence are refused instead. Exact counts are in the operator view"
+              description: "Best-effort security audit writes that failed, exact"
             droppedDiagnosticRecords:
               type: integer
-              description: "Diagnostic audit writes that failed, rounded down to 0 or a power of ten"
+              description: "Diagnostic audit writes that failed, exact"
             auditRetentionDays:
               type: integer
             diagnosticRetentionDays:
@@ -13874,7 +13898,7 @@ components:
             - auditRetentionDays
             - diagnosticRetentionDays
           additionalProperties: false
-          description: "Audit recording health of this gateway instance; not specific to your records"
+          description: "Exact audit recording health of the answering process"
         exporter:
           type: object
           properties:
@@ -17559,7 +17583,7 @@ components:
             additionalProperties: false
         truncated:
           type: boolean
-          description: "True when a source held more items than one search reads"
+          description: "True when a source held more items than one search reads (content pages, or the upstream tool cap)"
       required:
         - results
         - truncated
@@ -17572,6 +17596,7 @@ components:
           enum:
             - deterministic
             - reranked
+          description: "How the order was made. Always `deterministic` today; `reranked` is reserved for an optional semantic reranker, accepted now so adding it changes no contract"
         fallback:
           anyOf:
             - type: string
@@ -17580,6 +17605,7 @@ components:
                 - invalid_output
                 - provider_error
             - type: "null"
+          description: "Why a reranker answer was discarded for the deterministic order; always null today (no reranker runs)"
         considered:
           type: integer
           description: "Capabilities the caller may use, before preferences"
@@ -17751,7 +17777,7 @@ components:
             additionalProperties: false
         truncated:
           type: boolean
-          description: "True when a source held more items than one route reads"
+          description: "True when a source held more items than one route reads (content pages, or the upstream tool cap)"
       required:
         - strategy
         - fallback
@@ -17768,6 +17794,7 @@ components:
           enum:
             - deterministic
             - reranked
+          description: "How the order was made. Always `deterministic` today; `reranked` is reserved for an optional semantic reranker, accepted now so adding it changes no contract"
         fallback:
           anyOf:
             - type: string
@@ -17776,6 +17803,7 @@ components:
                 - invalid_output
                 - provider_error
             - type: "null"
+          description: "Why a reranker answer was discarded for the deterministic order; always null today (no reranker runs)"
         considered:
           type: integer
           description: "Capabilities the caller may use, before preferences"
@@ -17947,7 +17975,7 @@ components:
             additionalProperties: false
         truncated:
           type: boolean
-          description: "True when a source held more items than one route reads"
+          description: "True when a source held more items than one route reads (content pages, or the upstream tool cap)"
         dryRun:
           type: boolean
           const: true

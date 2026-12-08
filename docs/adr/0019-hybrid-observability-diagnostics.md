@@ -1000,7 +1000,7 @@ Both are read only, reuse the person view's query service, and need no migration
    pages.
 5. **Operator aggregates only.** `GET /api/v1/observability/operator/overview` and `/health`
    (`observability_operator_get_overview`, `observability_operator_get_health`) answer outcomes of
-   every owner, the number of active owners, the 10 most frequent error groups without sample record
+   every owner, the number of active owners (people signed in directly or through a delegated agent; service clients, the scheduler and enterprise rows are not counted), the 10 most frequent error groups without sample record
    ids, connection health counts, pending approvals, failed jobs and MCP Events deliveries by status,
    and this process's exact exporter health per signal (with drop counts), local trace recorder
    counts and dropped audit records. Never a record, record id, subject or owner. There is no
@@ -1008,11 +1008,12 @@ Both are read only, reuse the person view's query service, and need no migration
 6. **Where instance-wide figures appear.** The operator view is the only surface that answers
    instance-wide aggregates and exact per-process counts and activity times, and only to named
    operators. The tenant view answers only its organization's rows; the person view answers only the
-   caller's own and keeps its existing, reviewed `recording` section unchanged (see decision 7 and
-   the threat model).
+   caller's own; its `recording` section and the trace recorder's start time are rounded (counts
+   down to 0 or a power of ten, times down to the hour), so exact process figures reach only named
+   operators (see the threat model).
 7. **Shared query service.** The person view's `summarize`, `errors` and `searchAudit` take an
    audit scope (a `WHERE` fragment, its bound values and the cursor owner) instead of one owner,
-   so the views share its windows, filters, redaction, cursors and bounds
+   so the views share its windows, filters, redaction, cursors and bounds. Person cursors are sealed to a namespaced owner (`observability-person:<subject>`), so no subject can collide with a view's cursor owner
    ([`query-service.ts`](../../packages/core/src/observability/query-service.ts),
    [`scoped-query.ts`](../../packages/core/src/observability/scoped-query.ts)). A person's scope is
    still their subject alone.
@@ -1061,7 +1062,8 @@ Both are read only, reuse the person view's query service, and need no migration
 - **Console and CLI.** The web console has no tenant or operator page, and the `ak` CLI has no
   commands for them yet; the REST routes are ready for both.
 - **Open: the D1 benchmark.** An operator overview scans every owner's audit rows of the window,
-  which grows with instance volume and has not been benchmarked on D1.
+  which grows with instance volume and has not been benchmarked on D1. Its pending-approval and
+  failed-job counts use the indexes of migration `0027_operator_view_indexes`.
 
 ## Consequences
 

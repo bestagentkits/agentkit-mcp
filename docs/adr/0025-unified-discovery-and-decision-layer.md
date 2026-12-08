@@ -29,14 +29,31 @@ policy.
      principal by its context) allows the connection and the tool;
    - the owner's `discover` policy allows the tool and its `invoke` decision is not deny. That decision
      also applies the state gates, so a disabled, quarantined, drifted or stale tool is never a
-     candidate. A tool that needs approval is a candidate and says `approvalRequired: true`;
+     candidate. A tool that needs approval is a candidate and says `approvalRequired: true`, except
+     for a service principal: the invoke path refuses it every call that needs approval
+     (`approval_unavailable`), so such a tool is left out of its set, over MCP and in the REST preview;
    - a tool has an object input schema, and resource templates are left out (they need arguments
      before they name anything usable).
 
-   Nothing here contacts an upstream or a model. A set costs at most 3 queries for the federation
-   scope, one for tools and up to 3 keyset pages each of upstream resources and prompts. Upstream
-   content is read through `listCatalogItemPage`, which binds every connection id in one JSON
-   parameter, so a large owner never reaches D1's limit of 100 bound parameters.
+   No upstream MCP server and no model is contacted, and nothing private leaves the gateway. Listing
+   skills may warm installed library releases from the public skills registry, exactly as
+   `skills/list` does (bounded per listing by the skill library's cold-build count and time budget),
+   so a search or route that includes skills can wait on that fetch.
+
+   A set holds at most 2,000 upstream tools, in connection and tool name order, and says
+   `truncated: true` past that. Each tool's policy decision reads only the rules that can apply to its
+   connection (user rules, the connection's rules and its tools' rules), selected once per connection.
+
+   Queries per candidate set: 3 for the federation scope (only when a tool, resource or prompt is
+   requested), one for tools, and up to 3 keyset pages each of upstream resources (one query a page)
+   and upstream prompts (one query a page, plus one alias-ambiguity query when the page holds a
+   hashed alias). Upstream content is read through `listCatalogItemPage`, which binds every
+   connection id in one JSON parameter, so a large owner never reaches D1's limit of 100 bound
+   parameters. Each MCP call adds the caller's context (for a service principal, a throttled tenant
+   touch; for an enterprise principal, its grant policy and named profile reads), the
+   `decision_query` consume (one statement per configured window, two by default, plus a release and
+   a refusal mark when refused) and, for a route or a dry run without a supplied config, one config
+   read (an enterprise principal reading a config with connection rules adds its connection list).
 2. **Deterministic ranking, explained.**
    [`decision-engine.ts`](../../packages/core/src/decisions/decision-engine.ts) ranks the candidate
    set with the BM25 scorer `mcp_search_tools` already uses (name weighted twice, title and
@@ -63,14 +80,20 @@ policy.
    credential, schema, policy or owner data. Its answer must pass the validation in point 4 within
    3 s. A timeout, an error or an invalid answer falls back to the deterministic order and the result
    says why (`fallback: timeout | provider_error | invalid_output`). No reranker ships in this
-   increment, so routing works with no model key and makes no network call.
+   increment, so routing works with no model key and contacts no model.
+
+   The public `strategy` and `fallback` response fields are accepted now, ahead of the reranker, so
+   that adding it later is no contract change. Until then `strategy` is always `deterministic` and
+   `fallback` always `null`.
 6. **Surfaces.** The MCP tools
    ([`decision-tools.ts`](../../packages/core/src/modules/gateway/decision-tools.ts)) need
    `mcp:discover` and are read-only, idempotent and closed-world:
    - `capabilities_search` searches every kind at once;
    - `decisions_route` recommends capabilities for a task with the stored config;
    - `decisions_test` dry-runs a supplied config (or the stored one) and never stores anything;
-   - `decisions_get_config` reads the config.
+   - `decisions_get_config` reads the config. For an enterprise principal, it and `decisions_test`
+     without a supplied config leave out rules that name a connection outside the organization's
+     approved list, so the linked user's other connection names are not revealed.
 
    The REST routes
    ([`rest-decisions.ts`](../../packages/core/src/modules/gateway/rest-decisions.ts), [OpenAPI](../openapi.yaml)
@@ -114,7 +137,8 @@ Tests: [`decision-engine.test.ts`](../../packages/core/test/decisions/decision-e
 [`routing-eval.test.ts`](../../packages/core/test/decisions/routing-eval.test.ts),
 [`gateway-decisions.test.ts`](../../packages/core/test/gateway/gateway-decisions.test.ts) (scope
 narrowing, policy, disabled tool and connection, exposure profile, owner isolation, config audit,
-fail-closed audit, conflicts, separation of duties, service principals, rate limits),
+fail-closed audit, conflicts, separation of duties, service principals, enterprise config narrowing,
+the tool cap, rate limits),
 [`openapi.test.ts`](../../packages/core/test/openapi.test.ts).
 
 ## Rejected alternatives

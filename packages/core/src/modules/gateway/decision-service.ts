@@ -20,7 +20,7 @@ import {
 import type { SkillProvider } from '../../skills/skill-provider.js';
 import { type CandidateAccess, collectCandidates } from './capability-candidates.js';
 import type { GatewayContext } from './context.js';
-import { readDecisionConfig } from './decision-store.js';
+import { type DecisionConfigView, readDecisionConfig } from './decision-store.js';
 import { auditRateLimited, type RateLimitRefusal } from './rate-limit.js';
 
 /**
@@ -136,8 +136,27 @@ export async function routeDecision(
 }
 
 /**
+ * The caller's stored config (or the defaults) as the caller may read it. An enterprise principal's
+ * context lists only the connections its organization approves (see `enterpriseScopedContext`), so
+ * rules naming any other connection of the linked user are left out rather than reveal its name;
+ * such a rule could never match one of that principal's candidates anyway. Other principals read the
+ * config unchanged, with no extra query.
+ */
+export async function readVisibleDecisionConfig(
+  ctx: GatewayContext,
+  principal: Principal,
+): Promise<DecisionConfigView> {
+  const view = await readDecisionConfig(ctx.db, principal.subject);
+  if (principal.kind !== 'enterprise' || !view.config.rules.some((rule) => rule.connection !== undefined)) return view;
+  const visible = new Set((await ctx.connections.list(principal.subject)).map((connection) => connection.name));
+  const rules = view.config.rules.filter((rule) => rule.connection === undefined || visible.has(rule.connection));
+  return { ...view, config: { ...view.config, rules } };
+}
+
+/**
  * Dry-run a config against a sample task: the same route with the supplied config (or the stored
- * one), changing nothing. A supplied config is validated exactly like a stored one.
+ * one, as {@link readVisibleDecisionConfig} shows it), changing nothing. A supplied config is
+ * validated exactly like a stored one.
  */
 export async function testDecision(
   caller: DecisionCaller,
@@ -150,7 +169,7 @@ export async function testDecision(
     config = supplied;
     configSource = 'supplied';
   } else {
-    const stored = await readDecisionConfig(caller.ctx.db, caller.principal.subject);
+    const stored = await readVisibleDecisionConfig(caller.ctx, caller.principal);
     config = stored.config;
     configSource = stored.isDefault && stored.revision === 0 ? 'default' : 'stored';
   }

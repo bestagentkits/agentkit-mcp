@@ -11,7 +11,7 @@ import {
 } from '../../catalog/index.js';
 import type { CapabilityKind } from '../../decisions/decision-config.js';
 import type { Capability } from '../../decisions/decision-engine.js';
-import { decide, toolRisk } from '../../policy/evaluate.js';
+import { decide, type PolicyRule, toolRisk } from '../../policy/evaluate.js';
 import type { SkillEntry, SkillProvider } from '../../skills/skill-provider.js';
 import { CONTENT_PAGE_SIZE } from './content-source.js';
 import type { GatewayContext } from './context.js';
@@ -26,12 +26,21 @@ import { profileAllowsConnection, profileAllowsTool } from './profile-store.js';
  * any ranking. A capability enters the set only when every gate the serving path applies passes:
  * the token's scopes, the enabled connection, the effective exposure profile (narrowed for an
  * enterprise principal by the caller's context), the owner's discover and invoke policies, the tool
- * state gates (disabled, quarantined, drifted, stale) and an object input schema for tools. Nothing
- * here contacts an upstream or a model.
+ * state gates (disabled, quarantined, drifted, stale), an object input schema for tools, and for a
+ * service principal no tool that needs a human approval it can never obtain. No upstream MCP server
+ * and no model is contacted, and nothing private leaves the gateway; listing skills may warm
+ * installed library releases from the public skills registry, exactly as `skills/list` does.
  */
 
 /** Pages of upstream resources, and of upstream prompts, one candidate set reads at most. */
 export const MAX_CONTENT_PAGES = 3;
+
+/**
+ * Most upstream tools one candidate set holds, in (connection, name) order; past it the set is
+ * marked truncated. Far above an ordinary catalog, it bounds the policy and ranking work of one
+ * search or route on an owner near the connection and tool limits.
+ */
+export const MAX_TOOL_CANDIDATES = 2000;
 
 /** Which capability sources a caller may use. */
 export interface CandidateAccess {
@@ -92,16 +101,20 @@ function toolCapability(
   owner: string,
   tool: CatalogTool,
   connection: string,
-  rules: FederationScope['rules'],
+  rules: readonly PolicyRule[],
+  canObtainApproval: boolean,
 ): Capability | null {
   if (tool.inputSchema?.type !== 'object') return null;
   const row = policyRow(tool);
   if (decide({ subject: owner, action: 'discover', tool: row }, rules).effect !== 'allow') return null;
   // The invoke decision applies the state gates first: a disabled, quarantined, drifted or stale
-  // tool, or one a policy denies, is never a candidate. One that needs approval is, and says so.
+  // tool, or one a policy denies, is never a candidate. One that needs approval is, and says so,
+  // unless the caller cannot obtain one: the invoke path refuses a service principal every call that
+  // needs approval (`approval_unavailable`), since nobody signs in as its tenant to decide it.
   const invoke = decide({ subject: owner, action: 'invoke', tool: row }, rules).effect;
   if (invoke === 'deny') return null;
   const approvalRequired = invoke === 'approval_required';
+  if (approvalRequired && !canObtainApproval) return null;
   const { risk } = toolRisk(row);
   return {
     kind: 'tool',
@@ -176,22 +189,52 @@ function contentCapability(fields: ContentFields): Capability {
   };
 }
 
-/** Upstream tools the caller may call, in (connection, name) order. One query past the scope. */
-async function toolCandidates(ctx: GatewayContext, owner: string, scope: FederationScope): Promise<Capability[]> {
+/**
+ * The owner's rules that can apply to some tool of one connection: `decide` applies only user rules
+ * (target `*`), the connection's own rules and its tools' rules (instance rules come from
+ * configuration, not this list), so evaluating against this subset decides exactly as the whole
+ * list does while each tool's decision scans only its connection's rules.
+ */
+function connectionRules(rules: readonly PolicyRule[], connectionId: string): PolicyRule[] {
+  const toolPrefix = `${connectionId}/`;
+  return rules.filter(
+    (rule) =>
+      rule.level === 'user' ||
+      (rule.level === 'connection' && rule.target === connectionId) ||
+      (rule.level === 'tool' && rule.target.startsWith(toolPrefix)),
+  );
+}
+
+/**
+ * Upstream tools the caller may call, in (connection, name) order, at most
+ * {@link MAX_TOOL_CANDIDATES} of them. One query past the scope.
+ */
+async function toolCandidates(
+  ctx: GatewayContext,
+  principal: Principal,
+  scope: FederationScope,
+): Promise<{ items: Capability[]; truncated: boolean }> {
+  const owner = principal.subject;
   const connections = new Map(
     scope.all
       .filter((connection) => connection.enabled && profileAllowsConnection(scope.profile, connection.id))
-      .map((connection) => [connection.id, connection.name]),
+      .map((connection) => [
+        connection.id,
+        { name: connection.name, rules: connectionRules(scope.rules, connection.id) },
+      ]),
   );
-  if (connections.size === 0) return [];
-  const out: Capability[] = [];
+  if (connections.size === 0) return { items: [], truncated: false };
+  const canObtainApproval = principal.kind !== 'service';
+  const items: Capability[] = [];
   for (const { tool } of await visibleTools(ctx.db, owner)) {
-    const name = connections.get(tool.connectionId);
-    if (name === undefined || !profileAllowsTool(scope.profile, tool.connectionId, tool.name)) continue;
-    const capability = toolCapability(owner, tool, name, scope.rules);
-    if (capability) out.push(capability);
+    const connection = connections.get(tool.connectionId);
+    if (connection === undefined || !profileAllowsTool(scope.profile, tool.connectionId, tool.name)) continue;
+    const capability = toolCapability(owner, tool, connection.name, connection.rules, canObtainApproval);
+    if (!capability) continue;
+    if (items.length === MAX_TOOL_CANDIDATES) return { items, truncated: true };
+    items.push(capability);
   }
-  return out;
+  return { items, truncated: false };
 }
 
 /** Up to {@link MAX_CONTENT_PAGES} pages of a keyset-paged source. */
@@ -273,10 +316,15 @@ async function promptCandidates(
   return { items: [...own, ...federated.items], truncated: federated.truncated };
 }
 
+/** An empty source, for a kind the caller did not ask for or may not use. */
+const NONE: { items: Capability[]; truncated: boolean } = { items: [], truncated: false };
+
 /**
  * Every capability of the requested kinds the caller may use. Costs 3 queries for the scope (only
  * when a gateway kind is requested), one for tools, and up to {@link MAX_CONTENT_PAGES} pages each
- * (one or two queries a page) for upstream resources and prompts; skills come from the provider.
+ * for upstream resources (one query a page) and prompts (one query a page, plus an alias-ambiguity
+ * check when the page holds a hashed alias); skills come from the provider, which may warm library
+ * releases from the skills registry.
  */
 export async function collectCandidates(
   ctx: GatewayContext,
@@ -292,15 +340,23 @@ export async function collectCandidates(
     ((wanted.has('resource') || wanted.has('prompt')) && (access.gatewayContent || access.federatedContent));
   const scope = gatewayKinds ? await federationScope(ctx, owner) : null;
   const [tools, resources, prompts, skillEntries] = await Promise.all([
-    scope && wanted.has('tool') && access.tools ? toolCandidates(ctx, owner, scope) : [],
-    scope && wanted.has('resource') ? resourceCandidates(ctx, owner, scope, access) : { items: [], truncated: false },
-    scope && wanted.has('prompt') ? promptCandidates(ctx, owner, scope, access) : { items: [], truncated: false },
+    scope && wanted.has('tool') && access.tools ? toolCandidates(ctx, principal, scope) : NONE,
+    scope && wanted.has('resource') ? resourceCandidates(ctx, owner, scope, access) : NONE,
+    scope && wanted.has('prompt') ? promptCandidates(ctx, owner, scope, access) : NONE,
     skills && wanted.has('skill') && access.skills ? skills.list(principal) : [],
   ]);
   // One entry per id: the first source wins, as the serving paths resolve a shared name.
   const byId = new Map<string, Capability>();
-  for (const capability of [...tools, ...skillEntries.map(skillCapability), ...resources.items, ...prompts.items]) {
+  for (const capability of [
+    ...tools.items,
+    ...skillEntries.map(skillCapability),
+    ...resources.items,
+    ...prompts.items,
+  ]) {
     if (!byId.has(capability.id)) byId.set(capability.id, capability);
   }
-  return { candidates: [...byId.values()], truncated: resources.truncated || prompts.truncated };
+  return {
+    candidates: [...byId.values()],
+    truncated: tools.truncated || resources.truncated || prompts.truncated,
+  };
 }

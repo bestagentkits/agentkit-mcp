@@ -337,17 +337,29 @@ export const RecommendationView = CapabilityView.extend({
 });
 
 export const RouteResultView = z.object({
-  strategy: z.enum(['deterministic', 'reranked']),
-  fallback: z.enum(['timeout', 'invalid_output', 'provider_error']).nullable(),
+  strategy: z
+    .enum(['deterministic', 'reranked'])
+    .describe(
+      'How the order was made. Always `deterministic` today; `reranked` is reserved for an optional semantic ' +
+        'reranker, accepted now so adding it changes no contract',
+    ),
+  fallback: z
+    .enum(['timeout', 'invalid_output', 'provider_error'])
+    .nullable()
+    .describe('Why a reranker answer was discarded for the deterministic order; always null today (no reranker runs)'),
   considered: z.number().int().describe('Capabilities the caller may use, before preferences'),
   eligible: z.number().int().describe('Of a configured kind and matching at least one task term'),
   recommendations: z.array(RecommendationView),
-  truncated: z.boolean().describe('True when a source held more items than one route reads'),
+  truncated: z
+    .boolean()
+    .describe('True when a source held more items than one route reads (content pages, or the upstream tool cap)'),
 });
 
 export const SearchResultView = z.object({
   results: z.array(CapabilityView.extend({ score: z.number().describe('Relevance scaled to 0..1') })),
-  truncated: z.boolean().describe('True when a source held more items than one search reads'),
+  truncated: z
+    .boolean()
+    .describe('True when a source held more items than one search reads (content pages, or the upstream tool cap)'),
 });
 
 export function capabilityView(capability: Capability): z.infer<typeof CapabilityView> {

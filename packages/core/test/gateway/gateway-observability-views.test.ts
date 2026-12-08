@@ -321,6 +321,14 @@ describe('tenant and operator views: what they show', () => {
       bearer,
     );
     expect(next.json.items).toHaveLength(20);
+    // A tenant cursor never opens in the same admin's person Audit Explorer.
+    const crossed = await h.api(
+      'GET',
+      `/observability/audit?cursor=${encodeURIComponent(page.json.nextCursor)}`,
+      await h.token(READ, 'admin-1'),
+    );
+    expect(crossed.status).toBe(400);
+    expect(crossed.json.error).toBe('invalid_cursor');
     expect(largest).toBeGreaterThan(0);
     expect(largest).toBeLessThanOrEqual(100);
     expect(membersBound).toBe(false);

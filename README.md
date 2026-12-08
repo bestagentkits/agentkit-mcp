@@ -108,7 +108,7 @@ only what the code in this repository does today.
     using a tool still runs every policy and approval. The owner's preference rules (`prefer` or
     `avoid` by kind, connection or tag, with a weight) reorder relevant candidates only; a person
     changes them with `PUT /api/v1/decisions/config` and `decisions_test` dry-runs a config without
-    storing it. Routing needs no model key, makes no network call and counts against the
+    storing it. Routing needs no model key, contacts no model or upstream MCP server and counts against the
     `decision_query` limit;
   - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
     return `approval_required`, and a different client of the owner approves the exact call once.

@@ -12,12 +12,13 @@ import {
   DecisionTestInput,
   DecisionTestResultView,
   RouteInput,
+  readVisibleDecisionConfig,
   routeDecision,
   SearchInput,
   searchCapabilities,
   testDecision,
 } from './decision-service.js';
-import { DecisionConfigView, readDecisionConfig } from './decision-store.js';
+import { DecisionConfigView } from './decision-store.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { rateLimitedToolResult } from './rate-limit.js';
 
@@ -36,7 +37,8 @@ const NOT_A_GRANT = 'A result never grants permission: using it still passes eve
  * Register the unified capability search and the Decision Layer for one caller holding
  * `mcp:discover`. Every answer is built from the caller's own candidate set, which the token's scopes
  * narrow further: upstream tools and content need `mcp:invoke`, skills `skills:read`. Searches and
- * routes count against the `decision_query` limit; nothing here contacts an upstream or a model.
+ * routes count against the `decision_query` limit. No upstream MCP server and no model is contacted;
+ * listing skills may warm library releases from the public skills registry, as `skills/list` does.
  */
 export function registerDecisionTools(
   server: McpServer,
@@ -123,6 +125,6 @@ export function registerDecisionTools(
       outputSchema: DecisionConfigView,
       annotations: DISCOVERY_ANNOTATIONS,
     },
-    () => guarded(async () => jsonResult(await readDecisionConfig((await load()).db, principal.subject))),
+    () => guarded(async () => jsonResult(await readVisibleDecisionConfig(await load(), principal))),
   );
 }
