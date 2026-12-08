@@ -854,7 +854,7 @@ Each is unmitigated today and has work in flight or awaits an owner decision:
 - sanitizing or labelling upstream text;
 - per-caller SkillX entitlement (signed leases);
 - revoking a service client or a person's grant before its access token expires (the gateway verifies offline: at most 60 seconds for a service token);
-- ending a web console session on the server before its cookie expires (sign-out deletes the cookie; a copied cookie stays valid until the token's expiry or 8 hours), and signing in to the console through the authorization server instead of pasting a token;
+- ending a web console session on the server before its cookie expires (sign-out deletes the cookie and revokes a sealed refresh token; a copied cookie stays valid until its access token expires, or, if revocation failed, until the 8-hour cap);
 - a person approving or allowing a service principal's write calls (refused today, so service principals invoke read-risk tools only);
 - connect-time address pinning on Workers, which the runtime does not offer (for webhooks an accepted platform limitation, see [B12](#b12-gateway-to-webhook-receivers));
 - malware scanning of artifacts (archives are quarantined unopened, executables refused), and artifact storage on a real R2 bucket, which is tested only against an in-memory fake;

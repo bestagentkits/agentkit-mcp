@@ -395,9 +395,12 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     const outcome = refresh(session);
     refreshes.set(key, { outcome, until: clock + REFRESH_SHARE_MS });
     // An unavailable server is asked again by the next request rather than remembered.
-    void outcome.then((result) => {
-      if (result === 'unavailable') refreshes.delete(key);
-    });
+    outcome.then(
+      (result) => {
+        if (result === 'unavailable') refreshes.delete(key);
+      },
+      () => refreshes.delete(key),
+    );
     return outcome;
   }
 
@@ -742,6 +745,8 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       return fail(c, 401, 'no_session', 'Your console session ended; sign in again');
     }
     const renewedCookie = 'cookie' in active ? active.cookie : undefined;
+    // Every answer, refusals included, carries a renewed session: a rotated refresh token is spent.
+    if (renewedCookie) c.header('Set-Cookie', renewedCookie);
     if (mutating(method)) {
       const csrf = checkCsrf(c, session);
       if (csrf) return csrf;

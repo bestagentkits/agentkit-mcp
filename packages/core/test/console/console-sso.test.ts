@@ -288,6 +288,29 @@ describe('console sign-in through the authorization server', () => {
     expect(as.revoked()).toEqual([rotated]);
   });
 
+  it('carries the renewed cookie on a refused change too', async () => {
+    const { h, as } = await harness();
+    const first = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '10s' });
+    const callback = await completeLogin(h, as, {
+      body: { access_token: first, token_type: 'Bearer', refresh_token: opaque('refresh') },
+    });
+    const cookie = cookieOf(callback, COOKIE)?.pair ?? '';
+    const renewed = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' });
+    as.answers.splice(0, as.answers.length, async () => ({
+      body: { access_token: renewed, token_type: 'Bearer', refresh_token: opaque('refresh') },
+    }));
+    const res = await req(h, 'POST', '/console/api/v1/connections/c1/test', {
+      cookie,
+      origin: ORIGIN,
+      'sec-fetch-site': 'same-origin',
+    });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe('csrf_failed');
+    const next = cookieOf(res, COOKIE);
+    expect(next?.pair).not.toBe(cookie);
+    expect(next?.attributes).not.toContain('Max-Age=0');
+  });
+
   it('ends the session when the refresh is refused', async () => {
     const { h, as } = await harness();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);

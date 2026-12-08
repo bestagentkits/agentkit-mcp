@@ -263,26 +263,39 @@ export function createConsoleAuthorizationClient(
       return tokenRequest({ grant_type: 'refresh_token', refresh_token: refreshToken });
     },
     async revoke(refreshToken) {
-      try {
-        const { revocationEndpoint } = await metadataOf();
-        if (!revocationEndpoint) return;
-        const { status } = await request(
-          revocationEndpoint,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({
-              token: refreshToken,
-              token_type_hint: 'refresh_token',
-              client_id: options.clientId,
-            }).toString(),
-          },
-          CONSOLE_REVOKE_TIMEOUT_MS,
-        );
-        if (status !== 200) logFailure('revoke_refused', status);
-      } catch {
-        // Best effort: the failure is already logged, and signing out must always work.
-      }
+      // The whole step, discovery included, is bounded: signing out must never wait long.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          logFailure('revoke_timeout');
+          resolve();
+        }, CONSOLE_REVOKE_TIMEOUT_MS);
+      });
+      await Promise.race([revokeOnce(refreshToken), deadline]);
+      clearTimeout(timer);
     },
   };
+
+  async function revokeOnce(refreshToken: string): Promise<void> {
+    try {
+      const { revocationEndpoint } = await metadataOf();
+      if (!revocationEndpoint) return;
+      const { status } = await request(
+        revocationEndpoint,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            token: refreshToken,
+            token_type_hint: 'refresh_token',
+            client_id: options.clientId,
+          }).toString(),
+        },
+        CONSOLE_REVOKE_TIMEOUT_MS,
+      );
+      if (status !== 200) logFailure('revoke_refused', status);
+    } catch {
+      // Best effort: the failure is already logged, and signing out must always work.
+    }
+  }
 }
