@@ -1,0 +1,58 @@
+/**
+ * The console's icon set: 16px line icons on a 24-unit grid, one stroke width, drawn in currentColor.
+ * Icons are decoration next to a visible label, so each one is hidden from assistive technology.
+ */
+export type IconName =
+  | 'overview'
+  | 'audit'
+  | 'traces'
+  | 'telemetry'
+  | 'health'
+  | 'export'
+  | 'connections'
+  | 'approvals'
+  | 'menu'
+  | 'sign-out';
+
+const PATHS: Record<IconName, string> = {
+  overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
+  audit: 'M7 3h7l5 5v13H7zM14 3v5h5M10 12h6M10 16h6',
+  traces: 'M4 6h9M7 12h10M10 18h10M4 4v4M7 10v4M10 16v4',
+  telemetry: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
+  health: 'M3 12h4l2-5 4 10 2-5h6',
+  export: 'M12 3v12M7 10l5 5 5-5M4 17v3h16v-3',
+  connections:
+    'M9 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM9 7h4a3 3 0 0 1 3 3v4M15 17h-4a3 3 0 0 1-3-3v-4',
+  approvals: 'M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6zM9 12l2 2 4-4',
+  menu: 'M4 7h16M4 12h16M4 17h16',
+  'sign-out': 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
+};
+
+export function Icon({ name }: { name: IconName }) {
+  return (
+    <svg
+      class="icon"
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}
+
+/** The AgentKit mark: the monogram on the brand gradient. Decorative; the product name sits beside it. */
+export function BrandMark() {
+  return (
+    <span class="brand-mark" aria-hidden="true">
+      AK
+    </span>
+  );
+}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { ConsoleClient, Failure, SessionView } from './api.js';
-import { FailureNotice, type InputEvent } from './components.js';
+import { AuthFrame, FailureNotice, type InputEvent } from './components.js';
 
 /** Why the gateway refused a sign-in, in words a person can act on. */
 export function signInMessage(failure: Failure): string {
@@ -99,7 +99,7 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
         token expires. This page never stores it.
       </p>
       <form onSubmit={submit} aria-label="Sign in with an access token">
-        <label class="field" for="console-token">
+        <label class="field-label" for="console-token">
           Access token
         </label>
         <input
@@ -114,7 +114,7 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
         />
         <button
           type="submit"
-          class={sso ? undefined : 'primary'}
+          class={sso ? 'button-block' : 'primary button-block'}
           disabled={busy || token.trim() === ''}
           aria-busy={busy}
         >
@@ -125,7 +125,7 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
   );
 
   return (
-    <main id="main" class="sign-in panel" tabIndex={-1}>
+    <AuthFrame>
       <h1>Sign in to the console</h1>
       {callbackError !== null ? (
         <div class="notice notice-error" role="alert">
@@ -143,7 +143,7 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
             most eight hours. Signing out revokes the renewal at AgentKit.
           </p>
           {/* A full navigation: the gateway redirects to AgentKit, so the in-app router must not take it. */}
-          <a class="button-primary" href="/console/login" data-native="true">
+          <a class="button-primary button-block" href="/console/login" data-native="true">
             Sign in with AgentKit
           </a>
           <details class="sign-in-fallback">
@@ -163,6 +163,6 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
           </div>
         )
       ) : null}
-    </main>
+    </AuthFrame>
   );
 }

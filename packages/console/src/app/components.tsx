@@ -2,6 +2,7 @@ import { type ComponentChildren, Fragment } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { type ApiResult, type Failure, outcomeUnknown } from './api.js';
 import { formatTime, freshness, relativeTime, type Tone } from './format.js';
+import { BrandMark } from './icons.js';
 import type { ResourceState } from './state.js';
 
 /** A labelled status pill. The text always names the state; color is never the only signal. */
@@ -172,7 +173,7 @@ export function DataTable<Row>({
   rowKey: (row: Row) => string;
   empty: string;
 }) {
-  if (rows.length === 0) return <p class="meta">{empty}</p>;
+  if (rows.length === 0) return <p class="empty-state">{empty}</p>;
   return (
     // A scrolling region must take keyboard focus so it can be scrolled without a pointer.
     // biome-ignore lint/a11y/noNoninteractiveTabindex: the wrapper scrolls; focus is how keyboards scroll it.
@@ -293,5 +294,25 @@ export function ChangeOutcome<T>({
         </div>
       ) : null}
     </>
+  );
+}
+
+/**
+ * The page frame for signed-out states (checking the session, sign-in, a failed session check): the
+ * product name above one centered card that is the page's main landmark.
+ */
+export function AuthFrame({ busy, children }: { busy?: boolean; children: ComponentChildren }) {
+  return (
+    <div class="auth">
+      <p class="auth-brand">
+        <BrandMark />
+        <span>
+          AgentKit MCP <span class="brand-product">Console</span>
+        </span>
+      </p>
+      <main id="main" class="sign-in" tabIndex={-1} aria-busy={busy ? 'true' : undefined}>
+        {children}
+      </main>
+    </div>
   );
 }
