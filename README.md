@@ -771,6 +771,15 @@ only what the code in this repository does today.
     step. Evaluated passively on read, never on the cron; incidents recover and reopen on their
     own. Acknowledging or resolving one (`POST /incidents/{id}/acknowledge`, `/resolve`) is a
     management change: `mcp:manage` without `mcp:invoke`, a person only, durably audited.
+  - Export and sharing: `POST /exports` exports a filtered audit or trace window as JSON or
+    formula-safe CSV (500 records inline; a larger audit window becomes a job whose result is an
+    expiring artifact of up to 5,000 records). `POST /shares` shares a frozen snapshot (up to 200
+    records) read-only with named people on the gateway until it expires or is revoked
+    (`POST /shares/{id}/revoke`); `observability_list_shares` and `observability_get_share`
+    (`GET /shares`, `/shares/{id}`) read them. Exporting, sharing and revoking need `mcp:manage`
+    and `observability:read` together, without `mcp:invoke`, a person only, charged by window
+    size; creation, revocation and every recipient read are durably audited. Never payloads,
+    arguments or credentials.
   - Owner-scoped only (no user id or `viewAs`), windows of at most 7 days (31 for usage), pages of at most 100
     with sealed cursors, explicit `partial` and `retentionDays`, and an `observability_query` rate
     limit (60 a minute, 5,000 a day). Records carry ids and codes, never arguments, results or

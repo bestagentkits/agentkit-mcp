@@ -1,5 +1,6 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { AuditWriteError } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
@@ -23,6 +24,7 @@ import {
   ObservabilityQueryError,
   type ObservabilityService,
 } from '../../observability/query-service.js';
+import { ShareEnvelope, ShareId, ShareListQuery, SharePage } from '../../observability/sharing-views.js';
 import { createTraceQueryService, type TraceQueryService } from '../../observability/trace-query.js';
 import { TraceId, TracePage, TraceSearchQuery, TraceView } from '../../observability/trace-views.js';
 import { createUsageService, type UsageService, usageReportUnits } from '../../observability/usage-query.js';
@@ -54,6 +56,7 @@ import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { type AttentionInbox, createAttentionInbox } from './attention-inbox.js';
 import { listRuleSettings } from './attention-settings.js';
 import type { GatewayContext } from './context.js';
+import { listSharePage, readShare } from './diagnostic-share-reads.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { auditRateLimited, type RateLimitRefusal, rateLimitedToolResult } from './rate-limit.js';
 
@@ -77,6 +80,8 @@ export const OBSERVABILITY_TOOL_NAMES = [
   'observability_list_incidents',
   'observability_get_incident',
   'observability_list_attention_rules',
+  'observability_list_shares',
+  'observability_get_share',
 ] as const;
 
 /** The audit action a refused observability query is recorded under (first refusal per window). */
@@ -516,5 +521,68 @@ export function registerObservabilityTools(
       run(async (_service, _traces, _usage, _inbox, ctx) =>
         jsonResult({ schema: DIAGNOSTICS_SCHEMA, items: await listRuleSettings(ctx.db, owner, ctx.now()) }),
       ),
+  );
+
+  server.registerTool(
+    'observability_list_shares',
+    {
+      title: 'List diagnostic shares',
+      description:
+        'List diagnostic shares, newest first: role owned (default) the ones you created, ended ones included for 7 ' +
+        'days, with who may read each and how often they did; role received the active ones shared with you. Creating ' +
+        'and revoking a share are management changes: POST /api/v1/observability/shares and ' +
+        '/shares/{id}/revoke with a management token that also holds observability:read.',
+      inputSchema: ShareListQuery,
+      outputSchema: SharePage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) =>
+      run(async (_service, _traces, _usage, _inbox, ctx) => {
+        const page = await listSharePage(ctx, principal, input);
+        return 'error' in page
+          ? toolError(
+              page.error,
+              page.message,
+              'Repeat the call without cursor, or with the nextCursor of the same role.',
+            )
+          : jsonResult(page);
+      }),
+  );
+
+  server.registerTool(
+    'observability_get_share',
+    {
+      title: 'Read a diagnostic share',
+      description:
+        'Read one diagnostic share by id with its frozen, read-only snapshot: sanitized audit records or request ' +
+        'summaries as the explorers serve them, never payloads, arguments or credentials. A share you received is ' +
+        "readable until it expires or its owner revokes it, and each read is recorded in the owner's audit trail.",
+      inputSchema: z.object({ id: ShareId }).strict(),
+      outputSchema: ShareEnvelope,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    ({ id }) =>
+      run(async (_service, _traces, _usage, _inbox, ctx) => {
+        try {
+          const result = await readShare(ctx, principal, id);
+          if (!('error' in result)) return jsonResult(result);
+          return toolError(
+            result.error,
+            result.message,
+            result.error === 'not_found'
+              ? 'List the shares you can read with observability_list_shares (role received).'
+              : 'Ask the owner to share it again.',
+          );
+        } catch (error) {
+          if (error instanceof AuditWriteError) {
+            return toolError(
+              'audit_unavailable',
+              "The read could not be recorded in the owner's audit trail, so the share was not returned",
+              'Try again later.',
+            );
+          }
+          throw error;
+        }
+      }),
   );
 }

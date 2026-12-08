@@ -38,10 +38,11 @@ import {
   refuseIfMutationLimited,
   refuseServicePrincipal,
 } from './rest-helpers.js';
+import { registerSharingRoutes, SHARING_WRITE_PATH } from './rest-observability-sharing.js';
 import { touchServiceTenant } from './service-tenants.js';
 
 /** The management API's variables plus the caller's observability service. */
-interface ObservabilityEnv {
+export interface ObservabilityEnv {
   Variables: ApiEnv['Variables'] & {
     observability: ObservabilityService;
     traces: TraceQueryService;
@@ -151,11 +152,22 @@ export function registerObservabilityRoutes(
     if (auth instanceof Response) return withNoStore(auth);
     // Reads need observability:read; the only changes here (acknowledging and resolving incidents)
     // are management changes, gated like the management API: mcp:manage without mcp:invoke.
+    // Exporting and sharing are management changes over records only observability:read may see,
+    // so they need both scopes.
     const write = c.req.method !== 'GET' && c.req.method !== 'HEAD';
-    const required = write ? SCOPES.mcpManage : SCOPES.observabilityRead;
-    if (!hasScope(auth, required)) {
-      c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${required}"`);
-      return apiError(c, 403, 'insufficient_scope', `This ${write ? 'change' : 'API'} requires the ${required} scope`);
+    const required =
+      write && SHARING_WRITE_PATH.test(new URL(c.req.url).pathname)
+        ? [SCOPES.mcpManage, SCOPES.observabilityRead]
+        : [write ? SCOPES.mcpManage : SCOPES.observabilityRead];
+    if (!required.every((scope) => hasScope(auth, scope))) {
+      const scope = required.join(' ');
+      c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${scope}"`);
+      return apiError(
+        c,
+        403,
+        'insufficient_scope',
+        `This ${write ? 'change' : 'API'} requires the ${required.join(' and ')} scope${required.length > 1 ? 's' : ''}`,
+      );
     }
     let gateway: GatewayContext;
     try {
@@ -369,6 +381,8 @@ export function registerObservabilityRoutes(
   });
 
   api.get('/usage/dictionary', (c) => answer(c, async () => c.var.usage.dictionary()));
+
+  registerSharingRoutes(api, retention, parseQuery);
 
   // Anything else under this prefix is answered here, after the gate, never by the management API.
   api.all('*', (c) => apiError(c, 404, 'not_found', 'No such route'));

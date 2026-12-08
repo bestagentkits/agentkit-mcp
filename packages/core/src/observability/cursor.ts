@@ -108,6 +108,13 @@ export interface IncidentPageCursor {
   filters: IncidentCursorFilters;
 }
 
+/** Where a diagnostics share list page stopped (newest first), and which list it pages. */
+export interface SharePageCursor {
+  at: number;
+  id: string;
+  role: 'owned' | 'received';
+}
+
 /** Longest cursor accepted; a sealed cursor is far shorter. */
 export const MAX_CURSOR_LENGTH = 2048;
 
@@ -117,6 +124,7 @@ const AUDIT_POLL_PURPOSE = 'observability.audit.poll';
 const TRACE_PAGE_PURPOSE = 'observability.traces.page';
 const USAGE_TOOLS_PURPOSE = 'observability.usage.tools';
 const INCIDENT_PAGE_PURPOSE = 'observability.incidents.page';
+const SHARE_PAGE_PURPOSE = 'observability.shares.page';
 /** The binding's second half: cursors are bound to the owner and to this fixed label. */
 const BINDING_LABEL = 'observability';
 
@@ -222,6 +230,12 @@ function isIncidentPageCursor(value: unknown): value is IncidentPageCursor {
   return typeof filters.status === 'string' && nullableString(filters.severity) && nullableString(filters.rule);
 }
 
+function isSharePageCursor(value: unknown): value is SharePageCursor {
+  if (!isPosition(value)) return false;
+  const { role } = value as Partial<SharePageCursor>;
+  return role === 'owned' || role === 'received';
+}
+
 function isCursor(value: unknown): value is LogCursor {
   if (value === null || typeof value !== 'object') return false;
   const { at, id, query } = value as Partial<LogCursor>;
@@ -306,4 +320,9 @@ export function sealedUsageCursorCodec(vault: CredentialVault): CursorCodec<Usag
 /** The Attention Inbox's page cursors, under their own purpose, so no other cursor opens as one. */
 export function sealedIncidentCursorCodec(vault: CredentialVault): CursorCodec<IncidentPageCursor> {
   return sealedCodec(vault, INCIDENT_PAGE_PURPOSE, isIncidentPageCursor);
+}
+
+/** The diagnostics share lists' page cursors, under their own purpose, so no other cursor opens as one. */
+export function sealedShareCursorCodec(vault: CredentialVault): CursorCodec<SharePageCursor> {
+  return sealedCodec(vault, SHARE_PAGE_PURPOSE, isSharePageCursor);
 }
