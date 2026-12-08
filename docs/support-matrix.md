@@ -15,7 +15,7 @@ or a recorded run (host name and version, gateway commit, steps, outcome) in the
 
 | ID    | Check                                                                                                                                                                                                                                                                                                | What it exercises                                                                                                                                                                                                                                                                                    |
 | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SMOKE | [`scripts/smoke.mjs`](../scripts/smoke.mjs) (`pnpm smoke:staging`)                                                                                                                                                                                                                                   | Official TypeScript SDK client against a deployed endpoint over the network: health, protected resource metadata, `401` challenge, then legacy and auto negotiation with tool listing, compatibility tools, `resources/read` and a missing-skill error. Anonymous unless `AGENTKIT_MCP_TOKEN` is set |
+| SMOKE | [`scripts/smoke.mjs`](../scripts/smoke.mjs) (`pnpm smoke:staging`)                                                                                                                                                                                                                                   | Official TypeScript SDK client against a deployed endpoint over the network: health, protected resource metadata, `401` challenge, then legacy and auto negotiation with tool listing, compatibility tools, `resources/read` and a missing-skill error. Without `AGENTKIT_MCP_TOKEN`, a deployment that requires sign-in is checked up to its `401` challenge only |
 | UNIT  | `pnpm test` (vitest), notably [`skills.test.ts`](../packages/core/test/skills.test.ts), [`hardening.test.ts`](../packages/core/test/hardening.test.ts), [`http-app.test.ts`](../packages/core/test/http-app.test.ts), [`gateway-tools.test.ts`](../packages/core/test/gateway/gateway-tools.test.ts) | In-process requests to the Hono app with a test issuer: both protocol eras, native `skills/list`, token acceptance, gateway meta-tools                                                                                                                                                               |
 | CONF  | [`test/conformance`](../test/conformance/conformance-suite.ts) (`pnpm test`)                                                                                                                                                                                                                         | The same MCP checks against the Workers adapter and the Node adapter over real HTTP: both eras, routing headers, Origin, Accept, body size, gateway storage and `subscriptions/listen`                                                                                                               |
 | LIVE  | [`fixture-smoke.live.test.ts`](../packages/core/test/live/fixture-smoke.live.test.ts)                                                                                                                                                                                                                | Gateway to the deployed fixture upstream over the real network (needs the fixture key; skipped otherwise)                                                                                                                                                                                            |
@@ -242,10 +242,12 @@ capabilities the MCP server advertises.
 ## Known limits on the evidence
 
 - **Staging requires sign-in.** Staging runs `AUTH_MODE=required`, so a request without a token
-  gets the `401` challenge and a host starts OAuth against the staging authorization server. The
+  gets the `401` challenge and a host starts OAuth against the staging authorization server, which
+  now issues tokens for the staging audience (a PKCE loopback client signed in and called the
+  gateway on 2026-12-08). The
   OAuth column stays Unverified for a host until its run is recorded here.
 - **Gateway meta-tools are untested on staging with a host.** They need `mcp:discover` or
-  `mcp:invoke`, which anonymous callers never hold. The meta-tools and approval flow are covered
+  `mcp:invoke`, and no host run holding them is recorded yet. The meta-tools and approval flow are covered
   in-process (UNIT) and against the fixture upstream (LIVE) only.
 - **Tool-call behavior is verified in-process only.** Argument validation, the result size cap,
   cancellation and progress relay are covered by UNIT
@@ -287,8 +289,7 @@ capabilities the MCP server advertises.
   expiry and restart recovery are covered by UNIT with raw 2026-era requests
   ([`mcp-tasks-gateway.test.ts`](../packages/core/test/tasks/mcp-tasks-gateway.test.ts)), since the
   pinned SDK client refuses `resultType: "task"`. No host has created or polled a task through a
-  deployment; on staging, anonymous callers hold no `mcp:discover`, so the tool and tasks need a
-  signed-in caller. The 2025-11-25 experimental tasks, `notifications/tasks` and federated upstream tasks
+  deployment; the tool and tasks need a signed-in caller holding `mcp:discover`. The 2025-11-25 experimental tasks, `notifications/tasks` and federated upstream tasks
   are not served ([ADR 0014](adr/0014-durable-jobs-and-mcp-tasks.md#not-supported)).
 - **Enterprise-Managed Authorization is verified in-process only.** Off by default and on in no
   deployment: with `EMA_ENABLED=true` the gateway serves EMA authorization server metadata and
