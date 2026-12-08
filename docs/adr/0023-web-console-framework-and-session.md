@@ -253,17 +253,25 @@ server issues access tokens with a 60-second lifetime, so a session made from on
    to `/console?signin_error={code}` with a code from the fixed list `CONSOLE_SIGNIN_ERRORS` in
    [`console/routes.ts`](../../packages/core/src/console/routes.ts), never with token material. A
    refused token's refresh token is revoked at once.
-4. **The session outlives the access token, not the cap.** A session with a refresh token lasts
-   until `CONSOLE_SESSION_MAX_SECONDS` (8 hours) after sign-in, whatever the access token's expiry.
-   When a session or API request finds the access token expired or within 15 seconds of it, the
-   gateway renews it with the refresh token, verifies the new token with the same rules and requires
-   the same subject, reseals the session (keeping its CSRF token, its sign-in time and its cap,
-   taking a rotated refresh token) and sets the new cookie on that response. A renewal is neither
-   charged nor audited as a sign-in: it continues the same grant. A refused renewal ends the session
-   (`401 no_session`, cookie cleared); an authorization server that cannot be reached answers
-   `503 temporarily_unavailable` and keeps the session for a retry. One isolate makes one renewal
-   per refresh token and shares its outcome for 30 seconds with the page's concurrent requests, so a
-   server that rotates refresh tokens does not see the old one twice from the same isolate.
+4. **The session outlives the access token, not the cap; the browser renews it, once.** A session
+   with a refresh token lasts until `CONSOLE_SESSION_MAX_SECONDS` (8 hours) after sign-in, whatever
+   the access token's expiry. The authorization server rotates refresh tokens and detects reuse:
+   presenting an old one answers `invalid_grant` and revokes the whole grant. Concurrent renewals,
+   for example two console requests landing on different Worker isolates, would therefore end the
+   session, so the gateway never renews on its own. An API request whose access token is expired or
+   within 15 seconds of it answers `401 session_refresh_required` and keeps the cookie, and
+   `GET /console/session` reports `refreshRequired`. The page then renews through
+   `POST /console/session/refresh` (same-origin and CSRF-checked like any change) inside the Web
+   Lock `akmcp-console-refresh`, which every tab of the origin shares. Inside the lock it first
+   re-reads the session, because another tab may already have renewed the shared cookie, and
+   retries the original request once ([`api.ts`](../../packages/console/src/app/api.ts)). Without
+   Web Locks the renewals of one tab are still joined. The route renews only when it is still
+   needed, verifies the new token with the same rules and requires the same subject, reseals the
+   session (keeping its CSRF token, its sign-in time and its cap, taking the rotated refresh token)
+   and sets the cookie. It also joins renewals of the same refresh token within one isolate. A
+   renewal is neither charged nor audited as a sign-in: it continues the same grant. A refused
+   renewal ends the session (`401 no_session`, cookie cleared); an authorization server that cannot
+   be reached answers `503 temporarily_unavailable` and keeps the session for a retry.
 5. **The refresh token lives only in the sealed cookie.** It is sealed with the access token, never
    stored on the server, logged or returned to the page. Access and refresh tokens together must fit
    one 4,096-byte cookie; a sign-in that would not answers `token_too_large`.
@@ -274,6 +282,7 @@ server issues access tokens with a 60-second lifetime, so a session made from on
 
 **Consequences and gaps.** A copied session cookie is now worth up to 8 hours of renewals until
 sign-out revokes the grant, rather than one access token's lifetime; the keyring, HttpOnly,
-`__Host-` and Strict properties of decision 4 are what protect it. Renewal sharing is per isolate:
-concurrent requests landing on different Worker isolates may each renew, and a server with strict
-refresh-token reuse detection may then end the session, which the person sees as a sign-out.
+`__Host-` and Strict properties of decision 4 are what protect it. Renewal is single-flight per
+browser, not per session: two browsers holding copies of the same cookie can still race, and the
+server's reuse detection then revokes the grant, which ends both sessions (a safe failure). A
+browser without Web Locks coordinates renewals within each tab only.

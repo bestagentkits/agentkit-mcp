@@ -698,16 +698,19 @@ return from the authorization server is a cross-site redirect; it holds no token
 AgentKit, the refresh token) are sealed into one cookie, `__Host-akmcp_console` (`akmcp_console`
 on loopback HTTP): HttpOnly, `SameSite=Strict`, `Path=/`, `Secure` over HTTPS. A pasted token's
 session expires with the token, or after 8 hours, whichever is first. A session with a refresh
-token lasts 8 hours from sign-in: a session or API request whose access token is expired or within
-15 seconds of it first renews it (same principal and scope rules, same subject, not charged or
-audited again) and answers with the resealed cookie. A refused renewal ends the session
-(`401 no_session`); an unreachable authorization server answers `503 temporarily_unavailable` and
-keeps it. Sealed access and refresh tokens must fit one 4,096-byte cookie.
+token lasts 8 hours from sign-in. The gateway never renews on its own, because the authorization
+server rotates refresh tokens and revokes the grant when an old one is reused: an API request whose
+access token is expired or within 15 seconds of it answers `401 session_refresh_required` and keeps
+the cookie, and the page renews once per browser through `POST /console/session/refresh` under a
+Web Lock its tabs share, then retries. A renewal keeps the principal and scope rules, needs the same
+subject and is not charged or audited again. A refused renewal ends the session (`401 no_session`);
+an unreachable authorization server answers `503 temporarily_unavailable` and keeps it. Sealed access and refresh tokens must fit one 4,096-byte cookie.
 
 | Route                                                          | Purpose                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /console/session`                                        | Sign in with `{"token": "..."}` (`application/json`, at most 8 KiB, token at most 2,400 characters). Needs a same-origin `Origin`. Answers `201` with the session view (subject, client, scopes, expiry, CSRF token, and the trusted approval page and resource it links decisions to) and sets the cookie |
-| `GET /console/session`                                         | The session view, or `401 no_session`                                                                                                                                                                                                                                                                      |
+| `GET /console/session`                                         | The session view (with `refreshRequired`), or `401 no_session`; never renews                                                                                                                                                                                                                               |
+| `POST /console/session/refresh`                                | Needs a same-origin `Origin` and `x-console-csrf`. Renews the access token with the sealed refresh token when it is expired or within 15 s of it (otherwise changes nothing) and sets the resealed cookie; `401 no_session` and a cleared cookie when refused, `503 temporarily_unavailable` keeping it    |
 | `GET /console/session/options`                                 | `{"authorizationServer": true \| false}`: whether "Sign in with AgentKit" is offered                                                                                                                                                                                                                       |
 | `GET /console/login`                                           | `302` to the authorization endpoint, setting the login cookie; `404` without `CONSOLE_OAUTH_CLIENT_ID`                                                                                                                                                                                                     |
 | `GET /console/callback`                                        | Checks `state` (constant time) and `iss`, exchanges the code, opens the session like `POST /console/session` and answers `303` to `/console`; on any failure `303` to `/console?signin_error={code}` (`CONSOLE_SIGNIN_ERRORS`), never with token material. `404` without `CONSOLE_OAUTH_CLIENT_ID`         |

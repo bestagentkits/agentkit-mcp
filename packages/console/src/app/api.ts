@@ -238,7 +238,14 @@ export interface ClientOptions {
   now?: () => number;
   /** The session's CSRF token, sent on every change; kept in memory only. */
   csrf?: () => string | undefined;
+  /** Web Locks (`navigator.locks` by default); tests inject a fake one. */
+  locks?: Pick<LockManager, 'request'> | null;
 }
+
+/** The Web Lock every tab of this origin takes to renew the shared session cookie. */
+export const REFRESH_LOCK = 'akmcp-console-refresh';
+/** The 401 code of a request whose session must be renewed first. */
+const REFRESH_REQUIRED = 'session_refresh_required';
 
 export const API_BASE = '/console/api/v1';
 
@@ -246,7 +253,46 @@ export function createClient(options: ClientOptions = {}) {
   const doFetch: FetchLike = options.fetch ?? ((input, init) => fetch(input, init));
   const now = options.now ?? (() => Date.now());
 
+  const locks = options.locks !== undefined ? options.locks : typeof navigator !== 'undefined' ? navigator.locks : null;
+  let renewing: Promise<Failure | null> | undefined;
+
+  /**
+   * Renews the session once per browser. The authorization server rotates refresh tokens and
+   * revokes the whole grant when an old one comes back, so every tab renews under one Web Lock, and
+   * inside it first re-reads the session: another tab may already have renewed the shared cookie.
+   * Without Web Locks, renewals of this tab are still joined. Null on success.
+   */
+  function renew(): Promise<Failure | null> {
+    const run = async (): Promise<Failure | null> => {
+      const current = await send<{ session: SessionView }>('GET', '/console/session');
+      if (!current.ok) return current;
+      if (!current.data.session.refreshRequired) return null;
+      const renewed = await send<{ session: SessionView }>('POST', '/console/session/refresh', {
+        headers: { 'x-console-csrf': current.data.session.csrf },
+      });
+      return renewed.ok ? null : renewed;
+    };
+    if (renewing) return renewing;
+    const locked = locks
+      ? new Promise<Failure | null>((resolve, reject) => {
+          locks.request(REFRESH_LOCK, () => run().then(resolve, reject)).catch(reject);
+        })
+      : run();
+    renewing = locked.finally(() => {
+      renewing = undefined;
+    });
+    return renewing;
+  }
+
+  /** A request; one answering `session_refresh_required` is retried once after renewing the session. */
   async function request<T>(method: string, url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
+    const answer = await send<T>(method, url, init);
+    if (answer.ok || answer.code !== REFRESH_REQUIRED) return answer;
+    const failed = await renew();
+    return failed ?? send<T>(method, url, init);
+  }
+
+  async function send<T>(method: string, url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
     let response: Response;
     try {
       response = await doFetch(url, {

@@ -256,9 +256,14 @@ export interface ConsoleSessionView {
    */
   approvalPageUrl: string;
   resourceUrl: string;
+  /**
+   * Whether the access token must be renewed (`POST /console/session/refresh`) before the next API
+   * request; always false for a session without a refresh token.
+   */
+  refreshRequired: boolean;
 }
 
-const sessionView = (session: ConsoleSession, config: GatewayConfig): ConsoleSessionView => ({
+const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequired = false): ConsoleSessionView => ({
   subject: session.subject,
   clientId: session.clientId,
   scopes: session.scopes,
@@ -266,6 +271,7 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig): ConsoleSes
   csrf: session.csrf,
   approvalPageUrl: config.approvalPageUrl,
   resourceUrl: config.resourceUrl,
+  refreshRequired,
 });
 
 /** The audit principal of a session: the person who signed in, through the console. */
@@ -356,26 +362,21 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
   }
 
   /**
-   * The request's session with a usable access token: one about to expire is renewed with the
-   * sealed refresh token first, and `cookie` then carries the resealed session for the response.
-   * `unavailable` means the authorization server could not be asked; the session is kept.
+   * Whether the session's access token must be renewed before use: it has a refresh token and the
+   * access token is expired or within {@link CONSOLE_REFRESH_MARGIN_SECONDS} of it.
    */
-  async function activeSession(
-    c: Context,
-  ): Promise<{ session: ConsoleSession; cookie?: string } | { session: null } | { unavailable: true }> {
-    const session = await currentSession(c);
-    if (!session) return { session: null };
-    if (!session.refreshToken || (session.accessExpiresAt ?? 0) - now() > CONSOLE_REFRESH_MARGIN_SECONDS) {
-      return { session };
-    }
-    const outcome = await sharedRefresh(session);
-    if (outcome === 'unavailable') return { unavailable: true };
-    if (outcome === 'ended') return { session: null };
-    return {
-      session: outcome.session,
-      cookie: consoleCookie(config.resourceUrl, outcome.sealed, outcome.session.expiresAt - now()),
-    };
-  }
+  const needsRefresh = (session: ConsoleSession) =>
+    session.refreshToken !== undefined && (session.accessExpiresAt ?? 0) - now() <= CONSOLE_REFRESH_MARGIN_SECONDS;
+
+  /**
+   * The answer to a request whose access token must be renewed first. The cookie is kept: the page
+   * renews through `POST /console/session/refresh`, once per browser, then retries. The gateway
+   * never renews on its own, because the authorization server rotates refresh tokens and revokes
+   * the whole grant when an old one is presented again, so two renewals racing on different
+   * isolates would end the session.
+   */
+  const refreshRequired = (c: Context) =>
+    fail(c, 401, 'session_refresh_required', 'Renew the console session, then retry');
 
   /** One refresh per refresh token, shared by every request presenting it for a short while. */
   async function sharedRefresh(session: ConsoleSession): Promise<RefreshOutcome> {
@@ -700,16 +701,45 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
   app.get(`${CONSOLE_PATH}/session`, async (c) => {
     const refused = crossSite(c, false);
     if (refused) return refused;
-    const active = await activeSession(c);
-    if ('unavailable' in active) return refreshUnavailable(c);
-    if (!active.session) {
+    // Answers even when the access token needs renewing (`refreshRequired`), so the page learns
+    // its CSRF token and whether another tab already renewed the shared cookie.
+    const session = await currentSession(c);
+    if (!session) {
       if (readConsoleCookie(c.req.raw, config.resourceUrl))
         c.header('Set-Cookie', consoleCookie(config.resourceUrl, null));
       return fail(c, 401, 'no_session', 'Sign in to the console');
     }
     secure(c, NO_STORE);
-    if ('cookie' in active && active.cookie) c.header('Set-Cookie', active.cookie);
-    return c.json({ session: sessionView(active.session, config) });
+    return c.json({ session: sessionView(session, config, needsRefresh(session)) });
+  });
+
+  // Renews the access token with the sealed refresh token. The page calls it once per browser
+  // (under a Web Lock shared by its tabs) when a request answers `session_refresh_required`.
+  app.post(`${CONSOLE_PATH}/session/refresh`, async (c) => {
+    const refused = crossSite(c, true);
+    if (refused) return refused;
+    const session = await currentSession(c);
+    if (!session) {
+      if (readConsoleCookie(c.req.raw, config.resourceUrl))
+        c.header('Set-Cookie', consoleCookie(config.resourceUrl, null));
+      return fail(c, 401, 'no_session', 'Your console session ended; sign in again');
+    }
+    const csrf = checkCsrf(c, session);
+    if (csrf) return csrf;
+    // Already renewed (by another tab, say): nothing to do, and the refresh token is not spent.
+    if (!needsRefresh(session)) {
+      secure(c, NO_STORE);
+      return c.json({ session: sessionView(session, config, false) });
+    }
+    const outcome = await sharedRefresh(session);
+    if (outcome === 'unavailable') return refreshUnavailable(c);
+    if (outcome === 'ended') {
+      c.header('Set-Cookie', consoleCookie(config.resourceUrl, null));
+      return fail(c, 401, 'no_session', 'Your console session ended; sign in again');
+    }
+    secure(c, NO_STORE);
+    c.header('Set-Cookie', consoleCookie(config.resourceUrl, outcome.sealed, outcome.session.expiresAt - now()));
+    return c.json({ session: sessionView(outcome.session, config, false) });
   });
 
   // Sign out clears the cookie and, for a session made through the authorization server, revokes
@@ -736,17 +766,13 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     const method = c.req.method;
     const refused = crossSite(c, mutating(method));
     if (refused) return refused;
-    const active = await activeSession(c);
-    if ('unavailable' in active) return refreshUnavailable(c);
-    const { session } = active;
+    const session = await currentSession(c);
     if (!session) {
       if (readConsoleCookie(c.req.raw, config.resourceUrl))
         c.header('Set-Cookie', consoleCookie(config.resourceUrl, null));
       return fail(c, 401, 'no_session', 'Your console session ended; sign in again');
     }
-    const renewedCookie = 'cookie' in active ? active.cookie : undefined;
-    // Every answer, refusals included, carries a renewed session: a rotated refresh token is spent.
-    if (renewedCookie) c.header('Set-Cookie', renewedCookie);
+    if (needsRefresh(session)) return refreshRequired(c);
     if (mutating(method)) {
       const csrf = checkCsrf(c, session);
       if (csrf) return csrf;
@@ -796,7 +822,6 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     answer.set('Cache-Control', NO_STORE);
     // A token that stopped verifying (expired, retired key, owner pin) ends the browser session too.
     if (upstream.status === 401) answer.append('Set-Cookie', consoleCookie(config.resourceUrl, null));
-    else if (renewedCookie) answer.append('Set-Cookie', renewedCookie);
     return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: answer });
   });
 

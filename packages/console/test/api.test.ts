@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { API_BASE, buildPath, classifyFailure, createClient, type FetchLike, outcomeUnknown } from '../src/app/api.js';
+import {
+  API_BASE,
+  buildPath,
+  classifyFailure,
+  createClient,
+  type FetchLike,
+  outcomeUnknown,
+  REFRESH_LOCK,
+} from '../src/app/api.js';
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
@@ -128,5 +136,66 @@ describe('createClient', () => {
     const { fetch } = recorder(() => new Response('<html>gateway error</html>', { status: 502 }));
     const answer = await createClient({ fetch }).get('GET /capabilities');
     expect(answer).toMatchObject({ ok: false, kind: 'error', status: 502, code: 'unknown' });
+  });
+});
+
+describe('session renewal', () => {
+  /** A fake gateway whose session needs renewing until POST /console/session/refresh succeeds. */
+  function gateway(options: { renewedElsewhere?: boolean; refreshStatus?: number } = {}) {
+    let renewed = options.renewedElsewhere ?? false;
+    const calls: string[] = [];
+    const fetch: FetchLike = async (url, init) => {
+      const method = init?.method ?? 'GET';
+      calls.push(`${method} ${url}`);
+      if (url === '/console/session') {
+        return json(200, { session: { csrf: 'csrf-1', refreshRequired: !renewed } });
+      }
+      if (url === '/console/session/refresh') {
+        expect(new Headers(init?.headers).get('x-console-csrf')).toBe('csrf-1');
+        const status = options.refreshStatus ?? 200;
+        if (status === 200) renewed = true;
+        return status === 200 ? json(200, { session: {} }) : json(status, { error: 'no_session' });
+      }
+      return renewed ? json(200, { items: [] }) : json(401, { error: 'session_refresh_required' });
+    };
+    const locked: string[] = [];
+    const locks = {
+      request: (async (name: string, callback: () => Promise<unknown>) => {
+        locked.push(name);
+        return callback();
+      }) as unknown as LockManager['request'],
+    };
+    return { calls, fetch, locks, locked };
+  }
+
+  it('renews once under the shared Web Lock and retries the request', async () => {
+    const g = gateway();
+    const client = createClient({ fetch: g.fetch, locks: g.locks });
+    const [a, b] = await Promise.all([client.get('GET /connections'), client.get('GET /connections')]);
+    expect(a.ok && b.ok).toBe(true);
+    expect(g.locked).toEqual([REFRESH_LOCK]);
+    expect(g.calls.filter((c) => c === 'POST /console/session/refresh')).toHaveLength(1);
+  });
+
+  it('does not renew again when another tab already did', async () => {
+    const g = gateway({ renewedElsewhere: true });
+    let first = true;
+    // This request left with the old cookie; by the time it holds the lock, another tab renewed.
+    const fetch: FetchLike = async (url, init) => {
+      if (first && url.startsWith(API_BASE)) {
+        first = false;
+        return json(401, { error: 'session_refresh_required' });
+      }
+      return g.fetch(url, init);
+    };
+    expect((await createClient({ fetch, locks: g.locks }).get('GET /connections')).ok).toBe(true);
+    expect(g.calls).toEqual(['GET /console/session', `GET ${API_BASE}/connections`]);
+  });
+
+  it('reports a refused renewal as signed out without retrying', async () => {
+    const g = gateway({ refreshStatus: 401 });
+    const answer = await createClient({ fetch: g.fetch, locks: null }).get('GET /connections');
+    expect(answer).toMatchObject({ ok: false, kind: 'signed_out', code: 'no_session' });
+    expect(g.calls.filter((c) => c === `GET ${API_BASE}/connections`)).toHaveLength(1);
   });
 });

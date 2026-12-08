@@ -239,117 +239,105 @@ describe('console sign-in through the authorization server', () => {
     expect(res.headers.get('location')).toBe('/console?signin_error=exchange_failed');
   });
 
-  it('renews an expiring access token once, even for concurrent requests, and reseals the cookie', async () => {
-    const { h, as } = await harness();
-    const scope = `${MANAGE} ${READ}`;
+  /** Signs in with an access token about to expire; returns the session cookie and CSRF token. */
+  async function expiringSession(h: Harness, as: ReturnType<typeof fakeAuthorizationServer>, scope = MANAGE) {
     const first = await h.issuer.sign({ scope, sub: 'user-1', client_id: CLIENT_ID }, { expiresIn: '10s' });
     const callback = await completeLogin(h, as, {
       body: { access_token: first, token_type: 'Bearer', refresh_token: opaque('refresh') },
     });
     const cookie = cookieOf(callback, COOKIE)?.pair ?? '';
-    const renewed = await h.issuer.sign({ scope, sub: 'user-1', client_id: CLIENT_ID }, { expiresIn: '5m' });
+    const view = await req(h, 'GET', '/console/session', { cookie, 'sec-fetch-site': 'same-origin' });
+    expect(view.status).toBe(200);
+    const body = (await view.json()) as { session: { csrf: string; refreshRequired: boolean } };
+    expect(body.session.refreshRequired).toBe(true);
+    return { cookie, csrf: body.session.csrf };
+  }
+
+  const refreshReq = (h: Harness, cookie: string, csrf: string) =>
+    req(h, 'POST', '/console/session/refresh', {
+      cookie,
+      origin: ORIGIN,
+      'sec-fetch-site': 'same-origin',
+      'x-console-csrf': csrf,
+    });
+
+  it('never renews on its own: an expiring session answers session_refresh_required and keeps the cookie', async () => {
+    const { h, as } = await harness();
+    const { cookie } = await expiringSession(h, as);
+    const res = await req(h, 'GET', '/console/api/v1/connections', { cookie, 'sec-fetch-site': 'same-origin' });
+    expect(res.status).toBe(401);
+    expect((await res.json()).error).toBe('session_refresh_required');
+    expect(cookieOf(res, COOKIE)).toBeUndefined();
+    expect(as.tokenForms('refresh_token')).toHaveLength(0);
+  });
+
+  it('renews through POST /console/session/refresh, once, and reseals the cookie', async () => {
+    const { h, as } = await harness();
+    const { cookie, csrf } = await expiringSession(h, as, `${MANAGE} ${READ}`);
+    const renewed = await h.issuer.sign({ scope: `${MANAGE} ${READ}`, sub: 'user-1', client_id: CLIENT_ID });
     const rotated = opaque('refresh');
     as.answers.splice(0, as.answers.length, async () => ({
       body: { access_token: renewed, token_type: 'Bearer', refresh_token: rotated },
     }));
 
-    const answers = await Promise.all(
-      [1, 2, 3].map(() => req(h, 'GET', '/console/api/v1/connections', { cookie, 'sec-fetch-site': 'same-origin' })),
-    );
+    // Needs the CSRF token and a same-origin Origin like any change.
+    expect((await req(h, 'POST', '/console/session/refresh', { cookie, origin: ORIGIN })).status).toBe(403);
+
+    const answers = await Promise.all([1, 2].map(() => refreshReq(h, cookie, csrf)));
     for (const res of answers) {
       expect(res.status).toBe(200);
-      expect(cookieOf(res, COOKIE)?.attributes).not.toContain('Max-Age=0');
+      expect(((await res.json()) as { session: { refreshRequired: boolean } }).session.refreshRequired).toBe(false);
     }
     expect(as.tokenForms('refresh_token')).toHaveLength(1);
     const [form] = as.tokenForms('refresh_token');
     expect(form?.get('client_id')).toBe(CLIENT_ID);
     expect(form?.get('resource')).toBe(RESOURCE);
 
-    // The resealed cookie carries the renewed token: it needs no further refresh.
     const next = cookieOf(answers[0] as Response, COOKIE)?.pair ?? '';
     expect(next).not.toBe(cookie);
-    const again = await req(h, 'GET', '/console/api/v1/connections', { cookie: next, 'sec-fetch-site': 'same-origin' });
-    expect(again.status).toBe(200);
-    expect(cookieOf(again, COOKIE)).toBeUndefined();
+    const api = await req(h, 'GET', '/console/api/v1/connections', { cookie: next, 'sec-fetch-site': 'same-origin' });
+    expect(api.status).toBe(200);
+    // A second refresh with the renewed cookie is a no-op: the rotated token is not spent.
+    expect((await refreshReq(h, next, csrf)).status).toBe(200);
     expect(as.tokenForms('refresh_token')).toHaveLength(1);
 
-    // Signing out revokes the rotated refresh token.
-    const view = (await (await req(h, 'GET', '/console/session', { cookie: next })).json()) as {
-      session: { csrf: string };
-    };
     const out = await req(h, 'DELETE', '/console/session', {
       cookie: next,
       origin: ORIGIN,
       'sec-fetch-site': 'same-origin',
-      'x-console-csrf': view.session.csrf,
+      'x-console-csrf': csrf,
     });
     expect(out.status).toBe(204);
     expect(cookieOf(out, COOKIE)?.attributes).toContain('Max-Age=0');
     expect(as.revoked()).toEqual([rotated]);
   });
 
-  it('carries the renewed cookie on a refused change too', async () => {
-    const { h, as } = await harness();
-    const first = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '10s' });
-    const callback = await completeLogin(h, as, {
-      body: { access_token: first, token_type: 'Bearer', refresh_token: opaque('refresh') },
-    });
-    const cookie = cookieOf(callback, COOKIE)?.pair ?? '';
-    const renewed = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' });
-    as.answers.splice(0, as.answers.length, async () => ({
-      body: { access_token: renewed, token_type: 'Bearer', refresh_token: opaque('refresh') },
-    }));
-    const res = await req(h, 'POST', '/console/api/v1/connections/c1/test', {
-      cookie,
-      origin: ORIGIN,
-      'sec-fetch-site': 'same-origin',
-    });
-    expect(res.status).toBe(403);
-    expect((await res.json()).error).toBe('csrf_failed');
-    const next = cookieOf(res, COOKIE);
-    expect(next?.pair).not.toBe(cookie);
-    expect(next?.attributes).not.toContain('Max-Age=0');
-  });
-
   it('ends the session when the refresh is refused', async () => {
     const { h, as } = await harness();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const first = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '10s' });
-    const callback = await completeLogin(h, as, {
-      body: { access_token: first, token_type: 'Bearer', refresh_token: opaque('refresh') },
-    });
-    const cookie = cookieOf(callback, COOKIE)?.pair ?? '';
+    const { cookie, csrf } = await expiringSession(h, as);
     as.answers.splice(0, as.answers.length, async () => ({ status: 400, body: { error: 'invalid_grant' } }));
-    const res = await req(h, 'GET', '/console/api/v1/connections', { cookie, 'sec-fetch-site': 'same-origin' });
+    const res = await refreshReq(h, cookie, csrf);
     expect(res.status).toBe(401);
     expect((await res.json()).error).toBe('no_session');
     expect(cookieOf(res, COOKIE)?.attributes).toContain('Max-Age=0');
   });
 
-  it('ends the session when the renewed token names someone else or can invoke tools', async () => {
+  it('ends the session when the renewed token can invoke tools', async () => {
     const { h, as } = await harness();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const first = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '10s' });
-    const callback = await completeLogin(h, as, {
-      body: { access_token: first, token_type: 'Bearer', refresh_token: opaque('refresh') },
-    });
-    const cookie = cookieOf(callback, COOKIE)?.pair ?? '';
+    const { cookie, csrf } = await expiringSession(h, as);
     const invoking = await h.issuer.sign({ scope: `${MANAGE} mcp:invoke`, sub: 'user-1' });
     as.answers.splice(0, as.answers.length, async () => ({ body: { access_token: invoking, token_type: 'Bearer' } }));
-    const res = await req(h, 'GET', '/console/session', { cookie, 'sec-fetch-site': 'same-origin' });
-    expect(res.status).toBe(401);
+    expect((await refreshReq(h, cookie, csrf)).status).toBe(401);
   });
 
   it('keeps the session when the authorization server cannot be reached', async () => {
     const { h, as } = await harness();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const first = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '10s' });
-    const callback = await completeLogin(h, as, {
-      body: { access_token: first, token_type: 'Bearer', refresh_token: opaque('refresh') },
-    });
-    const cookie = cookieOf(callback, COOKIE)?.pair ?? '';
+    const { cookie, csrf } = await expiringSession(h, as);
     as.answers.splice(0, as.answers.length, async () => ({ status: 503, body: { error: 'temporarily_unavailable' } }));
-    const res = await req(h, 'GET', '/console/api/v1/connections', { cookie, 'sec-fetch-site': 'same-origin' });
+    const res = await refreshReq(h, cookie, csrf);
     expect(res.status).toBe(503);
     expect(res.headers.get('retry-after')).toBe('5');
     expect(cookieOf(res, COOKIE)).toBeUndefined();
