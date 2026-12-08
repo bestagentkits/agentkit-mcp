@@ -19,6 +19,7 @@ or a recorded run (host name and version, gateway commit, steps, outcome) in the
 | UNIT  | `pnpm test` (vitest), notably [`skills.test.ts`](../packages/core/test/skills.test.ts), [`hardening.test.ts`](../packages/core/test/hardening.test.ts), [`http-app.test.ts`](../packages/core/test/http-app.test.ts), [`gateway-tools.test.ts`](../packages/core/test/gateway/gateway-tools.test.ts) | In-process requests to the Hono app with a test issuer: both protocol eras, native `skills/list`, token acceptance, gateway meta-tools                                                                                                                                                                                                                             |
 | CONF  | [`test/conformance`](../test/conformance/conformance-suite.ts) (`pnpm test`)                                                                                                                                                                                                                         | The same MCP checks against the Workers adapter and the Node adapter over real HTTP: both eras, routing headers, Origin, Accept, body size, gateway storage and `subscriptions/listen`                                                                                                                                                                             |
 | LIVE  | [`fixture-smoke.live.test.ts`](../packages/core/test/live/fixture-smoke.live.test.ts)                                                                                                                                                                                                                | Gateway to the deployed fixture upstream over the real network (needs the fixture key; skipped otherwise)                                                                                                                                                                                                                                                          |
+| HOST  | A maintainer run in the shipping host against staging, recorded on the issue linked from the row                                                                                                                                                                                                     | The host product itself: connection, sign-in, era, views and approval hand-off as the person sees them                                                                                                                                                                                                                                                             |
 
 The SDK version is pinned in [`package.json`](../package.json) (client) and
 [`packages/core/package.json`](../packages/core/package.json) (server).
@@ -37,7 +38,7 @@ Columns:
 | ------------------------- | ---------------------- | ---------------------- | ----------------------------------------------------------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------- |
 | MCP TypeScript SDK client | Verified (SMOKE, UNIT) | Verified (SMOKE, UNIT) | Partial: `resources/read` verified (SMOKE); `skills/list` verified in-process only (UNIT) | Verified (SMOKE) | Partial: challenge and metadata verified (SMOKE); token acceptance verified with a test issuer only (UNIT) |
 | Claude Code               | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
-| Claude Desktop            | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
+| Claude Desktop            | Verified (HOST)        | Unverified             | Unverified                                                                                | Unverified       | Verified (HOST)                                                                                            |
 | Cursor                    | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
 | VS Code                   | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
 | ChatGPT                   | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
@@ -116,8 +117,10 @@ and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/cl
     templates are not federated.
   - App-only tools (`visibility: ["app"]`), `ui/message` and approval decisions from a view.
   - Views for jobs and MCP Events deliveries, which have no read tool to link.
-- **Hosts.** No shipping host product has rendered the views, so every host stays Unverified
-  until a run is recorded. Two browser checks run in headless Chromium, neither part of
+- **Hosts.** Claude Desktop 18.35363.2 rendered all eight views against staging on 2026-12-08,
+  handed the held call to the exact approval page with `ui/open-link`, and the call approved on that
+  page ran once ([run](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545)).
+  Every other host stays Unverified until a run is recorded. Two browser checks run in headless Chromium, neither part of
   `pnpm test` (BROWSER):
   - [`apps-reference-host.mjs`](../scripts/apps-reference-host.mjs) (`pnpm apps:reference-host`)
     renders every view through the official `@modelcontextprotocol/ext-apps` 2.1.0 `AppBridge`,
@@ -244,11 +247,12 @@ capabilities the MCP server advertises.
 - **Staging requires sign-in.** Staging runs `AUTH_MODE=required`, so a request without a token
   gets the `401` challenge and a host starts OAuth against the staging authorization server, which
   now issues tokens for the staging audience (a PKCE loopback client signed in and called the
-  gateway on 2026-12-08). The
-  OAuth column stays Unverified for a host until its run is recorded here.
-- **Gateway meta-tools are untested on staging with a host.** They need `mcp:discover` or
-  `mcp:invoke`, and no host run holding them is recorded yet. The meta-tools and approval flow are covered
-  in-process (UNIT) and against the fixture upstream (LIVE) only.
+  gateway on 2026-12-08). Claude Desktop completed that sign-in on 2026-12-08; the OAuth column
+  stays Unverified for every other host until its run is recorded here.
+- **Gateway meta-tools are checked in one host only.** Claude Desktop, signed in with
+  `mcp:discover` and `mcp:invoke`, listed and reviewed upstream tools and ran a held call through
+  the approval page on staging ([run](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545)). Every other host is covered only in-process (UNIT)
+  and against the fixture upstream (LIVE).
 - **Tool-call behavior is verified in-process only.** Argument validation, the result size cap,
   cancellation and progress relay are covered by UNIT
   ([`schema-validate.test.ts`](../packages/core/test/gateway/schema-validate.test.ts),
