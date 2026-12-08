@@ -241,10 +241,9 @@ capabilities the MCP server advertises.
 
 ## Known limits on the evidence
 
-- **No real sign-in yet.** Staging runs `AUTH_MODE=optional` because the staging authorization
-  server cannot yet issue tokens for the staging audience ([ADR 0001](adr/0001-portable-stateless-gateway.md)).
-  No host has completed OAuth against any deployment, so the OAuth column cannot become Verified
-  for any host until that lands.
+- **Staging requires sign-in.** Staging runs `AUTH_MODE=required`, so a request without a token
+  gets the `401` challenge and a host starts OAuth against the staging authorization server. The
+  OAuth column stays Unverified for a host until its run is recorded here.
 - **Gateway meta-tools are untested on staging with a host.** They need `mcp:discover` or
   `mcp:invoke`, which anonymous callers never hold. The meta-tools and approval flow are covered
   in-process (UNIT) and against the fixture upstream (LIVE) only.

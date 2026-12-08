@@ -41,7 +41,7 @@
       "vars": {
         "MCP_RESOURCE_URL": "https://staging.mcp.agentkit.best/mcp",
         "OAUTH_ISSUER": "https://staging.agentkit.best",
-        "AUTH_MODE": "optional",
+        "AUTH_MODE": "required",
         "DEPLOY_ENV": "staging",
         "MODULES": "gateway,build_with_ak",
         // Advertises the MCP Tasks extension and serves catalog refreshes as tasks (see README).
