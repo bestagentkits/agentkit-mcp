@@ -208,14 +208,18 @@ const RUNTIME = `
       b.disabled = true;
       return b;
     }
+    function refused() {
+      root.appendChild(el('p', 'The host did not open the page. Open this address yourself: ' + page, 'error'));
+      resize();
+    }
     b.addEventListener('click', function () {
-      request('ui/open-link', { url: page }).then(function () {
+      // A host refuses either with a JSON-RPC error or with a result that sets isError (for example
+      // under its link policy); only a result without isError means the page opened.
+      request('ui/open-link', { url: page }).then(function (result) {
+        if (result && result.isError) { refused(); return; }
         root.appendChild(el('p', 'Opened the page in your browser. Decide there, then come back.', 'muted'));
         resize();
-      }, function () {
-        root.appendChild(el('p', 'The host did not open the page. Open this address yourself: ' + page, 'error'));
-        resize();
-      });
+      }, refused);
     });
     return b;
   }
