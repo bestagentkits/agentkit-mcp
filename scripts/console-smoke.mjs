@@ -175,6 +175,7 @@ try {
     ['Telemetry', 'Telemetry'],
     ['Health', 'Health'],
     ['Connections', 'Connections'],
+    ['Approvals', 'Approvals'],
     ['Overview', 'Overview'],
   ]) {
     await nav.getByRole('link', { name: link }).click();
@@ -184,6 +185,60 @@ try {
       `${link} opens and is marked current`,
     );
   }
+
+  // First-run onboarding reads what the gateway reports: with no connection, adding one is next.
+  await page.getByRole('heading', { name: 'Get started' }).waitFor();
+  check(
+    (await page.locator('section[aria-labelledby="get-started-title"]').textContent())?.includes('Add a connection'),
+    'onboarding points at adding a connection',
+  );
+
+  // Management changes go through the proxy with the CSRF header; each answer is shown, never resent.
+  await page.goto(`${origin}/console/connections/new`);
+  await page.getByRole('heading', { name: 'Add a connection', level: 1 }).waitFor();
+  await page
+    .getByLabel('Configuration JSON')
+    .fill(JSON.stringify({ mcpServers: { local: { command: 'npx', args: ['server'] } } }));
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await page
+    .getByText('stdio_unsupported')
+    .or(page.getByText('never runs commands', { exact: false }))
+    .first()
+    .waitFor();
+  check(true, 'an import preview refuses a local command without running it');
+
+  await page.getByLabel('Name', { exact: true }).fill('smoke');
+  await page.getByLabel('Streamable HTTP URL', { exact: true }).fill('https://127.0.0.1/mcp');
+  await page.getByRole('combobox', { name: /^Credential/ }).selectOption('api_key');
+  await page.getByLabel('Header value', { exact: true }).fill('smoke-secret-value');
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  const review = page.getByRole('region', { name: 'Review the new connection' });
+  await review.waitFor();
+  check(!(await review.textContent())?.includes('smoke-secret-value'), 'the review never shows the credential value');
+  await review.getByRole('button', { name: 'Add connection' }).click();
+  await page.getByText('blocked_destination', { exact: false }).first().waitFor();
+  check(
+    (await page.getByLabel('Header value', { exact: true }).inputValue()) === '',
+    'the credential field is cleared once sent',
+  );
+
+  await page.goto(`${origin}/console/connections`);
+  await page.getByRole('heading', { name: 'Exposure profile' }).waitFor();
+  await page.getByRole('combobox', { name: /^Mode/ }).selectOption('direct');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByText('saved', { exact: true }).waitFor();
+  check(true, 'the exposure mode is saved as a stored default profile');
+
+  await page.goto(`${origin}/console/observability/health`);
+  await page.getByRole('button', { name: 'Edit approval_waiting' }).click();
+  await page.getByLabel(/^Threshold/).fill('15');
+  await page.getByRole('button', { name: 'Save rule' }).click();
+  await page.getByText('approval_waiting updated', { exact: false }).waitFor();
+  check(true, 'an Attention Inbox rule setting is saved');
+
+  await page.goto(`${origin}/console/approvals`);
+  await page.getByText('No call is waiting for approval.').waitFor();
+  check(true, 'the approvals page lists the pending queue');
 
   await page.goto(`${origin}/console/observability/traces`);
   await page.getByRole('heading', { name: 'Traces', level: 1 }).waitFor();
