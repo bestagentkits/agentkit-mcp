@@ -215,6 +215,10 @@ describe('capability registry', () => {
       mcp_search_tools: ['mcp:discover'],
       mcp_diagnose: ['mcp:discover'],
       mcp_call_tool: ['mcp:invoke'],
+      capabilities_search: ['mcp:discover'],
+      decisions_route: ['mcp:discover'],
+      decisions_test: ['mcp:discover'],
+      decisions_get_config: ['mcp:discover'],
     });
     expect(parsed.upstream).toEqual({
       oauth: true,

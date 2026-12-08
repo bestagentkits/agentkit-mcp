@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics.\n\nEvery operation tagged other than `capabilities`, `observability`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics.\n\nEvery operation tagged other than `capabilities`, `observability`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -37,6 +37,8 @@ tags:
     description: "Durable background jobs (also served as MCP tasks)"
   - name: skill-library
     description: "Each owner's installed SkillX skills, pinned to verified releases"
+  - name: decisions
+    description: "Unified capability search and the deterministic Decision Layer: recommendations for a task and the preferences that order them"
   - name: observability
     description: "Read-only diagnostics of the caller's own gateway activity (diagnostics/v1, observability:read)"
   - name: incidents
@@ -4607,6 +4609,360 @@ paths:
             text/html:
               schema:
                 type: string
+  /capability-search:
+    get:
+      operationId: searchCapabilities
+      tags:
+        - decisions
+      summary: "Search every capability the owner may use: upstream tools, skills, resources and prompts"
+      description: "BM25 relevance over name (weighted twice), title and description, scaled to 0..1, best first; at most 25 results. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission. Counts against the owner's `decision_query` limit (60 a minute, 5000 a day); 429 `rate_limited` with `Retry-After` when it has no room. MCP twin: `capabilities_search`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: query
+          in: query
+          required: true
+          description: "Keywords, e.g. `search pull requests`"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: kinds
+          in: query
+          required: false
+          description: "Comma-separated capability kinds (tool, skill, resource, prompt); routing never widens the configured kinds"
+          schema:
+            type: string
+            pattern: "^(tool|skill|resource|prompt)(,(tool|skill|resource|prompt)){0,3}$"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 25
+            default: 10
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CapabilitySearchResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-rate-limit-buckets:
+        - decision_query
+  /decisions/route:
+    get:
+      operationId: routeDecision
+      tags:
+        - decisions
+      summary: "Recommend capabilities for a task with an explainable deterministic ranking"
+      description: "Each recommendation carries its identity and version, the matched task terms, the preference rules applied, trust and compatibility, and how to use it. Uses the owner's decision config. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission. Counts against the owner's `decision_query` limit (60 a minute, 5000 a day); 429 `rate_limited` with `Retry-After` when it has no room. MCP twin: `decisions_route`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: task
+          in: query
+          required: true
+          description: "What the task is, in your own words"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1000
+        - name: kinds
+          in: query
+          required: false
+          description: "Comma-separated capability kinds (tool, skill, resource, prompt); routing never widens the configured kinds"
+          schema:
+            type: string
+            pattern: "^(tool|skill|resource|prompt)(,(tool|skill|resource|prompt)){0,3}$"
+        - name: limit
+          in: query
+          required: false
+          description: "Most recommendations, never more than the config's maxRecommendations"
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 25
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DecisionRouteResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-rate-limit-buckets:
+        - decision_query
+  /decisions/test:
+    post:
+      operationId: testDecision
+      tags:
+        - decisions
+      summary: "Dry-run a decision config against a sample task; nothing is stored"
+      description: "Routes the task with the supplied config (validated like a stored one) or, without one, the stored config. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission. A POST, so it is a management request: refused to a token holding `mcp:invoke` and charged to `api_mutation` as well as `decision_query`. MCP twin: `decisions_test`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DecisionTestRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DecisionTestResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+        - decision_query
+  /decisions/config:
+    get:
+      operationId: getDecisionConfig
+      tags:
+        - decisions
+      summary: "Read the owner's decision config, defaults filled in"
+      description: "`revision` is 0 while the defaults apply. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. MCP twin: `decisions_get_config`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DecisionConfigView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: putDecisionConfig
+      tags:
+        - decisions
+      summary: "Replace the owner's decision config"
+      description: "At most 25 recommendations, kinds from `tool`, `skill`, `resource`, `prompt`. With `revision` the change applies only while the stored revision still matches (409 `conflict` otherwise). A service principal keeps the defaults (403 `principal_not_allowed`). Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DecisionConfigUpdateRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DecisionConfigView"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /ema/token:
     post:
       operationId: emaToken
@@ -16064,6 +16420,633 @@ components:
         - schema
         - approval
       additionalProperties: false
+    DecisionConfig:
+      type: object
+      properties:
+        maxRecommendations:
+          type: integer
+          minimum: 1
+          maximum: 25
+          description: "Most recommendations a route answers (1..25)"
+        kinds:
+          minItems: 1
+          maxItems: 4
+          type: array
+          items:
+            type: string
+            enum:
+              - tool
+              - skill
+              - resource
+              - prompt
+            description: "Capability kind"
+          description: "Capability kinds routing recommends; others are never recommended"
+        rules:
+          maxItems: 32
+          type: array
+          items:
+            type: object
+            properties:
+              effect:
+                type: string
+                enum:
+                  - prefer
+                  - avoid
+                description: "Move matching capabilities up (`prefer`) or down (`avoid`)"
+              kind:
+                type: string
+                enum:
+                  - tool
+                  - skill
+                  - resource
+                  - prompt
+                description: "Capability kind"
+              connection:
+                type: string
+                pattern: "^[a-z][a-z0-9_-]{0,31}$"
+                description: "Connection (server) name"
+              tag:
+                type: string
+                pattern: "^[a-z][a-z0-9:_-]{0,63}$"
+                description: "A capability tag, e.g. `upstream`, `risk:read` or `approval`"
+              weight:
+                description: "Strength from 1 to 10; each point moves the score by 0.1. Default 1"
+                type: integer
+                minimum: 1
+                maximum: 10
+            required:
+              - effect
+            additionalProperties: false
+            description: "A preference: every named matcher must match (kind, connection, tag)"
+          description: "Preference rules, applied in order"
+      required:
+        - maxRecommendations
+        - kinds
+        - rules
+      additionalProperties: false
+      description: "Deterministic routing preferences; never security policy"
+    DecisionConfigView:
+      type: object
+      properties:
+        config:
+          "$ref": "#/components/schemas/DecisionConfig"
+        revision:
+          type: integer
+          minimum: 0
+          description: "0 while the defaults apply; pass it back to change the config"
+        isDefault:
+          type: boolean
+        updatedAt:
+          type:
+            - string
+            - "null"
+      required:
+        - config
+        - revision
+        - isDefault
+        - updatedAt
+      additionalProperties: false
+    CapabilitySearchResult:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                  - tool
+                  - skill
+                  - resource
+                  - prompt
+                description: "Capability kind"
+              id:
+                type: string
+                description: "Unique within one answer: `<kind>:<reference>`"
+              name:
+                type: string
+              title:
+                type:
+                  - string
+                  - "null"
+              description:
+                type: string
+                description: "Up to 500 characters; upstream text is untrusted"
+              connection:
+                description: "The upstream connection name, null for skills and gateway items"
+                type:
+                  - string
+                  - "null"
+              source:
+                type: string
+                enum:
+                  - upstream
+                  - gateway
+                  - skill
+              tags:
+                type: array
+                items:
+                  type: string
+              identity:
+                type: object
+                properties:
+                  version:
+                    description: "Stored revision of an upstream tool"
+                    type:
+                      - string
+                      - "null"
+                  digest:
+                    description: "Content fingerprint of an upstream tool"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - version
+                  - digest
+                additionalProperties: false
+              trust:
+                type: object
+                properties:
+                  level:
+                    type: string
+                    enum:
+                      - gateway
+                      - skill_source
+                      - upstream
+                  risk:
+                    type:
+                      - string
+                      - "null"
+                  approvalRequired:
+                    type: boolean
+                required:
+                  - level
+                  - risk
+                  - approvalRequired
+                additionalProperties: false
+              compatibility:
+                type: object
+                properties:
+                  native:
+                    type: string
+                    description: "The native MCP path, e.g. `resources/read`"
+                  fallback:
+                    description: "The compatibility tool for hosts without native support"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - native
+                  - fallback
+                additionalProperties: false
+              use:
+                type: object
+                properties:
+                  via:
+                    type: string
+                  ref:
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties:
+                      type: string
+                required:
+                  - via
+                  - ref
+                additionalProperties: false
+              score:
+                type: number
+                description: "Relevance scaled to 0..1"
+            required:
+              - kind
+              - id
+              - name
+              - title
+              - description
+              - connection
+              - source
+              - tags
+              - identity
+              - trust
+              - compatibility
+              - use
+              - score
+            additionalProperties: false
+        truncated:
+          type: boolean
+          description: "True when a source held more items than one search reads"
+      required:
+        - results
+        - truncated
+      additionalProperties: false
+    DecisionRouteResult:
+      type: object
+      properties:
+        strategy:
+          type: string
+          enum:
+            - deterministic
+            - reranked
+        fallback:
+          anyOf:
+            - type: string
+              enum:
+                - timeout
+                - invalid_output
+                - provider_error
+            - type: "null"
+        considered:
+          type: integer
+          description: "Capabilities the caller may use, before preferences"
+        eligible:
+          type: integer
+          description: "Of a configured kind and matching at least one task term"
+        recommendations:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                  - tool
+                  - skill
+                  - resource
+                  - prompt
+                description: "Capability kind"
+              id:
+                type: string
+                description: "Unique within one answer: `<kind>:<reference>`"
+              name:
+                type: string
+              title:
+                type:
+                  - string
+                  - "null"
+              description:
+                type: string
+                description: "Up to 500 characters; upstream text is untrusted"
+              connection:
+                description: "The upstream connection name, null for skills and gateway items"
+                type:
+                  - string
+                  - "null"
+              source:
+                type: string
+                enum:
+                  - upstream
+                  - gateway
+                  - skill
+              tags:
+                type: array
+                items:
+                  type: string
+              identity:
+                type: object
+                properties:
+                  version:
+                    description: "Stored revision of an upstream tool"
+                    type:
+                      - string
+                      - "null"
+                  digest:
+                    description: "Content fingerprint of an upstream tool"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - version
+                  - digest
+                additionalProperties: false
+              trust:
+                type: object
+                properties:
+                  level:
+                    type: string
+                    enum:
+                      - gateway
+                      - skill_source
+                      - upstream
+                  risk:
+                    type:
+                      - string
+                      - "null"
+                  approvalRequired:
+                    type: boolean
+                required:
+                  - level
+                  - risk
+                  - approvalRequired
+                additionalProperties: false
+              compatibility:
+                type: object
+                properties:
+                  native:
+                    type: string
+                    description: "The native MCP path, e.g. `resources/read`"
+                  fallback:
+                    description: "The compatibility tool for hosts without native support"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - native
+                  - fallback
+                additionalProperties: false
+              use:
+                type: object
+                properties:
+                  via:
+                    type: string
+                  ref:
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties:
+                      type: string
+                required:
+                  - via
+                  - ref
+                additionalProperties: false
+              rank:
+                type: integer
+                minimum: 1
+              score:
+                type: number
+              rationale:
+                type: object
+                properties:
+                  relevance:
+                    type: number
+                    description: "BM25 relevance scaled to 0..1 against the best candidate"
+                  matchedTerms:
+                    type: array
+                    items:
+                      type: string
+                  rules:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        index:
+                          type: integer
+                        effect:
+                          type: string
+                          enum:
+                            - prefer
+                            - avoid
+                        adjustment:
+                          type: number
+                      required:
+                        - index
+                        - effect
+                        - adjustment
+                      additionalProperties: false
+                required:
+                  - relevance
+                  - matchedTerms
+                  - rules
+                additionalProperties: false
+            required:
+              - kind
+              - id
+              - name
+              - title
+              - description
+              - connection
+              - source
+              - tags
+              - identity
+              - trust
+              - compatibility
+              - use
+              - rank
+              - score
+              - rationale
+            additionalProperties: false
+        truncated:
+          type: boolean
+          description: "True when a source held more items than one route reads"
+      required:
+        - strategy
+        - fallback
+        - considered
+        - eligible
+        - recommendations
+        - truncated
+      additionalProperties: false
+    DecisionTestResult:
+      type: object
+      properties:
+        strategy:
+          type: string
+          enum:
+            - deterministic
+            - reranked
+        fallback:
+          anyOf:
+            - type: string
+              enum:
+                - timeout
+                - invalid_output
+                - provider_error
+            - type: "null"
+        considered:
+          type: integer
+          description: "Capabilities the caller may use, before preferences"
+        eligible:
+          type: integer
+          description: "Of a configured kind and matching at least one task term"
+        recommendations:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                  - tool
+                  - skill
+                  - resource
+                  - prompt
+                description: "Capability kind"
+              id:
+                type: string
+                description: "Unique within one answer: `<kind>:<reference>`"
+              name:
+                type: string
+              title:
+                type:
+                  - string
+                  - "null"
+              description:
+                type: string
+                description: "Up to 500 characters; upstream text is untrusted"
+              connection:
+                description: "The upstream connection name, null for skills and gateway items"
+                type:
+                  - string
+                  - "null"
+              source:
+                type: string
+                enum:
+                  - upstream
+                  - gateway
+                  - skill
+              tags:
+                type: array
+                items:
+                  type: string
+              identity:
+                type: object
+                properties:
+                  version:
+                    description: "Stored revision of an upstream tool"
+                    type:
+                      - string
+                      - "null"
+                  digest:
+                    description: "Content fingerprint of an upstream tool"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - version
+                  - digest
+                additionalProperties: false
+              trust:
+                type: object
+                properties:
+                  level:
+                    type: string
+                    enum:
+                      - gateway
+                      - skill_source
+                      - upstream
+                  risk:
+                    type:
+                      - string
+                      - "null"
+                  approvalRequired:
+                    type: boolean
+                required:
+                  - level
+                  - risk
+                  - approvalRequired
+                additionalProperties: false
+              compatibility:
+                type: object
+                properties:
+                  native:
+                    type: string
+                    description: "The native MCP path, e.g. `resources/read`"
+                  fallback:
+                    description: "The compatibility tool for hosts without native support"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - native
+                  - fallback
+                additionalProperties: false
+              use:
+                type: object
+                properties:
+                  via:
+                    type: string
+                  ref:
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties:
+                      type: string
+                required:
+                  - via
+                  - ref
+                additionalProperties: false
+              rank:
+                type: integer
+                minimum: 1
+              score:
+                type: number
+              rationale:
+                type: object
+                properties:
+                  relevance:
+                    type: number
+                    description: "BM25 relevance scaled to 0..1 against the best candidate"
+                  matchedTerms:
+                    type: array
+                    items:
+                      type: string
+                  rules:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        index:
+                          type: integer
+                        effect:
+                          type: string
+                          enum:
+                            - prefer
+                            - avoid
+                        adjustment:
+                          type: number
+                      required:
+                        - index
+                        - effect
+                        - adjustment
+                      additionalProperties: false
+                required:
+                  - relevance
+                  - matchedTerms
+                  - rules
+                additionalProperties: false
+            required:
+              - kind
+              - id
+              - name
+              - title
+              - description
+              - connection
+              - source
+              - tags
+              - identity
+              - trust
+              - compatibility
+              - use
+              - rank
+              - score
+              - rationale
+            additionalProperties: false
+        truncated:
+          type: boolean
+          description: "True when a source held more items than one route reads"
+        dryRun:
+          type: boolean
+          const: true
+        configSource:
+          type: string
+          enum:
+            - supplied
+            - stored
+            - default
+        config:
+          "$ref": "#/components/schemas/DecisionConfig"
+      required:
+        - strategy
+        - fallback
+        - considered
+        - eligible
+        - recommendations
+        - truncated
+        - dryRun
+        - configSource
+        - config
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object
@@ -17155,3 +18138,165 @@ components:
             - source
             - recipients
           additionalProperties: false
+    DecisionConfigUpdateRequest:
+      type: object
+      properties:
+        maxRecommendations:
+          type: integer
+          minimum: 1
+          maximum: 25
+          description: "Most recommendations a route answers (1..25)"
+        kinds:
+          minItems: 1
+          maxItems: 4
+          type: array
+          items:
+            type: string
+            enum:
+              - tool
+              - skill
+              - resource
+              - prompt
+            description: "Capability kind"
+          description: "Capability kinds routing recommends; others are never recommended"
+        rules:
+          maxItems: 32
+          type: array
+          items:
+            type: object
+            properties:
+              effect:
+                type: string
+                enum:
+                  - prefer
+                  - avoid
+                description: "Move matching capabilities up (`prefer`) or down (`avoid`)"
+              kind:
+                type: string
+                enum:
+                  - tool
+                  - skill
+                  - resource
+                  - prompt
+                description: "Capability kind"
+              connection:
+                type: string
+                pattern: "^[a-z][a-z0-9_-]{0,31}$"
+                description: "Connection (server) name"
+              tag:
+                type: string
+                pattern: "^[a-z][a-z0-9:_-]{0,63}$"
+                description: "A capability tag, e.g. `upstream`, `risk:read` or `approval`"
+              weight:
+                description: "Strength from 1 to 10; each point moves the score by 0.1. Default 1"
+                type: integer
+                minimum: 1
+                maximum: 10
+            required:
+              - effect
+            additionalProperties: false
+            description: "A preference: every named matcher must match (kind, connection, tag)"
+          description: "Preference rules, applied in order"
+        revision:
+          description: "The revision last read (0 while the defaults apply); refused with 409 `conflict` when it changed since"
+          type: integer
+          minimum: 0
+      required:
+        - maxRecommendations
+        - kinds
+        - rules
+      additionalProperties: false
+    DecisionTestRequest:
+      type: object
+      properties:
+        task:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: "What you want to do, in your own words"
+        kinds:
+          minItems: 1
+          maxItems: 4
+          type: array
+          items:
+            type: string
+            enum:
+              - tool
+              - skill
+              - resource
+              - prompt
+            description: "Capability kind"
+          description: "Only these capability kinds; defaults to every kind (routing: the configured kinds)"
+        limit:
+          description: "Most recommendations, never more than the config's maxRecommendations"
+          type: integer
+          minimum: 1
+          maximum: 25
+        config:
+          description: "A config to try; omitted, your stored config (or the defaults)"
+          type: object
+          properties:
+            maxRecommendations:
+              type: integer
+              minimum: 1
+              maximum: 25
+              description: "Most recommendations a route answers (1..25)"
+            kinds:
+              minItems: 1
+              maxItems: 4
+              type: array
+              items:
+                type: string
+                enum:
+                  - tool
+                  - skill
+                  - resource
+                  - prompt
+                description: "Capability kind"
+              description: "Capability kinds routing recommends; others are never recommended"
+            rules:
+              maxItems: 32
+              type: array
+              items:
+                type: object
+                properties:
+                  effect:
+                    type: string
+                    enum:
+                      - prefer
+                      - avoid
+                    description: "Move matching capabilities up (`prefer`) or down (`avoid`)"
+                  kind:
+                    type: string
+                    enum:
+                      - tool
+                      - skill
+                      - resource
+                      - prompt
+                    description: "Capability kind"
+                  connection:
+                    type: string
+                    pattern: "^[a-z][a-z0-9_-]{0,31}$"
+                    description: "Connection (server) name"
+                  tag:
+                    type: string
+                    pattern: "^[a-z][a-z0-9:_-]{0,63}$"
+                    description: "A capability tag, e.g. `upstream`, `risk:read` or `approval`"
+                  weight:
+                    description: "Strength from 1 to 10; each point moves the score by 0.1. Default 1"
+                    type: integer
+                    minimum: 1
+                    maximum: 10
+                required:
+                  - effect
+                additionalProperties: false
+                description: "A preference: every named matcher must match (kind, connection, tag)"
+              description: "Preference rules, applied in order"
+          required:
+            - maxRecommendations
+            - kinds
+            - rules
+          additionalProperties: false
+      required:
+        - task
+      additionalProperties: false

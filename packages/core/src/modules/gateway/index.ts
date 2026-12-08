@@ -29,6 +29,7 @@ import {
 import { gatewayChangeFeed } from './change-feed.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
 import { contextLoader, type GatewayContext, type GatewayModuleOptions } from './context.js';
+import { registerDecisionTools } from './decision-tools.js';
 import { directToolSource } from './direct-tools.js';
 import {
   DAY_MS,
@@ -605,6 +606,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       if (hasScope(principal, SCOPES.mcpDiscover)) {
         registerDiscoveryTools(server, principal, context);
         registerDiagnoseTool(server, principal, context);
+        registerDecisionTools(server, principal, context, services.skills);
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).

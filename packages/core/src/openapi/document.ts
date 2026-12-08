@@ -10,14 +10,21 @@ import {
 import { SCOPES } from '../auth/scopes.js';
 import { CapabilitiesDocument } from '../capabilities.js';
 import { MAX_CATALOG_ITEMS_PER_LIST } from '../catalog/catalog-items.js';
+import { CAPABILITY_KINDS, DecisionConfig, MAX_RECOMMENDATIONS } from '../decisions/decision-config.js';
+import { MAX_TASK_CHARS, RouteResultView, SearchResultView } from '../decisions/decision-engine.js';
 import {
   DEFAULT_DELIVERIES_PER_RUN,
   DELIVERY_STATUSES,
   MAX_DELIVERY_ATTEMPTS,
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
+import { MAX_CONTENT_PAGES } from '../modules/gateway/capability-candidates.js';
 import { JOB_TTL_MS, MAX_ACTIVE_JOBS_PER_OWNER } from '../modules/gateway/catalog-refresh-jobs.js';
+import { DecisionTestInput, DecisionTestResultView, MAX_SEARCH_RESULTS } from '../modules/gateway/decision-service.js';
+import { DecisionConfigView } from '../modules/gateway/decision-store.js';
 import {
+  DECISION_QUERIES_PER_DAY,
+  DECISION_QUERIES_PER_MINUTE,
   MAX_CONNECTIONS_PER_OWNER,
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
@@ -33,6 +40,7 @@ import {
   ResourceApprovalBody,
 } from '../modules/gateway/rest-catalog-items.js';
 import { ConnectionPatch, NewConnectionBody } from '../modules/gateway/rest-connections.js';
+import { DecisionConfigUpdateBody } from '../modules/gateway/rest-decisions.js';
 import {
   ConfirmEmaLinkBody,
   ConsentEmaLinkBody,
@@ -248,6 +256,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   AttentionRuleUpdate,
   DiagnosticsExportRequest,
   DiagnosticsShareRequest,
+  DecisionConfigUpdateRequest: DecisionConfigUpdateBody,
+  DecisionTestRequest: DecisionTestInput,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -381,6 +391,11 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ApprovalCard,
   ApprovalCardPage,
   ApprovalCardEnvelope,
+  DecisionConfig,
+  DecisionConfigView,
+  CapabilitySearchResult: SearchResultView,
+  DecisionRouteResult: RouteResultView,
+  DecisionTestResult: DecisionTestResultView,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -1906,8 +1921,78 @@ const APPROVAL_CARD_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const DECISION_RATE = `Counts against the owner's \`decision_query\` limit (${DECISION_QUERIES_PER_MINUTE} a minute, ${DECISION_QUERIES_PER_DAY} a day); 429 \`rate_limited\` with \`Retry-After\` when it has no room.`;
+const DECISION_SCOPE = `Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding \`${SCOPES.mcpDiscover}\` and \`${SCOPES.mcpInvoke}\` may use, and skills appear only when the token also holds \`${SCOPES.skillsRead}\`. Upstream resources and prompts are read up to ${MAX_CONTENT_PAGES} pages each (\`truncated\` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission.`;
+const DECISION_RULES =
+  'Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy.';
+
+/** Unified capability search and the Decision Layer, behind the management gate. */
+const DECISION_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/capability-search',
+    operationId: 'searchCapabilities',
+    tag: 'decisions',
+    summary: 'Search every capability the owner may use: upstream tools, skills, resources and prompts',
+    description: `BM25 relevance over name (weighted twice), title and description, scaled to 0..1, best first; at most ${MAX_SEARCH_RESULTS} results. ${DECISION_SCOPE} ${DECISION_RATE} MCP twin: \`capabilities_search\`.`,
+    access: 'manage',
+    query: ['searchQuery', 'kinds', 'searchLimit'],
+    ok: { 200: 'CapabilitySearchResult' },
+    errors: { 429: ['rate_limited'] },
+    buckets: ['decision_query'],
+  },
+  {
+    method: 'get',
+    path: '/decisions/route',
+    operationId: 'routeDecision',
+    tag: 'decisions',
+    summary: 'Recommend capabilities for a task with an explainable deterministic ranking',
+    description: `Each recommendation carries its identity and version, the matched task terms, the preference rules applied, trust and compatibility, and how to use it. Uses the owner's decision config. ${DECISION_RULES} ${DECISION_SCOPE} ${DECISION_RATE} MCP twin: \`decisions_route\`.`,
+    access: 'manage',
+    query: ['task', 'kinds', 'routeLimit'],
+    ok: { 200: 'DecisionRouteResult' },
+    errors: { 429: ['rate_limited'] },
+    buckets: ['decision_query'],
+  },
+  {
+    method: 'post',
+    path: '/decisions/test',
+    operationId: 'testDecision',
+    tag: 'decisions',
+    summary: 'Dry-run a decision config against a sample task; nothing is stored',
+    description: `Routes the task with the supplied config (validated like a stored one) or, without one, the stored config. ${DECISION_RULES} ${DECISION_SCOPE} A POST, so it is a management request: refused to a token holding \`${SCOPES.mcpInvoke}\` and charged to \`api_mutation\` as well as \`decision_query\`. MCP twin: \`decisions_test\`.`,
+    access: 'manage',
+    body: 'DecisionTestRequest',
+    ok: { 200: 'DecisionTestResult' },
+    buckets: ['decision_query'],
+  },
+  {
+    method: 'get',
+    path: '/decisions/config',
+    operationId: 'getDecisionConfig',
+    tag: 'decisions',
+    summary: "Read the owner's decision config, defaults filled in",
+    description: `\`revision\` is 0 while the defaults apply. ${DECISION_RULES} MCP twin: \`decisions_get_config\`.`,
+    access: 'manage',
+    ok: { 200: 'DecisionConfigView' },
+  },
+  {
+    method: 'put',
+    path: '/decisions/config',
+    operationId: 'putDecisionConfig',
+    tag: 'decisions',
+    summary: "Replace the owner's decision config",
+    description: `At most ${MAX_RECOMMENDATIONS} recommendations, kinds from ${CAPABILITY_KINDS.map((kind) => `\`${kind}\``).join(', ')}. With \`revision\` the change applies only while the stored revision still matches (409 \`conflict\` otherwise). A service principal keeps the defaults (403 \`principal_not_allowed\`). ${DECISION_RULES} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'DecisionConfigUpdateRequest',
+    ok: { 200: 'DecisionConfigView' },
+    errors: { 403: ['principal_not_allowed'], 409: ['conflict'], ...AUDIT_503 },
+  },
+];
+
 const ALL_OPERATIONS: readonly Operation[] = [
   ...OPERATIONS,
+  ...DECISION_OPERATIONS,
   ...EMA_OPERATIONS,
   ...OBSERVABILITY_OPERATIONS,
   ...ATTENTION_OPERATIONS,
@@ -1916,6 +2001,40 @@ const ALL_OPERATIONS: readonly Operation[] = [
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
+  searchQuery: {
+    name: 'query',
+    in: 'query',
+    required: true,
+    description: 'Keywords, e.g. `search pull requests`',
+    schema: { type: 'string', minLength: 1, maxLength: 200 },
+  },
+  task: {
+    name: 'task',
+    in: 'query',
+    required: true,
+    description: 'What the task is, in your own words',
+    schema: { type: 'string', minLength: 1, maxLength: MAX_TASK_CHARS },
+  },
+  kinds: {
+    name: 'kinds',
+    in: 'query',
+    required: false,
+    description: `Comma-separated capability kinds (${CAPABILITY_KINDS.join(', ')}); routing never widens the configured kinds`,
+    schema: { type: 'string', pattern: `^(${CAPABILITY_KINDS.join('|')})(,(${CAPABILITY_KINDS.join('|')})){0,3}$` },
+  },
+  searchLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: MAX_SEARCH_RESULTS, default: 10 },
+  },
+  routeLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    description: "Most recommendations, never more than the config's maxRecommendations",
+    schema: { type: 'integer', minimum: 1, maximum: MAX_RECOMMENDATIONS },
+  },
   limit: {
     name: 'limit',
     in: 'query',
@@ -2377,6 +2496,7 @@ function operationObject(op: Operation) {
     ...(observability ? { 'x-rate-limit-buckets': ['observability_query'] } : {}),
     ...(manage && isMutation(op) ? { 'x-forbidden-scopes': [SCOPES.mcpInvoke] } : {}),
     ...(manage && isMutation(op) ? { 'x-rate-limit-buckets': ['api_mutation', ...(op.buckets ?? [])] } : {}),
+    ...(manage && !isMutation(op) && op.buckets ? { 'x-rate-limit-buckets': [...op.buckets] } : {}),
   };
 }
 
@@ -2418,7 +2538,7 @@ export function buildOpenApiDocument() {
       description: [
         'The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.',
         `Operations tagged \`observability\` need a bearer access token for this gateway's resource holding \`${SCOPES.observabilityRead}\` instead, are read-only and answer only the token subject's own diagnostics.`,
-        `Every operation tagged other than \`capabilities\`, \`observability\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Every operation tagged other than \`capabilities\`, \`observability\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, message}\`; \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -2447,6 +2567,11 @@ export function buildOpenApiDocument() {
       { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },
       { name: 'jobs', description: 'Durable background jobs (also served as MCP tasks)' },
       { name: 'skill-library', description: "Each owner's installed SkillX skills, pinned to verified releases" },
+      {
+        name: 'decisions',
+        description:
+          'Unified capability search and the deterministic Decision Layer: recommendations for a task and the preferences that order them',
+      },
       {
         name: 'observability',
         description: "Read-only diagnostics of the caller's own gateway activity (diagnostics/v1, observability:read)",

@@ -1,0 +1,407 @@
+{
+  "description": "Synthetic routing evaluation dataset: a catalog of capabilities across kinds and connections, and tasks with the capability ids a good router puts in its top 3. No real servers, accounts or private content. The last tasks share no words with their expected capability, measuring the lexical gap a semantic reranker would close.",
+  "catalog": [
+    {
+      "kind": "tool",
+      "connection": "github",
+      "name": "search_pull_requests",
+      "description": "Search pull requests by text, author, label or state"
+    },
+    {
+      "kind": "tool",
+      "connection": "github",
+      "name": "create_pull_request",
+      "description": "Open a pull request from a branch with a title and body"
+    },
+    {
+      "kind": "tool",
+      "connection": "github",
+      "name": "merge_pull_request",
+      "description": "Merge an approved pull request into its base branch"
+    },
+    {
+      "kind": "tool",
+      "connection": "github",
+      "name": "create_issue",
+      "description": "Create an issue in a repository with a title, body and labels"
+    },
+    {
+      "kind": "tool",
+      "connection": "github",
+      "name": "list_commits",
+      "description": "List the commits of a branch, newest first"
+    },
+    {
+      "kind": "tool",
+      "connection": "github",
+      "name": "get_file_contents",
+      "description": "Read a file from a repository at a branch or commit"
+    },
+    {
+      "kind": "tool",
+      "connection": "jira",
+      "name": "search_tickets",
+      "description": "Search Jira tickets with a JQL query or keywords"
+    },
+    {
+      "kind": "tool",
+      "connection": "jira",
+      "name": "create_ticket",
+      "description": "Create a Jira ticket in a project with a summary and priority"
+    },
+    {
+      "kind": "tool",
+      "connection": "jira",
+      "name": "transition_ticket",
+      "description": "Move a Jira ticket to another workflow status such as done"
+    },
+    {
+      "kind": "tool",
+      "connection": "slack",
+      "name": "post_message",
+      "description": "Post a message to a Slack channel or thread"
+    },
+    {
+      "kind": "tool",
+      "connection": "slack",
+      "name": "search_messages",
+      "description": "Search Slack messages across channels by keywords"
+    },
+    {
+      "kind": "tool",
+      "connection": "slack",
+      "name": "list_channels",
+      "description": "List the Slack channels the workspace has"
+    },
+    {
+      "kind": "tool",
+      "connection": "drive",
+      "name": "search_files",
+      "description": "Search documents and spreadsheets in cloud drive by name or content"
+    },
+    {
+      "kind": "tool",
+      "connection": "drive",
+      "name": "upload_file",
+      "description": "Upload a file to a cloud drive folder"
+    },
+    {
+      "kind": "tool",
+      "connection": "postgres",
+      "name": "run_query",
+      "description": "Run a read-only SQL query against the analytics database"
+    },
+    {
+      "kind": "tool",
+      "connection": "postgres",
+      "name": "list_tables",
+      "description": "List the tables and columns of the database schema"
+    },
+    {
+      "kind": "tool",
+      "connection": "sentry",
+      "name": "list_errors",
+      "description": "List recent application errors and crash reports with stack traces"
+    },
+    {
+      "kind": "tool",
+      "connection": "sentry",
+      "name": "resolve_error",
+      "description": "Mark an application error group as resolved"
+    },
+    {
+      "kind": "tool",
+      "connection": "billing",
+      "name": "list_invoices",
+      "description": "List customer invoices with amount, currency and payment status"
+    },
+    {
+      "kind": "tool",
+      "connection": "billing",
+      "name": "refund_payment",
+      "description": "Refund a customer payment fully or partially"
+    },
+    {
+      "kind": "tool",
+      "connection": "calendar",
+      "name": "create_event",
+      "description": "Schedule a calendar event or meeting with attendees"
+    },
+    {
+      "kind": "tool",
+      "connection": "calendar",
+      "name": "find_free_time",
+      "description": "Find free time slots shared by several attendees"
+    },
+    {
+      "kind": "tool",
+      "connection": "weather",
+      "name": "get_forecast",
+      "description": "Get the weather forecast for a city"
+    },
+    {
+      "kind": "tool",
+      "connection": "translate",
+      "name": "translate_text",
+      "description": "Translate text between languages"
+    },
+    {
+      "kind": "skill",
+      "name": "conventional-commits",
+      "description": "Write commit messages and pull request titles in the Conventional Commits format so release tooling can compute versions and changelogs"
+    },
+    {
+      "kind": "skill",
+      "name": "secure-secret-handling",
+      "description": "Handle API keys, tokens and other credentials without exposing them in chat, logs, commits or tool output"
+    },
+    {
+      "kind": "skill",
+      "name": "release-checklist",
+      "description": "Walk through a pre-release checklist for a service with beta and stable channels before promoting a build"
+    },
+    {
+      "kind": "skill",
+      "name": "mcp-tool-design",
+      "description": "Review or design MCP tool contracts with clear names, bounded JSON Schema inputs and truthful annotations"
+    },
+    {
+      "kind": "skill",
+      "name": "incident-postmortem",
+      "description": "Write a blameless incident postmortem with timeline, root cause and follow-up actions"
+    },
+    {
+      "kind": "skill",
+      "name": "sql-optimization",
+      "description": "Diagnose slow SQL queries with query plans and suggest indexes"
+    },
+    {
+      "kind": "skill",
+      "name": "accessibility-audit",
+      "description": "Audit a web page for accessibility issues against WCAG criteria"
+    },
+    {
+      "kind": "prompt",
+      "connection": "github",
+      "name": "review_pull_request",
+      "description": "Review a pull request diff for defects, missing tests and risky changes"
+    },
+    {
+      "kind": "prompt",
+      "connection": "jira",
+      "name": "sprint_summary",
+      "description": "Summarize the tickets completed and carried over in a sprint"
+    },
+    {
+      "kind": "prompt",
+      "name": "gateway_troubleshoot_connection",
+      "description": "Walk through diagnosing why a connected MCP server fails or returns errors"
+    },
+    {
+      "kind": "prompt",
+      "connection": "slack",
+      "name": "standup_digest",
+      "description": "Draft a daily standup digest from recent channel messages"
+    },
+    {
+      "kind": "resource",
+      "name": "gateway_policy_summary",
+      "title": "Your gateway policies",
+      "description": "Your policy rules on connected MCP servers and tools, with the defaults that apply where no rule matches"
+    },
+    {
+      "kind": "resource",
+      "name": "gateway_effective_profile",
+      "title": "Your effective exposure profile",
+      "description": "The exposure profile your MCP requests use: mode, connections, tools and pinned tools"
+    },
+    {
+      "kind": "resource",
+      "connection": "postgres",
+      "name": "schema_overview",
+      "description": "Overview of the analytics database schema with table descriptions"
+    },
+    {
+      "kind": "resource",
+      "connection": "drive",
+      "name": "team_handbook",
+      "description": "The team handbook document with onboarding and vacation policies"
+    },
+    {
+      "kind": "resource",
+      "connection": "billing",
+      "name": "pricing_table",
+      "description": "Current product pricing plans and prices per currency"
+    }
+  ],
+  "tasks": [
+    {
+      "task": "find open pull requests that mention flaky tests",
+      "expected": ["tool:github/search_pull_requests"]
+    },
+    {
+      "task": "open a pull request for my feature branch",
+      "expected": ["tool:github/create_pull_request"]
+    },
+    {
+      "task": "merge the approved pull request",
+      "expected": ["tool:github/merge_pull_request"]
+    },
+    {
+      "task": "review this pull request diff for bugs",
+      "expected": ["prompt:github/review_pull_request"]
+    },
+    {
+      "task": "file a bug issue in the repository",
+      "expected": ["tool:github/create_issue"]
+    },
+    {
+      "task": "show the latest commits on main",
+      "expected": ["tool:github/list_commits"]
+    },
+    {
+      "task": "read the README file from the repository",
+      "expected": ["tool:github/get_file_contents"]
+    },
+    {
+      "task": "search Jira for tickets about login failures",
+      "expected": ["tool:jira/search_tickets"]
+    },
+    {
+      "task": "create a high priority Jira ticket",
+      "expected": ["tool:jira/create_ticket"]
+    },
+    {
+      "task": "move the ticket to done",
+      "expected": ["tool:jira/transition_ticket"]
+    },
+    {
+      "task": "summarize what the team completed this sprint",
+      "expected": ["prompt:jira/sprint_summary"]
+    },
+    {
+      "task": "post a message to the release channel in Slack",
+      "expected": ["tool:slack/post_message"]
+    },
+    {
+      "task": "search Slack messages about the outage",
+      "expected": ["tool:slack/search_messages"]
+    },
+    {
+      "task": "draft the daily standup digest",
+      "expected": ["prompt:slack/standup_digest"]
+    },
+    {
+      "task": "find the quarterly budget spreadsheet in drive",
+      "expected": ["tool:drive/search_files"]
+    },
+    {
+      "task": "upload the report file to the shared folder",
+      "expected": ["tool:drive/upload_file"]
+    },
+    {
+      "task": "run a SQL query to count signups per day",
+      "expected": ["tool:postgres/run_query"]
+    },
+    {
+      "task": "which tables and columns does the database have",
+      "expected": ["tool:postgres/list_tables", "resource:postgres/schema_overview"]
+    },
+    {
+      "task": "why is this SQL query slow, suggest an index",
+      "expected": ["skill:sql-optimization"]
+    },
+    {
+      "task": "list recent crash reports with stack traces",
+      "expected": ["tool:sentry/list_errors"]
+    },
+    {
+      "task": "mark the error group as resolved",
+      "expected": ["tool:sentry/resolve_error"]
+    },
+    {
+      "task": "write a postmortem for yesterday's incident",
+      "expected": ["skill:incident-postmortem"]
+    },
+    {
+      "task": "list unpaid customer invoices",
+      "expected": ["tool:billing/list_invoices"]
+    },
+    {
+      "task": "refund the customer's payment",
+      "expected": ["tool:billing/refund_payment"]
+    },
+    {
+      "task": "what are our pricing plans",
+      "expected": ["resource:billing/pricing_table"]
+    },
+    {
+      "task": "schedule a meeting with the design team",
+      "expected": ["tool:calendar/create_event"]
+    },
+    {
+      "task": "find a free time slot for three attendees",
+      "expected": ["tool:calendar/find_free_time"]
+    },
+    {
+      "task": "what is the weather forecast in Hanoi",
+      "expected": ["tool:weather/get_forecast"]
+    },
+    {
+      "task": "translate this paragraph into Vietnamese",
+      "expected": ["tool:translate/translate_text"]
+    },
+    {
+      "task": "write a conventional commit message for this change",
+      "expected": ["skill:conventional-commits"]
+    },
+    {
+      "task": "how do I handle an API key without leaking it in logs",
+      "expected": ["skill:secure-secret-handling"]
+    },
+    {
+      "task": "go through the release checklist before promoting beta to stable",
+      "expected": ["skill:release-checklist"]
+    },
+    {
+      "task": "design the input schema and annotations of a new MCP tool",
+      "expected": ["skill:mcp-tool-design"]
+    },
+    {
+      "task": "audit the signup page for accessibility issues",
+      "expected": ["skill:accessibility-audit"]
+    },
+    {
+      "task": "my connected MCP server keeps returning errors, help me diagnose it",
+      "expected": ["prompt:gateway_troubleshoot_connection"]
+    },
+    {
+      "task": "which policy rules apply to my tools",
+      "expected": ["resource:gateway_policy_summary"]
+    },
+    {
+      "task": "show my effective exposure profile",
+      "expected": ["resource:gateway_effective_profile"]
+    },
+    {
+      "task": "what does the team handbook say about vacation",
+      "expected": ["resource:drive/team_handbook"]
+    },
+    {
+      "task": "let the team know the deploy finished",
+      "expected": ["tool:slack/post_message"]
+    },
+    {
+      "task": "is it going to rain tomorrow in Paris",
+      "expected": ["tool:weather/get_forecast"]
+    },
+    {
+      "task": "give the buyer their money back",
+      "expected": ["tool:billing/refund_payment"]
+    },
+    {
+      "task": "book time with Alice and Bob next week",
+      "expected": ["tool:calendar/find_free_time", "tool:calendar/create_event"]
+    }
+  ]
+}

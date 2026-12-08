@@ -953,6 +953,23 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS diagnostic_share_recipients_recipient ON diagnostic_share_recipients (recipient, created_at)',
     ],
   },
+  {
+    id: '0026_decision_configs',
+    // Per-owner Decision Layer preferences: one row per owner, absent while the defaults apply. The
+    // config is validated JSON (preferences only, never security policy); `revision` serves the
+    // optimistic concurrency check of a write and `change_id` names the write that produced the
+    // row, so its durable audit record commits only when that write applied. Written only by the
+    // owner's management change, read by routing, never on the scheduled path. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS decision_configs (
+        owner TEXT PRIMARY KEY,
+        config TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        change_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

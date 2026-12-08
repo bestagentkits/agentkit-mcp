@@ -89,7 +89,7 @@ only what the code in this repository does today.
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
   and metadata addresses refused, this instance's own hosts including `ALLOWED_HOSTS` refused,
   credentialed cross-origin redirects refused). Agents use six
-  meta-tools instead of loading every upstream tool, plus the upstream tools their exposure
+  meta-tools and four discovery and routing tools instead of loading every upstream tool, plus the upstream tools their exposure
   profile lists directly (see **Exposure profiles** below):
   - `mcp_list_servers`, `mcp_search_tools` (BM25), `mcp_list_tools`, `mcp_get_tool` need `mcp:discover`;
   - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the secret-free view of
@@ -97,6 +97,19 @@ only what the code in this repository does today.
     upstream), with the error code and a hint naming the exact REST route to fix it. It is
     read-only: it never contacts the upstream, refreshes a token or changes state, so a person still
     makes every fix through the management API;
+  - `capabilities_search`, `decisions_route`, `decisions_test` and `decisions_get_config` (also
+    `mcp:discover`) are unified discovery and the deterministic Decision Layer
+    ([ADR 0025](docs/adr/0025-unified-discovery-and-decision-layer.md)). One keyword search ranks the
+    upstream tools, skills, resources and prompts the caller may use, and routing recommends the best
+    few for a task with an explanation: identity and version, matched terms, applied preference rules,
+    trust, risk, whether approval is needed and how to use each one. Only capabilities that pass the
+    token's scopes, the enabled state, the exposure profile, the owner's policies and the tool state
+    gates are ranked, so a result can never name one the caller cannot use. It grants nothing:
+    using a tool still runs every policy and approval. The owner's preference rules (`prefer` or
+    `avoid` by kind, connection or tag, with a weight) reorder relevant candidates only; a person
+    changes them with `PUT /api/v1/decisions/config` and `decisions_test` dry-runs a config without
+    storing it. Routing needs no model key, makes no network call and counts against the
+    `decision_query` limit;
   - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
     return `approval_required`, and a different client of the owner approves the exact call once.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
@@ -471,7 +484,11 @@ only what the code in this repository does today.
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which
   reaches every connection, so removing a restrictive default widens what agents can reach) and
-  `jobs` (durable background jobs: list, create, read, cancel). The
+  `jobs` (durable background jobs: list, create, read, cancel) and decisions
+  (`GET /capability-search`, `GET /decisions/route` and `POST /decisions/test` preview what the
+  owner's agents may use; `GET` and `PUT /decisions/config` read and change the preference rules,
+  with an optional `revision` that answers `409 conflict` when it is stale, committed with a durable
+  audit record or not at all). The
   OpenAPI 3.1 contract is [`docs/openapi.yaml`](docs/openapi.yaml), generated from the route
   validators with `pnpm openapi` (a test fails when it is stale); it declares each operation's scope,
   error codes and rate limit buckets for API clients such as the `ak` CLI.
@@ -498,7 +515,9 @@ only what the code in this repository does today.
     tool calls; federated completions have their own bucket of 300 per minute and 20,000 per day.
     Requests to the artifact transfer routes count against the artifact owner's `artifact_transfer`
     bucket, 60 per minute and 5,000 per day, once their intent checks out.
-    Discovery tools and reads are not limited. Embedders tune or disable the
+    Capability searches, routes and dry runs (`capabilities_search`, `decisions_route`,
+    `decisions_test` and their REST routes) share the `decision_query` bucket, 60 per minute and
+    5,000 per day. Other discovery tools and reads are not limited. Embedders tune or disable the
     limits with the `rateLimits` option of `createGatewayModule`.
   - Refused requests and every gateway decision are audited with error codes, never credentials.
     Argument values are left out unless the embedder sets `recordAuditPayloads`: then arguments are
