@@ -432,7 +432,7 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     freshness: 'after_response',
     coverage: 'lower_bound',
     caveats: [
-      'Only traces still kept are counted: the per-owner cap and the trace retention remove older ones',
+      'Only traces inside the trace retention are counted; a trace past the per-owner cap is deleted on the next trace write',
       'Unavailable while local traces are off',
     ],
   },

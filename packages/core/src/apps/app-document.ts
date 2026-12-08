@@ -201,7 +201,13 @@ const RUNTIME = `
     var b = el('button', label, 'primary');
     b.type = 'button';
     var page = safeLink(url);
-    if (!page) { b.disabled = true; return b; }
+    if (!page) {
+      // Say why, rather than leave a dead button: the gateway's approval page address is not https.
+      b = el('button', label + ' (unavailable: the approval page address must use https)', 'primary');
+      b.type = 'button';
+      b.disabled = true;
+      return b;
+    }
     b.addEventListener('click', function () {
       request('ui/open-link', { url: page }).then(function () {
         root.appendChild(el('p', 'Opened the page in your browser. Decide there, then come back.', 'muted'));

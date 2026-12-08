@@ -581,6 +581,11 @@ telemetry status above (collector host, per-signal exporting and process health,
 in the gateway. No API changes telemetry settings; they stay operator environment only, so no
 audited write path is needed yet.
 
+> **Superseded in part** by
+> [usage cost attribution and separate telemetry controls](#addendum-usage-cost-attribution-and-separate-telemetry-controls):
+> the retention and quota settings and the product analytics opt-in are now operator-configurable,
+> and product analytics still sends nothing.
+
 ### Privacy
 
 Every answer is the caller's own: no instance-wide or per-process volume, no leaderboard, no
@@ -853,6 +858,12 @@ route or tool was added and no field was removed; the usage answers, the diction
 view gained fields and enum values, which the dictionary's compatibility rule allows, so `usage/v1`
 stays at version 1. No migration, no stored rollup and no write on any request.
 
+Compatibility notes for strict clients: `cost.status` gained the value `estimate`, and `cost.amount`,
+`cost.currency`, `cost.basis` and `cost.rateVersion` are non-null once a rate card is set. The CSV
+export keeps its first `cost,cost.attributed` row and adds `cost.status`, `cost.currency`, one row
+per rate and a `cost.provider` row. A client that rejects unknown enum values or rows must accept
+these before an operator sets `USAGE_RATE_CARD`.
+
 ### Cost attribution
 
 - **Operator rate card.** `USAGE_RATE_CARD` (off by default) is JSON with an ISO 4217 `currency`, a
@@ -902,7 +913,8 @@ Layer and receives no routing records.
    retention, so the scheduled purge, `purgeExpired`, every observability answer and the usage
    coverage read the same windows; a `createGatewayModule` option still wins.
    `LOCAL_TRACE_RETENTION_DAYS` (1 to 7) and `LOCAL_TRACE_MAX_PER_OWNER` (1 to 250) can only
-   shorten or shrink the trace defaults, enforced by each trace write. The purge runs the same
+   shorten or shrink the trace defaults, enforced by each trace write; usage figures count only traces
+   inside the retention, since an expired one lingers until the next write. The purge runs the same
    statements with different cutoffs, so the cron path gains no query and its budget constants are
    unchanged. `localDiagnostics.settings` lists each setting with its value, default and bounds.
 2. **OTLP export** (#62) is reflected unchanged, plus `enabled` when any signal exports.

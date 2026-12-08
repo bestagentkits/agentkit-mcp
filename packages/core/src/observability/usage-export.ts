@@ -121,6 +121,18 @@ export function toCsv(report: UsageReport): string {
       `quantity=${entry.quantity ?? ''} unitRate=${entry.unitRate}`,
     ]);
   }
+  // Kept from the first usage/v1 export, with the same shape, so existing parsers still find it.
+  rows.push([
+    'cost',
+    'cost.attributed',
+    cost.status,
+    null,
+    'currency',
+    cost.status === 'estimate' ? 'estimated' : 'unavailable',
+    cost.status === 'estimate' ? 'rate_card' : 'none',
+    'not_applicable',
+    'not_recorded',
+  ]);
   rows.push([
     'cost',
     'cost.provider',

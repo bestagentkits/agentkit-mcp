@@ -134,6 +134,14 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const byTime = (a: AuditRow, b: AuditRow) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms));
 
+/** Rounds a time down to the minute. */
+const floorToMinute = (at: number) => at - (at % 60_000);
+
+/** Rounds a count down to 0 or a power of ten (1, 10, 100, ...), a lower bound. */
+export function coarseCount(n: number): number {
+  return n <= 0 ? 0 : 10 ** Math.floor(Math.log10(n));
+}
+
 /**
  * The trace recorder's per-process health as the telemetry status reports it; null when off. Only
  * write failures are shown: the volume counts include other owners' requests and would reveal the
@@ -145,8 +153,9 @@ function localTraceRecording(store: { stats(): TraceStoreStats } | undefined) {
   return {
     scope: 'process' as const,
     since: iso(stats.since),
-    failed: stats.failed,
-    lastFailureAt: isoOrNull(stats.lastFailureAt),
+    // Coarse on purpose: the exact count and time track every owner's request rate and activity.
+    failed: coarseCount(stats.failed),
+    lastFailureAt: stats.lastFailureAt === null ? null : iso(floorToMinute(stats.lastFailureAt)),
   };
 }
 

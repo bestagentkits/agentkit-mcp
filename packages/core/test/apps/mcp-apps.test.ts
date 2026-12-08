@@ -253,6 +253,10 @@ describe('MCP Apps view documents', () => {
     // The generated module matches packages/console/src/styles/tokens.css byte for byte after minifying.
     const script = fileURLToPath(new URL('../../../../scripts/sync-app-tokens.mjs', import.meta.url));
     expect(() => execFileSync(process.execPath, [script, '--check'], { stdio: 'pipe' })).not.toThrow();
+    // A CRLF checkout of the token file yields the same module and version.
+    const { tokensModule } = (await import(script)) as { tokensModule: (css: string) => string };
+    const css = ':root {\n  --ak-x: 1px;\n}\n';
+    expect(tokensModule(css.replace(/\n/g, '\r\n'))).toBe(tokensModule(css));
     expect(APP_STYLE.startsWith(DESIGN_TOKENS_CSS)).toBe(true);
     // Every AgentKit token a view rule reads is defined by the shared token file.
     const defined = new Set(DESIGN_TOKENS_CSS.match(/--ak-[a-z0-9-]+(?=:)/g));
@@ -473,6 +477,9 @@ describe('MCP Apps through the gateway', () => {
       expect(result.isError, tool).toBeFalsy();
       await deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: result });
       expect(root.textContent, name).toContain(shows);
+      // The cost is labelled an estimate, never a bare number.
+      if (name === 'usage') expect(root.textContent).toContain('Cost estimate');
+      if (name === 'usage') expect(root.textContent).toContain('not a bill');
       // Rendering called no tool; a drill-down button calls only one of the view's own tools.
       expect(posted.some((m) => m.method === 'tools/call')).toBe(false);
       // Drill-down buttons only; a primary button hands off to a page instead (tested below).
@@ -573,6 +580,8 @@ describe('MCP Apps through the gateway', () => {
     expect(links).toHaveLength(items.length);
     const offered = links.filter((node) => (node.listeners.click ?? []).length > 0);
     expect(offered).toHaveLength(1);
+    // A refused link says why instead of leaving a dead button.
+    expect(root.textContent).toContain('unavailable: the approval page address must use https');
     for (const node of links) for (const listener of node.listeners.click ?? []) listener();
     expect(posted.filter((m) => m.method === 'ui/open-link').map((m) => m.params?.url)).toEqual([
       'http://127.0.0.1:8787/approve/a',

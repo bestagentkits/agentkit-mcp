@@ -654,7 +654,9 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
              FROM (SELECT ${toolNameSql} AS t, length(CAST(spans AS BLOB)) AS b
                      FROM trace_summaries WHERE owner = ? AND started_at >= ? AND started_at < ?)`,
         )
-        .bind(owner, window.since, window.until)
+        // Count only traces still inside their retention: an expired trace is deleted on the next
+        // trace write, so on a quiet instance it can linger past the horizon.
+        .bind(owner, Math.max(window.since, options.now() - traceRetentionDays * DAY_MS), window.until)
         .first<{ total: number; search: number | null; inspect: number | null; bytes: number }>();
       traces = {
         total: row?.total ?? 0,

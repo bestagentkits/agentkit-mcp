@@ -511,6 +511,27 @@ describe('usage rollups', () => {
     });
   });
 
+  it('counts only traces inside the trace retention, even before the next write deletes the rest', async () => {
+    const { db, service } = await setup({ localTraces: true, traceRetentionDays: 1 });
+    for (const [id, at] of [
+      ['kept', NOW - HOUR],
+      ['expired', NOW - DAY - HOUR],
+    ] as const) {
+      await db
+        .prepare(
+          `INSERT INTO trace_summaries (owner, span_id, trace_id, name, started_at, duration_ms, status, outcome, error, kept,
+             priority, invocation_id, connection_ids, span_count, dropped_spans, partial, upstream_ms, wait_ms, overhead_ms,
+             stored_at, spans)
+           VALUES ('user-1', ?, 't', 'POST /mcp', ?, 5, 'ok', 'success', 0, 'sample', 0, NULL, '[]', 1, 0, 0, 0, 0, 5, ?, '[]')`,
+        )
+        .bind(id, at, at)
+        .run();
+    }
+    const report = await service.report('user-1', { since: SINCE, until: UNTIL });
+    expect(value(report, 'requests.stored_traces')).toBe(1);
+    expect(fig(report, 'overhead.stored_trace_bytes')).toMatchObject({ value: 2 });
+  });
+
   it('counts every audit record of the owner as audit overhead', async () => {
     const { db, service } = await setup();
     await insert(db, [
@@ -827,6 +848,9 @@ describe('usage export', () => {
     expect(lines.some((line) => line.includes('conn-1/=HYPERLINK(＂http://x＂)'))).toBe(true);
     expect(lines.some((line) => /^[^,]*,[^,]*,[=+@-]/.test(line))).toBe(false);
     expect(lines).toContain('figure,cost.attributed,,,currency,unavailable,none,not_applicable,not_recorded');
+    // The first export's cost row stays, beside the provider row that replaced it.
+    expect(lines).toContain('cost,cost.attributed,unknown,,currency,unavailable,none,not_applicable,not_recorded');
+    expect(lines).toContain('cost,cost.provider,unknown,,currency,unavailable,none,not_applicable,not_recorded');
   });
 
   it('guards and quotes CSV cells', () => {

@@ -12652,9 +12652,9 @@ components:
                       description: "When this process started counting"
                     failed:
                       type: integer
-                      description: "Trace writes that failed; the requests themselves were unaffected"
+                      description: "Trace writes that failed, rounded down to 0 or a power of ten (a lower bound); the requests themselves were unaffected"
                     lastFailureAt:
-                      description: "When the last trace write failed, or null"
+                      description: "When the last trace write failed, rounded down to the minute, or null"
                       type:
                         - string
                         - "null"
@@ -14379,9 +14379,9 @@ components:
                           description: "When this process started counting"
                         failed:
                           type: integer
-                          description: "Trace writes that failed; the requests themselves were unaffected"
+                          description: "Trace writes that failed, rounded down to 0 or a power of ten (a lower bound); the requests themselves were unaffected"
                         lastFailureAt:
-                          description: "When the last trace write failed, or null"
+                          description: "When the last trace write failed, rounded down to the minute, or null"
                           type:
                             - string
                             - "null"

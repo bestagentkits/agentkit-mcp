@@ -303,6 +303,14 @@ const USAGE_RENDER = `
       var c = f.coverage || {};
       return [f.measure, f.value === null ? 'unknown' : f.value, f.unit, c.complete ? 'complete' : 'partial ' + (c.reasons || []).join(', ')];
     })));
+    var cost = data.cost;
+    if (cost && typeof cost === 'object') {
+      ui.root.appendChild(ui.el('h2', 'Cost estimate'));
+      ui.root.appendChild(ui.el('p', cost.status === 'estimate' && cost.amount !== null
+        ? ui.text(cost.amount) + ' ' + ui.text(cost.currency) + ' (rate card ' + ui.text(cost.rateVersion) + ')' + (cost.complete ? '' : ', a lower bound')
+        : 'Unknown: ' + ui.text(cost.reason)));
+      ui.root.appendChild(ui.el('p', 'An infrastructure estimate from the operator rate card, not a bill. Provider and model cost stay unknown.', 'muted'));
+    }
     var tools = data.tools || {};
     ui.root.appendChild(ui.el('h2', 'Top tools (' + ui.text(tools.distinctTools) + ' in the window)'));
     ui.root.appendChild(ui.table(TOOL_HEADERS, toolRows(tools.items || [])));
