@@ -147,7 +147,14 @@ export async function createGatewayHarness(
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
     Pick<
       GatewayAppDeps,
-      'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient' | 'traceStore' | 'consoleAssets' | 'consoleNow'
+      | 'otlpFetch'
+      | 'listen'
+      | 'artifactStorage'
+      | 'skillxClient'
+      | 'traceStore'
+      | 'consoleAssets'
+      | 'consoleNow'
+      | 'consoleFetch'
     > & {
       wrapDb?: (db: SqlDatabase) => SqlDatabase;
       intercept?: (request: Request) => Response | undefined | Promise<Response | undefined>;
@@ -164,15 +171,24 @@ export async function createGatewayHarness(
     traceStore,
     consoleAssets,
     consoleNow,
+    consoleFetch,
     extraModules = [],
     ...upstreamOptions
   } = extra;
   const appDeps: Pick<
     GatewayAppDeps,
-    'otlpFetch' | 'listen' | 'artifactStorage' | 'skillxClient' | 'traceStore' | 'consoleAssets' | 'consoleNow'
+    | 'otlpFetch'
+    | 'listen'
+    | 'artifactStorage'
+    | 'skillxClient'
+    | 'traceStore'
+    | 'consoleAssets'
+    | 'consoleNow'
+    | 'consoleFetch'
   > = {
     ...(consoleAssets ? { consoleAssets } : {}),
     ...(consoleNow ? { consoleNow } : {}),
+    ...(consoleFetch ? { consoleFetch } : {}),
     ...(skillxClient ? { skillxClient } : {}),
     ...(otlpFetch ? { otlpFetch } : {}),
     ...(listen ? { listen } : {}),

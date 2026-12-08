@@ -43,6 +43,24 @@ describe('node console', () => {
     }
   });
 
+  it('offers sign-in through the authorization server only with CONSOLE_OAUTH_CLIENT_ID', async () => {
+    const plain = await createNodeGateway({ ...ENV, CONSOLE_ENABLED: 'true' });
+    const sso = await createNodeGateway({ ...ENV, CONSOLE_ENABLED: 'true', CONSOLE_OAUTH_CLIENT_ID: 'console-client' });
+    try {
+      const options = (gateway: typeof plain) => gateway.app.fetch(new Request(`${ORIGIN}/console/session/options`));
+      expect(await (await options(plain)).json()).toEqual({ authorizationServer: false });
+      expect(await (await options(sso)).json()).toEqual({ authorizationServer: true });
+      expect((await plain.app.fetch(new Request(`${ORIGIN}/console/login`))).status).toBe(404);
+      // A callback without the login cookie never reaches the authorization server.
+      const callback = await sso.app.fetch(new Request(`${ORIGIN}/console/callback?code=c&state=s`));
+      expect(callback.status).toBe(303);
+      expect(callback.headers.get('location')).toBe('/console?signin_error=login_expired');
+    } finally {
+      plain.close();
+      sso.close();
+    }
+  });
+
   it('refuses to start the console without the keyring that seals its sessions', async () => {
     const { DATA_ENCRYPTION_KEYS: _keys, ...withoutKeys } = ENV;
     await expect(createNodeGateway({ ...withoutKeys, CONSOLE_ENABLED: 'true' })).rejects.toThrow(

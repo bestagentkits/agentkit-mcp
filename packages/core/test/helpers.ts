@@ -44,6 +44,7 @@ export async function createTestApp(
     | 'skillxClient'
     | 'consoleAssets'
     | 'consoleNow'
+    | 'consoleFetch'
   > = {},
 ) {
   const config: GatewayConfig = parseConfig(

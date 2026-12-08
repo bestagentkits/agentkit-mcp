@@ -87,6 +87,13 @@ export interface GatewayConfig {
    */
   consoleEnabled: boolean;
   /**
+   * `CONSOLE_OAUTH_CLIENT_ID`: the console's public client (`token_endpoint_auth_method: none`) at
+   * the authorization server. Set, the console offers "Sign in with AgentKit" (authorization code
+   * with PKCE, redirect URI `${resource origin}/console/callback`); unset, only a pasted token signs
+   * in. Needs `CONSOLE_ENABLED`.
+   */
+  consoleOAuthClientId?: string;
+  /**
    * `UPSTREAM_MAX_RESULT_BYTES`: cap on the bytes an upstream may send for one tool call; a larger
    * result is refused with `too_large`. Positive integer up to {@link MAX_UPSTREAM_MAX_RESULT_BYTES}.
    */
@@ -436,6 +443,14 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   }
   if (config.consoleEnabled && !env.DATA_ENCRYPTION_KEYS) {
     throw new Error('CONSOLE_ENABLED needs DATA_ENCRYPTION_KEYS, which seal the browser session');
+  }
+  if (env.CONSOLE_OAUTH_CLIENT_ID !== undefined && env.CONSOLE_OAUTH_CLIENT_ID !== '') {
+    const clientId = env.CONSOLE_OAUTH_CLIENT_ID.trim();
+    if (!/^[\x21-\x7e]{1,255}$/.test(clientId)) {
+      throw new Error('CONSOLE_OAUTH_CLIENT_ID must be 1 to 255 printable characters without spaces');
+    }
+    if (!config.consoleEnabled) throw new Error('CONSOLE_OAUTH_CLIENT_ID needs CONSOLE_ENABLED=true');
+    config.consoleOAuthClientId = clientId;
   }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');

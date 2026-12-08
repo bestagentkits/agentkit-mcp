@@ -120,6 +120,8 @@ export interface Env {
   DECISION_RERANK_ENABLED?: string;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
+  /** The console's public client at the authorization server; set, the console offers "Sign in with AgentKit" (needs `CONSOLE_ENABLED`). */
+  CONSOLE_OAUTH_CLIENT_ID?: string;
   /** Days the scheduled purge keeps security audit records (1 to 3650); defaults to 90. */
   AUDIT_RETENTION_DAYS?: string;
   /** Days the purge keeps diagnostic records (1 to the audit retention); defaults to 7. */
@@ -222,6 +224,7 @@ function appFor(env: Env): Promise<App> {
     env.OBSERVABILITY_ENABLED,
     env.OBSERVABILITY_OPERATOR_SUBJECTS,
     env.CONSOLE_ENABLED,
+    env.CONSOLE_OAUTH_CLIENT_ID,
     env.DECISION_RERANK_ENABLED,
     env.AUDIT_RETENTION_DAYS,
     env.DIAGNOSTIC_RETENTION_DAYS,
