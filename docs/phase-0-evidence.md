@@ -253,3 +253,14 @@ unmeasured.
   all eight views rendered; the host offered to open the exact approval page; the call approved on
   that page was consumed once and ran once upstream. Not checked: the 2025-11-25 era, native
   skills calls and the compat tools. Record: [issue comment](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545).
+
+## Host run: follow-up checks (2026-12-08)
+
+Worker logs (`wrangler tail`) on staging a799d66 ([record](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498)):
+
+- **Claude Desktop:** chat calls `skills_search` and `skills_read` on 2026-07-28; connector
+  management uses 2025-11-25 for `initialize`, `resources/list` and `prompts/list`; no
+  `skills/list` or `skills/get` in either era.
+- **Claude Code** (Code tab of the desktop app, same claude.ai connector): signed in with the
+  claude.ai OAuth client and called `server_info`, `server_health` and the three compat tools on
+  2026-07-28, all `200`.

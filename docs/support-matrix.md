@@ -34,15 +34,15 @@ Columns:
 - **Compat tools**: `skills_search`, `skills_list_available`, `skills_read`.
 - **OAuth**: the host discovers metadata from the `401` challenge, signs the user in, and calls with an accepted token.
 
-| Host or client            | 2026-07-28             | Legacy                 | Native skills                                                                             | Compat tools     | OAuth                                                                                                      |
-| ------------------------- | ---------------------- | ---------------------- | ----------------------------------------------------------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------- |
-| MCP TypeScript SDK client | Verified (SMOKE, UNIT) | Verified (SMOKE, UNIT) | Partial: `resources/read` verified (SMOKE); `skills/list` verified in-process only (UNIT) | Verified (SMOKE) | Partial: challenge and metadata verified (SMOKE); token acceptance verified with a test issuer only (UNIT) |
-| Claude Code               | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
-| Claude Desktop            | Verified (HOST)        | Unverified             | Unverified                                                                                | Unverified       | Verified (HOST)                                                                                            |
-| Cursor                    | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
-| VS Code                   | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
-| ChatGPT                   | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
-| Codex CLI                 | Unverified             | Unverified             | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
+| Host or client            | 2026-07-28             | Legacy                          | Native skills                                                                             | Compat tools     | OAuth                                                                                                      |
+| ------------------------- | ---------------------- | ------------------------------- | ----------------------------------------------------------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------- |
+| MCP TypeScript SDK client | Verified (SMOKE, UNIT) | Verified (SMOKE, UNIT)          | Partial: `resources/read` verified (SMOKE); `skills/list` verified in-process only (UNIT) | Verified (SMOKE) | Partial: challenge and metadata verified (SMOKE); token acceptance verified with a test issuer only (UNIT) |
+| Claude Code               | Verified (HOST)        | Unverified                      | Unverified: the host reads skills through the compat tools                                | Verified (HOST)  | Verified (HOST)                                                                                            |
+| Claude Desktop            | Verified (HOST)        | Partial: list calls only (HOST) | Unverified: the host sends no `skills/list`                                               | Verified (HOST)  | Verified (HOST)                                                                                            |
+| Cursor                    | Unverified             | Unverified                      | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
+| VS Code                   | Unverified             | Unverified                      | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
+| ChatGPT                   | Unverified             | Unverified                      | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
+| Codex CLI                 | Unverified             | Unverified                      | Unverified                                                                                | Unverified       | Unverified                                                                                                 |
 
 ## Extensions
 
@@ -247,8 +247,8 @@ capabilities the MCP server advertises.
 - **Staging requires sign-in.** Staging runs `AUTH_MODE=required`, so a request without a token
   gets the `401` challenge and a host starts OAuth against the staging authorization server, which
   now issues tokens for the staging audience (a PKCE loopback client signed in and called the
-  gateway on 2026-12-08). Claude Desktop completed that sign-in on 2026-12-08; the OAuth column
-  stays Unverified for every other host until its run is recorded here.
+  gateway on 2026-12-08). Claude Desktop and Claude Code completed that sign-in on 2026-12-08; the
+  OAuth column stays Unverified for every other host until its run is recorded here.
 - **Gateway meta-tools are checked in one host only.** Claude Desktop, signed in with
   `mcp:discover` and `mcp:invoke`, listed and reviewed upstream tools and ran a held call through
   the approval page on staging ([run](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545)). Every other host is covered only in-process (UNIT)

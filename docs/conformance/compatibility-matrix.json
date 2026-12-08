@@ -462,12 +462,13 @@
     },
     {
       "host": "Claude Code",
-      "version": null,
+      "version": "Claude desktop app 18.35363.2, Code tab",
       "direction": "client",
       "cells": {
         "modern": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "verified",
+          "evidence": [],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"]
         },
         "legacy": {
           "status": "not verified here",
@@ -478,12 +479,14 @@
           "evidence": []
         },
         "compatTools": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "verified",
+          "evidence": [],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"]
         },
         "oauth": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "verified",
+          "evidence": [],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"]
         }
       },
       "connect": [
@@ -503,16 +506,20 @@
           "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545"]
         },
         "legacy": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "partial",
+          "evidence": ["docs/phase-0-evidence.md"],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"],
+          "note": "The host's connector management uses 2025-11-25 for initialize, resources/list and prompts/list; no legacy tools/call seen"
         },
         "nativeSkills": {
           "status": "not verified here",
-          "evidence": []
+          "evidence": [],
+          "note": "The host sent no skills/list or skills/get; it reads skills through the compat tools"
         },
         "compatTools": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "verified",
+          "evidence": [],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"]
         },
         "oauth": {
           "status": "verified",
