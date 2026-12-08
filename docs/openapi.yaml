@@ -4619,7 +4619,7 @@ paths:
       tags:
         - decisions
       summary: "Search every capability the owner may use: upstream tools, skills, resources and prompts"
-      description: "BM25 relevance over name (weighted twice), title and description, scaled to 0..1, best first; at most 25 results. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission. Counts against the owner's `decision_query` limit (60 a minute, 5000 a day); 429 `rate_limited` with `Retry-After` when it has no room. MCP twin: `capabilities_search`."
+      description: "BM25 relevance over name (weighted twice), title and description, scaled to 0..1, best first; at most 25 results. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). No upstream MCP contact, and no model unless a route opts in to the owner's own rerank provider (`DECISION_RERANK_ENABLED`, see the route). A result never grants permission. Counts against the owner's `decision_query` limit (60 a minute, 5000 a day); 429 `rate_limited` with `Retry-After` when it has no room. MCP twin: `capabilities_search`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -4697,7 +4697,7 @@ paths:
       tags:
         - decisions
       summary: "Recommend capabilities for a task with an explainable deterministic ranking"
-      description: "Each recommendation carries its identity and version, the matched task terms, the preference rules applied, trust and compatibility, and how to use it. Uses the owner's decision config. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission. Counts against the owner's `decision_query` limit (60 a minute, 5000 a day); 429 `rate_limited` with `Retry-After` when it has no room. MCP twin: `decisions_route`."
+      description: "Each recommendation carries its identity and version, the matched task terms, the preference rules applied, trust and compatibility, and how to use it. Uses the owner's decision config. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). No upstream MCP contact, and no model unless a route opts in to the owner's own rerank provider (`DECISION_RERANK_ENABLED`, see the route). A result never grants permission. With `DECISION_RERANK_ENABLED=true`, `rerank=true` (or the owner's `rerankByDefault`) asks the owner's own model provider to reorder the best deterministic candidates; it is sent only the task and their ids, kinds, names and descriptions (at most 500 characters each), its answer must name only those candidates, and a timeout, provider error, invalid answer or spent rerank budget answers the deterministic order with `fallback` saying why. The owner's preference rules are reapplied to the model's order (preferred, then neutral, then avoided, keeping its order within each), so a candidate description can never lift an avoided capability above another. Each provider attempt counts against the owner's own daily rerank budget, not `decision_query`. With the feature off, `rerank` is an unknown field (400). Counts against the owner's `decision_query` limit (60 a minute, 5000 a day); 429 `rate_limited` with `Retry-After` when it has no room. MCP twin: `decisions_route`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -4725,6 +4725,12 @@ paths:
             type: integer
             minimum: 1
             maximum: 25
+        - name: rerank
+          in: query
+          required: false
+          description: "Only with `DECISION_RERANK_ENABLED=true`: `true` asks the owner's own model provider to reorder the candidates, `false` never; omitted, the owner's `rerankByDefault` decides"
+          schema:
+            type: boolean
       responses:
         "200":
           description: OK
@@ -4775,7 +4781,7 @@ paths:
       tags:
         - decisions
       summary: "Dry-run a decision config against a sample task; nothing is stored"
-      description: "Routes the task with the supplied config (validated like a stored one) or, without one, the stored config. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission. A POST, so it is a management request: refused to a token holding `mcp:invoke` and charged to `api_mutation` as well as `decision_query`. MCP twin: `decisions_test`."
+      description: "Routes the task with the supplied config (validated like a stored one) or, without one, the stored config. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). No upstream MCP contact, and no model unless a route opts in to the owner's own rerank provider (`DECISION_RERANK_ENABLED`, see the route). A result never grants permission. A POST, so it is a management request: refused to a token holding `mcp:invoke` and charged to `api_mutation` as well as `decision_query`. MCP twin: `decisions_test`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -4938,6 +4944,211 @@ paths:
             - conflict
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /decisions/provider:
+    get:
+      operationId: getDecisionProvider
+      tags:
+        - decisions
+      summary: "Read the status of the owner's rerank model providers; never a key"
+      description: "Providers (primary first, then fallbacks), models, base URL or account id, whether a key is set and its last characters (at most 4), the limits, today's budget use and `lastFailure` (the reason code of the last rerank fallback and its minute, never provider error text). `configured: false` and `revision: 0` while nothing is stored. Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404. MCP twin: the `rerank` field of `decisions_get_config`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DecisionProviderView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: putDecisionProvider
+      tags:
+        - decisions
+      summary: "Replace the owner's rerank model providers and keys (bring your own key)"
+      description: "Up to 3 providers, tried in order: `openrouter`, `openai_compatible` (an https `baseUrl` on a public host; private networks are refused whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says) or `workers_ai` (the owner's Cloudflare `accountId` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's `key` keeps the one stored at the same position only while its provider, `baseUrl` and `accountId` are unchanged (400 `invalid_request` otherwise). With `revision` the change applies only while the stored revision still matches (409 `conflict` otherwise). Saving clears `lastFailure`. Only a person signed in directly may change it: a service principal or a delegated token is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DecisionProviderUpdateRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DecisionProviderView"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - insecure_scheme
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteDecisionProvider
+      tags:
+        - decisions
+      summary: "Delete the owner's rerank model providers and their sealed keys"
+      description: "Routing is deterministic again afterwards. 404 `not_found` when nothing is stored. Only a person signed in directly may delete it: a service principal or a delegated token is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
         "429":
           "$ref": "#/components/responses/RateLimited"
         "500":
@@ -17453,6 +17664,109 @@ components:
         - isDefault
         - updatedAt
       additionalProperties: false
+    DecisionProviderView:
+      type: object
+      properties:
+        configured:
+          type: boolean
+          description: "The owner has stored a provider config that the gateway can read"
+        available:
+          type: boolean
+          description: "Routes of this caller can be reranked: configured, and the caller is not a service or enterprise principal (those always route deterministically)"
+        providers:
+          type: array
+          items:
+            type: object
+            properties:
+              provider:
+                type: string
+                enum:
+                  - openrouter
+                  - openai_compatible
+                  - workers_ai
+                description: "`openrouter`, `openai_compatible` (needs baseUrl) or `workers_ai` (needs accountId)"
+              model:
+                type: string
+                pattern: "^[A-Za-z0-9@][A-Za-z0-9@._:/+-]{0,127}$"
+                description: "Model id as the provider names it, e.g. `openai/gpt-4o-mini` or `@cf/meta/llama-3.1-8b-instruct`"
+              baseUrl:
+                type: string
+                minLength: 1
+                maxLength: 512
+                description: "https base URL of an OpenAI-compatible API (the gateway appends `/chat/completions`); public hosts only"
+              accountId:
+                type: string
+                pattern: "^[0-9a-f]{32}$"
+                description: "Cloudflare account id (32 hex characters); Workers AI only"
+              keySet:
+                type: boolean
+                const: true
+                description: "A key is stored for this provider (it is never returned)"
+              keyHint:
+                type: string
+                maxLength: 4
+                description: "The last characters of the stored key, at most 4"
+            required:
+              - provider
+              - model
+              - keySet
+              - keyHint
+            additionalProperties: false
+          description: "Primary provider first, then the fallbacks in order; never a key"
+        rerankByDefault:
+          type: boolean
+        maxCallsPerDay:
+          type: integer
+        maxCandidates:
+          type: integer
+        timeoutMs:
+          type: integer
+        usedToday:
+          type: integer
+          minimum: 0
+          description: "Provider calls counted against the budget this UTC day"
+        revision:
+          type: integer
+          minimum: 0
+          description: "0 while nothing is stored; pass it back to change the config"
+        updatedAt:
+          type:
+            - string
+            - "null"
+        lastFailure:
+          anyOf:
+            - type: object
+              properties:
+                reason:
+                  type: string
+                  enum:
+                    - timeout
+                    - invalid_output
+                    - provider_error
+                    - budget_exhausted
+                  description: "Why the last reranked route fell back to the deterministic order"
+                at:
+                  type: string
+                  description: "When it happened, rounded down to the minute"
+              required:
+                - reason
+                - at
+              additionalProperties: false
+            - type: "null"
+          description: "The last rerank failure since the config was last saved, or null: a reason code only, never provider error text"
+      required:
+        - configured
+        - available
+        - providers
+        - rerankByDefault
+        - maxCallsPerDay
+        - maxCandidates
+        - timeoutMs
+        - usedToday
+        - revision
+        - updatedAt
+        - lastFailure
+      additionalProperties: false
     CapabilitySearchResult:
       type: object
       properties:
@@ -17596,7 +17910,7 @@ components:
           enum:
             - deterministic
             - reranked
-          description: "How the order was made. Always `deterministic` today; `reranked` is reserved for an optional semantic reranker, accepted now so adding it changes no contract"
+          description: "How the order was made: `reranked` only when the owner's own model provider reordered the deterministic candidates (opt-in, behind DECISION_RERANK_ENABLED) and its answer passed the candidate-set validation"
         fallback:
           anyOf:
             - type: string
@@ -17604,8 +17918,9 @@ components:
                 - timeout
                 - invalid_output
                 - provider_error
+                - budget_exhausted
             - type: "null"
-          description: "Why a reranker answer was discarded for the deterministic order; always null today (no reranker runs)"
+          description: "Why a rerank was tried and the deterministic order answered instead (timeout, provider error, invalid output, or the owner rerank budget spent); null when no rerank was tried or it was used"
         considered:
           type: integer
           description: "Capabilities the caller may use, before preferences"
@@ -17794,7 +18109,7 @@ components:
           enum:
             - deterministic
             - reranked
-          description: "How the order was made. Always `deterministic` today; `reranked` is reserved for an optional semantic reranker, accepted now so adding it changes no contract"
+          description: "How the order was made: `reranked` only when the owner's own model provider reordered the deterministic candidates (opt-in, behind DECISION_RERANK_ENABLED) and its answer passed the candidate-set validation"
         fallback:
           anyOf:
             - type: string
@@ -17802,8 +18117,9 @@ components:
                 - timeout
                 - invalid_output
                 - provider_error
+                - budget_exhausted
             - type: "null"
-          description: "Why a reranker answer was discarded for the deterministic order; always null today (no reranker runs)"
+          description: "Why a rerank was tried and the deterministic order answered instead (timeout, provider error, invalid output, or the owner rerank budget spent); null when no rerank was tried or it was used"
         considered:
           type: integer
           description: "Capabilities the caller may use, before preferences"
@@ -19250,4 +19566,68 @@ components:
           additionalProperties: false
       required:
         - task
+      additionalProperties: false
+    DecisionProviderUpdateRequest:
+      type: object
+      properties:
+        rerankByDefault:
+          type: boolean
+          description: "Rerank every route unless the request says `rerank: false`; otherwise only routes asking for it"
+        maxCallsPerDay:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          description: "Most provider calls per UTC day (each provider attempt counts); then routes answer deterministically"
+        maxCandidates:
+          type: integer
+          minimum: 2
+          maximum: 50
+          description: "Most candidates sent to the provider per call: the best deterministic ones"
+        timeoutMs:
+          type: integer
+          minimum: 500
+          maximum: 10000
+          description: "Longest wait for the providers of one route, fallbacks included"
+        providers:
+          minItems: 1
+          maxItems: 3
+          type: array
+          items:
+            type: object
+            properties:
+              provider:
+                type: string
+                enum:
+                  - openrouter
+                  - openai_compatible
+                  - workers_ai
+                description: "`openrouter`, `openai_compatible` (needs baseUrl) or `workers_ai` (needs accountId)"
+              model:
+                type: string
+                pattern: "^[A-Za-z0-9@][A-Za-z0-9@._:/+-]{0,127}$"
+                description: "Model id as the provider names it, e.g. `openai/gpt-4o-mini` or `@cf/meta/llama-3.1-8b-instruct`"
+              baseUrl:
+                type: string
+                minLength: 1
+                maxLength: 512
+                description: "https base URL of an OpenAI-compatible API (the gateway appends `/chat/completions`); public hosts only"
+              accountId:
+                type: string
+                pattern: "^[0-9a-f]{32}$"
+                description: "Cloudflare account id (32 hex characters); Workers AI only"
+              key:
+                description: "Secret API key (a Cloudflare API token with Workers AI read for `workers_ai`); write-only. Omit it to keep the key stored at the same position, allowed only while provider, baseUrl and accountId are unchanged"
+                type: string
+                pattern: "^[\\x21-\\x7e]{8,512}$"
+            required:
+              - provider
+              - model
+            additionalProperties: false
+          description: "The primary provider first, then the fallbacks tried in order when one fails"
+        revision:
+          description: "The revision last read (0 while nothing is stored); refused with 409 `conflict` when it changed since"
+          type: integer
+          minimum: 0
+      required:
+        - providers
       additionalProperties: false

@@ -121,6 +121,13 @@ export interface GatewayConfig {
    */
   mcpAppsEnabled: boolean;
   /**
+   * `DECISION_RERANK_ENABLED`: let owners configure their own model provider (bring your own key)
+   * to rerank Decision Layer routes. Off by default; needs the `gateway` module. Off means routing is
+   * purely deterministic, no provider routes are mounted, no rerank field is advertised and no
+   * provider is ever contacted.
+   */
+  decisionRerankEnabled: boolean;
+  /**
    * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
    */
@@ -381,6 +388,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     artifactTransferHosts: parseTransferHosts(env.ARTIFACTS_TRANSFER_HOSTS),
     fileTransferEnabled: parseBoolean(env, 'MCP_FILE_TRANSFER_ENABLED'),
     mcpAppsEnabled: parseBoolean(env, 'MCP_APPS_ENABLED'),
+    decisionRerankEnabled: parseBoolean(env, 'DECISION_RERANK_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
@@ -417,6 +425,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   }
   if (config.mcpAppsEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error('MCP_APPS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_APPS_ENABLED');
+  }
+  if (config.decisionRerankEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'DECISION_RERANK_ENABLED needs the gateway module: add gateway to MODULES or unset DECISION_RERANK_ENABLED',
+    );
   }
   if (config.consoleEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error('CONSOLE_ENABLED needs the gateway module: add gateway to MODULES or unset CONSOLE_ENABLED');

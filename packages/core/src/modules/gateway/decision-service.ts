@@ -20,6 +20,8 @@ import {
 import type { SkillProvider } from '../../skills/skill-provider.js';
 import { type CandidateAccess, collectCandidates } from './capability-candidates.js';
 import type { GatewayContext } from './context.js';
+import { recordProviderFailure } from './decision-provider-store.js';
+import { type RerankPlan, rerankPlanFor } from './decision-rerank.js';
 import { type DecisionConfigView, readDecisionConfig } from './decision-store.js';
 import { auditRateLimited, type RateLimitRefusal } from './rate-limit.js';
 
@@ -61,7 +63,21 @@ export const RouteInput = z
       .describe("Most recommendations, never more than the config's maxRecommendations"),
   })
   .strict();
-export type RouteInput = z.infer<typeof RouteInput>;
+
+/**
+ * The route input with the opt-in rerank field, served instead of {@link RouteInput} only with
+ * `DECISION_RERANK_ENABLED`, so an instance with the feature off advertises nothing new.
+ */
+export const RerankRouteInput = RouteInput.extend({
+  rerank: z
+    .boolean()
+    .optional()
+    .describe(
+      "Ask the owner's own model provider to reorder the deterministic candidates (true), or never (false); " +
+        "omitted, the owner's rerankByDefault decides. Falls back to the deterministic order on any failure",
+    ),
+}).strict();
+export type RouteInput = z.infer<typeof RerankRouteInput>;
 
 export const DecisionTestInput = RouteInput.extend({
   config: DecisionConfig.optional().describe('A config to try; omitted, your stored config (or the defaults)'),
@@ -113,8 +129,16 @@ export async function searchCapabilities(
   return { results: hits.map((hit) => ({ ...capabilityView(hit.capability), score: hit.relevance })), truncated };
 }
 
-/** Recommend capabilities for a task under `config`. Reads nothing besides the candidate set. */
-async function routeUnder(caller: DecisionCaller, input: RouteInput, config: DecisionConfig) {
+/**
+ * Recommend capabilities for a task under `config`. Reads nothing besides the candidate set; with a
+ * rerank plan, the engine may also call the owner's providers.
+ */
+async function routeUnder(
+  caller: DecisionCaller,
+  input: Omit<RouteInput, 'rerank'>,
+  config: DecisionConfig,
+  plan?: RerankPlan,
+) {
   const kinds: CapabilityKind[] = config.kinds.filter(
     (kind) => input.kinds === undefined || input.kinds.includes(kind),
   );
@@ -122,7 +146,11 @@ async function routeUnder(caller: DecisionCaller, input: RouteInput, config: Dec
     kinds.length > 0
       ? await collectCandidates(caller.ctx, caller.principal, caller.skills, caller.access, kinds)
       : { candidates: [], truncated: false };
-  const result = await routeTask(input.task, candidates, config, { limit: input.limit, kinds });
+  const result = await routeTask(input.task, candidates, config, {
+    limit: input.limit,
+    kinds,
+    ...(plan ? { reranker: plan.reranker, rerankTimeoutMs: plan.timeoutMs, rerankCandidates: plan.maxCandidates } : {}),
+  });
   return routeResultView(result, truncated);
 }
 
@@ -131,8 +159,13 @@ export async function routeDecision(
   caller: DecisionCaller,
   input: RouteInput,
 ): Promise<z.infer<typeof RouteResultView>> {
-  const { config } = await readDecisionConfig(caller.ctx.db, caller.principal.subject);
-  return routeUnder(caller, input, config);
+  const { rerank, ...route } = input;
+  const owner = caller.principal.subject;
+  const { config } = await readDecisionConfig(caller.ctx.db, owner);
+  const plan = await rerankPlanFor(caller.ctx, caller.principal, rerank);
+  const view = await routeUnder(caller, route, config, plan);
+  if (plan && view.fallback) await recordProviderFailure(caller.ctx.db, owner, view.fallback, caller.ctx.now());
+  return view;
 }
 
 /**

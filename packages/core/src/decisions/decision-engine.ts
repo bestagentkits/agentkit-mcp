@@ -75,7 +75,23 @@ export interface RankedCapability {
 }
 
 /** Why a route answered the deterministic order although a reranker was configured. */
-export type RerankFallback = 'timeout' | 'invalid_output' | 'provider_error';
+export const RERANK_FALLBACKS = ['timeout', 'invalid_output', 'provider_error', 'budget_exhausted'] as const;
+export type RerankFallback = (typeof RERANK_FALLBACKS)[number];
+
+/**
+ * A reranker failure that names its fallback: `invalid_output` for an answer that is not a list of
+ * ids, `budget_exhausted` when the owner's rerank budget refused the call, `provider_error` for
+ * anything else. Any other thrown error counts as `provider_error`.
+ */
+export class RerankError extends Error {
+  override name = 'RerankError';
+  constructor(
+    readonly fallback: Exclude<RerankFallback, 'timeout'>,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 export interface RouteResult {
   strategy: 'deterministic' | 'reranked';
@@ -92,6 +108,8 @@ export interface RouteResult {
 export interface RerankRequest {
   task: string;
   candidates: readonly { id: string; kind: CapabilityKind; name: string; description: string }[];
+  /** Ids the answer must name at least: the recommendations wanted, or every candidate when fewer. */
+  limit: number;
 }
 
 /**
@@ -102,7 +120,8 @@ export interface RerankRequest {
  */
 export interface Reranker {
   readonly id: string;
-  rerank(request: RerankRequest, signal: AbortSignal): Promise<readonly string[]>;
+  /** Candidate ids, best first. Untrusted: whatever it answers is validated before use. */
+  rerank(request: RerankRequest, signal: AbortSignal): Promise<readonly unknown[]>;
 }
 
 export interface RouteOptions {
@@ -111,7 +130,9 @@ export interface RouteOptions {
   /** Only these kinds (narrowing the config's kinds, never widening them). */
   kinds?: readonly CapabilityKind[] | undefined;
   reranker?: Reranker | undefined;
-  rerankTimeoutMs?: number;
+  rerankTimeoutMs?: number | undefined;
+  /** Most candidates the reranker is shown; capped by {@link MAX_RERANK_CANDIDATES}. */
+  rerankCandidates?: number | undefined;
 }
 
 const round = (value: number) => Math.round(value * 1000) / 1000;
@@ -213,6 +234,21 @@ export function validateAgainstCandidates(
   return out;
 }
 
+/** -1 for a net `avoid`, 1 for a net `prefer`, 0 when the owner's rules leave it neutral. */
+function ruleTier(entry: RankedCapability): number {
+  return Math.sign(entry.rules.reduce((sum, rule) => sum + rule.adjustment, 0));
+}
+
+/**
+ * The owner's preferences re-applied to a reranked order: a stable partition with net-preferred
+ * capabilities first, then neutral ones, then net-avoided ones, keeping the model's order within
+ * each tier. A model, or text in a candidate's description steering it, can reorder within a tier
+ * but never lift an avoided capability above one the owner did not avoid.
+ */
+function byRuleTier(entries: RankedCapability[]): RankedCapability[] {
+  return [1, 0, -1].flatMap((tier) => entries.filter((entry) => ruleTier(entry) === tier));
+}
+
 async function rerankWithin(
   reranker: Reranker,
   request: RerankRequest,
@@ -232,8 +268,8 @@ async function rerankWithin(
       return 'timeout';
     }
     return Array.isArray(outcome) ? outcome : 'invalid_output';
-  } catch {
-    return 'provider_error';
+  } catch (error) {
+    return error instanceof RerankError ? error.fallback : 'provider_error';
   } finally {
     clearTimeout(timer);
   }
@@ -241,9 +277,11 @@ async function rerankWithin(
 
 /**
  * Recommend capabilities for `task`: the deterministic ranking, optionally reordered by a reranker
- * whose answer must name only (and at least `limit` of, or all) the candidates it was shown. Every
- * recommendation is checked against the candidate set before it is answered, whichever strategy
- * produced the order.
+ * whose answer must name only (and at least `limit` of, or all) the candidates it was shown. The
+ * candidates it did not name follow in their deterministic order, and the owner's preference rules
+ * then partition the result (preferred, neutral, avoided) without reordering within a tier, so no
+ * description can lift an avoided capability above a non-avoided one. Every recommendation is
+ * checked against the candidate set before it is answered, whichever strategy produced the order.
  */
 export async function routeTask(
   task: string,
@@ -257,7 +295,9 @@ export async function routeTask(
   let strategy: RouteResult['strategy'] = 'deterministic';
   let fallback: RerankFallback | null = null;
   if (options.reranker && eligible.length > 1) {
-    const shown = eligible.slice(0, MAX_RERANK_CANDIDATES);
+    const shownCount = Math.max(2, Math.min(options.rerankCandidates ?? MAX_RERANK_CANDIDATES, MAX_RERANK_CANDIDATES));
+    const shown = eligible.slice(0, shownCount);
+    const wanted = Math.min(limit, shown.length);
     const answer = await rerankWithin(
       options.reranker,
       {
@@ -268,12 +308,14 @@ export async function routeTask(
           name: capability.name,
           description: capability.description.slice(0, MAX_SUMMARY_CHARS),
         })),
+        limit: wanted,
       },
       options.rerankTimeoutMs ?? DEFAULT_RERANK_TIMEOUT_MS,
     );
     const validated = typeof answer === 'string' ? null : validateAgainstCandidates(answer, shown);
-    if (validated && validated.length >= Math.min(limit, shown.length)) {
-      ordered = validated;
+    if (validated && validated.length >= wanted) {
+      const named = new Set(validated.map((entry) => entry.capability.id));
+      ordered = byRuleTier([...validated, ...eligible.filter((entry) => !named.has(entry.capability.id))]);
       strategy = 'reranked';
     } else {
       fallback = typeof answer === 'string' ? answer : 'invalid_output';
@@ -340,13 +382,16 @@ export const RouteResultView = z.object({
   strategy: z
     .enum(['deterministic', 'reranked'])
     .describe(
-      'How the order was made. Always `deterministic` today; `reranked` is reserved for an optional semantic ' +
-        'reranker, accepted now so adding it changes no contract',
+      "How the order was made: `reranked` only when the owner's own model provider reordered the deterministic " +
+        'candidates (opt-in, behind DECISION_RERANK_ENABLED) and its answer passed the candidate-set validation',
     ),
   fallback: z
-    .enum(['timeout', 'invalid_output', 'provider_error'])
+    .enum(RERANK_FALLBACKS)
     .nullable()
-    .describe('Why a reranker answer was discarded for the deterministic order; always null today (no reranker runs)'),
+    .describe(
+      'Why a rerank was tried and the deterministic order answered instead (timeout, provider error, invalid ' +
+        'output, or the owner rerank budget spent); null when no rerank was tried or it was used',
+    ),
   considered: z.number().int().describe('Capabilities the caller may use, before preferences'),
   eligible: z.number().int().describe('Of a configured kind and matching at least one task term'),
   recommendations: z.array(RecommendationView),

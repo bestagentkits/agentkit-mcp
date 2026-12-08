@@ -331,6 +331,41 @@ export function createRateLimiter(
   };
 }
 
+/**
+ * Count one use of a budget whose limit the owner chose (not one of the deployment's buckets), in
+ * the same counter table and with the same atomic conditional upsert: false, and nothing counted,
+ * when the current window has no room. `key` names the budget; the purge removes ended windows.
+ */
+export async function consumeOwnerBudget(
+  db: SqlDatabase,
+  owner: string,
+  key: string,
+  rule: RateLimitRule,
+  now: number,
+): Promise<boolean> {
+  const window = windowOf(now, rule.windowMs);
+  const row = await db
+    .prepare(CONSUME_SQL)
+    .bind(owner, key, rule.windowMs, window.start, 1, window.end, 1, rule.limit, rule.limit)
+    .first<{ count: number }>();
+  return row !== null;
+}
+
+/** Uses of an owner-chosen budget counted in the current window of `windowMs`. One query. */
+export async function peekOwnerBudget(
+  db: SqlDatabase,
+  owner: string,
+  key: string,
+  windowMs: number,
+  now: number,
+): Promise<number> {
+  const row = await db
+    .prepare(PEEK_SQL)
+    .bind(owner, key, windowMs, windowOf(now, windowMs).start)
+    .first<{ count: number }>();
+  return row?.count ?? 0;
+}
+
 /** Rows one counter purge statement deletes. */
 const COUNTER_PURGE_BATCH = 500;
 

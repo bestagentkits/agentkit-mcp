@@ -3,6 +3,7 @@ import { type AuditSink, forwardEvidence, redactPayload, withoutPayloads } from 
 import type { Principal } from '../../auth/verifier.js';
 import { type Catalog, createCatalog } from '../../catalog/index.js';
 import { egressPolicyOf, type GatewayConfig } from '../../config.js';
+import { MAX_RERANK_RESPONSE_BYTES, MAX_RERANK_TIMEOUT_MS } from '../../decisions/rerank-provider.js';
 import { createEmaStore, type EmaStore } from '../../enterprise/ema-store.js';
 import { createJwksCache, type JwksCache } from '../../enterprise/id-jag.js';
 import {
@@ -57,6 +58,13 @@ export interface GatewayModuleOptions {
    * check, and a runtime that pins connections passes one that refuses them at connect time.
    */
   transferFetch?: typeof fetch;
+  /**
+   * Underlying fetch behind the SSRF guard for the owners' rerank model providers (with
+   * `DECISION_RERANK_ENABLED`); defaults to `fetch`. Provider destinations are public only, whatever
+   * `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says, so a runtime that pins connections passes one that
+   * refuses private addresses at connect time. Tests inject a fake provider.
+   */
+  rerankFetch?: typeof fetch;
   /**
    * DNS check for upstream destinations: every resolved address must be public. Defaults to the
    * DoH resolver, so a public name pointing at a private or metadata address is refused in every
@@ -181,6 +189,11 @@ export interface GatewayContext {
   upstreamFetch(credentialHeaders: readonly string[], options?: UpstreamFetchOptions): typeof fetch;
   /** The keyring's sealing operations (credentials, flows, intents, artifact metadata). */
   vault: CredentialVault;
+  /**
+   * SSRF-safe fetch for the owners' rerank model providers: public destinations only, no redirect,
+   * a capped answer. Present only with `DECISION_RERANK_ENABLED`.
+   */
+  rerankFetch?: typeof fetch;
   /**
    * The artifact gateway, present whenever the runtime binds artifact storage, so the scheduled GC
    * can remove bytes after the feature is turned off. Surfaces also check `config.artifactsEnabled`.
@@ -340,6 +353,19 @@ async function build(
         firstUse: (owner, key, expiresAt) => rateLimiter.firstUntil(owner, key, expiresAt),
       })
     : undefined;
+  // Provider keys ride the Authorization header: no redirect is followed, so a key can never be
+  // bounced to another host, and private addresses are refused whatever the upstream opt-in says.
+  const rerankFetch = config.decisionRerankEnabled
+    ? createSafeFetch({
+        ...destinationPolicy,
+        allowPrivateNetworks: false,
+        credentialHeaders: ['authorization'],
+        maxRedirects: 0,
+        maxResponseBytes: MAX_RERANK_RESPONSE_BYTES,
+        timeoutMs: MAX_RERANK_TIMEOUT_MS,
+        ...((options.rerankFetch ?? options.fetch) ? { fetch: options.rerankFetch ?? options.fetch } : {}),
+      })
+    : undefined;
   return {
     db,
     config,
@@ -368,6 +394,7 @@ async function build(
     destinationPolicy,
     upstreamFetch,
     vault,
+    ...(rerankFetch ? { rerankFetch } : {}),
     artifacts,
     now,
     ...(options.approvalWaitMs !== undefined ? { approvalWaitMs: options.approvalWaitMs } : {}),

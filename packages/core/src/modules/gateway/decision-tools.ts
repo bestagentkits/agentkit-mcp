@@ -6,11 +6,14 @@ import type { SkillProvider } from '../../skills/skill-provider.js';
 import { jsonResult } from '../../tools/tool-results.js';
 import { mcpAccess } from './capability-candidates.js';
 import type { GatewayContext } from './context.js';
+import { DecisionProviderView } from './decision-provider-store.js';
+import { providerStatus } from './decision-rerank.js';
 import {
   chargeDecisionQuery,
   type DecisionCaller,
   DecisionTestInput,
   DecisionTestResultView,
+  RerankRouteInput,
   RouteInput,
   readVisibleDecisionConfig,
   routeDecision,
@@ -32,6 +35,9 @@ export const DECISION_TOOL_NAMES = [
 const [SEARCH, ROUTE, TEST, GET_CONFIG] = DECISION_TOOL_NAMES;
 
 const NOT_A_GRANT = 'A result never grants permission: using it still passes every policy and approval.';
+const RERANK_NOTE =
+  "With rerank (or the owner's rerankByDefault), the owner's own model provider may reorder the candidates; it sees " +
+  'only the task and their ids, kinds, names and short descriptions, and any failure answers the deterministic order. ';
 
 /**
  * Register the unified capability search and the Decision Layer for one caller holding
@@ -39,12 +45,18 @@ const NOT_A_GRANT = 'A result never grants permission: using it still passes eve
  * narrow further: upstream tools and content need `mcp:invoke`, skills `skills:read`. Searches and
  * routes count against the `decision_query` limit. No upstream MCP server and no model is contacted;
  * listing skills may warm library releases from the public skills registry, as `skills/list` does.
+ *
+ * With `rerankEnabled` (`DECISION_RERANK_ENABLED`), `decisions_route` also accepts `rerank` and may
+ * call the owner's own model provider, and `decisions_get_config` adds the non-secret provider
+ * status. Off, the tools and their schemas are exactly the deterministic ones. No tool accepts or
+ * returns a provider key: keys are set through the management API only.
  */
 export function registerDecisionTools(
   server: McpServer,
   principal: Principal,
   load: () => Promise<GatewayContext>,
   skills: SkillProvider | undefined,
+  rerankEnabled = false,
 ): void {
   const caller = async (): Promise<DecisionCaller> => ({
     ctx: await load(),
@@ -80,8 +92,8 @@ export function registerDecisionTools(
       description:
         'Recommend the tools, skills, resources and prompts you may use for a task, ranked deterministically with ' +
         'an explanation (identity and version, matched terms, applied preference rules, trust and compatibility). ' +
-        `Uses your decision config (decisions_get_config). ${NOT_A_GRANT}`,
-      inputSchema: RouteInput,
+        `Uses your decision config (decisions_get_config). ${rerankEnabled ? RERANK_NOTE : ''}${NOT_A_GRANT}`,
+      inputSchema: rerankEnabled ? RerankRouteInput : RouteInput,
       outputSchema: RouteResultView,
       annotations: DISCOVERY_ANNOTATIONS,
     },
@@ -120,11 +132,17 @@ export function registerDecisionTools(
       title: 'Read your decision config',
       description:
         'Your Decision Layer config: preference rules (prefer or avoid by kind, connection or tag), the kinds routing ' +
-        'recommends and the most recommendations. Preferences only; they never widen what you may use.',
+        'recommends and the most recommendations. Preferences only; they never widen what you may use.' +
+        (rerankEnabled ? ' Also the non-secret status of your rerank model provider (never its key).' : ''),
       inputSchema: z.object({}).strict(),
-      outputSchema: DecisionConfigView,
+      outputSchema: rerankEnabled ? DecisionConfigView.extend({ rerank: DecisionProviderView }) : DecisionConfigView,
       annotations: DISCOVERY_ANNOTATIONS,
     },
-    () => guarded(async () => jsonResult(await readVisibleDecisionConfig(await load(), principal))),
+    () =>
+      guarded(async () => {
+        const ctx = await load();
+        const view = await readVisibleDecisionConfig(ctx, principal);
+        return jsonResult(rerankEnabled ? { ...view, rerank: await providerStatus(ctx, principal) } : view);
+      }),
   );
 }

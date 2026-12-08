@@ -620,7 +620,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       if (hasScope(principal, SCOPES.mcpDiscover)) {
         registerDiscoveryTools(server, principal, context);
         registerDiagnoseTool(server, principal, context);
-        registerDecisionTools(server, principal, context, services.skills);
+        registerDecisionTools(server, principal, context, services.skills, services.config.decisionRerankEnabled);
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
