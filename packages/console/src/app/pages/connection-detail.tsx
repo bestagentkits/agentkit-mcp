@@ -28,6 +28,13 @@ export function pinState(profile: ProfileView | undefined, ref: string): { pinne
   return { pinned, blocked: null };
 }
 
+/** Why a tool is held back, in words: a manager's quarantine of the tool or its connection, or a definition change. */
+export function holdReason(tool: Pick<ToolDetail, 'hold' | 'approvedFingerprint'>): string {
+  if (tool.hold === 'tool') return 'quarantined by a manager';
+  if (tool.hold === 'connection') return 'quarantined with its connection';
+  return tool.approvedFingerprint ? 'changed since approval' : 'definition not approved';
+}
+
 function ToolState({ tool }: { tool: ToolDetail }) {
   if (!tool.enabled) return <Status tone="unknown">disabled</Status>;
   if (tool.state === 'quarantined') return <Status tone="warn">quarantined</Status>;
@@ -52,6 +59,15 @@ function connectionMessage(label: string, data: unknown): ComponentChildren {
     ) : (
       <>
         <Status tone="error">test failed</Status> {body.error ?? 'unknown'}: {body.message ?? 'no detail'}
+      </>
+    );
+  }
+  if (label === 'Quarantine connection') {
+    const held = (data as { held?: { tools?: number; items?: number } }).held ?? {};
+    return (
+      <>
+        <Status tone="warn">quarantined</Status> {held.tools ?? 0} tools and {held.items ?? 0} resources or prompts are
+        now held; auto-approval of new content is off. Approve each reviewed definition to release it.
       </>
     );
   }
@@ -133,6 +149,10 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
     );
   const setPinned = (row: ToolDetail, pin: boolean) =>
     runTool(`${pin ? 'Pin' : 'Unpin'} ${row.name}`, () => pinTool(client, toolRef(id, row.name), pin), true);
+  const quarantineTool = (row: ToolDetail) =>
+    runTool(`Quarantine ${row.name}`, () =>
+      client.patch('PATCH /connections/{id}/tools/{name}', { id, name: row.name }, { quarantine: true }),
+    );
   const approve = (row: ToolDetail) =>
     runTool(`Approve ${row.name}`, () =>
       client.patch(
@@ -213,6 +233,31 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
               />
             </Panel>
             <OAuthPanel connection={data.connection} onChanged={reloadConnection} />
+            <Panel title="Quarantine" id="quarantine">
+              <p class="meta">
+                Quarantining holds every tool, resource and prompt of this connection back from agents, turns off
+                auto-approval of new content, and holds tools the server adds later until you review them. Nothing is
+                deleted and the connection stays enabled. Approve each reviewed definition to release it; the gateway
+                never releases a definition nobody reviewed. To stop a single tool, quarantine it from its detail.
+              </p>
+              <details>
+                <summary>Quarantine this connection</summary>
+                <button
+                  type="button"
+                  onClick={() =>
+                    runAction(
+                      'Quarantine connection',
+                      () => client.post('POST /connections/{id}/quarantine', { id }),
+                      true,
+                    )
+                  }
+                  disabled={busy}
+                  aria-busy={actions.busy === 'Quarantine connection'}
+                >
+                  {actions.busy === 'Quarantine connection' ? 'Quarantining…' : 'Quarantine connection'}
+                </button>
+              </details>
+            </Panel>
           </>
         )}
       </Resource>
@@ -262,6 +307,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
             policies={policyRows}
             busy={toolChange.busy !== null}
             onApprove={() => approve(tool)}
+            onQuarantine={() => quarantineTool(tool)}
             onEnable={(enabled) => setToolEnabled(tool, enabled)}
           />
         </Panel>
@@ -282,7 +328,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
                     render: (row) => (
                       <>
                         <ToolState tool={row} />
-                        {toolNeedsReview(row) ? <div class="meta">definition not approved</div> : null}
+                        {toolNeedsReview(row) ? <div class="meta">{holdReason(row)}</div> : null}
                       </>
                     ),
                   },
@@ -355,6 +401,7 @@ function ToolView({
   policies,
   busy,
   onApprove,
+  onQuarantine,
   onEnable,
 }: {
   tool: ToolDetail;
@@ -363,6 +410,7 @@ function ToolView({
   policies: PolicyView[] | undefined;
   busy: boolean;
   onApprove: () => void;
+  onQuarantine: () => void;
   onEnable: (enabled: boolean) => void;
 }) {
   const approved = tool.approvedFingerprint === tool.fingerprint;
@@ -380,7 +428,9 @@ function ToolView({
           ['Fingerprint', <code>{tool.fingerprint}</code>],
           [
             'Approved fingerprint',
-            tool.approvedFingerprint ? (
+            tool.hold ? (
+              <Status tone="warn">{holdReason(tool)}</Status>
+            ) : tool.approvedFingerprint ? (
               <>
                 <code>{tool.approvedFingerprint}</code>{' '}
                 {approved ? '(current)' : <Status tone="warn">changed since approval</Status>}
@@ -405,9 +455,13 @@ function ToolView({
       {toolNeedsReview(tool) ? (
         <section class="notice notice-warn" aria-label="Review this definition">
           <p>
-            {tool.approvedFingerprint
-              ? 'The upstream changed this tool since it was approved, so agents cannot call it until a person approves the new definition. '
-              : 'This definition was never approved. '}
+            {tool.hold === 'tool'
+              ? 'A manager quarantined this tool, so agents can neither find nor call it until a person approves its current definition. '
+              : tool.hold === 'connection'
+                ? 'This tool is quarantined with its connection, so agents can neither find nor call it until a person approves its current definition. '
+                : tool.approvedFingerprint
+                  ? 'The upstream changed this tool since it was approved, so agents cannot call it until a person approves the new definition. '
+                  : 'This definition was never approved. '}
             Read the schema below. The gateway keeps only the current definition, so compare it with what you expect
             from this server.
           </p>
@@ -423,6 +477,16 @@ function ToolView({
             Approving names fingerprint <code>{tool.fingerprint.slice(0, 16)}…</code>; if the tool changes again first,
             the gateway refuses the approval.
           </p>
+        </section>
+      ) : tool.state === 'active' ? (
+        <section class="notice" aria-label="Quarantine this tool">
+          <p>
+            Quarantining withdraws this tool’s approval: agents can neither find nor call it, through every refresh,
+            until a person approves its current definition again.
+          </p>
+          <button type="button" onClick={onQuarantine} disabled={busy}>
+            Quarantine this tool
+          </button>
         </section>
       ) : null}
       <h3>Policy preview</h3>

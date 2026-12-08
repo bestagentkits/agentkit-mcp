@@ -188,6 +188,7 @@ try {
     ['Traces', 'Traces'],
     ['Telemetry', 'Telemetry'],
     ['Health', 'Health'],
+    ['Export and share', 'Export and share'],
     ['Connections', 'Connections'],
     ['Approvals', 'Approvals'],
     ['Overview', 'Overview'],

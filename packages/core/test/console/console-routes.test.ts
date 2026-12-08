@@ -456,6 +456,8 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/connections/c1/refresh'],
       ['POST', '/api/v1/connections/c1/oauth/start'],
       ['POST', '/api/v1/connections/c1/oauth/complete'],
+      ['POST', '/api/v1/connections/c1/oauth/renew'],
+      ['POST', '/api/v1/connections/c1/quarantine'],
       ['PATCH', '/api/v1/connections/c1/tools/search%20docs'],
       ['POST', '/api/v1/resources/approve'],
       ['POST', '/api/v1/prompts/approve'],
@@ -464,6 +466,10 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/observability/incidents/i1/acknowledge'],
       ['POST', '/api/v1/observability/incidents/i1/resolve'],
       ['PATCH', '/api/v1/observability/attention/rules/approval_waiting'],
+      ['POST', '/api/v1/observability/exports'],
+      ['POST', '/api/v1/observability/shares'],
+      ['POST', '/api/v1/observability/shares/s1/revoke'],
+      ['POST', '/api/v1/artifacts/a1/download'],
     ];
     for (const [method, path] of allowed) expect(consoleChange(method, path), `${method} ${path}`).toBeDefined();
     const refused: [string, string][] = [
@@ -479,6 +485,10 @@ describe('console API proxy', () => {
       ['DELETE', '/api/v1/profiles/p1'],
       ['POST', '/api/v1/skills/library/p/s/update'],
       ['POST', '/api/v1/artifacts'],
+      ['POST', '/api/v1/artifacts/a1/finalize'],
+      ['DELETE', '/api/v1/artifacts/a1'],
+      ['POST', '/api/v1/observability/shares/s1'],
+      ['POST', '/api/v1/connections/c1/release'],
       ['POST', '/api/v1/ema/orgs'],
       ['POST', '/api/v1/observability/incidents/i1/reopen'],
     ];

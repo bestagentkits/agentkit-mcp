@@ -3,7 +3,12 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
 import { durableCommit, recordWithChange } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
-import { approvePendingStatement, countPendingCatalogItems } from '../../catalog/catalog-items.js';
+import {
+  approvePendingStatement,
+  countPendingCatalogItems,
+  countUnheldCatalogRows,
+  holdConnectionStatements,
+} from '../../catalog/catalog-items.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
@@ -334,6 +339,43 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     );
     if (!removed) return notFound(c);
     return c.body(null, 204);
+  });
+
+  /**
+   * Quarantine a connection: every tool, resource, resource template and prompt it has loses its
+   * approval to the connection hold, and its `autoApproveContent` is turned off, so agents can
+   * neither discover nor call anything of it until a manager approves each reviewed definition
+   * again. While any of its tools stays held, tools it lists for the first time are held too.
+   * Nothing is deleted and the connection stays enabled; its health checks and refreshes go on.
+   * Restricting never needs a person's review, so a service principal may quarantine too.
+   */
+  api.post('/connections/:id/quarantine', async (c) => {
+    const { gateway, principal } = c.var;
+    const action = 'gateway.connection.quarantine';
+    const id = c.req.param('id');
+    const connection = await gateway.connections.get(principal.subject, id);
+    if (!connection) return refuse(c, action, { status: 404, error: 'not_found', message: 'No such connection' }, id);
+    // Counted just before, like the auto-approval backlog: the audit records how many, never which.
+    const held = await countUnheldCatalogRows(gateway.db, principal.subject, id);
+    await recordWithChange(gateway.db, gateway.audit, principal, {
+      statements: [
+        ...holdConnectionStatements(gateway.db, principal.subject, id),
+        gateway.connections.updateStatement(principal.subject, id, { autoApproveContent: false }),
+      ],
+      guard: {
+        sql: 'EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)',
+        params: [principal.subject, id],
+      },
+      event: {
+        action,
+        outcome: 'success',
+        target: id,
+        detail: { heldTools: held.tools, heldItems: held.items },
+      },
+    });
+    const after = await gateway.connections.get(principal.subject, id);
+    if (!after) return refuse(c, action, { status: 404, error: 'not_found', message: 'No such connection' }, id);
+    return c.json({ connection: connectionView(after), held });
   });
 
   api.get('/connections/:id/health', async (c) => {

@@ -50,7 +50,11 @@ export function CatalogItemsPanel({ connectionId }: { connectionId: string }) {
             render: (item) => (
               <>
                 <Status tone={itemTone(item)}>{item.state}</Status>
-                {needsReview(item) ? <div class="meta">waiting for approval</div> : null}
+                {item.hold ? (
+                  <div class="meta">held with its connection: approve to release</div>
+                ) : needsReview(item) ? (
+                  <div class="meta">waiting for approval</div>
+                ) : null}
               </>
             ),
           },

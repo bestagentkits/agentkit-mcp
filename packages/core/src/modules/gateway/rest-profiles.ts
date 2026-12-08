@@ -42,14 +42,24 @@ export const ProfilePatch = z
     tools: ToolRefs.max(MAX_PROFILE_TOOLS).nullable().optional(),
     pinned: ToolRefs.max(MAX_HYBRID_LIMIT).optional(),
     isDefault: z.boolean().optional(),
+    revision: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe('The revision last read; the change is refused with 409 `conflict` when the profile changed since'),
   })
   .strict()
-  .refine((body) => Object.values(body).some((value) => value !== undefined), 'nothing to update');
+  .refine(
+    ({ revision: _revision, ...body }) => Object.values(body).some((value) => value !== undefined),
+    'nothing to update',
+  );
 
 export const PROFILE_WRITE_FAILURES = {
   not_found: [404, 'No such profile'],
   name_taken: [409, 'Another of your profiles already has this name'],
   limit_reached: [409, `You already have ${MAX_PROFILES_PER_OWNER} profiles, the most allowed; delete one first`],
+  conflict: [409, 'The profile changed since that revision; read it again and retry'],
 } as const;
 
 /** A profile as shown to its owner; the built-in default is marked and has no id. */
@@ -64,6 +74,8 @@ export function profileView(profile: ExposureProfile) {
     connections: profile.connections,
     tools: profile.tools,
     pinned: profile.pinned,
+    // Every write raises updatedAt, so it doubles as the revision; 0 for the built-in default.
+    revision: profile.updatedAt ?? 0,
     createdAt: profile.createdAt,
     updatedAt: profile.updatedAt,
   };
@@ -133,8 +145,13 @@ async function answerWrite(
 ): Promise<Response> {
   const { gateway, principal } = c.var;
   if (!result.ok) {
-    if (result.reason === 'limit_reached') {
-      await gateway.audit.record(principal, { action, outcome: 'denied', detail: { reason: result.reason } });
+    if (result.reason === 'limit_reached' || result.reason === 'conflict') {
+      await gateway.audit.record(principal, {
+        action,
+        outcome: 'denied',
+        ...(target !== undefined ? { target } : {}),
+        detail: { reason: result.reason },
+      });
     }
     const [code, message] = PROFILE_WRITE_FAILURES[result.reason];
     return apiError(c, code, result.reason, message);
@@ -206,6 +223,10 @@ export function registerProfileRoutes(api: Hono<ApiEnv>): void {
     if (body instanceof Response) return body;
     const current = await gateway.profiles.get(principal.subject, id);
     if (!current) return apiError(c, 404, 'not_found', 'No such profile');
+    // A stale revision is refused before any check, so the answer never depends on the stale fields.
+    if (body.revision !== undefined && body.revision !== current.updatedAt) {
+      return answerWrite(c, 'gateway.profile.update', { ok: false, reason: 'conflict' }, 200, id);
+    }
     const changed = new Set(
       (['connections', 'tools', 'pinned'] as const).filter(
         (field) => body[field] !== undefined && body[field] !== null,
@@ -224,7 +245,7 @@ export function registerProfileRoutes(api: Hono<ApiEnv>): void {
       changed,
     );
     if (fields instanceof Response) return fields;
-    const result = await gateway.profiles.update(principal.subject, id, fields, body.isDefault);
+    const result = await gateway.profiles.update(principal.subject, id, fields, body.isDefault, body.revision);
     return answerWrite(c, 'gateway.profile.update', result, 200, id);
   });
 

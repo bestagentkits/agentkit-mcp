@@ -61,6 +61,7 @@ export function toolDetail(tool: CatalogTool) {
     annotations: tool.annotations,
     fingerprint: tool.fingerprint,
     approvedFingerprint: tool.approvedFingerprint,
+    hold: tool.hold,
     revision: tool.revision,
     risk: tool.risk,
     state: tool.state,

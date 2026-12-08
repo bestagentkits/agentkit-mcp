@@ -56,6 +56,12 @@ export function failureRemedy(failure: Failure): string | null {
   if (failure.code === 'audit_unavailable') {
     return 'Nothing was changed: the gateway could not record the change in its audit log. Try again later.';
   }
+  if (failure.code === 'conflict') {
+    return 'Nothing was changed: someone else changed this since the page read it. Check the current values and make the change again.';
+  }
+  if (failure.code === 'authorization_required') {
+    return 'The grant cannot be renewed. Reconnect with OAuth to authorize the connection again.';
+  }
   if (failure.code === 'field_not_allowed' || failure.code === 'method_not_allowed') {
     return 'The console does not make this change; use the management API or the ak CLI.';
   }

@@ -40,17 +40,32 @@ export async function loadPolicies(
   return { ok: true, data: { items, complete: offset === null }, status: 200, receivedAt: Date.now() };
 }
 
+/** The refusal of a change made on a profile that changed since the person saw it. */
+export const staleProfile = (): ApiResult<never> => ({
+  ok: false,
+  kind: 'error',
+  status: 409,
+  code: 'conflict',
+  message: 'The exposure profile changed since this page read it',
+  receivedAt: Date.now(),
+});
+
 /**
- * Apply a change to the effective profile from a fresh read, so it starts from what is stored now.
- * The profile API has no revision check, so two editors at once can still overwrite each other.
+ * Apply a change to the effective profile from a fresh read, so it starts from what is stored now,
+ * and send it with the revision of that read so a write landing in between is refused, not
+ * overwritten. A form edit passes `seen`, the profile the person edited: when the fresh read shows a
+ * different profile or revision, nothing is sent and the change is refused as a conflict. A pin or
+ * unpin applies on top of the fresh read instead, so it needs no `seen`.
  */
 export async function changeProfile(
   client: ConsoleClient,
   update: (effective: ProfileView) => { mode?: ExposureMode; hybridLimit?: number; pinned?: string[] },
+  seen?: Pick<ProfileView, 'id' | 'revision'>,
 ): Promise<ApiResult<ProfileEnvelope>> {
   const fresh = await client.get('GET /profiles', {}, { limit: 1 });
   if (!fresh.ok) return fresh;
   const effective = fresh.data.effective;
+  if (seen && (seen.id !== effective.id || seen.revision !== effective.revision)) return staleProfile();
   const change = profileChange(effective, update(effective));
   if (change.kind === 'refused') {
     return {
@@ -134,7 +149,7 @@ export function ExposureSettings({ profiles }: { profiles: ResourceState<Profile
   const save = async () => {
     if (limitValue === null) return;
     const result = await change.run('Save exposure settings', () =>
-      changeProfile(client, () => ({ mode, hybridLimit: limitValue })),
+      changeProfile(client, () => ({ mode, hybridLimit: limitValue }), effective),
     );
     if (result?.ok) {
       setMode(null);

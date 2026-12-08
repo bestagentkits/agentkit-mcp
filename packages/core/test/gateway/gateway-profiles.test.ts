@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createProfileStore,
   DEFAULT_HYBRID_LIMIT,
   MAX_HYBRID_LIMIT,
   MAX_PROFILES_PER_OWNER,
 } from '../../src/modules/gateway/profile-store.js';
+import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import { ensureSchema } from '../../src/store/sql.js';
 import { auditRows, createGatewayHarness } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
@@ -170,5 +173,59 @@ describe('profiles API', () => {
     }
     expect((await h.api('GET', `/profiles/${id}`, h.manager)).json.profile.mode).toBe('hybrid');
     expect((await h.api('GET', '/profiles', await h.token('mcp:discover mcp:invoke'))).status).toBe(403);
+  });
+
+  it('refuses a change on a stale revision with 409 conflict and changes nothing', async () => {
+    const h = await setup();
+    expect((await h.api('GET', '/profiles', h.manager)).json.effective.revision).toBe(0);
+    const created = await h.api('POST', '/profiles', h.manager, { name: 'p' });
+    const id = created.json.profile.id as string;
+    const read = created.json.profile.revision as number;
+    expect(read).toBe(created.json.profile.updatedAt);
+
+    const first = await h.api('PATCH', `/profiles/${id}`, h.manager, { mode: 'direct', revision: read });
+    expect(first.status).toBe(200);
+    // Every write raises the revision, even two within one millisecond.
+    expect(first.json.profile.revision).toBeGreaterThan(read);
+
+    const stale = await h.api('PATCH', `/profiles/${id}`, h.manager, {
+      pinned: [`${h.connectionId}/echo`],
+      revision: read,
+    });
+    expect([stale.status, stale.json.error]).toEqual([409, 'conflict']);
+    expect((await h.api('GET', `/profiles/${id}`, h.manager)).json.profile).toMatchObject({
+      mode: 'direct',
+      pinned: [],
+      revision: first.json.profile.revision,
+    });
+    const denied = (await auditRows(h, 'gateway.profile.update')).filter((row) => row.outcome === 'denied');
+    expect(denied).toEqual([expect.objectContaining({ target: id, detail: { reason: 'conflict' } })]);
+
+    // A revision alone changes nothing, so it is not an update.
+    const empty = await h.api('PATCH', `/profiles/${id}`, h.manager, { revision: first.json.profile.revision });
+    expect([empty.status, empty.json.error]).toEqual([400, 'invalid_request']);
+    // Without a revision the change applies as before.
+    expect((await h.api('PATCH', `/profiles/${id}`, h.manager, { mode: 'hybrid' })).status).toBe(200);
+  });
+
+  it('applies the revision inside the write, so a change landing after the read wins over a stale one', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    // A frozen clock: revisions still rise, so a same-millisecond write is never mistaken for the read one.
+    const store = createProfileStore(db, () => 1_000);
+    const fields = { name: 'p', mode: 'hybrid', hybridLimit: 5, connections: null, tools: null, pinned: [] } as const;
+    const created = await store.create('alice', { ...fields, pinned: [] }, false);
+    if (!created.ok) throw new Error('create failed');
+    const id = created.profile.id as string;
+    const read = created.profile.updatedAt as number;
+    const other = await store.update('alice', id, { ...fields, pinned: ['c/a'] }, undefined, read);
+    expect(other).toMatchObject({ ok: true, profile: { updatedAt: read + 1, pinned: ['c/a'] } });
+    const second = await store.create('alice', { ...fields, name: 'q', pinned: [] }, true);
+    expect(second.ok).toBe(true);
+    // The stale writer would also make its profile the default; neither change lands.
+    const stale = await store.update('alice', id, { ...fields, mode: 'direct', pinned: [] }, true, read);
+    expect(stale).toEqual({ ok: false, reason: 'conflict' });
+    expect(await store.get('alice', id)).toMatchObject({ mode: 'hybrid', pinned: ['c/a'], isDefault: false });
+    expect((await store.effective('alice')).name).toBe('q');
   });
 });

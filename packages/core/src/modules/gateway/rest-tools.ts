@@ -11,9 +11,15 @@ export const ToolPatch = z
     approve: z.literal(true).optional(),
     /** The fingerprint the manager reviewed; required with `approve`. */
     fingerprint: z.string().max(80).optional(),
+    /** Quarantine the tool now; approving the fingerprint you reviewed releases it. */
+    quarantine: z.literal(true).optional(),
   })
   .strict()
-  .refine((body) => body.enabled !== undefined || body.approve !== undefined, 'nothing to update');
+  .refine(
+    (body) => body.enabled !== undefined || body.approve !== undefined || body.quarantine !== undefined,
+    'nothing to update',
+  )
+  .refine((body) => !(body.approve && body.quarantine), 'approve and quarantine cannot be combined');
 
 export const UPDATE_FAILURES = {
   not_found: [404, 'No such tool on this connection'],
@@ -62,12 +68,13 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
         ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
         ...(body.approve ? { approve: true } : {}),
         ...(body.fingerprint !== undefined ? { expectedFingerprint: body.fingerprint } : {}),
+        ...(body.quarantine ? { quarantine: true } : {}),
       },
       durableCommit(gateway.db, gateway.audit, principal, {
         action: 'gateway.tool.update',
         outcome: 'success',
         target: `${connection.id}/${name}`,
-        detail: { approved: !!body.approve },
+        detail: { approved: !!body.approve, ...(body.quarantine ? { quarantined: true } : {}) },
       }),
     );
     if (!result.ok) {

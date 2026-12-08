@@ -12,6 +12,8 @@ import {
   type CatalogState,
   type CatalogTool,
   capText,
+  HOLD_ASSIGNMENT,
+  HOLD_MARKERS,
   MAX_DESCRIPTION_CHARS,
   MAX_TITLE_CHARS,
   TOOL_NAME,
@@ -50,6 +52,11 @@ export interface ToolUpdate {
   approve?: boolean;
   /** Required when approving: the fingerprint the manager reviewed; a different current one is refused. */
   expectedFingerprint?: string;
+  /**
+   * Quarantine the tool on a manager's request: its approval is replaced by a hold, so agents can
+   * neither discover nor call it until a manager approves its current fingerprint again.
+   */
+  quarantine?: boolean;
 }
 
 export type ToolUpdateResult =
@@ -130,6 +137,10 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         .bind(owner, connectionId)
         .all<CatalogRow>();
       const existing = new Map(results.map((row) => [row.name, row]));
+      // While a connection quarantine still holds any of its tools, a tool it lists for the first
+      // time is held too: quarantining the connection holds what it adds later, until every held
+      // tool was reviewed. Read from the rows above, so the refresh runs no extra query.
+      const connectionHeld = results.some((row) => row.approved_fingerprint === HOLD_MARKERS.connection);
       const seen = new Set<string>();
       const statements: SqlStatement[] = [];
       const summary: RefreshSummary = { total: 0, added: 0, changed: 0, quarantined: 0, removed: 0, skipped: 0 };
@@ -155,9 +166,11 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         const previous = existing.get(tool.name);
         const approved = previous
           ? previous.approved_fingerprint
-          : options.requireApprovalForNewTools
-            ? null
-            : fingerprint;
+          : connectionHeld
+            ? HOLD_MARKERS.connection
+            : options.requireApprovalForNewTools
+              ? null
+              : fingerprint;
         const state: CatalogState = approved === fingerprint ? 'active' : 'quarantined';
         if (state === 'quarantined') summary.quarantined += 1;
         if (!previous) {
@@ -259,6 +272,8 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       patch: ToolUpdate,
       commit: ChangeCommit = plainCommit(db),
     ): Promise<ToolUpdateResult> {
+      // Approving and quarantining at once is contradictory; the REST layer refuses it, the store too.
+      if (patch.approve && patch.quarantine) throw new Error('approve and quarantine cannot be combined');
       const current = await get(owner, connectionId, name);
       if (!current) return { ok: false, reason: 'not_found' };
       if (patch.approve) {
@@ -287,6 +302,11 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
                WHERE ${where}`,
             )
             .bind(...params),
+        );
+      }
+      if (patch.quarantine) {
+        statements.push(
+          db.prepare(`UPDATE catalog_tools SET ${HOLD_ASSIGNMENT} WHERE ${where}`).bind(HOLD_MARKERS.tool, ...params),
         );
       }
       if (statements.length > 0) {

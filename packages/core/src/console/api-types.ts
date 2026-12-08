@@ -15,6 +15,17 @@ import type {
   IncidentEnvelope,
   IncidentPage,
 } from '../observability/attention-views.js';
+import type {
+  DiagnosticsExport,
+  DiagnosticsExportArtifact,
+  DiagnosticsExportJob,
+  DiagnosticsExportRequest,
+  DiagnosticsShareRequest,
+  DiagnosticsSnapshot,
+  ShareEnvelope,
+  SharePage,
+  ShareView,
+} from '../observability/sharing-views.js';
 import type { TracePage, TraceSearchQuery, TraceView } from '../observability/trace-views.js';
 import type {
   AuditPage,
@@ -78,3 +89,18 @@ export type PolicyList = z.infer<typeof S.PolicyList>;
 export type ProfileView = z.infer<typeof S.ProfileView>;
 export type ProfileList = z.infer<typeof S.ProfileList>;
 export type ProfileEnvelope = z.infer<typeof S.ProfileEnvelope>;
+export type ConnectionQuarantineResult = z.infer<typeof S.ConnectionQuarantineResult>;
+export type OAuthRenewResult = z.infer<typeof S.OAuthRenewResult>;
+export type JobEnvelope = z.infer<typeof S.JobEnvelope>;
+export type ArtifactDownloadResult = z.infer<typeof S.ArtifactDownloadResult>;
+export type {
+  DiagnosticsExport,
+  DiagnosticsExportArtifact,
+  DiagnosticsExportJob,
+  DiagnosticsExportRequest,
+  DiagnosticsShareRequest,
+  DiagnosticsSnapshot,
+  ShareEnvelope,
+  SharePage,
+  ShareView,
+};

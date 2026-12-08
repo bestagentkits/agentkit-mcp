@@ -11,6 +11,7 @@ describe('parseRoute', () => {
     expect(parseRoute('/console/observability/traces/abc')).toEqual({ page: 'trace', traceId: 'abc' });
     expect(parseRoute('/console/observability/telemetry')).toEqual({ page: 'telemetry' });
     expect(parseRoute('/console/observability/health')).toEqual({ page: 'health' });
+    expect(parseRoute('/console/observability/diagnostics')).toEqual({ page: 'diagnostics' });
     expect(parseRoute('/console/connections')).toEqual({ page: 'connections' });
     expect(parseRoute('/console/connections/a%2Fb')).toEqual({ page: 'connection', id: 'a/b' });
     expect(parseRoute('/console/connections/new')).toEqual({ page: 'connection_new' });

@@ -6,7 +6,7 @@ import type {
   ToolList,
 } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
-import type { ApiResult, Failure } from '../src/app/api.js';
+import type { ApiResult, ConsoleClient, Failure } from '../src/app/api.js';
 import { ruleChange, ruleForm } from '../src/app/attention-rules.js';
 import {
   connectionInScope,
@@ -21,8 +21,9 @@ import { onboardingSteps } from '../src/app/onboarding.js';
 import { riskImpact } from '../src/app/pages/approvals.js';
 import { incidentActions } from '../src/app/pages/attention.js';
 import { needsReview } from '../src/app/pages/catalog-items.js';
-import { pinState, toolNeedsReview } from '../src/app/pages/connection-detail.js';
+import { holdReason, pinState, toolNeedsReview } from '../src/app/pages/connection-detail.js';
 import { addFormProblem, credentialOf, importOnly } from '../src/app/pages/connection-new.js';
+import { changeProfile } from '../src/app/pages/exposure.js';
 import { CONFIRMATION_CODE } from '../src/app/pages/oauth.js';
 
 const ok = <T>(data: T): ApiResult<T> => ({ ok: true, data, status: 200, receivedAt: 1 });
@@ -38,6 +39,7 @@ const profile = (patch: Partial<ProfileView> = {}): ProfileView => ({
   connections: null,
   tools: null,
   pinned: [],
+  revision: 0,
   createdAt: null,
   updatedAt: null,
   ...patch,
@@ -63,7 +65,32 @@ describe('exposure', () => {
 
   it('patches only what changed on a stored profile, never its scope or allow list', () => {
     const stored = profile({ id: 'p1', builtIn: false, name: 'mine', tools: ['c1/a'] });
-    expect(profileChange(stored, { mode: 'direct' })).toEqual({ kind: 'patch', id: 'p1', body: { mode: 'direct' } });
+    expect(profileChange(stored, { mode: 'direct' })).toEqual({
+      kind: 'patch',
+      id: 'p1',
+      body: { mode: 'direct', revision: 0 },
+    });
+  });
+
+  it('sends a form edit with the revision it read, and refuses it locally when the profile moved on', async () => {
+    const sent: unknown[] = [];
+    const fakeClient = (stored: ProfileView) =>
+      // Only the two calls changeProfile makes are needed; the rest of the client is never reached.
+      ({
+        get: async () => ok({ items: [], nextOffset: null, effective: stored }),
+        patch: async (_route: string, _params: unknown, body: unknown) => {
+          sent.push(body);
+          return ok({ profile: stored });
+        },
+      }) as unknown as ConsoleClient;
+    const stored = profile({ id: 'p1', builtIn: false, name: 'mine', revision: 7 });
+    expect((await changeProfile(fakeClient(stored), () => ({ mode: 'direct' }), { id: 'p1', revision: 7 })).ok).toBe(
+      true,
+    );
+    expect(sent).toEqual([{ mode: 'direct', revision: 7 }]);
+    const stale = await changeProfile(fakeClient(stored), () => ({ mode: 'direct' }), { id: 'p1', revision: 6 });
+    expect(stale).toMatchObject({ ok: false, status: 409, code: 'conflict' });
+    expect(sent).toHaveLength(1);
   });
 
   it('refuses more pins than the hybrid limit before sending anything', () => {
@@ -122,6 +149,13 @@ describe('catalog review', () => {
     expect(toolNeedsReview({ fingerprint: 'f2', approvedFingerprint: 'f1', state: 'stale' })).toBe(false);
     expect(needsReview({ approved: false, state: 'quarantined' })).toBe(true);
     expect(needsReview({ approved: false, state: 'stale' })).toBe(false);
+  });
+
+  it('says why a tool is held: a quarantine of the tool or its connection, or a definition change', () => {
+    expect(holdReason({ hold: 'tool', approvedFingerprint: null })).toMatch(/by a manager/);
+    expect(holdReason({ hold: 'connection', approvedFingerprint: null })).toMatch(/with its connection/);
+    expect(holdReason({ hold: null, approvedFingerprint: 'f1' })).toMatch(/changed/);
+    expect(holdReason({ hold: null, approvedFingerprint: null })).toMatch(/not approved/);
   });
 });
 

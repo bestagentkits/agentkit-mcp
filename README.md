@@ -865,15 +865,18 @@ only what the code in this repository does today.
     last checked, enabled capabilities, pending approvals, recent audit records, open incidents),
     Audit Explorer, Traces with a waterfall, Telemetry exporter health, Health (snapshot and
     Attention Inbox, read through the console's typed API contract; with observability off they answer
-    503 and the page shows them as unavailable), Connections with their tools, and Approvals.
+    503 and the page shows them as unavailable), Export and share for diagnostics, Connections with
+    their tools, and Approvals.
     Unknown, offline, stale and denied states are shown as such, never filled in; every view is a
     deep link.
   - Management: first-run onboarding on the Overview (each step read from the gateway, never
     assumed); add a connection with a review step or import a client configuration with the
-    server's preview; enable or disable, test, refresh and authorize with OAuth (the existing
-    confirmation-code flow); review new or changed tool, resource and prompt definitions and approve
-    the exact fingerprint, enable or disable tools; pin and unpin tools and set the exposure mode,
-    with the policies that apply; acknowledge and resolve incidents and tune Attention Inbox rules;
+    server's preview; enable or disable, test, refresh, quarantine and authorize with OAuth (the
+    existing confirmation-code flow), renew a grant on request or reconnect; review new or changed
+    tool, resource and prompt definitions and approve the exact fingerprint (which also releases a
+    quarantine), quarantine, enable or disable tools; pin and unpin tools and set the exposure mode,
+    with the policies that apply, refused when the profile changed meanwhile; export audit records
+    or traces and share or revoke a snapshot with named people; acknowledge and resolve incidents and tune Attention Inbox rules;
     list approvals with their target, impact and expiry. Approval decisions stay on the trusted
     approval page, which the console links to. The gateway replays only the changes these pages
     make, each limited to the body fields it needs; anything else answers `405` or `403`. Credential

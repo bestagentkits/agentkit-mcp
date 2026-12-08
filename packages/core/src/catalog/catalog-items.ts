@@ -1,7 +1,15 @@
 import { canonicalJson } from '../policy/canonical-json.js';
 import { batchChanges, type ChangeCommit, plainCommit, type SqlDatabase, type SqlStatement } from '../store/sql.js';
 import { scrubUpstreamContent } from '../upstream/upstream-error.js';
-import { capText, MAX_TITLE_CHARS, TOOL_NAME } from './catalog-model.js';
+import {
+  type CatalogHold,
+  capText,
+  HOLD_ASSIGNMENT,
+  HOLD_MARKERS,
+  holdOf,
+  MAX_TITLE_CHARS,
+  TOOL_NAME,
+} from './catalog-model.js';
 import { toolNameHash } from './fingerprint.js';
 
 /**
@@ -505,6 +513,8 @@ export interface ManagedCatalogItem {
   fingerprint: string;
   /** Whether the current fingerprint is the approved one. */
   approved: boolean;
+  /** Set while a manager's connection quarantine holds the item; approving it releases it. */
+  hold: CatalogHold | null;
   definition: ResourceDefinition | ResourceTemplateDefinition | PromptDefinition;
   discoveredAt: number;
 }
@@ -531,6 +541,7 @@ function toManaged(row: ManagedRow): ManagedCatalogItem | null {
       state: row.state,
       fingerprint: row.fingerprint,
       approved: row.approved_fingerprint === row.fingerprint,
+      hold: holdOf(row.approved_fingerprint),
       definition: JSON.parse(row.definition) as ManagedCatalogItem['definition'],
       discoveredAt: row.discovered_at,
     };
@@ -676,4 +687,39 @@ export async function approveCatalogItem(
   if (!item) return { ok: false, reason: 'not_found' };
   if (batchChanges(written) === 0) return { ok: false, reason: 'fingerprint_mismatch', item };
   return { ok: true, item };
+}
+
+/** How many of one connection's tools and items a connection quarantine would newly hold (one query). */
+export async function countUnheldCatalogRows(
+  db: SqlDatabase,
+  owner: string,
+  connectionId: string,
+): Promise<{ tools: number; items: number }> {
+  const marker = HOLD_MARKERS.connection;
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM catalog_tools WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NOT ?) AS tools,
+         (SELECT COUNT(*) FROM catalog_items WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NOT ?) AS items`,
+    )
+    .bind(owner, connectionId, marker, owner, connectionId, marker)
+    .first<{ tools: number; items: number }>();
+  return { tools: row?.tools ?? 0, items: row?.items ?? 0 };
+}
+
+/**
+ * The statements that quarantine every tool, resource, resource template and prompt of one
+ * connection: each approval is replaced by the connection hold, so nothing of it is listed, read or
+ * called until a manager approves its reviewed current fingerprint again. For the caller's batch.
+ */
+export function holdConnectionStatements(db: SqlDatabase, owner: string, connectionId: string): SqlStatement[] {
+  const marker = HOLD_MARKERS.connection;
+  return [
+    db
+      .prepare(`UPDATE catalog_tools SET ${HOLD_ASSIGNMENT} WHERE owner = ? AND connection_id = ?`)
+      .bind(marker, owner, connectionId),
+    db
+      .prepare(`UPDATE catalog_items SET ${HOLD_ASSIGNMENT} WHERE owner = ? AND connection_id = ?`)
+      .bind(marker, owner, connectionId),
+  ];
 }
