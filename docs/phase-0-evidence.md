@@ -90,8 +90,9 @@ spike ships gateway-managed webhooks whose messages follow the SEP-3415 webhook 
 
 ## What would move each gate
 
-- **Native host interoperability:** run Claude Code and VS Code (current versions) against staging
-  and record each support-matrix column; add one tool-only host.
+- **Native host interoperability:** run the Claude Code CLI and VS Code (current versions) against
+  staging and record each support-matrix column (Claude Desktop and the desktop app's Code tab are
+  recorded below); add one tool-only host.
 - **Safe self-hosted OAuth:** staging audience at the authorization server, then `AUTH_MODE=required`
   on staging with authenticated end-to-end tests; self-host registration design and its ADR.
 - **Authoritative paid distribution:** a signed public SkillX release to pin, then signed
@@ -252,15 +253,15 @@ unmeasured.
 - **Outcome:** OAuth done (principal kind `user`, seven scopes); era 2026-07-28 per Worker logs;
   all eight views rendered; the host offered to open the exact approval page; the call approved on
   that page was consumed once and ran once upstream. Not checked: the 2025-11-25 era, native
-  skills calls and the compat tools. Record: [issue comment](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545).
+  skills calls and the compat tools (see the follow-up checks below). Record: [issue comment](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545).
 
 ## Host run: follow-up checks (2026-12-08)
 
 Worker logs (`wrangler tail`) on staging a799d66 ([record](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498)):
 
 - **Claude Desktop:** chat calls `skills_search` and `skills_read` on 2026-07-28; connector
-  management uses 2025-11-25 for `initialize`, `resources/list` and `prompts/list`; no
+  management uses 2025-11-25 for `notifications/initialized`, `resources/list` and `prompts/list`; no
   `skills/list` or `skills/get` in either era.
 - **Claude Code** (Code tab of the desktop app, same claude.ai connector): signed in with the
-  claude.ai OAuth client and called `server_info`, `server_health` and the three compat tools on
+  claude.ai OAuth client (the connector's own sign-in; the CLI path was not run) and called `server_info`, `server_health` and the three compat tools on
   2026-07-28, all `200`.

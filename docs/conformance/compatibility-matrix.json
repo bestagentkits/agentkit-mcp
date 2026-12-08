@@ -468,7 +468,8 @@
         "modern": {
           "status": "verified",
           "evidence": [],
-          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"]
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"],
+          "note": "Run from the Code tab of the Claude desktop app through the claude.ai connector; the CLI `claude mcp add` path was not run"
         },
         "legacy": {
           "status": "not verified here",
@@ -481,12 +482,14 @@
         "compatTools": {
           "status": "verified",
           "evidence": [],
-          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"]
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"],
+          "note": "Run from the Code tab of the Claude desktop app through the claude.ai connector; the CLI `claude mcp add` path was not run"
         },
         "oauth": {
-          "status": "verified",
-          "evidence": [],
-          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"]
+          "status": "partial",
+          "evidence": ["docs/phase-0-evidence.md"],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"],
+          "note": "Tokens from the claude.ai OAuth client are accepted; the sign-in was the connector's own, so the CLI's 401 challenge and sign-in were not run"
         }
       },
       "connect": [
@@ -509,12 +512,12 @@
           "status": "partial",
           "evidence": ["docs/phase-0-evidence.md"],
           "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"],
-          "note": "The host's connector management uses 2025-11-25 for initialize, resources/list and prompts/list; no legacy tools/call seen"
+          "note": "Connector management uses 2025-11-25 for notifications/initialized, resources/list and prompts/list; no legacy tools/call seen"
         },
         "nativeSkills": {
           "status": "not verified here",
           "evidence": [],
-          "note": "The host sent no skills/list or skills/get; it reads skills through the compat tools"
+          "note": "In the logged windows the host sent no skills/list or skills/get (it sent resources/list) and read skills through the compat tools"
         },
         "compatTools": {
           "status": "verified",
