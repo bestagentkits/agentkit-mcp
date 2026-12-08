@@ -36,7 +36,8 @@ describe('node console', () => {
       // 200 when the bundle was built (the adapter build does it first), 503 in a source-only checkout.
       expect([200, 503]).toContain(shell.status);
       expect(shell.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
-      expect(shell.headers.get('cache-control')).toBe('no-store');
+      // The built shell is also marked no-transform so an edge cannot inject scripts; the 503 hint is not.
+      expect(shell.headers.get('cache-control')).toBe(shell.status === 200 ? 'no-store, no-transform' : 'no-store');
     } finally {
       gateway.close();
     }
