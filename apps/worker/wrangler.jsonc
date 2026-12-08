@@ -55,9 +55,15 @@
         // Serves the observability tools and /api/v1/observability and advertises observability:read
         // (ADR 0019); staging only, since the authorization server must issue the scope first.
         "OBSERVABILITY_ENABLED": "true",
-        // Serves the read-only web console at /console (ADR 0023). A person signs in with their own
-        // access token, which must not hold mcp:invoke; DATA_ENCRYPTION_KEYS seals the session cookie.
+        // Serves the web console at /console (ADR 0023). A person signs in with their own access
+        // token, which must not hold mcp:invoke; DATA_ENCRYPTION_KEYS seals the session cookie.
         "CONSOLE_ENABLED": "true",
+        // The console's public client (no secret, token_endpoint_auth_method none) registered at the
+        // staging authorization server with redirect URI
+        // https://staging.mcp.agentkit.best/console/callback. It turns on "Sign in with AgentKit"
+        // (authorization code with PKCE); the sealed session renews its access token with the
+        // refresh token. Pasting a token keeps working.
+        "CONSOLE_OAUTH_CLIENT_ID": "bwak_3MuM7mgEu1_jMgZ0VA9ZF8tsBpwNsgN8pdJLQ9ig_CM", // gitleaks:allow (a public OAuth client id, not a secret)
         // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
         // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
         "ARTIFACTS_ENABLED": "true",

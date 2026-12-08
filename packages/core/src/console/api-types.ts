@@ -36,9 +36,9 @@ import type {
   TelemetryStatus,
 } from '../observability/views.js';
 import type * as S from '../openapi/schemas.js';
-import type { ConsoleSessionView } from './routes.js';
+import type { ConsoleSessionView, ConsoleSignInOptions } from './routes.js';
 
-export type { ConsoleSessionView };
+export type { ConsoleSessionView, ConsoleSignInOptions };
 export type Capabilities = z.infer<typeof CapabilitiesDocument>;
 export type ConnectionView = z.infer<typeof S.ConnectionView>;
 export type ConnectionList = z.infer<typeof S.ConnectionList>;

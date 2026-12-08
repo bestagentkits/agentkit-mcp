@@ -106,7 +106,8 @@ export function onLinkClick(event: MouseEvent): void {
     return;
   }
   const anchor = (event.target as Element | null)?.closest?.('a');
-  if (!anchor || anchor.target || anchor.hasAttribute('download')) return;
+  // `data-native` marks a link the gateway answers itself (such as /console/login), never a page.
+  if (!anchor || anchor.target || anchor.hasAttribute('download') || anchor.hasAttribute('data-native')) return;
   const to = anchor.getAttribute('href');
   if (!to?.startsWith(`${BASE}`)) return;
   event.preventDefault();

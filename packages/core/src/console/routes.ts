@@ -11,16 +11,29 @@ import type { ManagementChargeDecision } from '../modules/module.js';
 import { logFailure } from '../observability/log-line.js';
 import { CONSOLE_ASSET_NAME, type ConsoleAssets } from './assets.js';
 import {
+  type ConsoleAuthorizationClient,
+  ConsoleAuthorizationError,
+  type ConsoleTokens,
+  createConsoleAuthorizationClient,
+  newLoginState,
+  pkcePair,
+} from './authorization-server.js';
+import {
   CONSOLE_CSRF_HEADER,
+  CONSOLE_LOGIN_MAX_SECONDS,
   CONSOLE_MAX_TOKEN_LENGTH,
   CONSOLE_PATH,
   CONSOLE_SESSION_MAX_SECONDS,
   type ConsoleSession,
   type ConsoleSessionSealer,
   consoleCookie,
+  consoleCookieFits,
+  consoleLoginCookie,
+  createConsoleLoginSealer,
   createConsoleSessionSealer,
   newCsrfToken,
   readConsoleCookie,
+  readConsoleLoginCookie,
   timingSafeEqual,
 } from './session.js';
 
@@ -64,6 +77,45 @@ const IMMUTABLE = 'public, max-age=31536000, immutable';
 /** Largest sign-in body: the token plus JSON framing. */
 const MAX_SESSION_BODY_BYTES = 8 * 1024;
 const API_PREFIX = `${CONSOLE_PATH}/api/v1`;
+/** An access token this close to expiry (seconds) is renewed before the request uses it. */
+export const CONSOLE_REFRESH_MARGIN_SECONDS = 15;
+/**
+ * How long a refresh's outcome is shared with requests still presenting the old cookie: the page
+ * sends several requests at once, and a server that rotates refresh tokens would refuse every
+ * repeat of the old one.
+ */
+const REFRESH_SHARE_MS = 30_000;
+/** Refresh outcomes one isolate keeps for sharing; past it the oldest go first. */
+const MAX_SHARED_REFRESHES = 1_000;
+/**
+ * Sign-out markers one isolate keeps. Larger than {@link MAX_SHARED_REFRESHES}, and only expired
+ * markers are dropped before the oldest, so a burst of sign-outs does not evict a marker while a
+ * shared outcome it guards can still be handed out.
+ */
+const MAX_REVOKED_REFRESHES = 10_000;
+/** Longest `code` and `state` the callback reads. */
+const MAX_CALLBACK_PARAM_LENGTH = 2048;
+
+/**
+ * The only `signin_error` codes `/console/callback` sends the page back with. They name what went
+ * wrong and never carry token material.
+ */
+export const CONSOLE_SIGNIN_ERRORS = [
+  'authorization_denied',
+  'authorization_failed',
+  'login_expired',
+  'state_mismatch',
+  'exchange_failed',
+  'temporarily_unavailable',
+  'invalid_token',
+  'principal_not_allowed',
+  'separation_of_duties',
+  'insufficient_scope',
+  'token_too_large',
+  'rate_limited',
+  'audit_unavailable',
+] as const;
+export type ConsoleSigninError = (typeof CONSOLE_SIGNIN_ERRORS)[number];
 
 /** One change the console replays: its method, its exact `/api/v1` path and, when set, the body fields it may send. */
 export interface ConsoleChange {
@@ -175,7 +227,26 @@ export interface ConsoleRouteDeps {
   chargeSignIn: (principal: Principal) => Promise<ManagementChargeDecision>;
   /** Unix seconds; tests pin it. */
   now?: () => number;
+  /** Fetch for the authorization server when `CONSOLE_OAUTH_CLIENT_ID` is set (tests inject a fake one). */
+  fetch?: typeof fetch;
 }
+
+/** What the signed-out page needs to offer the sign-in methods this gateway supports. */
+export interface ConsoleSignInOptions {
+  /** Whether "Sign in with AgentKit" (`/console/login`) is available. */
+  authorizationServer: boolean;
+}
+
+/** Why a sign-in did not open a session, with the HTTP status the pasted-token route answers. */
+interface SignInRefusal {
+  status: ContentfulStatusCode;
+  error: ConsoleSigninError;
+  message: string;
+  retryAfter?: string;
+}
+
+/** A refresh's result: the renewed session, the session's end, or a server that could not be asked. */
+type RefreshOutcome = { session: ConsoleSession; sealed: string } | 'ended' | 'unavailable';
 
 /** What the browser learns about its session; never the token. */
 export interface ConsoleSessionView {
@@ -191,9 +262,14 @@ export interface ConsoleSessionView {
    */
   approvalPageUrl: string;
   resourceUrl: string;
+  /**
+   * Whether the access token must be renewed (`POST /console/session/refresh`) before the next API
+   * request; always false for a session without a refresh token.
+   */
+  refreshRequired: boolean;
 }
 
-const sessionView = (session: ConsoleSession, config: GatewayConfig): ConsoleSessionView => ({
+const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequired = false): ConsoleSessionView => ({
   subject: session.subject,
   clientId: session.clientId,
   scopes: session.scopes,
@@ -201,6 +277,7 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig): ConsoleSes
   csrf: session.csrf,
   approvalPageUrl: config.approvalPageUrl,
   resourceUrl: config.resourceUrl,
+  refreshRequired,
 });
 
 /** The audit principal of a session: the person who signed in, through the console. */
@@ -239,8 +316,26 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     { keys, ...(config.dataEncryptionKeyId ? { currentKeyId: config.dataEncryptionKeyId } : {}) },
     config.resourceUrl,
   );
+  const loginSealer = createConsoleLoginSealer(
+    { keys, ...(config.dataEncryptionKeyId ? { currentKeyId: config.dataEncryptionKeyId } : {}) },
+    config.resourceUrl,
+  );
   const origins = consoleOrigins(config.resourceUrl);
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+  const authorization: ConsoleAuthorizationClient | undefined = config.consoleOAuthClientId
+    ? createConsoleAuthorizationClient({
+        issuer: config.issuer,
+        clientId: config.consoleOAuthClientId,
+        redirectUri: `${new URL(config.resourceUrl).origin}${CONSOLE_PATH}/callback`,
+        resource: config.resourceUrl,
+        ...(deps.fetch ? { fetch: deps.fetch } : {}),
+        now: () => now() * 1000,
+      })
+    : undefined;
+  /** Refreshes in flight or just settled, keyed by a digest of the refresh token they used. */
+  const refreshes = new Map<string, { outcome: Promise<RefreshOutcome>; until: number }>();
+  /** Digests of refresh tokens given back in the last {@link REFRESH_SHARE_MS}. */
+  const revokedRefreshes = new Map<string, { until: number }>();
 
   const secure = (c: Context, cache: string) => {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) c.header(name, value);
@@ -274,10 +369,298 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     return value ? sealer.open(value, now()) : null;
   }
 
+  /**
+   * Whether the session's access token must be renewed before use: it has a refresh token and the
+   * access token is expired or within {@link CONSOLE_REFRESH_MARGIN_SECONDS} of it.
+   */
+  const needsRefresh = (session: ConsoleSession) =>
+    session.refreshToken !== undefined && (session.accessExpiresAt ?? 0) - now() <= CONSOLE_REFRESH_MARGIN_SECONDS;
+
+  /**
+   * The answer to a request whose access token must be renewed first. The cookie is kept: the page
+   * renews through `POST /console/session/refresh`, once per browser, then retries. The gateway
+   * never renews on its own, because the authorization server rotates refresh tokens and revokes
+   * the whole grant when an old one is presented again, so two renewals racing on different
+   * isolates would end the session.
+   */
+  const refreshRequired = (c: Context) =>
+    fail(c, 401, 'session_refresh_required', 'Renew the console session, then retry');
+
+  /** Hex SHA-256 of a refresh token: how the isolate's refresh bookkeeping names it. */
+  async function digestOf(refreshToken: string): Promise<string> {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(refreshToken)));
+    return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  /** Drops expired entries of a bounded map keyed by digest, then the oldest past the bound. */
+  function prune<V extends { until: number }>(map: Map<string, V>, clock: number, limit: number): void {
+    for (const [k, entry] of map) if (entry.until <= clock) map.delete(k);
+    while (map.size >= limit) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  /**
+   * Marks a refresh token as given back (sign-out, a replaced session, a rejected renewal), so a
+   * shared refresh outcome whose renewed session holds it is no longer handed to a copied, older
+   * cookie presenting the refresh token that outcome is keyed by.
+   */
+  async function forget(refreshToken: string): Promise<void> {
+    const key = await digestOf(refreshToken);
+    const clock = Date.now();
+    prune(revokedRefreshes, clock, MAX_REVOKED_REFRESHES);
+    revokedRefreshes.set(key, { until: clock + REFRESH_SHARE_MS });
+  }
+
+  /**
+   * Gives a refresh token back: revokes it at the authorization server (best effort) and marks it
+   * revoked in this isolate. The marker is set even when the revocation fails.
+   */
+  async function giveBack(refreshToken: string): Promise<void> {
+    try {
+      await authorization?.revoke(refreshToken);
+    } catch (error) {
+      logFailure('console', 'refresh_token_revoke_failed', error);
+    }
+    await forget(refreshToken);
+  }
+
+  /** One refresh per refresh token, shared by every request presenting it for a short while. */
+  async function sharedRefresh(session: ConsoleSession): Promise<RefreshOutcome> {
+    const key = await digestOf(session.refreshToken ?? '');
+    const clock = Date.now();
+    const shared = refreshes.get(key);
+    if (shared && shared.until > clock) {
+      const outcome = await shared.outcome;
+      // The renewed session was signed out (or replaced) since: a copied older cookie gets nothing.
+      if (typeof outcome === 'object' && outcome.session.refreshToken) {
+        const renewedKey = await digestOf(outcome.session.refreshToken);
+        if ((revokedRefreshes.get(renewedKey)?.until ?? 0) > Date.now()) return 'ended';
+      }
+      return outcome;
+    }
+    prune(refreshes, clock, MAX_SHARED_REFRESHES);
+    const outcome = refresh(session);
+    refreshes.set(key, { outcome, until: clock + REFRESH_SHARE_MS });
+    // An unavailable server is asked again by the next request rather than remembered.
+    outcome.then(
+      (result) => {
+        if (result === 'unavailable') refreshes.delete(key);
+      },
+      () => refreshes.delete(key),
+    );
+    return outcome;
+  }
+
+  /**
+   * Renews the session's access token. The new token is checked with the same rules as a sign-in
+   * and must name the same person; it is not charged or audited again, since it is the same grant.
+   */
+  async function refresh(session: ConsoleSession): Promise<RefreshOutcome> {
+    if (!authorization || !session.refreshToken) return 'ended';
+    let tokens: ConsoleTokens;
+    try {
+      tokens = await authorization.refresh(session.refreshToken);
+    } catch (error) {
+      if (error instanceof ConsoleAuthorizationError && error.kind === 'unavailable') return 'unavailable';
+      return 'ended';
+    }
+    // From here the old refresh token is spent: any refusal gives the new grant back, since the
+    // cookie that would hold it is cleared.
+    const live = tokens.refreshToken ?? session.refreshToken;
+    const end = async (reason: string): Promise<RefreshOutcome> => {
+      logFailure('console', 'session_refresh_rejected', new Error(reason));
+      await giveBack(live);
+      return 'ended';
+    };
+    if (tokens.accessToken.length > CONSOLE_MAX_TOKEN_LENGTH) return end('token_too_large');
+    const principal = await verify(tokens.accessToken);
+    if ('error' in principal) {
+      // Verification being down is not a rejection, but the session still ends: the server has
+      // already rotated (spent) the old refresh token, so keeping the cookie would only present it
+      // again, and reuse detection would revoke the grant anyway. The new grant is given back.
+      if (principal.status === 503) {
+        logFailure('console', 'session_refresh_verify_unavailable', new Error(principal.error));
+        await giveBack(live);
+        return 'ended';
+      }
+      return end(principal.error);
+    }
+    if (principal.subject !== session.subject) return end('subject_changed');
+    if (principal.clientId !== session.clientId) return end('client_changed');
+    const refusal = ruleRefusal(principal);
+    if (refusal) return end(refusal.error);
+    if (principal.expiresAt - now() <= CONSOLE_REFRESH_MARGIN_SECONDS) return end('access_token_lifetime_too_short');
+    const renewed: ConsoleSession = {
+      ...session,
+      token: tokens.accessToken,
+      refreshToken: live,
+      accessExpiresAt: principal.expiresAt,
+      scopes: principal.scopes,
+    };
+    const sealed = await sealer.seal(renewed);
+    if (!consoleCookieFits(config.resourceUrl, sealed)) return end('cookie_too_large');
+    return { session: renewed, sealed };
+  }
+
+  /** The authorization server could not renew the access token; the session is kept for a retry. */
+  const refreshUnavailable = (c: Context) => {
+    c.header('Retry-After', '5');
+    return fail(
+      c,
+      503,
+      'temporarily_unavailable',
+      'The console session could not be renewed right now; try again shortly',
+    );
+  };
+
   function checkCsrf(c: Context, session: ConsoleSession): Response | null {
     const presented = c.req.header(CONSOLE_CSRF_HEADER);
     if (presented && timingSafeEqual(presented, session.csrf)) return null;
     return fail(c, 403, 'csrf_failed', `Reload the console: this request needs the ${CONSOLE_CSRF_HEADER} header`);
+  }
+
+  /** The verified principal of `token`, or why it is not accepted. */
+  async function verify(token: string): Promise<Principal | SignInRefusal> {
+    const probe = new Request(config.resourceUrl, { headers: { authorization: `Bearer ${token}` } });
+    let auth: AuthInfo | Response;
+    try {
+      auth = await deps.authenticate(probe);
+    } catch {
+      auth = new Response(null, { status: 401 });
+    }
+    if (auth instanceof Response) {
+      if (auth.status === 503) {
+        return {
+          status: 503,
+          error: 'temporarily_unavailable',
+          message: 'Token verification is unavailable; try again shortly',
+          retryAfter: auth.headers.get('retry-after') ?? '5',
+        };
+      }
+      return {
+        status: 401,
+        error: 'invalid_token',
+        message: `The token is not valid for this gateway: it must be an unexpired access token for ${config.resourceUrl}`,
+      };
+    }
+    return principalOf(auth) ?? { status: 401, error: 'invalid_token', message: 'The token names no principal' };
+  }
+
+  /**
+   * Why `principal` may not hold a console session, or null. Browser and agent authority stay
+   * apart: only a person signed in directly gets a session, and never with a token that can invoke
+   * tools.
+   */
+  function ruleRefusal(principal: Principal): SignInRefusal | null {
+    if (principal.kind !== 'user') {
+      return {
+        status: 403,
+        error: 'principal_not_allowed',
+        message:
+          'Sign in with a token issued to you directly; service, delegated and enterprise tokens cannot open a console session',
+      };
+    }
+    if (principal.scopes.includes(SCOPES.mcpInvoke)) {
+      return {
+        status: 403,
+        error: 'separation_of_duties',
+        message: `Use a token without ${SCOPES.mcpInvoke}: the console is a management client, not an agent`,
+      };
+    }
+    if (!principal.scopes.includes(SCOPES.mcpManage) && !principal.scopes.includes(SCOPES.observabilityRead)) {
+      return {
+        status: 403,
+        error: 'insufficient_scope',
+        message: `The console needs a token with ${SCOPES.mcpManage}, ${SCOPES.observabilityRead} or both`,
+      };
+    }
+    return null;
+  }
+
+  const tooLarge = (): SignInRefusal => ({
+    status: 400,
+    error: 'token_too_large',
+    message: `The console accepts tokens up to ${CONSOLE_MAX_TOKEN_LENGTH} characters`,
+  });
+
+  /**
+   * Opens a session for `token` (and the refresh token from signing in through the authorization
+   * server): verified exactly like a bearer token, charged to the person's management rate limit,
+   * checked against the console's principal and scope rules, sealed, and recorded durably.
+   */
+  async function openSession(
+    token: string,
+    refreshToken: string | undefined,
+  ): Promise<{ session: ConsoleSession; sealed: string } | SignInRefusal> {
+    if (token.length > CONSOLE_MAX_TOKEN_LENGTH) return tooLarge();
+    const principal = await verify(token);
+    if ('error' in principal) return principal;
+    // Every attempt with a verified token costs one management change, refused or not, so a valid
+    // token cannot grow the audit log without bound by signing in over and over.
+    let charge: ManagementChargeDecision;
+    try {
+      charge = await deps.chargeSignIn(principal);
+    } catch (error) {
+      logFailure('console', 'rate_limit_failed', error);
+      return {
+        status: 503,
+        error: 'temporarily_unavailable',
+        message: 'The sign-in cannot be checked right now; try again shortly',
+        retryAfter: '5',
+      };
+    }
+    if (!charge.ok) {
+      return { status: 429, error: 'rate_limited', message: charge.message, retryAfter: String(charge.retryAfter) };
+    }
+    const refusal = ruleRefusal(principal);
+    if (refusal) {
+      await deps.audit(principal, {
+        action: 'console.session.create',
+        outcome: 'denied',
+        detail: { reason: refusal.error },
+      });
+      return refusal;
+    }
+    const issuedAt = now();
+    const cap = issuedAt + CONSOLE_SESSION_MAX_SECONDS;
+    const session: ConsoleSession = {
+      token,
+      csrf: newCsrfToken(),
+      subject: principal.subject,
+      clientId: principal.clientId,
+      scopes: principal.scopes,
+      // With a refresh token the session outlives its access token, up to the cap.
+      expiresAt: refreshToken ? cap : Math.min(principal.expiresAt, cap),
+      issuedAt,
+      ...(refreshToken ? { refreshToken, accessExpiresAt: principal.expiresAt } : {}),
+    };
+    if (session.expiresAt <= issuedAt) return { status: 401, error: 'invalid_token', message: 'The token has expired' };
+    // A token that would need renewing at once would make the page renew on every request.
+    if (refreshToken && principal.expiresAt - issuedAt <= CONSOLE_REFRESH_MARGIN_SECONDS) {
+      logFailure('console', 'sign_in_rejected', new Error('access_token_lifetime_too_short'));
+      return { status: 401, error: 'invalid_token', message: 'The access token expires too soon to use' };
+    }
+    const sealed = await sealer.seal(session);
+    if (!consoleCookieFits(config.resourceUrl, sealed)) return tooLarge();
+    // The session is the grant: it is issued only once its audit record is stored.
+    try {
+      await deps.recordSignIn(principal, {
+        action: 'console.session.create',
+        outcome: 'success',
+        detail: { expiresAt: session.expiresAt },
+      });
+    } catch (error) {
+      if (!(error instanceof AuditWriteError)) throw error;
+      return {
+        status: 503,
+        error: 'audit_unavailable',
+        message: 'The sign-in could not be recorded in the audit log, so no session was opened; try again later',
+      };
+    }
+    return { session, sealed };
   }
 
   // Sign in: the person pastes an access token for this gateway. It is verified exactly like a
@@ -298,109 +681,120 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     }
     if (!parsed.success) return fail(c, 400, 'invalid_request', 'The sign-in request must be JSON with a token field');
     const token = parsed.data.token.trim().replace(/^Bearer\s+/i, '');
-    if (token.length > CONSOLE_MAX_TOKEN_LENGTH) {
-      return fail(c, 400, 'token_too_large', `The console accepts tokens up to ${CONSOLE_MAX_TOKEN_LENGTH} characters`);
-    }
-    const probe = new Request(config.resourceUrl, { headers: { authorization: `Bearer ${token}` } });
-    let auth: AuthInfo | Response;
-    try {
-      auth = await deps.authenticate(probe);
-    } catch {
-      auth = new Response(null, { status: 401 });
-    }
-    if (auth instanceof Response) {
-      if (auth.status === 503) {
-        c.header('Retry-After', auth.headers.get('retry-after') ?? '5');
-        return fail(c, 503, 'temporarily_unavailable', 'Token verification is unavailable; try again shortly');
+    const opened = await openSession(token, undefined);
+    if ('error' in opened) {
+      if (opened.retryAfter) c.header('Retry-After', opened.retryAfter);
+      if (opened.status === 429) {
+        secure(c, NO_STORE);
+        return c.json(
+          { error: opened.error, message: opened.message, retryAfter: Number(opened.retryAfter) },
+          opened.status,
+        );
       }
-      return fail(
-        c,
-        401,
-        'invalid_token',
-        `The token is not valid for this gateway: it must be an unexpired access token for ${config.resourceUrl}`,
-      );
-    }
-    const principal = principalOf(auth);
-    if (!principal) return fail(c, 401, 'invalid_token', 'The token names no principal');
-    // Every attempt with a verified token costs one management change, refused or not, so a valid
-    // token cannot grow the audit log without bound by signing in over and over.
-    let charge: ManagementChargeDecision;
-    try {
-      charge = await deps.chargeSignIn(principal);
-    } catch (error) {
-      logFailure('console', 'rate_limit_failed', error);
-      c.header('Retry-After', '5');
-      return fail(c, 503, 'temporarily_unavailable', 'The sign-in cannot be checked right now; try again shortly');
-    }
-    if (!charge.ok) {
-      secure(c, NO_STORE);
-      c.header('Retry-After', String(charge.retryAfter));
-      return c.json({ error: 'rate_limited', message: charge.message, retryAfter: charge.retryAfter }, 429);
-    }
-    const refuse = async (error: string, message: string) => {
-      await deps.audit(principal, {
-        action: 'console.session.create',
-        outcome: 'denied',
-        detail: { reason: error },
-      });
-      return fail(c, 403, error, message);
-    };
-    // Browser and agent authority stay apart: only a person signed in directly gets a session, and
-    // never with a token that can invoke tools.
-    if (principal.kind !== 'user') {
-      return refuse(
-        'principal_not_allowed',
-        'Sign in with a token issued to you directly; service, delegated and enterprise tokens cannot open a console session',
-      );
-    }
-    if (principal.scopes.includes(SCOPES.mcpInvoke)) {
-      return refuse(
-        'separation_of_duties',
-        `Use a token without ${SCOPES.mcpInvoke}: the console is a management client, not an agent`,
-      );
-    }
-    if (!principal.scopes.includes(SCOPES.mcpManage) && !principal.scopes.includes(SCOPES.observabilityRead)) {
-      return refuse(
-        'insufficient_scope',
-        `The console needs a token with ${SCOPES.mcpManage}, ${SCOPES.observabilityRead} or both`,
-      );
-    }
-    const issuedAt = now();
-    const session: ConsoleSession = {
-      token,
-      csrf: newCsrfToken(),
-      subject: principal.subject,
-      clientId: principal.clientId,
-      scopes: principal.scopes,
-      expiresAt: Math.min(principal.expiresAt, issuedAt + CONSOLE_SESSION_MAX_SECONDS),
-      issuedAt,
-    };
-    if (session.expiresAt <= issuedAt) return fail(c, 401, 'invalid_token', 'The token has expired');
-    const sealed = await sealer.seal(session);
-    // The session is the grant: it is issued only once its audit record is stored.
-    try {
-      await deps.recordSignIn(principal, {
-        action: 'console.session.create',
-        outcome: 'success',
-        detail: { expiresAt: session.expiresAt },
-      });
-    } catch (error) {
-      if (!(error instanceof AuditWriteError)) throw error;
-      return fail(
-        c,
-        503,
-        'audit_unavailable',
-        'The sign-in could not be recorded in the audit log, so no session was opened; try again later',
-      );
+      return fail(c, opened.status, opened.error, opened.message);
     }
     secure(c, NO_STORE);
-    c.header('Set-Cookie', consoleCookie(config.resourceUrl, sealed, session.expiresAt - issuedAt));
-    return c.json({ session: sessionView(session, config) }, 201);
+    c.header('Set-Cookie', consoleCookie(config.resourceUrl, opened.sealed, opened.session.expiresAt - now()));
+    return c.json({ session: sessionView(opened.session, config) }, 201);
+  });
+
+  app.get(`${CONSOLE_PATH}/session/options`, (c) => {
+    const refused = crossSite(c, false);
+    if (refused) return refused;
+    secure(c, NO_STORE);
+    const options: ConsoleSignInOptions = { authorizationServer: authorization !== undefined };
+    return c.json(options);
+  });
+
+  /** Back to the console page with a sign-in error code; never any token material. */
+  const signinFailed = (c: Context, error: ConsoleSigninError) => {
+    secure(c, NO_STORE);
+    c.header('Set-Cookie', consoleLoginCookie(config.resourceUrl, null), { append: true });
+    return c.redirect(`${CONSOLE_PATH}?signin_error=${error}`, 303);
+  };
+
+  // Sign in with AgentKit: authorization code with PKCE. The verifier and state are sealed into a
+  // short-lived login cookie; nothing is stored on the server.
+  //
+  // It needs no origin check or rate limit: it grants nothing, verifies nothing and writes nothing
+  // but this browser's own login cookie, so a cross-site link to it is no worse than a link to the
+  // authorization server itself, and a forged callback is stopped by the sealed state. A new login
+  // replaces any earlier one in the same browser, which only cancels that unfinished sign-in.
+  app.get(`${CONSOLE_PATH}/login`, async (c) => {
+    if (!authorization) return fail(c, 404, 'not_found', 'No such route');
+    const { verifier, challenge } = await pkcePair();
+    const state = newLoginState();
+    let location: string;
+    try {
+      location = await authorization.authorizeUrl({ state, codeChallenge: challenge });
+    } catch (error) {
+      if (!(error instanceof ConsoleAuthorizationError)) throw error;
+      return signinFailed(c, 'temporarily_unavailable');
+    }
+    const sealed = await loginSealer.seal({ state, verifier, expiresAt: now() + CONSOLE_LOGIN_MAX_SECONDS });
+    secure(c, NO_STORE);
+    c.header('Set-Cookie', consoleLoginCookie(config.resourceUrl, sealed));
+    return c.redirect(location, 302);
+  });
+
+  // The authorization server sends the browser back here, cross-site by design, so the usual
+  // same-origin check does not apply: the sealed login cookie and its state are the binding.
+  app.get(`${CONSOLE_PATH}/callback`, async (c) => {
+    if (!authorization) return fail(c, 404, 'not_found', 'No such route');
+    const raw = readConsoleLoginCookie(c.req.raw, config.resourceUrl);
+    const login = raw ? await loginSealer.open(raw, now()) : null;
+    if (!login) return signinFailed(c, 'login_expired');
+    const state = c.req.query('state') ?? '';
+    if (state.length > MAX_CALLBACK_PARAM_LENGTH || !timingSafeEqual(state, login.state)) {
+      return signinFailed(c, 'state_mismatch');
+    }
+    // RFC 9207: when the server names itself, it must be the configured issuer.
+    const iss = c.req.query('iss');
+    if (iss !== undefined && iss.replace(/\/$/, '') !== config.issuer) return signinFailed(c, 'authorization_failed');
+    const denied = c.req.query('error');
+    if (denied !== undefined) {
+      return signinFailed(c, denied === 'access_denied' ? 'authorization_denied' : 'authorization_failed');
+    }
+    const code = c.req.query('code') ?? '';
+    if (code.length === 0 || code.length > MAX_CALLBACK_PARAM_LENGTH) return signinFailed(c, 'authorization_failed');
+    let tokens: ConsoleTokens;
+    try {
+      tokens = await authorization.exchangeCode({ code, verifier: login.verifier });
+    } catch (error) {
+      if (!(error instanceof ConsoleAuthorizationError)) throw error;
+      return signinFailed(c, error.kind === 'refused' ? 'exchange_failed' : 'temporarily_unavailable');
+    }
+    // Until the session cookie is set, the refresh token just issued is given back on any failure,
+    // an unexpected one included.
+    let granted = false;
+    try {
+      const opened = await openSession(tokens.accessToken, tokens.refreshToken);
+      if ('error' in opened) return signinFailed(c, opened.error);
+      // A session this browser already holds is replaced: its grant is given back first.
+      const previous = await currentSession(c);
+      if (previous?.refreshToken) {
+        await giveBack(previous.refreshToken);
+      }
+      secure(c, NO_STORE);
+      c.header('Set-Cookie', consoleLoginCookie(config.resourceUrl, null));
+      c.header('Set-Cookie', consoleCookie(config.resourceUrl, opened.sealed, opened.session.expiresAt - now()), {
+        append: true,
+      });
+      granted = true;
+    } catch (error) {
+      logFailure('console', 'sign_in_failed', error);
+      return signinFailed(c, 'temporarily_unavailable');
+    } finally {
+      if (!granted && tokens.refreshToken) await authorization.revoke(tokens.refreshToken);
+    }
+    return c.redirect(CONSOLE_PATH, 303);
   });
 
   app.get(`${CONSOLE_PATH}/session`, async (c) => {
     const refused = crossSite(c, false);
     if (refused) return refused;
+    // Answers even when the access token needs renewing (`refreshRequired`), so the page learns
+    // its CSRF token and whether another tab already renewed the shared cookie.
     const session = await currentSession(c);
     if (!session) {
       if (readConsoleCookie(c.req.raw, config.resourceUrl))
@@ -408,13 +802,43 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       return fail(c, 401, 'no_session', 'Sign in to the console');
     }
     secure(c, NO_STORE);
-    return c.json({ session: sessionView(session, config) });
+    return c.json({ session: sessionView(session, config, needsRefresh(session)) });
   });
 
-  // Sign out clears the cookie. A session cannot be revoked server-side before it expires (nothing
-  // is stored); the cookie is gone from this browser, and the token's own expiry bounds a copy.
-  // Its audit record is best effort: signing out must always work, so the cookie is cleared even
-  // when the record cannot be stored.
+  // Renews the access token with the sealed refresh token. The page calls it once per browser
+  // (under a Web Lock shared by its tabs) when a request answers `session_refresh_required`.
+  app.post(`${CONSOLE_PATH}/session/refresh`, async (c) => {
+    const refused = crossSite(c, true);
+    if (refused) return refused;
+    const session = await currentSession(c);
+    if (!session) {
+      if (readConsoleCookie(c.req.raw, config.resourceUrl))
+        c.header('Set-Cookie', consoleCookie(config.resourceUrl, null));
+      return fail(c, 401, 'no_session', 'Your console session ended; sign in again');
+    }
+    const csrf = checkCsrf(c, session);
+    if (csrf) return csrf;
+    // Already renewed (by another tab, say): nothing to do, and the refresh token is not spent.
+    if (!needsRefresh(session)) {
+      secure(c, NO_STORE);
+      return c.json({ session: sessionView(session, config, false) });
+    }
+    const outcome = await sharedRefresh(session);
+    if (outcome === 'unavailable') return refreshUnavailable(c);
+    if (outcome === 'ended') {
+      c.header('Set-Cookie', consoleCookie(config.resourceUrl, null));
+      return fail(c, 401, 'no_session', 'Your console session ended; sign in again');
+    }
+    secure(c, NO_STORE);
+    c.header('Set-Cookie', consoleCookie(config.resourceUrl, outcome.sealed, outcome.session.expiresAt - now()));
+    return c.json({ session: sessionView(outcome.session, config, false) });
+  });
+
+  // Sign out clears the cookie and, for a session made through the authorization server, revokes
+  // its refresh token there (best effort, briefly bounded), so a copied cookie cannot renew itself.
+  // Nothing is stored here, so a copy stays usable until its access token expires. The audit
+  // record is best effort too: signing out must always work, so the cookie is cleared even when
+  // the record cannot be stored or the revocation fails.
   app.delete(`${CONSOLE_PATH}/session`, async (c) => {
     const refused = crossSite(c, true);
     if (refused) return refused;
@@ -423,6 +847,9 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       const csrf = checkCsrf(c, session);
       if (csrf) return csrf;
       await deps.audit(sessionPrincipal(session), { action: 'console.session.end', outcome: 'success' });
+      if (session.refreshToken && authorization) {
+        await giveBack(session.refreshToken);
+      }
     }
     secure(c, NO_STORE);
     c.header('Set-Cookie', consoleCookie(config.resourceUrl, null));
@@ -439,6 +866,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
         c.header('Set-Cookie', consoleCookie(config.resourceUrl, null));
       return fail(c, 401, 'no_session', 'Your console session ended; sign in again');
     }
+    if (needsRefresh(session)) return refreshRequired(c);
     if (mutating(method)) {
       const csrf = checkCsrf(c, session);
       if (csrf) return csrf;

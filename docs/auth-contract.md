@@ -685,15 +685,36 @@ be stored the answer is `503 audit_unavailable` with no cookie. Every sign-in at
 token, refused or not, is charged to the person's `api_mutation` limit (`429 rate_limited` with
 `Retry-After`), so a valid token cannot grow the audit log without bound.
 
-**The session.** The token, a random CSRF token and the expiry are sealed into one cookie,
-`__Host-akmcp_console` (`akmcp_console` on loopback HTTP): HttpOnly, `SameSite=Strict`, `Path=/`,
-`Secure` over HTTPS. It expires with the token, or after 8 hours, whichever is first.
+**Sign in with AgentKit.** With `CONSOLE_OAUTH_CLIENT_ID` set, the console is a public client
+(`token_endpoint_auth_method: none`) of the authorization server: authorization code with PKCE
+(S256), `scope=mcp:manage observability:read`, `resource={MCP_RESOURCE_URL}`, redirect URI
+`{resource origin}/console/callback`
+([`console/authorization-server.ts`](../packages/core/src/console/authorization-server.ts)). The
+token it obtains passes exactly the checks, charge and audit of a pasted one. The PKCE verifier and
+`state` travel in a sealed, 10-minute `__Host-akmcp_console_login` cookie (`SameSite=Lax`, since the
+return from the authorization server is a cross-site redirect; it holds no token).
+
+**The session.** The token, a random CSRF token and the expiry (and, after signing in with
+AgentKit, the refresh token) are sealed into one cookie, `__Host-akmcp_console` (`akmcp_console`
+on loopback HTTP): HttpOnly, `SameSite=Strict`, `Path=/`, `Secure` over HTTPS. A pasted token's
+session expires with the token, or after 8 hours, whichever is first. A session with a refresh
+token lasts 8 hours from sign-in. The gateway never renews on its own, because the authorization
+server rotates refresh tokens and revokes the grant when an old one is reused: an API request whose
+access token is expired or within 15 seconds of it answers `401 session_refresh_required` and keeps
+the cookie, and the page renews once per browser through `POST /console/session/refresh` under a
+Web Lock its tabs share, then retries. A renewal keeps the principal and scope rules, needs the same
+subject and is not charged or audited again. A refused renewal ends the session (`401 no_session`);
+an unreachable authorization server answers `503 temporarily_unavailable` and keeps it. Sealed access and refresh tokens must fit one 4,096-byte cookie.
 
 | Route                                                          | Purpose                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /console/session`                                        | Sign in with `{"token": "..."}` (`application/json`, at most 8 KiB, token at most 2,400 characters). Needs a same-origin `Origin`. Answers `201` with the session view (subject, client, scopes, expiry, CSRF token, and the trusted approval page and resource it links decisions to) and sets the cookie |
-| `GET /console/session`                                         | The session view, or `401 no_session`                                                                                                                                                                                                                                                                      |
-| `DELETE /console/session`                                      | Sign out: needs `x-console-csrf`; clears the cookie and records `console.session.end` best effort (the cookie is cleared even when the record cannot be stored, so signing out always works)                                                                                                               |
+| `GET /console/session`                                         | The session view (with `refreshRequired`), or `401 no_session`; never renews                                                                                                                                                                                                                               |
+| `POST /console/session/refresh`                                | Needs a same-origin `Origin` and `x-console-csrf`. Renews the access token with the sealed refresh token when it is expired or within 15 s of it (otherwise changes nothing) and sets the resealed cookie; `401 no_session` and a cleared cookie when refused, `503 temporarily_unavailable` keeping it    |
+| `GET /console/session/options`                                 | `{"authorizationServer": true \| false}`: whether "Sign in with AgentKit" is offered                                                                                                                                                                                                                       |
+| `GET /console/login`                                           | `302` to the authorization endpoint, setting the login cookie; `404` without `CONSOLE_OAUTH_CLIENT_ID`                                                                                                                                                                                                     |
+| `GET /console/callback`                                        | Checks `state` (constant time) and `iss`, exchanges the code, opens the session like `POST /console/session` and answers `303` to `/console`; on any failure `303` to `/console?signin_error={code}` (`CONSOLE_SIGNIN_ERRORS`), never with token material. `404` without `CONSOLE_OAUTH_CLIENT_ID`         |
+| `DELETE /console/session`                                      | Sign out: needs `x-console-csrf`; revokes a sealed refresh token at the revocation endpoint (best effort, at most 3 s), clears the cookie and records `console.session.end` best effort (the cookie is cleared even when the record cannot be stored, so signing out always works)                         |
 | `GET`, `HEAD` `/console/api/v1/{path}`                         | Replayed to `/api/v1/{path}` with the session's token as the bearer, so the route's own scope, separation-of-duties, owner and rate-limit checks apply unchanged. A `401` from the API clears the cookie                                                                                                   |
 | `POST`, `PATCH` `/console/api/v1/{path}` (listed changes only) | Replayed the same way, for the changes listed below only. Needs `x-console-csrf`; never retried by the page. Any other method or path answers `405 method_not_allowed` with `Allow`, and a body field outside the change's list answers `403 field_not_allowed`, both without reaching the API             |
 | `GET /console`, `GET /console/{page}`                          | The app shell (`no-store`); `503` when this build has no console bundle                                                                                                                                                                                                                                    |
@@ -733,7 +754,7 @@ answer `403 forbidden_origin`. Console-only error codes: `401 no_session` (no or
 artifact through the API first and forwards that read's own refusal), `415 unsupported_media_type`,
 `429 rate_limited` (sign-in attempts over the `api_mutation` limit), `503 audit_unavailable` (the
 sign-in could not be recorded, no session opened) and `503 temporarily_unavailable` (token
-verification or the rate limit check is down). Every
+verification, the rate limit check or a session renewal at the authorization server is down). Every
 console answer carries the console CSP, `X-Frame-Options: DENY`, `nosniff` and
 `Referrer-Policy: no-referrer`.
 

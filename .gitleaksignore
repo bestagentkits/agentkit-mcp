@@ -16,3 +16,5 @@ ce971289963f366539d9cadbd2787b8e94a41026:packages/core/test/events/webhook-signa
 ce971289963f366539d9cadbd2787b8e94a41026:packages/core/test/events/webhook-signature.test.ts:generic-api-key:25
 # A synthetic JWT in the audit explorer redaction test (never a real credential), since built at runtime instead.
 1396753c60f2fb785e9160dafbec0cbd84101cfb:packages/core/test/observability/audit-explorer.test.ts:jwt:299
+# The staging console OAuth client id: a public client identifier (PKCE, no secret), not a credential.
+558dd255f1c301fe46389039cf72cfa12be90083:apps/worker/wrangler.jsonc:generic-api-key:66
