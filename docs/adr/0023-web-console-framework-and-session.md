@@ -1,7 +1,7 @@
 # ADR 0023: Web console framework and browser session
 
-Status: accepted for the first, read-only console increment (#64). The owner may revise it before
-the console gains write workflows.
+Status: accepted for the first, read-only console increment (#64); the
+[management workflows addendum](#addendum-management-workflows) widens decision 5 for the second.
 
 ## Context
 
@@ -101,4 +101,72 @@ with pnpm. It must also keep browser authority apart from agent authority
 - Pasting a token is a bootstrap. Signing in with the authorization server needs a registered
   browser client there and is follow-up work.
 - The first increment is read-only, apart from the connection test and catalog refresh that the
-  management API already offers. Approval decisions stay on the authorization server's page.
+  management API already offers. Approval decisions stay on the authorization server's page. The
+  [addendum](#addendum-management-workflows) adds the management workflows.
+
+## Addendum: management workflows
+
+Status: accepted for the second console increment (#64). It widens decision 5; the rest stands.
+
+**Context.** The read-only console sent people back to the REST API for every change. The P0
+management actions that already have documented routes (connections, catalog review, exposure,
+the Attention Inbox) can be offered in the browser without new server authority.
+
+**Decisions.**
+
+1. **An exact change allowlist, with body fields.** `CONSOLE_CHANGES` in `console/routes.ts` lists
+   each change the pages make as a method and an exact `/api/v1` path, and for routes that accept
+   more than the console needs, the only top-level body fields it may send:
+   - connections: `POST /connections` (add, credential sealed by the API), `POST
+     /connections/import/preview` and `/apply`, `PATCH /connections/{id}` with `enabled` only, `POST
+     /connections/{id}/test` and `/refresh`, `POST /connections/{id}/oauth/start` and `/complete`;
+   - catalog review: `PATCH /connections/{id}/tools/{name}` with `enabled`, `approve` and
+     `fingerprint`, `POST /resources/approve` and `POST /prompts/approve`;
+   - exposure: `POST /profiles` with `name`, `mode`, `hybridLimit`, `pinned` and `isDefault`, and
+     `PATCH /profiles/{id}` with `mode`, `hybridLimit` and `pinned`;
+   - Attention Inbox: `POST /observability/incidents/{id}/acknowledge` and `/resolve`, `PATCH
+     /observability/attention/rules/{rule}`.
+
+   Anything else answers `405 method_not_allowed` (with `Allow`) and a body naming another field
+   answers `403 field_not_allowed`, both before the API is reached. So a script in the page still
+   cannot delete a connection, replace its credential, vouch for its annotations or content, change
+   a profile's connection scope or tool allow list, add or remove policies, decide approvals, or
+   touch skills, jobs, artifacts, events or EMA. Each replayed change keeps every check of its own
+   route: `mcp:manage` without `mcp:invoke`, user principals only where the route says so, the
+   `api_mutation` limit and the route's audit. A test in `packages/console` fails when the client
+   names a change the proxy does not replay, or the proxy replays one the client does not use.
+2. **Approvals are listed, never decided, here.** The Approvals page lists the queue with its
+   target, requester, expiry, bound fingerprint and argument digest, and on request reads one
+   approval's detail (risk, whether the definition is still current, redacted arguments; that read is
+   audited by the existing route). Every pending approval links to the trusted approval page,
+   `{APPROVAL_PAGE_URL}/{id}?resource={resource}`, the page an `approval_required` answer names. The
+   session view carries `approvalPageUrl` and `resourceUrl` for that link. `POST
+   /approvals/{id}/decision` stays off the allowlist.
+3. **Changes are sent once.** The client never retries a change. A change that got no answer, or an
+   error page from something between the browser and the gateway, is shown as "outcome unknown"
+   with a reload, never resent. A gateway refusal (`audit_unavailable`, `fingerprint_mismatch`, a
+   409, ...) is shown with its own remedy, since it changed nothing.
+4. **Secrets go in, never come out.** Credential and client-secret fields are password inputs,
+   cleared as soon as the request leaves, whatever the answer; the review step names the header,
+   never its value; the import box is cleared on apply and the preview shows header names only.
+   OAuth runs the existing flow: the console starts it, the person opens the authorization page in
+   a new tab (the console never opens a window itself), and types the one-time confirmation code
+   back. No local command is ever run; stdio entries in an import are refused by the API.
+5. **Onboarding never fabricates readiness.** The Overview checklist (sign in, add, test,
+   authenticate, discover tools, pin, exposure profile) derives every state from a gateway answer;
+   a failed read shows the step as unknown with the reason, a missing scope as locked, and an
+   instance without the gateway module as unavailable.
+6. **Exposure edits start from a fresh read.** Pinning, unpinning and saving the mode re-read
+   `GET /profiles` and patch the stored default, or create a default profile named `default` from
+   the built-in values when none is stored. The policy view on a connection or tool previews the
+   owner's own rules in the gateway's documented order, labelled as a preview: the operator's
+   instance rules and the tool's state also apply, and the gateway decides every call.
+
+**Consequences and gaps.** No migration and no new management route. The bundle grows to about
+105 KiB of JS before compression. Gaps recorded on #64: the console cannot quarantine an approved
+tool on demand (it offers disable; quarantine follows a definition change), there is no explicit
+OAuth renewal route (a refreshable grant renews when used, and Test renews an expired one), the
+catalog keeps only the current definition, so a review cannot show a diff with the approved one,
+profile updates carry no revision precondition, so two simultaneous editors can overwrite each
+other's pins, and the add, import, profile and OAuth routes record their success audit best effort,
+as they did before the console.
