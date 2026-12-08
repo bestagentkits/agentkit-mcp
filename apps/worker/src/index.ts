@@ -116,6 +116,18 @@ export interface Env {
   OBSERVABILITY_ENABLED?: string;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
+  /** Days the scheduled purge keeps security audit records (1 to 3650); defaults to 90. */
+  AUDIT_RETENTION_DAYS?: string;
+  /** Days the purge keeps diagnostic records (1 to the audit retention); defaults to 7. */
+  DIAGNOSTIC_RETENTION_DAYS?: string;
+  /** Days a locally stored trace is kept (1 to 7); defaults to 7. */
+  LOCAL_TRACE_RETENTION_DAYS?: string;
+  /** Most locally stored traces per owner (1 to 250); defaults to 250. */
+  LOCAL_TRACE_MAX_PER_OWNER?: string;
+  /** JSON infrastructure rate card the usage reports estimate cost from; no estimate when unset. */
+  USAGE_RATE_CARD?: string;
+  /** `true` opts this deployment in to the first-party product analytics contribution; off when unset. No receiver exists yet, so nothing is sent. */
+  PRODUCT_ANALYTICS_OPT_IN?: string;
   DEPLOY_ENV?: string;
   APP_VERSION?: string;
   APP_COMMIT?: string;
@@ -205,6 +217,12 @@ function appFor(env: Env): Promise<App> {
     env.MCP_EVENTS_ENABLED,
     env.OBSERVABILITY_ENABLED,
     env.CONSOLE_ENABLED,
+    env.AUDIT_RETENTION_DAYS,
+    env.DIAGNOSTIC_RETENTION_DAYS,
+    env.LOCAL_TRACE_RETENTION_DAYS,
+    env.LOCAL_TRACE_MAX_PER_OWNER,
+    env.USAGE_RATE_CARD,
+    env.PRODUCT_ANALYTICS_OPT_IN,
     env.APP_VERSION,
   ]);
   if (cached?.key === key) return cached.app;

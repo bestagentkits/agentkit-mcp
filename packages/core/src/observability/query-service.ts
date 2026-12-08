@@ -15,7 +15,7 @@ import {
   neutralizeText,
 } from './envelope.js';
 import type { TraceStoreStats } from './trace-store.js';
-import { DEFAULT_TRACE_SAMPLING } from './trace-views.js';
+import { DEFAULT_TRACE_SAMPLING, type TraceSampling } from './trace-views.js';
 import {
   AUDIT_POLL_BACKLOG_SECONDS,
   AUDIT_POLL_INTERVAL_SECONDS,
@@ -77,6 +77,8 @@ export interface ObservabilityServiceOptions {
   eventsEnabled: boolean;
   /** The local request trace store (the Trace Explorer), whose counts the status reports; off when absent. */
   localTraces?: { stats(): TraceStoreStats } | undefined;
+  /** The trace sampling, retention and quota in force; defaults to {@link DEFAULT_TRACE_SAMPLING}. */
+  traceSampling?: TraceSampling | undefined;
 }
 
 /**
@@ -302,6 +304,7 @@ const laterOf = (a: Position, b: Position): Position => (a.at > b.at || (a.at ==
 export function createObservabilityService(options: ObservabilityServiceOptions): ObservabilityService {
   const { db, cursors, retentionDays } = options;
   const diagnosticRetentionDays = Math.min(options.diagnosticRetentionDays ?? 7, retentionDays);
+  const traceSampling = options.traceSampling ?? DEFAULT_TRACE_SAMPLING;
 
   const meta = (window: Window, reasons: PartialReason[]) => {
     if (window.since < options.now() - retentionDays * DAY_MS) reasons.unshift('retention');
@@ -380,10 +383,10 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
       localTraces: {
         storing: options.localTraces !== undefined,
         recording: localTraceRecording(options.localTraces),
-        successSampleRatio: DEFAULT_TRACE_SAMPLING.successSampleRatio,
-        slowThresholdMs: DEFAULT_TRACE_SAMPLING.slowThresholdMs,
-        maxTracesPerOwner: DEFAULT_TRACE_SAMPLING.maxTracesPerOwner,
-        retentionDays: DEFAULT_TRACE_SAMPLING.retentionDays,
+        successSampleRatio: traceSampling.successSampleRatio,
+        slowThresholdMs: traceSampling.slowThresholdMs,
+        maxTracesPerOwner: traceSampling.maxTracesPerOwner,
+        retentionDays: traceSampling.retentionDays,
       },
     };
   }

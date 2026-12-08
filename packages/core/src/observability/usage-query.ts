@@ -2,11 +2,27 @@ import { scrubAuditText } from '../audit/audit.js';
 import type { SqlDatabase, SqlValue } from '../store/sql.js';
 import type { CursorCodec, UsageToolsCursor } from './cursor.js';
 import { detailFieldSql, ERROR_CODE_SQL, neutralizeText } from './envelope.js';
+import {
+  PRODUCT_ANALYTICS_FIELDS,
+  PRODUCT_ANALYTICS_NEVER,
+  PRODUCT_ANALYTICS_SCHEMA,
+  PRODUCT_ANALYTICS_SETTING,
+  type ProductAnalyticsPayload,
+  type ProductAnalyticsState,
+} from './product-analytics.js';
 import { ObservabilityQueryError } from './query-service.js';
 import { TRACE_RETENTION_DAYS } from './trace-views.js';
 import {
+  estimateInfrastructureCost,
+  type PricedFigure,
+  RATEABLE_MEASURES,
+  type RateableMeasure,
+  type UsageRateCard,
+} from './usage-cost.js';
+import {
   minSampleFor,
   USAGE_AVAILABILITY,
+  USAGE_COVERAGE_KINDS,
   USAGE_COVERAGE_REASONS,
   USAGE_DICTIONARY_VERSION,
   USAGE_EVENTS,
@@ -42,6 +58,11 @@ import {
 } from './usage-views.js';
 import { DEFAULT_PAGE_SIZE, type TelemetryStatus } from './views.js';
 
+/** The product analytics control the usage service reports: the opt-in state and its preview. */
+export interface ProductAnalyticsControl extends ProductAnalyticsState {
+  preview: ProductAnalyticsPayload;
+}
+
 const DAY_MS = 86_400_000;
 /** Longest tool name or connection id an answer carries, after scrubbing. */
 const MAX_NAME_LENGTH = 128;
@@ -59,6 +80,14 @@ export interface UsageServiceOptions {
   eventsEnabled: boolean;
   /** Whether request traces are stored locally, so the sampled request figures exist. */
   localTraces: boolean;
+  /** Days a stored trace is kept; defaults to {@link TRACE_RETENTION_DAYS}. */
+  traceRetentionDays?: number;
+  /** The operator's infrastructure rate card; without one, cost stays unknown. */
+  rateCard?: UsageRateCard | undefined;
+  /** The product analytics opt-in and its payload preview. */
+  productAnalytics: () => ProductAnalyticsControl;
+  /** Each retention and quota setting of the local diagnostics, with the value in force and its bounds. */
+  diagnosticSettings: TelemetryControls['localDiagnostics']['settings'];
   /** The telemetry status the controls view reuses (process-level exporter health, never volume). */
   telemetryStatus: () => TelemetryStatus;
 }
@@ -170,6 +199,8 @@ interface Summary {
   skillChanges: number;
   errors: number;
   denials: number;
+  /** Every audit record of the window, of any action. */
+  records: number;
 }
 
 function summarize(rows: readonly SummaryRow[]): Summary {
@@ -188,8 +219,10 @@ function summarize(rows: readonly SummaryRow[]): Summary {
     skillChanges: 0,
     errors: 0,
     denials: 0,
+    records: 0,
   };
   for (const row of rows) {
+    s.records += row.n;
     if (row.outcome === 'error') s.errors += row.n;
     if (row.outcome === 'denied') s.denials += row.n;
     if (row.action === INVOKE) {
@@ -290,6 +323,7 @@ const MEASURES = new Map(USAGE_MEASURES.map((measure) => [measure.id, measure]))
 export function createUsageService(options: UsageServiceOptions): UsageService {
   const { db, retentionDays } = options;
   const diagnosticRetentionDays = Math.min(options.diagnosticRetentionDays, retentionDays);
+  const traceRetentionDays = options.traceRetentionDays ?? TRACE_RETENTION_DAYS;
 
   /** Whether a window starts before a source's retention horizon. */
   const pastRetention = (window: Window, days: number) => window.since < options.now() - days * DAY_MS;
@@ -315,10 +349,67 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
       unit: definition.unit,
       availability,
       provenance: fields.provenance ?? definition.provenance,
-      freshness: availability === 'unavailable' ? 'not_applicable' : (fields.freshness ?? 'live'),
+      freshness: availability === 'unavailable' ? 'not_applicable' : (fields.freshness ?? definition.freshness),
       coverage: { complete: reasons.length === 0 && availability === 'measured', reasons },
       denominator: definition.denominator,
       sampleSize: fields.sampleSize ?? null,
+    };
+  }
+
+  /**
+   * The cost of a report from its figures: an estimate priced with the operator rate card, when one
+   * is configured and something it prices was measured; otherwise unknown. Provider cost is always
+   * unknown, since no authoritative token or billing record reaches the gateway.
+   */
+  function costOf(figures: readonly UsageFigure[]): {
+    estimate: ReturnType<typeof estimateInfrastructureCost> | null;
+    view: UsageReport['cost'];
+  } {
+    const providerUsage = {
+      status: 'unknown' as const,
+      reason:
+        'No upstream result or gateway record carries authoritative token counts, model or billed amount, and the gateway makes no model call, so provider cost is unknown, never inferred',
+    };
+    const card = options.rateCard;
+    if (!card) {
+      return {
+        estimate: null,
+        view: {
+          status: 'unknown',
+          amount: null,
+          currency: null,
+          basis: null,
+          rateVersion: null,
+          complete: false,
+          lines: [],
+          providerUsage,
+          reason:
+            'No infrastructure rate card is configured (USAGE_RATE_CARD) and no provider usage reaches the gateway, so cost is unknown, not zero',
+        },
+      };
+    }
+    const priced = (measure: RateableMeasure): PricedFigure => {
+      const found = figures.find((entry) => entry.measure === measure);
+      if (!found) throw new Error(`no figure for rated measure ${measure}`);
+      return { value: found.value, freshness: found.freshness, reasons: found.coverage.reasons };
+    };
+    const estimate = estimateInfrastructureCost(card, priced);
+    const known = estimate.amount !== null;
+    return {
+      estimate,
+      view: {
+        status: known ? 'estimate' : 'unknown',
+        amount: estimate.amount,
+        currency: known ? card.currency : null,
+        basis: known ? 'estimate' : null,
+        rateVersion: known ? card.version : null,
+        complete: known && estimate.reasons.length === 0,
+        lines: estimate.lines,
+        providerUsage,
+        reason: known
+          ? `Estimated from the operator rate card ${card.version} and the measured figures it prices; an estimate, never a bill, and without provider or model cost`
+          : 'Every figure the rate card prices is unavailable on this instance (its feature is off), so cost is unknown, not zero',
+      },
     };
   }
 
@@ -553,17 +644,24 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
 
     const latency = await percentiles(owner, window);
 
-    let traces: { total: number; search: number; inspect: number } | null = null;
+    let traces: { total: number; search: number; inspect: number; bytes: number } | null = null;
     if (options.localTraces) {
       const toolNameSql = `CASE WHEN json_valid(spans) THEN CASE WHEN json_extract(spans, '$[0].a."mcp.method.name"') = 'tools/call' THEN json_extract(spans, '$[0].a."gen_ai.tool.name"') END END`;
       const row = await db
         .prepare(
-          `SELECT COUNT(*) AS total, SUM(t = 'mcp_search_tools') AS search, SUM(t = 'mcp_get_tool') AS inspect
-             FROM (SELECT ${toolNameSql} AS t FROM trace_summaries WHERE owner = ? AND started_at >= ? AND started_at < ?)`,
+          `SELECT COUNT(*) AS total, SUM(t = 'mcp_search_tools') AS search, SUM(t = 'mcp_get_tool') AS inspect,
+                  COALESCE(SUM(b), 0) AS bytes
+             FROM (SELECT ${toolNameSql} AS t, length(CAST(spans AS BLOB)) AS b
+                     FROM trace_summaries WHERE owner = ? AND started_at >= ? AND started_at < ?)`,
         )
         .bind(owner, window.since, window.until)
-        .first<{ total: number; search: number | null; inspect: number | null }>();
-      traces = { total: row?.total ?? 0, search: row?.search ?? 0, inspect: row?.inspect ?? 0 };
+        .first<{ total: number; search: number | null; inspect: number | null; bytes: number }>();
+      traces = {
+        total: row?.total ?? 0,
+        search: row?.search ?? 0,
+        inspect: row?.inspect ?? 0,
+        bytes: row?.bytes ?? 0,
+      };
     }
 
     const { results: jobRows } = await db
@@ -597,7 +695,7 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
 
     const executed = s.succeeded + s.toolError + s.failed;
     const traceReasons: UsageCoverageReason[] = traces
-      ? ['sampled', ...(pastRetention(window, TRACE_RETENTION_DAYS) ? (['retention'] as const) : [])]
+      ? ['sampled', ...(pastRetention(window, traceRetentionDays) ? (['retention'] as const) : [])]
       : ['feature_off'];
     const traceFigure = (measure: string, value: number | undefined) =>
       figure(measure, traces ? (value ?? 0) : null, { freshness: 'after_response', reasons: traceReasons });
@@ -650,8 +748,32 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
       ),
       figure('artifacts.created', artifacts?.n ?? 0, { reasons: ['expires'] }),
       figure('artifacts.bytes', artifacts?.bytes ?? 0, { reasons: ['expires'] }),
+      figure('overhead.audit_records', s.records, { reasons: errorReasons }),
+      figure('overhead.stored_trace_bytes', traces ? traces.bytes : null, {
+        reasons: traces
+          ? ['expires', ...(pastRetention(window, traceRetentionDays) ? (['retention'] as const) : [])]
+          : ['feature_off'],
+      }),
+      figure('overhead.instrumentation_ms', null, { reasons: ['not_recorded'] }),
+      figure('overhead.otlp_export', null, { reasons: ['not_recorded'] }),
+      ...[
+        'tokens.input',
+        'tokens.output',
+        'tokens.cache',
+        'tokens.reasoning',
+        'routing.decisions',
+        'routing.fallbacks',
+      ].map((measure) => figure(measure, null, { reasons: ['not_recorded'] })),
       figure('cost.attributed', null, { reasons: ['not_recorded'] }),
     ];
+    const cost = costOf(figures);
+    figures.push(
+      figure('cost.infrastructure_estimate', cost.estimate?.amount ?? null, {
+        freshness: cost.estimate?.freshness ?? 'live',
+        reasons: cost.estimate ? cost.estimate.reasons : ['not_configured'],
+      }),
+      figure('cost.per_accepted_task', null, { reasons: ['not_recorded'] }),
+    );
 
     let comparison: UsageReport['comparison'] = null;
     if (input.compare === 'previous') {
@@ -695,15 +817,7 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
         denied: row.denied,
       })),
       comparison,
-      cost: {
-        status: 'unknown',
-        amount: null,
-        currency: null,
-        basis: null,
-        rateVersion: null,
-        reason:
-          'No provider usage (tokens, model, billed amount) reaches the gateway and no infrastructure rate is documented, so cost is unknown, not zero',
-      },
+      cost: cost.view,
       partial: partialReasons.length > 0,
       partialReasons,
     };
@@ -782,15 +896,24 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
       units: [...USAGE_UNITS],
       availability: [...USAGE_AVAILABILITY],
       coverageReasons: [...USAGE_COVERAGE_REASONS],
+      coverageKinds: [...USAGE_COVERAGE_KINDS],
       percentiles: USAGE_PERCENTILES.map((q) => ({ percentile: q, minSampleSize: minSampleFor(q) })),
       measures: USAGE_MEASURES.map((measure) => ({ ...measure, caveats: [...measure.caveats] })),
       events: USAGE_EVENTS.map((event) => ({ ...event, fields: [...event.fields], measures: [...event.measures] })),
       neverRead: [...USAGE_NEVER_READ],
+      rateableMeasures: [...RATEABLE_MEASURES],
+      productAnalytics: {
+        schema: PRODUCT_ANALYTICS_SCHEMA,
+        fields: PRODUCT_ANALYTICS_FIELDS.map((field) => ({ ...field })),
+        never: [...PRODUCT_ANALYTICS_NEVER],
+      },
     };
   }
 
   function controls(): TelemetryControls {
     const status = options.telemetryStatus();
+    const analytics = options.productAnalytics();
+    const card = options.rateCard;
     return {
       schema: USAGE_SCHEMA,
       localDiagnostics: {
@@ -799,26 +922,40 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
         diagnosticRetentionDays,
         localTraces: status.localTraces,
         configuredBy: 'operator_env',
+        settings: options.diagnosticSettings.map((setting) => ({ ...setting })),
       },
       otlpExport: {
         collector: status.collector,
         traces: status.traces,
         metrics: status.metrics,
         logs: status.logs,
+        enabled: status.traces.exporting || status.metrics.exporting || status.logs.exporting,
         configuredBy: 'operator_env',
       },
       productAnalytics: {
         enabled: false,
+        optedIn: analytics.optedIn,
         receiver: null,
         outboundCalls: false,
-        configurable: false,
-        description:
-          'This gateway has no product analytics: no receiver, no collection and no outbound call, on fresh installs, upgrades and self-hosted instances alike. Turning OTLP export off never affects local diagnostics or audit',
+        configurable: true,
+        setting: PRODUCT_ANALYTICS_SETTING,
+        reason: analytics.reason,
+        preview: analytics.preview,
+        description: analytics.optedIn
+          ? 'The operator opted this deployment in, but no first-party product analytics receiver exists, so nothing is collected, queued or sent. The preview shows the aggregate-only contribution it would make; a receiver can only be added by a reviewed code change after a privacy review'
+          : 'Off: this deployment is not opted in (PRODUCT_ANALYTICS_OPT_IN), the default on fresh installs, upgrades and self-hosted instances alike. Nothing is collected or sent, and no receiver exists. Turning OTLP export or product analytics off never affects local diagnostics or audit',
+      },
+      costAttribution: {
+        setting: 'USAGE_RATE_CARD',
+        rateCard: card
+          ? { currency: card.currency, version: card.version, rates: card.rates.map((rate) => ({ ...rate })) }
+          : null,
+        providerUsage: 'unknown',
       },
       changes: {
         api: null,
         description:
-          'Retention, local trace storage and OTLP export are set by the operator in the environment (OBSERVABILITY_ENABLED, OTEL_* variables, gateway module options) and take effect on restart or redeploy; no route or tool changes them',
+          'Retention, trace quota, OTLP export, the rate card and the product analytics opt-in are set by the operator in the environment (AUDIT_RETENTION_DAYS, DIAGNOSTIC_RETENTION_DAYS, LOCAL_TRACE_RETENTION_DAYS, LOCAL_TRACE_MAX_PER_OWNER, OTEL_* variables, USAGE_RATE_CARD, PRODUCT_ANALYTICS_OPT_IN) or gateway module options and take effect on restart or redeploy; no route or tool changes them',
       },
     };
   }

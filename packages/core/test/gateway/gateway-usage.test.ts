@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { createGatewayHarness, payload } from './gateway-harness.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { UPSTREAM_URL } from '../upstream/fake-upstream.js';
+import { countRows, createGatewayHarness, payload } from './gateway-harness.js';
 
 const ON = { OBSERVABILITY_ENABLED: 'true' };
 const READ = 'observability:read';
@@ -186,5 +187,114 @@ describe('usage analytics surface', () => {
       expect(res.status, path).toBe(404);
       expect(res.json.error).toBe('observability_disabled');
     }
+  });
+});
+
+describe('telemetry controls and cost attribution', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const RATE_CARD = JSON.stringify({
+    currency: 'USD',
+    version: 'infra-2026-12',
+    rates: { 'tools.invoke.executed': 0.01, 'overhead.audit_records': 0.001 },
+  });
+
+  it('sends no product analytics, opted in or not, and applies each control setting', async () => {
+    const globalFetch = vi.spyOn(globalThis, 'fetch');
+    for (const optedIn of [false, true]) {
+      const outbound: string[] = [];
+      const otlp: string[] = [];
+      const env: Record<string, string> = optedIn
+        ? {
+            ...ON,
+            PRODUCT_ANALYTICS_OPT_IN: 'true',
+            AUDIT_RETENTION_DAYS: '30',
+            DIAGNOSTIC_RETENTION_DAYS: '3',
+            LOCAL_TRACE_RETENTION_DAYS: '2',
+            LOCAL_TRACE_MAX_PER_OWNER: '3',
+            USAGE_RATE_CARD: RATE_CARD,
+          }
+        : ON;
+      const h = await createGatewayHarness(
+        env,
+        {},
+        {
+          // Every request is stored, so the per-owner trace quota decides what stays.
+          traceStore: { random: () => 0 },
+          intercept: (request) => {
+            outbound.push(new URL(request.url).host);
+            return undefined;
+          },
+          otlpFetch: async (input) => {
+            otlp.push(String(input));
+            return new Response(null, { status: 204 });
+          },
+        },
+      );
+      expect((await h.addConnection(await h.token(MANAGE))).status).toBe(201);
+      const agent = await h.mcp(await h.token(AGENT));
+      for (let i = 0; i < 5; i++) {
+        await agent.callTool({ name: 'mcp_call_tool', arguments: { server: 'upstream', tool: 'echo', arguments: {} } });
+      }
+      const bearer = await h.token(READ);
+      const controls = await rest(h, '/telemetry/controls', bearer);
+      const { qs } = windowOf();
+      const report = await rest(h, `/usage?${qs}`, bearer);
+
+      // Nothing left the gateway but the calls to the configured upstream: no analytics, no collector.
+      expect(new Set(outbound)).toEqual(new Set([new URL(UPSTREAM_URL).host]));
+      expect(otlp).toEqual([]);
+      expect(controls.productAnalytics).toMatchObject({
+        enabled: false,
+        optedIn,
+        receiver: null,
+        outboundCalls: false,
+        reason: optedIn ? 'no_receiver' : 'not_opted_in',
+      });
+      expect(JSON.stringify(controls.productAnalytics.preview)).not.toMatch(/user-1|client-1|upstream|gw\.test/);
+
+      const settings = Object.fromEntries(
+        (controls.localDiagnostics.settings as { name: string; value: number }[]).map((entry) => [
+          entry.name,
+          entry.value,
+        ]),
+      );
+      expect(settings).toEqual(
+        optedIn
+          ? {
+              AUDIT_RETENTION_DAYS: 30,
+              DIAGNOSTIC_RETENTION_DAYS: 3,
+              LOCAL_TRACE_RETENTION_DAYS: 2,
+              LOCAL_TRACE_MAX_PER_OWNER: 3,
+            }
+          : {
+              AUDIT_RETENTION_DAYS: 90,
+              DIAGNOSTIC_RETENTION_DAYS: 7,
+              LOCAL_TRACE_RETENTION_DAYS: 7,
+              LOCAL_TRACE_MAX_PER_OWNER: 250,
+            },
+      );
+      expect(controls.localDiagnostics.localTraces).toMatchObject(
+        optedIn ? { maxTracesPerOwner: 3, retentionDays: 2 } : { maxTracesPerOwner: 250, retentionDays: 7 },
+      );
+      expect(report.retentionDays).toBe(optedIn ? 30 : 90);
+      // The trace writes enforce the configured per-owner quota.
+      const stored = await countRows(h, 'SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ?', 'user-1');
+      if (optedIn) expect(stored).toBeLessThanOrEqual(3);
+      else expect(stored).toBeGreaterThan(3);
+
+      if (optedIn) {
+        expect(controls.costAttribution.rateCard).toMatchObject({ currency: 'USD', version: 'infra-2026-12' });
+        expect(report.cost).toMatchObject({ status: 'estimate', currency: 'USD', rateVersion: 'infra-2026-12' });
+        const executed = figure(report, 'tools.invoke.executed') ?? 0;
+        const records = figure(report, 'overhead.audit_records') ?? 0;
+        expect(executed).toBe(5);
+        expect(report.cost.amount).toBeCloseTo(executed * 0.01 + records * 0.001, 9);
+      } else {
+        expect(controls.costAttribution.rateCard).toBeNull();
+        expect(report.cost.status).toBe('unknown');
+      }
+    }
+    expect(globalFetch).not.toHaveBeenCalled();
   });
 });

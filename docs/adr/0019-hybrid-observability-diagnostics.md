@@ -559,6 +559,8 @@ no existing tool or route changed shape. This increment is backend only.
 - **Cost.** No measured provider usage (tokens, model, billed amount) reaches the gateway and no
   infrastructure rate is documented in the codebase, so `cost` is `status: "unknown"` with null
   amount, currency, basis and rate version, never an estimate or 0.
+  [Superseded](#addendum-usage-cost-attribution-and-separate-telemetry-controls) by the operator
+  rate card estimate.
 
 ### Export
 
@@ -843,6 +845,98 @@ default": no option includes them.
   (threat model B2a).
 - **Snapshot removal by the owner.** Deleting the snapshot artifact through the artifact API ends
   recipients' access (`410 share_unavailable`) without revoking the share.
+
+## Addendum: usage cost attribution and separate telemetry controls
+
+The second usage increment, under the same flag, scope, rate limit, charge and sealed cursors. No
+route or tool was added and no field was removed; the usage answers, the dictionary and the controls
+view gained fields and enum values, which the dictionary's compatibility rule allows, so `usage/v1`
+stays at version 1. No migration, no stored rollup and no write on any request.
+
+### Cost attribution
+
+- **Operator rate card.** `USAGE_RATE_CARD` (off by default) is JSON with an ISO 4217 `currency`, a
+  `version` label and unit `rates` for figures the gateway measures per owner: tool calls attempted
+  and executed, jobs created, MCP Events deliveries delivered and dead, artifacts created and their
+  bytes, audit records and stored trace bytes ([`usage-cost.ts`](../../packages/core/src/observability/usage-cost.ts)).
+  Requests (only sampled traces exist) and OTLP export (counted per process across every owner) are
+  not measured per owner, so startup refuses a card that prices them, as it refuses malformed cards
+  and rates outside 0 to 1,000,000.
+- **Estimate, never a bill.** With a card, `cost` is `status: "estimate"`, `basis: "estimate"`, the
+  card's currency and `rateVersion`, one line per rate (quantity, unit rate, amount) and
+  `complete: false` whenever a priced figure may miss activity (artifacts and jobs expire, audit is
+  best effort), so the amount is a lower bound. A priced figure that is unavailable has a null
+  amount; with none measured, cost stays `unknown`. `cost.infrastructure_estimate` carries the same
+  amount with availability `estimated` and provenance `rate_card`; without a card it is null with
+  coverage `not_configured`. Amounts are rounded to 12 significant digits so float noise never
+  shows.
+- **Provider cost stays unknown.** An audit of the gateway found no upstream result field, audit
+  detail, trace attribute or Decision Layer record carrying token counts, model or billed amount,
+  and the gateway makes no model call. `tokens.input`, `tokens.output`, `tokens.cache` and
+  `tokens.reasoning` are therefore unavailable, `cost.providerUsage` is always `unknown`, and
+  `cost.attributed` (measured or billed cost) stays null. Nothing is inferred.
+- **Overhead.** `overhead.audit_records` (every audit and diagnostic record of the owner in the
+  window, from the existing summary pass) and `overhead.stored_trace_bytes` (the byte length of the
+  owner's stored span lists, a column added to the existing trace read) measure the storage the
+  audit and local traces add, with no new statement: a report is still at most 8 statements.
+  Instrumentation time and OTLP export volume are unavailable: the gateway does not time its own
+  instrumentation, and the exporter counts per process across owners and keeps nothing durable.
+- **Cost per accepted task** (`cost.per_accepted_task`) is unavailable until authoritative task
+  acceptance exists (Project Tasks).
+
+### Coverage honesty
+
+Every measure now states its `freshness` and a `coverage` kind: `complete` (0 means none happened),
+`lower_bound` (records can be dropped or removed; 0 means none recorded), `sample`, `estimate`, or
+`none` (always null, never 0), and an unavailable measure's caveats say why. A test checks the
+kinds against availability and that every lower bound names a caveat, and the
+[usage data dictionary](../usage-data-dictionary.md) lists both per measure. Decision Layer
+`routing.decisions` and `routing.fallbacks` are listed as unavailable: this gateway has no Decision
+Layer and receives no routing records.
+
+### Three separate controls
+
+1. **Security audit and local diagnostics**, always on. Their retention and quotas are now set
+   individually in the environment: `AUDIT_RETENTION_DAYS` (1 to 3650, default 90) and
+   `DIAGNOSTIC_RETENTION_DAYS` (1 to the audit retention, default 7) feed the existing module
+   retention, so the scheduled purge, `purgeExpired`, every observability answer and the usage
+   coverage read the same windows; a `createGatewayModule` option still wins.
+   `LOCAL_TRACE_RETENTION_DAYS` (1 to 7) and `LOCAL_TRACE_MAX_PER_OWNER` (1 to 250) can only
+   shorten or shrink the trace defaults, enforced by each trace write. The purge runs the same
+   statements with different cutoffs, so the cron path gains no query and its budget constants are
+   unchanged. `localDiagnostics.settings` lists each setting with its value, default and bounds.
+2. **OTLP export** (#62) is reflected unchanged, plus `enabled` when any signal exports.
+3. **First-party product analytics contribution**, off by default and never enabled implicitly.
+   `PRODUCT_ANALYTICS_OPT_IN=true` is the explicit, per-deployment operator opt-in. No first-party
+   receiver exists and none was invented, so even an opted-in instance collects, queues and sends
+   nothing: the view reports `enabled: false`, `receiver: null`, `outboundCalls: false` and
+   `reason` (`not_opted_in` or `no_receiver`), with a `preview` of the exact payload
+   ([`product-analytics.ts`](../../packages/core/src/observability/product-analytics.ts)).
+   `product-analytics/v1` holds a UTC week, a plain release version (else `other`), feature
+   switches and buckets of instance-wide weekly volume; no ids, names, hosts, settings,
+   arguments, exact counts or timestamps, and no stable cross-instance id. The buckets are null in
+   every preview and never computed: they are instance-wide, which no `observability:read` answer
+   may show. A per-user opt-in is not needed while the payload holds nothing per user. No sender
+   object exists either: with no destination it would have nothing to do, so the guarantee is
+   tested end to end instead, with the gateway run opted in and out and every outbound request
+   recorded.
+
+`costAttribution` shows the rate card in force. Settings stay operator environment only and take
+effect on restart or redeploy; no route or tool changes them, so no audited write path is added.
+
+### Gaps
+
+- **Product analytics receiver.** Sending waits for a privacy review that decides whether a
+  receiver is needed and, if so, its destination, retention, deletion and rate limit; it lands as a
+  reviewed code change, never a setting.
+- **Per-request totals.** Requests are still not counted per request, so they cannot be priced.
+- **OTLP export and collector cost** are not attributable per owner; the collector bills the
+  operator directly.
+- **Provider tokens and Decision Layer measures** wait for an authoritative source.
+- **Cost per accepted task** waits for Project Tasks acceptance evidence.
+- **Settings UI, admin write API and CLI** are not part of this increment; the Dashboard and the
+  `ak` CLI read the same view.
+- **Open: the 31-day D1 benchmark** from the first increment still applies.
 
 ## Consequences
 

@@ -510,16 +510,24 @@ requests ([ADR 0019](adr/0019-hybrid-observability-diagnostics.md#addendum-trace
 
 `/usage` reports the caller's own usage over a window of at most 31 days (default 7), computed on
 read from the caller's own records; every figure carries unit, provenance, freshness and coverage,
-an unrecorded figure is `null` (never 0) and cost is `unknown`. `/usage/tools` pages per-tool counts
+an unrecorded figure is `null` (never 0). Cost is an `estimate` from the operator's infrastructure
+rate card (`USAGE_RATE_CARD`) labelled with its currency and version, never a bill, or `unknown`
+without one; provider token cost is always `unknown`. `/usage/tools` pages per-tool counts
 (at most 200 tools) with a cursor sealed under its own purpose and bound to owner, window and
 filters (`400 invalid_cursor` otherwise). `/usage/export` answers the same report as sanitized CSV or
 JSON text; it holds aggregates only, never records, so it needs no separate export scope.
-`/telemetry/controls` is read-only: no route or tool changes telemetry settings, and product
-analytics is reported off and absent. No usage answer carries instance-wide counts, other owners'
-data or their times, and its buckets are UTC days. `since` and `until` are the caller's to choose to
+`/telemetry/controls` is read-only: no route or tool changes telemetry settings, which stay
+operator environment only (retention and trace quota, OTLP export, the rate card and the product
+analytics opt-in), so these routes add no write path. Product analytics is off unless the operator
+sets `PRODUCT_ANALYTICS_OPT_IN=true`, and even then nothing is sent, because no receiver exists; its
+payload preview holds configuration-derived switches only, never ids, names or counts, and the
+volume aggregates it defines are never computed for an `observability:read` caller. No usage
+answer carries instance-wide counts, other owners' data or their times, and its buckets are UTC
+days. `since` and `until` are the caller's to choose to
 the millisecond, so a caller may narrow the window down to individual calls of their own, which
 `observability_search_logs` already shows exactly
-([ADR 0019](adr/0019-hybrid-observability-diagnostics.md#addendum-usage-analytics-and-telemetry-controls)).
+([ADR 0019](adr/0019-hybrid-observability-diagnostics.md#addendum-usage-analytics-and-telemetry-controls),
+[cost and controls addendum](adr/0019-hybrid-observability-diagnostics.md#addendum-usage-cost-attribution-and-separate-telemetry-controls)).
 
 `/health/snapshot` reports liveness, readiness, a gateway-wide aggregate without counts, other
 owners' ids or times finer than the minute, and the caller's functional signals, each `healthy`,

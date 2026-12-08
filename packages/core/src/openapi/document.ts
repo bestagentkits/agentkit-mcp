@@ -1466,7 +1466,7 @@ const TRACE_STORAGE = `Traces are stored locally, sampled and capped: requests a
 const USAGE_CHARGE = `A report costs ${USAGE_REPORT_UNITS_PER_WEEK} \`observability_query\` units per started 7 days of its window, plus one per started 7 days of the comparison window (\`compare=previous\`); 429 \`rate_limited\` with \`Retry-After\` when the limit has no room for them.`;
 const USAGE_WINDOW = `\`since\` and \`until\` are RFC 3339 date-times (any offset; answers are UTC). \`until\` defaults to now and never passes it, \`since\` to ${DEFAULT_USAGE_WINDOW_DAYS} days before \`until\`, and one usage window spans at most ${MAX_USAGE_WINDOW_DAYS} days.`;
 const USAGE_FIGURES =
-  "Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0), and cost stays unknown.";
+  "Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0). Cost is an estimate from the operator infrastructure rate card (`USAGE_RATE_CARD`) when one is configured, never a bill, else unknown; provider token cost is always unknown.";
 
 /** The read-only diagnostics API (`observability:read`); every answer is the token subject's own. */
 const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
@@ -1655,7 +1655,8 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
     path: '/observability/telemetry/controls',
     operationId: 'getObservabilityTelemetryControls',
     tag: 'observability',
-    summary: 'Show local diagnostics, OTLP export and product analytics (off and absent) in one view',
+    summary:
+      'Show local diagnostics, OTLP export, product analytics (opt-in, never sent) and the rate card in one view',
     description: `Read-only: settings are operator environment only. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_telemetry_controls\`.`,
     access: 'observability',
     ok: { 200: 'TelemetryControls' },

@@ -99,6 +99,63 @@ describe('parseConfig SCHEDULED_REFRESH_LIMIT', () => {
   });
 });
 
+describe('parseConfig local diagnostics retention and quotas', () => {
+  it('leaves every setting unset by default, so the gateway defaults apply', () => {
+    const config = parseConfig(base, { version: '1' });
+    expect(config.auditRetentionDays).toBeUndefined();
+    expect(config.diagnosticRetentionDays).toBeUndefined();
+    expect(config.localTraceRetentionDays).toBeUndefined();
+    expect(config.localTraceMaxPerOwner).toBeUndefined();
+    expect(config.productAnalyticsOptIn).toBe(false);
+  });
+
+  it('accepts each setting within its bounds', () => {
+    const config = parseConfig(
+      {
+        ...base,
+        AUDIT_RETENTION_DAYS: '30',
+        DIAGNOSTIC_RETENTION_DAYS: '30',
+        LOCAL_TRACE_RETENTION_DAYS: ' 3 ',
+        LOCAL_TRACE_MAX_PER_OWNER: '50',
+      },
+      { version: '1' },
+    );
+    expect(config).toMatchObject({
+      auditRetentionDays: 30,
+      diagnosticRetentionDays: 30,
+      localTraceRetentionDays: 3,
+      localTraceMaxPerOwner: 50,
+    });
+    expect(parseConfig({ ...base, AUDIT_RETENTION_DAYS: '3650' }, { version: '1' }).auditRetentionDays).toBe(3650);
+  });
+
+  it('refuses values outside the bounds the purge and trace writes keep', () => {
+    const refused: [Record<string, string>, string][] = [
+      [{ AUDIT_RETENTION_DAYS: '0' }, 'AUDIT_RETENTION_DAYS must be a whole number of days from 1 to 3650'],
+      [{ AUDIT_RETENTION_DAYS: '3651' }, 'AUDIT_RETENTION_DAYS must be a whole number of days from 1 to 3650'],
+      [{ AUDIT_RETENTION_DAYS: '7.5' }, 'AUDIT_RETENTION_DAYS must be a whole number of days from 1 to 3650'],
+      [
+        { DIAGNOSTIC_RETENTION_DAYS: '91' },
+        'DIAGNOSTIC_RETENTION_DAYS must not exceed the audit retention (AUDIT_RETENTION_DAYS, 90 days)',
+      ],
+      [
+        { AUDIT_RETENTION_DAYS: '10', DIAGNOSTIC_RETENTION_DAYS: '11' },
+        'DIAGNOSTIC_RETENTION_DAYS must not exceed the audit retention (AUDIT_RETENTION_DAYS, 10 days)',
+      ],
+      // Local trace settings may only shorten or shrink the defaults.
+      [{ LOCAL_TRACE_RETENTION_DAYS: '8' }, 'LOCAL_TRACE_RETENTION_DAYS must be a whole number of days from 1 to 7'],
+      [
+        { LOCAL_TRACE_MAX_PER_OWNER: '251' },
+        'LOCAL_TRACE_MAX_PER_OWNER must be a whole number of traces from 1 to 250',
+      ],
+      [{ LOCAL_TRACE_MAX_PER_OWNER: '-1' }, 'LOCAL_TRACE_MAX_PER_OWNER must be a whole number of traces from 1 to 250'],
+    ];
+    for (const [env, message] of refused) {
+      expect(() => parseConfig({ ...base, ...env }, { version: '1' }), JSON.stringify(env)).toThrow(message);
+    }
+  });
+});
+
 describe('parseConfig SCHEDULED_RUN_BUDGET', () => {
   it('leaves the plan to the free default when unset or empty', () => {
     expect(parseConfig(base, { version: '1' }).scheduledRunBudget).toBeUndefined();

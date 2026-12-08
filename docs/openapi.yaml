@@ -7456,7 +7456,7 @@ paths:
       tags:
         - observability
       summary: "Report the caller's own usage over a window, optionally compared with the window before"
-      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0), and cost stays unknown. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). A report costs 3 `observability_query` units per started 7 days of its window, plus one per started 7 days of the comparison window (`compare=previous`); 429 `rate_limited` with `Retry-After` when the limit has no room for them. Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_usage`."
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0). Cost is an estimate from the operator infrastructure rate card (`USAGE_RATE_CARD`) when one is configured, never a bill, else unknown; provider token cost is always unknown. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). A report costs 3 `observability_query` units per started 7 days of its window, plus one per started 7 days of the comparison window (`compare=previous`); 429 `rate_limited` with `Retry-After` when the limit has no room for them. Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_usage`."
       security:
         - bearerAuth:
             - "observability:read"
@@ -7797,7 +7797,7 @@ paths:
       operationId: getObservabilityTelemetryControls
       tags:
         - observability
-      summary: "Show local diagnostics, OTLP export and product analytics (off and absent) in one view"
+      summary: "Show local diagnostics, OTLP export, product analytics (opt-in, never sent) and the rate card in one view"
       description: "Read-only: settings are operator environment only. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_telemetry_controls`."
       security:
         - bearerAuth:
@@ -13492,6 +13492,7 @@ components:
                 enum:
                   - measured
                   - sampled
+                  - estimated
                   - unavailable
               provenance:
                 type: string
@@ -13501,6 +13502,7 @@ components:
                   - jobs
                   - event_deliveries
                   - artifacts
+                  - rate_card
                   - none
                 description: "The operational record the figure is read from"
               freshness:
@@ -13527,6 +13529,7 @@ components:
                         - feature_off
                         - not_recorded
                         - insufficient_sample
+                        - not_configured
                 required:
                   - complete
                   - reasons
@@ -13757,16 +13760,84 @@ components:
               type: string
               enum:
                 - unknown
-              description: "Always `unknown` today: no measured provider usage or documented rate exists"
+                - estimate
+              description: "`estimate`: priced from measured figures with the operator rate card (`USAGE_RATE_CARD`); `unknown`: no rate card, or nothing it prices was measured. Never a billed amount"
             amount:
-              type: "null"
+              description: "The estimate; null while unknown, never 0 in place of unknown"
+              type:
+                - number
+                - "null"
             currency:
-              type: "null"
+              description: "ISO 4217 code of the rate card; null while unknown"
+              type:
+                - string
+                - "null"
             basis:
-              type: "null"
-              description: "`measured` or `estimate` once a source exists; null while unknown"
+              anyOf:
+                - type: string
+                  enum:
+                    - estimate
+                - type: "null"
+              description: "`estimate` when there is an amount; never `billed`"
             rateVersion:
-              type: "null"
+              description: "The rate card's version: the provenance of the estimate"
+              type:
+                - string
+                - "null"
+            complete:
+              type: boolean
+              description: "False when a priced figure may leave out activity or is unavailable, so the amount is a lower bound"
+            lines:
+              type: array
+              items:
+                type: object
+                properties:
+                  measure:
+                    type: string
+                    enum:
+                      - tools.invoke.attempted
+                      - tools.invoke.executed
+                      - jobs.created
+                      - events.deliveries.delivered
+                      - events.deliveries.dead
+                      - artifacts.created
+                      - artifacts.bytes
+                      - overhead.audit_records
+                      - overhead.stored_trace_bytes
+                    description: "The measured figure this rate prices"
+                  quantity:
+                    description: "The figure; null when it is unavailable (its feature is off)"
+                    type:
+                      - number
+                      - "null"
+                  unitRate:
+                    type: number
+                    description: "Price of one unit, in the rate card's currency"
+                  amount:
+                    description: "quantity times unitRate; null when the quantity is unavailable"
+                    type:
+                      - number
+                      - "null"
+                required:
+                  - measure
+                  - quantity
+                  - unitRate
+                  - amount
+                additionalProperties: false
+              description: "One line per rate of the card, in its order; empty without a card"
+            providerUsage:
+              type: object
+              properties:
+                status:
+                  type: string
+                  const: unknown
+                reason:
+                  type: string
+              required:
+                - status
+                - reason
+              additionalProperties: false
+              description: "Provider and model token cost: unknown, since no authoritative token or billing record reaches the gateway"
             reason:
               type: string
           required:
@@ -13775,9 +13846,12 @@ components:
             - currency
             - basis
             - rateVersion
+            - complete
+            - lines
+            - providerUsage
             - reason
           additionalProperties: false
-          description: "Cost attribution. Unknown cost stays unknown: never estimated from inferred billing and never zero"
+          description: "Cost attribution. An infrastructure estimate from the operator rate card only, never a bill; provider cost stays unknown and unknown is never zero"
         partial:
           type: boolean
         partialReasons:
@@ -13940,6 +14014,10 @@ components:
           type: array
           items:
             type: string
+        coverageKinds:
+          type: array
+          items:
+            type: string
         percentiles:
           type: array
           items:
@@ -13986,13 +14064,30 @@ components:
                   - jobs
                   - event_deliveries
                   - artifacts
+                  - rate_card
                   - none
               availability:
                 type: string
                 enum:
                   - measured
                   - sampled
+                  - estimated
                   - unavailable
+              freshness:
+                type: string
+                enum:
+                  - live
+                  - after_response
+                  - not_applicable
+              coverage:
+                type: string
+                enum:
+                  - complete
+                  - lower_bound
+                  - sample
+                  - estimate
+                  - none
+                description: "`complete` (0 means none happened), `lower_bound` (records can be dropped or removed), `sample`, `estimate` or `none` (always null, never 0)"
               caveats:
                 type: array
                 items:
@@ -14005,6 +14100,8 @@ components:
               - denominator
               - provenance
               - availability
+              - freshness
+              - coverage
               - caveats
             additionalProperties: false
         events:
@@ -14022,6 +14119,7 @@ components:
                   - jobs
                   - event_deliveries
                   - artifacts
+                  - rate_card
                   - none
               fields:
                 type: array
@@ -14041,16 +14139,56 @@ components:
           type: array
           items:
             type: string
+        rateableMeasures:
+          type: array
+          items:
+            type: string
+          description: "The measures USAGE_RATE_CARD may price"
+        productAnalytics:
+          type: object
+          properties:
+            schema:
+              type: string
+              const: product-analytics/v1
+            fields:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  type:
+                    type: string
+                  description:
+                    type: string
+                required:
+                  - name
+                  - type
+                  - description
+                additionalProperties: false
+            never:
+              type: array
+              items:
+                type: string
+          required:
+            - schema
+            - fields
+            - never
+          additionalProperties: false
+          description: "The exact aggregate-only payload a product analytics contribution would hold"
       required:
         - schema
         - dictionaryVersion
         - units
         - availability
         - coverageReasons
+        - coverageKinds
         - percentiles
         - measures
         - events
         - neverRead
+        - rateableMeasures
+        - productAnalytics
       additionalProperties: false
     TelemetryControls:
       type: object
@@ -14122,12 +14260,38 @@ components:
             configuredBy:
               type: string
               const: operator_env
+            settings:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    description: "The environment setting"
+                  value:
+                    type: integer
+                    description: "The value in force"
+                  default:
+                    type: integer
+                  min:
+                    type: integer
+                  max:
+                    type: integer
+                required:
+                  - name
+                  - value
+                  - default
+                  - min
+                  - max
+                additionalProperties: false
+              description: "Each retention and quota, individually set in the environment: the scheduled purge and every trace write honour them with the statements they already run"
           required:
             - enabled
             - auditRetentionDays
             - diagnosticRetentionDays
             - localTraces
             - configuredBy
+            - settings
           additionalProperties: false
           description: "Control 1: the necessary security audit and local operational diagnostics, with their retention and quotas"
         otlpExport:
@@ -14354,6 +14518,9 @@ components:
                 - exporting
                 - health
               additionalProperties: false
+            enabled:
+              type: boolean
+              description: "Whether any signal is exported"
             configuredBy:
               type: string
               const: operator_env
@@ -14362,6 +14529,7 @@ components:
             - traces
             - metrics
             - logs
+            - enabled
             - configuredBy
           additionalProperties: false
           description: "Control 2: optional, operator-configured OTLP export per signal; unset means off"
@@ -14371,6 +14539,10 @@ components:
             enabled:
               type: boolean
               const: false
+              description: "Whether contributions are sent: never, since no receiver exists"
+            optedIn:
+              type: boolean
+              description: "Whether the operator opted this deployment in (PRODUCT_ANALYTICS_OPT_IN)"
             receiver:
               type: "null"
               description: "No product analytics receiver exists"
@@ -14380,18 +14552,173 @@ components:
               description: "Nothing is sent to any analytics collector"
             configurable:
               type: boolean
-              const: false
-              description: "There is no setting that turns it on"
+              description: "Whether an operator setting exists for it: the opt-in, which records consent but sends nothing"
+            setting:
+              type: string
+              const: PRODUCT_ANALYTICS_OPT_IN
+            reason:
+              type: string
+              enum:
+                - not_opted_in
+                - no_receiver
+              description: "Why nothing is sent"
+            preview:
+              type: object
+              properties:
+                schema:
+                  type: string
+                  const: product-analytics/v1
+                week:
+                  type: string
+                  description: "UTC Monday the week starts on"
+                gatewayVersion:
+                  type: string
+                features:
+                  type: object
+                  properties:
+                    observability:
+                      type: boolean
+                    console:
+                      type: boolean
+                    mcpApps:
+                      type: boolean
+                    mcpEvents:
+                      type: boolean
+                    mcpTasks:
+                      type: boolean
+                    artifacts:
+                      type: boolean
+                    skillLibrary:
+                      type: boolean
+                    otlpExport:
+                      type: boolean
+                  required:
+                    - observability
+                    - console
+                    - mcpApps
+                    - mcpEvents
+                    - mcpTasks
+                    - artifacts
+                    - skillLibrary
+                    - otlpExport
+                  additionalProperties: false
+                volume:
+                  type: object
+                  properties:
+                    toolCalls:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - "0"
+                            - "1-9"
+                            - "10-99"
+                            - "100-999"
+                            - "1000-9999"
+                            - "10000+"
+                        - type: "null"
+                    connections:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - "0"
+                            - "1-9"
+                            - "10-99"
+                            - "100-999"
+                            - "1000-9999"
+                            - "10000+"
+                        - type: "null"
+                    activeOwners:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - "0"
+                            - "1-9"
+                            - "10-99"
+                            - "100-999"
+                            - "1000-9999"
+                            - "10000+"
+                        - type: "null"
+                  required:
+                    - toolCalls
+                    - connections
+                    - activeOwners
+                  additionalProperties: false
+              required:
+                - schema
+                - week
+                - gatewayVersion
+                - features
+                - volume
+              additionalProperties: false
+              description: "The aggregate-only contribution this deployment would make this week; volume buckets are null because nothing computes them"
             description:
               type: string
           required:
             - enabled
+            - optedIn
             - receiver
             - outboundCalls
             - configurable
+            - setting
+            - reason
+            - preview
             - description
           additionalProperties: false
-          description: "Control 3: first-party product analytics, off and absent"
+          description: "Control 3: optional first-party product analytics, off by default and never sent"
+        costAttribution:
+          type: object
+          properties:
+            setting:
+              type: string
+              const: USAGE_RATE_CARD
+            rateCard:
+              anyOf:
+                - type: object
+                  properties:
+                    currency:
+                      type: string
+                    version:
+                      type: string
+                    rates:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          measure:
+                            type: string
+                            enum:
+                              - tools.invoke.attempted
+                              - tools.invoke.executed
+                              - jobs.created
+                              - events.deliveries.delivered
+                              - events.deliveries.dead
+                              - artifacts.created
+                              - artifacts.bytes
+                              - overhead.audit_records
+                              - overhead.stored_trace_bytes
+                          unitRate:
+                            type: number
+                        required:
+                          - measure
+                          - unitRate
+                        additionalProperties: false
+                  required:
+                    - currency
+                    - version
+                    - rates
+                  additionalProperties: false
+                - type: "null"
+              description: "The operator infrastructure rate card; null when none is configured, so cost stays unknown"
+            providerUsage:
+              type: string
+              const: unknown
+              description: "No authoritative token or billing record reaches the gateway"
+          required:
+            - setting
+            - rateCard
+            - providerUsage
+          additionalProperties: false
+          description: "How usage reports attribute cost"
         changes:
           type: object
           properties:
@@ -14410,6 +14737,7 @@ components:
         - localDiagnostics
         - otlpExport
         - productAnalytics
+        - costAttribution
         - changes
       additionalProperties: false
     HealthSignal:

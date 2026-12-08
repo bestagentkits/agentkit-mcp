@@ -1,6 +1,9 @@
 import * as z from 'zod/v4';
+import { PRODUCT_ANALYTICS_BUCKETS, PRODUCT_ANALYTICS_SCHEMA, PRODUCT_ANALYTICS_SETTING } from './product-analytics.js';
+import { RATEABLE_MEASURES } from './usage-cost.js';
 import {
   USAGE_AVAILABILITY,
+  USAGE_COVERAGE_KINDS,
   USAGE_COVERAGE_REASONS,
   USAGE_FRESHNESS,
   USAGE_PROVENANCE,
@@ -130,18 +133,41 @@ export const UsageDay = z.object({
   denied: z.number().int(),
 });
 
+export const UsageCostLine = z.object({
+  measure: z.enum(RATEABLE_MEASURES).describe('The measured figure this rate prices'),
+  quantity: z.number().nullable().describe('The figure; null when it is unavailable (its feature is off)'),
+  unitRate: z.number().describe("Price of one unit, in the rate card's currency"),
+  amount: z.number().nullable().describe('quantity times unitRate; null when the quantity is unavailable'),
+});
+
 export const UsageCost = z
   .object({
     status: z
-      .enum(['unknown'])
-      .describe('Always `unknown` today: no measured provider usage or documented rate exists'),
-    amount: z.null(),
-    currency: z.null(),
-    basis: z.null().describe('`measured` or `estimate` once a source exists; null while unknown'),
-    rateVersion: z.null(),
+      .enum(['unknown', 'estimate'])
+      .describe(
+        '`estimate`: priced from measured figures with the operator rate card (`USAGE_RATE_CARD`); `unknown`: no rate card, or nothing it prices was measured. Never a billed amount',
+      ),
+    amount: z.number().nullable().describe('The estimate; null while unknown, never 0 in place of unknown'),
+    currency: z.string().nullable().describe('ISO 4217 code of the rate card; null while unknown'),
+    basis: z.enum(['estimate']).nullable().describe('`estimate` when there is an amount; never `billed`'),
+    rateVersion: z.string().nullable().describe("The rate card's version: the provenance of the estimate"),
+    complete: z
+      .boolean()
+      .describe('False when a priced figure may leave out activity or is unavailable, so the amount is a lower bound'),
+    lines: z.array(UsageCostLine).describe('One line per rate of the card, in its order; empty without a card'),
+    providerUsage: z
+      .object({
+        status: z.literal('unknown'),
+        reason: z.string(),
+      })
+      .describe(
+        'Provider and model token cost: unknown, since no authoritative token or billing record reaches the gateway',
+      ),
     reason: z.string(),
   })
-  .describe('Cost attribution. Unknown cost stays unknown: never estimated from inferred billing and never zero');
+  .describe(
+    'Cost attribution. An infrastructure estimate from the operator rate card only, never a bill; provider cost stays unknown and unknown is never zero',
+  );
 
 export const UsageChange = z.object({
   measure: z.string(),
@@ -218,6 +244,7 @@ export const UsageDictionaryView = z.object({
   units: z.array(z.string()),
   availability: z.array(z.string()),
   coverageReasons: z.array(z.string()),
+  coverageKinds: z.array(z.string()),
   percentiles: z.array(z.object({ percentile: z.number(), minSampleSize: z.number().int() })),
   measures: z.array(
     z.object({
@@ -228,6 +255,12 @@ export const UsageDictionaryView = z.object({
       denominator: z.string().nullable(),
       provenance: z.enum(USAGE_PROVENANCE),
       availability: z.enum(USAGE_AVAILABILITY),
+      freshness: z.enum(USAGE_FRESHNESS),
+      coverage: z
+        .enum(USAGE_COVERAGE_KINDS)
+        .describe(
+          '`complete` (0 means none happened), `lower_bound` (records can be dropped or removed), `sample`, `estimate` or `none` (always null, never 0)',
+        ),
       caveats: z.array(z.string()),
     }),
   ),
@@ -240,8 +273,44 @@ export const UsageDictionaryView = z.object({
     }),
   ),
   neverRead: z.array(z.string()),
+  rateableMeasures: z.array(z.string()).describe('The measures USAGE_RATE_CARD may price'),
+  productAnalytics: z
+    .object({
+      schema: z.literal(PRODUCT_ANALYTICS_SCHEMA),
+      fields: z.array(z.object({ name: z.string(), type: z.string(), description: z.string() })),
+      never: z.array(z.string()),
+    })
+    .describe('The exact aggregate-only payload a product analytics contribution would hold'),
 });
 export type UsageDictionaryView = z.infer<typeof UsageDictionaryView>;
+
+const ControlSetting = z.object({
+  name: z.string().describe('The environment setting'),
+  value: z.number().int().describe('The value in force'),
+  default: z.number().int(),
+  min: z.number().int(),
+  max: z.number().int(),
+});
+
+const Bucket = z.enum(PRODUCT_ANALYTICS_BUCKETS).nullable();
+
+/** The product analytics payload (`ProductAnalyticsPayload`), field for field. */
+export const ProductAnalyticsPreview = z.object({
+  schema: z.literal(PRODUCT_ANALYTICS_SCHEMA),
+  week: z.string().describe('UTC Monday the week starts on'),
+  gatewayVersion: z.string(),
+  features: z.object({
+    observability: z.boolean(),
+    console: z.boolean(),
+    mcpApps: z.boolean(),
+    mcpEvents: z.boolean(),
+    mcpTasks: z.boolean(),
+    artifacts: z.boolean(),
+    skillLibrary: z.boolean(),
+    otlpExport: z.boolean(),
+  }),
+  volume: z.object({ toolCalls: Bucket, connections: Bucket, activeOwners: Bucket }),
+});
 
 export const TelemetryControls = z.object({
   schema: Schema,
@@ -254,6 +323,11 @@ export const TelemetryControls = z.object({
       diagnosticRetentionDays: z.number().int(),
       localTraces: TelemetryStatus.shape.localTraces,
       configuredBy: z.literal('operator_env'),
+      settings: z
+        .array(ControlSetting)
+        .describe(
+          'Each retention and quota, individually set in the environment: the scheduled purge and every trace write honour them with the statements they already run',
+        ),
     })
     .describe(
       'Control 1: the necessary security audit and local operational diagnostics, with their retention and quotas',
@@ -264,18 +338,41 @@ export const TelemetryControls = z.object({
       traces: TelemetryStatus.shape.traces,
       metrics: TelemetryStatus.shape.metrics,
       logs: TelemetryStatus.shape.logs,
+      enabled: z.boolean().describe('Whether any signal is exported'),
       configuredBy: z.literal('operator_env'),
     })
     .describe('Control 2: optional, operator-configured OTLP export per signal; unset means off'),
   productAnalytics: z
     .object({
-      enabled: z.literal(false),
+      enabled: z.literal(false).describe('Whether contributions are sent: never, since no receiver exists'),
+      optedIn: z.boolean().describe('Whether the operator opted this deployment in (PRODUCT_ANALYTICS_OPT_IN)'),
       receiver: z.null().describe('No product analytics receiver exists'),
       outboundCalls: z.literal(false).describe('Nothing is sent to any analytics collector'),
-      configurable: z.literal(false).describe('There is no setting that turns it on'),
+      configurable: z
+        .boolean()
+        .describe('Whether an operator setting exists for it: the opt-in, which records consent but sends nothing'),
+      setting: z.literal(PRODUCT_ANALYTICS_SETTING),
+      reason: z.enum(['not_opted_in', 'no_receiver']).describe('Why nothing is sent'),
+      preview: ProductAnalyticsPreview.describe(
+        'The aggregate-only contribution this deployment would make this week; volume buckets are null because nothing computes them',
+      ),
       description: z.string(),
     })
-    .describe('Control 3: first-party product analytics, off and absent'),
+    .describe('Control 3: optional first-party product analytics, off by default and never sent'),
+  costAttribution: z
+    .object({
+      setting: z.literal('USAGE_RATE_CARD'),
+      rateCard: z
+        .object({
+          currency: z.string(),
+          version: z.string(),
+          rates: z.array(z.object({ measure: z.enum(RATEABLE_MEASURES), unitRate: z.number() })),
+        })
+        .nullable()
+        .describe('The operator infrastructure rate card; null when none is configured, so cost stays unknown'),
+      providerUsage: z.literal('unknown').describe('No authoritative token or billing record reaches the gateway'),
+    })
+    .describe('How usage reports attribute cost'),
   changes: z
     .object({
       api: z.null().describe('No API changes telemetry settings'),
