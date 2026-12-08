@@ -104,15 +104,20 @@ and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/cl
   2026-07-28 request `_meta`, tool `_meta` and `resources/read` content `_meta`.
   [`mcp-apps.test.ts`](../packages/core/test/apps/mcp-apps.test.ts) proves each of them through the
   SDK client.
-- **Served.** With `MCP_APPS_ENABLED`, on the 2026-07-28 era only, there are four read-only
-  gateway-owned views under `ui://agentkit-mcp/`. They are linked from existing tools, and tool
-  results are unchanged ([ADR 0024](adr/0024-gateway-owned-mcp-apps.md)).
+- **Served.** With `MCP_APPS_ENABLED`, on the 2026-07-28 era only, there are eight read-only
+  gateway-owned views under `ui://agentkit-mcp/`: capabilities, connections, tool review,
+  operations, approvals, attention, usage and artifacts. They are linked from existing tools, and
+  tool results are unchanged ([ADR 0024](adr/0024-gateway-owned-mcp-apps.md)). The approvals view
+  uses `ui/open-link`, and only to hand the person to the existing approval page.
 - **Not served.**
   - The 2025-11-25 era: stateless serving keeps no `initialize` capabilities.
   - Upstream views: upstream tool `_meta` is still dropped.
-  - App-only tools (`visibility: ["app"]`), `ui/message`, `ui/open-link` and approval decisions from a view.
-- **Hosts.** No host rendering of the views is verified here. Every host stays Unverified until a run
-  is recorded.
+  - App-only tools (`visibility: ["app"]`), `ui/message` and approval decisions from a view.
+  - Views for jobs and MCP Events deliveries, which have no read tool to link.
+- **Hosts.** No real host rendering of the views is verified here; every host stays Unverified
+  until a run is recorded. [`apps-host-smoke.mjs`](../scripts/apps-host-smoke.mjs) renders every
+  view in headless Chromium, in a sandboxed iframe of a fake host page, with zero CSP violations
+  (BROWSER, not part of `pnpm test`).
 
 A client that declares an extension the gateway does not serve is served as if it had not, and the
 methods of such an extension answer `-32601`. Malformed extension metadata is refused: `400` with

@@ -55,8 +55,12 @@ violation or page error. It needs the `playwright` package with Chromium install
 
 [`packages/console/src/styles/tokens.css`](../packages/console/src/styles/tokens.css) holds the
 custom properties every console style reads. A new gateway page should link the same file instead of
-choosing its own values. The MCP Apps views (ADR 0024) do not use it yet; they ship their own
-hash-pinned style that follows the host's theme.
+choosing its own values. The MCP Apps views (ADR 0024) render from the same tokens: run
+`node scripts/sync-app-tokens.mjs` after changing this file, and it regenerates
+[`design-tokens.ts`](../packages/core/src/apps/design-tokens.ts), which each view inlines in its
+hash-pinned style (a core test fails while the module is stale). A view reads the host's theme
+variable first and the token as the fallback, and follows the host's `light` or `dark` theme through
+`data-theme`.
 
 | Group           | Tokens                                                                                                                                               |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,7 +1,8 @@
 # ADR 0024: Gateway-owned MCP Apps
 
-Status: accepted for the first increment (#65). It covers read-only views only. Approval from a view
-is recorded as a gap below.
+Status: accepted (#65). The first increment covers four read-only views. The
+[addendum](#addendum-approval-cards-p1-views-shared-tokens-and-a-browser-check) adds approval cards,
+three P1 views, the shared design tokens and a browser check. A view still never decides an approval.
 
 ## Context
 
@@ -68,11 +69,13 @@ drill-down. Each one already exists as a tool's structured result.
    - the in-band URL elicitation for a 2026 client that declares it.
 7. **UI components are local for now.** The views use host theme variables (`--color-*`, `--font-*`)
    with system fallbacks. They do not depend on the Dashboard shell's design tokens. Sharing
-   components with the Dashboard is later work, once those tokens are published.
+   components with the Dashboard is later work, once those tokens are published. (The addendum
+   moves the fallbacks onto the console's shared tokens.)
 
 ## Gaps
 
-- **Approval card in a view.** Not served. A view's `tools/call` and `ui/open-link` reach the
+- **Approval card in a view.** Closed by the [addendum](#addendum-approval-cards-p1-views-shared-tokens-and-a-browser-check):
+  cards are served read-only and decisions stay on the approval page. As first recorded: not served. A view's `tools/call` and `ui/open-link` reach the
   gateway exactly as the model's own requests do, so the gateway cannot accept a decision from a
   view as human. The decision must stay on the authenticated approval page. Showing the exact
   target, impact, expiry and revision before handing off would need:
@@ -86,11 +89,91 @@ drill-down. Each one already exists as a tool's structured result.
   The model relies on parts of it, such as fingerprints and input schemas, and tool results must
   stay unchanged for hosts without MCP Apps. The views add nothing to model context except the
   `_meta.ui.resourceUri` of the tools they link.
-- **Host verification.** No host rendering is verified. The tests run the view script against a fake
+- **Host verification.** Narrowed by the addendum's headless Chromium check; a real host is still
+  unverified. As first recorded: no host rendering is verified. The tests run the view script against a fake
   parent window and real tool results. They do not run it in a browser sandbox.
 - **Audit of view-initiated calls.** The specification suggests logging the RPC calls a view makes.
   Those calls cannot be told apart from the model's on the server. They get exactly the
   audit and rate limits of any other call of the same tool.
+
+## Addendum: approval cards, P1 views, shared tokens and a browser check
+
+The second increment of #65 closes the gaps above where the gateway can close them honestly, and
+records why the rest stay open.
+
+1. **Approval cards, never decisions.** Two read-only tools, `observability_list_approvals` and
+   `observability_get_approval`, with REST twins under `/api/v1/observability/approvals`, show the
+   caller's own approvals as cards. Each card names:
+   - the exact target: connection, tool, tool fingerprint and argument digest;
+   - the impact: the tool's risk, state and annotations as the catalog has them now;
+   - the current catalog revision, with `boundToCurrent`, which is false once the tool changed and
+     the approval can no longer be used;
+   - the expiry and, while pending, `approvalUrl`, the existing approval page.
+
+   They need `observability:read`. That scope is held only by a person signed in directly, the same
+   kind of principal who decides. They reuse the approval service and read catalog facts and
+   connection names in two statements per page of at most 25 approvals. The call's arguments are not
+   on a card. They stay on the approval page, which reads them through `GET /api/v1/approvals/{id}`
+   with `mcp:manage` and audits each read. The `approval_required` result is unchanged. No view is
+   linked from `mcp_call_tool` or the direct tools, so no upstream result is framed in a gateway view.
+   The new `approvals` view renders the cards. Its only action besides read-only drill-downs is a
+   button that asks the host, through `ui/open-link`, to open `approvalUrl`. The view offers that
+   only for an https URL, or http on loopback, without credentials. A view's requests cannot be told
+   apart from the model's, so no tool a view can call decides anything. The decision stays on the
+   authenticated page, with its check that the decider is a person on a client other than the
+   requester's. If the host refuses the link, the view shows the address for the person to open.
+2. **P1 views where a read tool exists.** This table shows the read tools that exist and what each
+   view links:
+
+   | Area                  | Read tools                                                                                        | View                               |
+   | --------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------- |
+   | Attention Inbox (#63) | `observability_get_health_snapshot`, `observability_list_incidents`, `observability_get_incident` | `attention` (`observability:read`) |
+   | Usage (#66)           | `observability_get_usage`, `observability_list_usage_tools`                                       | `usage` (`observability:read`)     |
+   | Artifacts             | `artifact_list`, `artifact_get`                                                                   | `artifacts` (`mcp:discover`)       |
+   | Jobs                  | None: MCP Tasks (`tasks/get`, `tasks/list`) and `GET /api/v1/jobs` only                           | Not linked                         |
+   | Events and deliveries | None: `/api/v1/events/*` REST only                                                                | Not linked                         |
+
+   The artifacts view never asks for a download target. Its drill-down calls `artifact_get` without
+   `includeDownload`, since a download target authorizes anyone who holds it. A usage drill-down
+   back to the report costs the report's query units, like any other call of that tool. An Attention
+   drill-down reads the inbox, which evaluates it as every inbox read does. Jobs and events get a
+   view once they have read tools; adding tools only to frame them is not in this increment.
+3. **Shared design tokens.** The views render from the console's
+   [`tokens.css`](../../packages/console/src/styles/tokens.css).
+   [`sync-app-tokens.mjs`](../../scripts/sync-app-tokens.mjs) minifies it into the generated
+   [`design-tokens.ts`](../../packages/core/src/apps/design-tokens.ts) with a version: the first 16 hex
+   digits of the source's SHA-256. Each view inlines the tokens at the head of its one style element.
+   Its policy hash is computed from that style when the document is built, so both CSPs stay strict:
+   - the console links the stylesheet with Subresource Integrity;
+   - each view pins its own inline style by SHA-256.
+
+   A core test fails while the generated module is stale. Every document names the version in
+   `<meta name="ak-design-tokens">`. A view rule reads the host's theme variable first and the
+   token as its fallback, and the host's `light` or `dark` theme sets `data-theme`, which selects the
+   matching token set. The views share the console's view models through the tools' versioned
+   output schemas (`diagnostics/v1`, the usage dictionary version) rather than a component library.
+   The console is a Preact bundle. A view must stay one hash-pinned script under 24 KB, so the views
+   keep their small DOM runtime instead of bundling Preact into each document.
+   **Bundling and licensing:** the tokens and every view document are this repository's code under
+   Apache-2.0. A view bundles no third-party code and loads nothing, and the console's Preact (MIT)
+   is not part of any view.
+4. **Compact model summaries stay a gap.** In the specification, `content` is what enters model
+   context and `structuredContent` is not. The gateway already returns `structuredContent` beside a
+   full JSON `content`. Shrinking the model's context therefore needs a change to `content` for
+   declaring hosts, which is the owner decision recorded above. Nothing additive and opt-in, such as
+   `_meta` or a resource link, takes anything out of model context, so tool results are unchanged.
+5. **Browser check, not yet a host.** [`apps-host-smoke.mjs`](../../scripts/apps-host-smoke.mjs)
+   starts a local Node gateway with MCP Apps on. It reads every linked view as a declaring
+   2026-07-28 client and renders each one in headless Chromium, in a `sandbox="allow-scripts"`
+   iframe of a fake host page written for the check, so the view runs at an opaque origin. The fake
+   host answers `ui/initialize`, sends the linked tool's real result and relays a drill-down to the
+   gateway. The check fails on any CSP violation or page error. It proves the policy is enforced: a
+   document whose script no longer matches its pinned digest must not run. It also checks that:
+   - the approval hand-off sends only `ui/open-link` to the approval page;
+   - a keyboard Enter on a drill-down calls only one of the view's own tools.
+
+   It is not part of `pnpm test`, and it is not a real MCP Apps host: real host rendering stays
+   unverified and recorded as a gap.
 
 ## Consequences
 

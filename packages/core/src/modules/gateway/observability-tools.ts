@@ -4,6 +4,12 @@ import { AuditWriteError } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
+  ApprovalCardEnvelope,
+  ApprovalCardId,
+  ApprovalCardPage,
+  ApprovalCardQuery,
+} from '../../observability/approval-views.js';
+import {
   AttentionRulesPage,
   HealthSnapshot,
   IncidentEnvelope,
@@ -63,6 +69,7 @@ import {
   WindowQuery,
 } from '../../observability/views.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { getApprovalCard, listApprovalCards } from './approval-cards.js';
 import { type AttentionInbox, createAttentionInbox } from './attention-inbox.js';
 import { listRuleSettings } from './attention-settings.js';
 import type { GatewayContext } from './context.js';
@@ -98,6 +105,8 @@ export const OBSERVABILITY_TOOL_NAMES = [
   'observability_list_attention_rules',
   'observability_list_shares',
   'observability_get_share',
+  'observability_list_approvals',
+  'observability_get_approval',
 ] as const;
 
 /** The audit action a refused observability query is recorded under (first refusal per window). */
@@ -237,6 +246,8 @@ const REMEDIATION: Record<ObservabilityQueryError['code'], string> = {
     'Repeat the search without cursor or after, or with the nextCursor or pollCursor of the previous answer and the same filters.',
   not_found: 'Find record ids with observability_search_logs or observability_list_errors.',
 };
+
+const APPROVAL_NOT_FOUND = 'Find your approvals with observability_list_approvals (status all includes decided ones).';
 
 const INCIDENT_NOT_FOUND = 'Find your incidents with observability_list_incidents (status all includes resolved ones).';
 
@@ -653,6 +664,44 @@ export function registerObservabilityTools(
           }
           throw error;
         }
+      }),
+  );
+
+  server.registerTool(
+    'observability_list_approvals',
+    {
+      title: 'Approval cards',
+      description:
+        'List your approvals (default pending, newest first) with what a person decides on: the exact target ' +
+        '(connection, tool, tool fingerprint and argument digest), the tool risk, state and annotations as the ' +
+        'catalog has them now, its current revision and whether the approval still binds it, and the expiry. A ' +
+        'pending card names approvalUrl, the trusted page where a person signed in on their own client approves ' +
+        'or denies it; nothing here decides. Arguments are shown only on that page. Page with nextOffset.',
+      inputSchema: ApprovalCardQuery,
+      outputSchema: ApprovalCardPage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) =>
+      run(async (_service, _traces, _usage, _inbox, ctx) => jsonResult(await listApprovalCards(ctx, owner, input))),
+  );
+
+  server.registerTool(
+    'observability_get_approval',
+    {
+      title: 'Read an approval card',
+      description:
+        'Read one of your approvals by id as a card: exact target, impact, current revision, expiry and, while ' +
+        'pending, approvalUrl, the trusted page that decides it. Nothing here approves or denies.',
+      inputSchema: z.object({ id: ApprovalCardId }).strict(),
+      outputSchema: ApprovalCardEnvelope,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    ({ id }) =>
+      run(async (_service, _traces, _usage, _inbox, ctx) => {
+        const approval = await getApprovalCard(ctx, owner, id);
+        return approval
+          ? jsonResult({ schema: DIAGNOSTICS_SCHEMA, approval })
+          : toolError('not_found', 'No approval with this id', APPROVAL_NOT_FOUND);
       }),
   );
 }

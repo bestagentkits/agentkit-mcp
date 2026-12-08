@@ -8965,6 +8965,159 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /observability/approvals:
+    get:
+      operationId: listApprovalCards
+      tags:
+        - observability
+      summary: "List the caller's approvals as read-only cards, newest first"
+      description: "A card names the exact target (connection, tool, tool fingerprint and argument digest), the tool risk, state and annotations as the catalog has them now, its current revision and whether the approval still binds it, and the expiry; a pending card also names `approvalUrl`, the trusted approval page. Never the arguments: the approval page reads those through `GET /approvals/{id}` with a management token, and each read is audited. Nothing here decides an approval. Page with `nextOffset`. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_approvals`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: "`pending` (default), one other status, or `all`"
+          schema:
+            type: string
+            enum:
+              - pending
+              - approved
+              - denied
+              - consumed
+              - expired
+              - all
+            default: pending
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 25
+            default: 10
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApprovalCardPage"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/approvals/{id}:
+    get:
+      operationId: getApprovalCard
+      tags:
+        - observability
+      summary: "Read one of the caller's approvals as a read-only card"
+      description: "A card names the exact target (connection, tool, tool fingerprint and argument digest), the tool risk, state and annotations as the catalog has them now, its current revision and whether the approval still binds it, and the expiry; a pending card also names `approvalUrl`, the trusted approval page. Never the arguments: the approval page reads those through `GET /approvals/{id}` with a management token, and each read is audited. Nothing here decides an approval. Another owner's approval answers 404 like a missing one. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_approval`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApprovalCardEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
 components:
   securitySchemes:
     bearerAuth:
@@ -15743,6 +15896,174 @@ components:
         - role
         - items
         - nextCursor
+      additionalProperties: false
+    ApprovalCard:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - denied
+            - consumed
+            - expired
+        target:
+          type: object
+          properties:
+            connectionId:
+              type: string
+            connectionName:
+              description: "null when the connection was removed"
+              type:
+                - string
+                - "null"
+            tool:
+              type: string
+            toolTitle:
+              type:
+                - string
+                - "null"
+          required:
+            - connectionId
+            - connectionName
+            - tool
+            - toolTitle
+          additionalProperties: false
+          description: "The connection and tool the approval is bound to"
+        binding:
+          type: object
+          properties:
+            fingerprint:
+              type: string
+              description: "Fingerprint of the tool definition the approval is bound to"
+            argsDigest:
+              type: string
+              description: "sha256 of the canonical JSON of the exact arguments"
+          required:
+            - fingerprint
+            - argsDigest
+          additionalProperties: false
+          description: "The exact call: only a retry with this tool definition and these arguments can use the approval"
+        impact:
+          type: object
+          properties:
+            risk:
+              description: "Risk class of the tool now; null when it is no longer in the catalog"
+              type:
+                - string
+                - "null"
+            state:
+              description: "Catalog state of the tool now"
+              type:
+                - string
+                - "null"
+            annotations:
+              anyOf:
+                - type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+                - type: "null"
+              description: "The upstream annotations of the tool now (untrusted hints, such as destructiveHint)"
+          required:
+            - risk
+            - state
+            - annotations
+          additionalProperties: false
+          description: "What the call may do, from the catalog as it is now"
+        revision:
+          type: object
+          properties:
+            current:
+              anyOf:
+                - type: integer
+                - type: "null"
+              description: "Catalog revision of the tool now; null when it is gone"
+            boundToCurrent:
+              type: boolean
+              description: "Whether the tool still has the definition the approval is bound to; false means it cannot be used"
+          required:
+            - current
+            - boundToCurrent
+          additionalProperties: false
+        requesterClientId:
+          type: string
+        createdAt:
+          type: string
+        expiresAt:
+          type: string
+        decidedAt:
+          type:
+            - string
+            - "null"
+        consumedAt:
+          type:
+            - string
+            - "null"
+        approvalUrl:
+          description: "While pending: the trusted approval page where a person signed in on their own client decides; null otherwise"
+          type:
+            - string
+            - "null"
+      required:
+        - id
+        - status
+        - target
+        - binding
+        - impact
+        - revision
+        - requesterClientId
+        - createdAt
+        - expiresAt
+        - decidedAt
+        - consumedAt
+        - approvalUrl
+      additionalProperties: false
+    ApprovalCardPage:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - denied
+            - consumed
+            - expired
+            - all
+          description: "The status filter of this page"
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ApprovalCard"
+          description: "Newest first"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - schema
+        - status
+        - items
+        - nextOffset
+      additionalProperties: false
+    ApprovalCardEnvelope:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        approval:
+          "$ref": "#/components/schemas/ApprovalCard"
+      required:
+        - schema
+        - approval
       additionalProperties: false
     CredentialInput:
       oneOf:

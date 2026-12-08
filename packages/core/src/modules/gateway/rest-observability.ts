@@ -2,6 +2,7 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import type * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
+import { ApprovalCardId, ApprovalCardQuery } from '../../observability/approval-views.js';
 import {
   AttentionRuleUpdate,
   IncidentId,
@@ -17,6 +18,7 @@ import { type UsageService, usageReportUnits } from '../../observability/usage-q
 import { UsageExportQuery, UsageQuery, UsageToolsQuery } from '../../observability/usage-views.js';
 import { AuditSearchQuery, ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
 import type { ModuleServices } from '../module.js';
+import { getApprovalCard, listApprovalCards } from './approval-cards.js';
 import { type AttentionInbox, type IncidentTransition, transitionIncident } from './attention-inbox.js';
 import { listRuleSettings, updateRuleSettings } from './attention-settings.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
@@ -52,7 +54,7 @@ export interface ObservabilityEnv {
 }
 
 /** Query parameters that are numbers on the wire; everything else is validated as text. */
-const NUMERIC = new Set(['limit', 'minDurationMs']);
+const NUMERIC = new Set(['limit', 'minDurationMs', 'offset']);
 /** The audit action of each incident transition. */
 const RULE_UPDATE_ACTION = 'gateway.observability.attention_rule.update';
 const TRANSITION_ACTION: Record<IncidentTransition, string> = {
@@ -343,6 +345,21 @@ export function registerObservabilityRoutes(
     const result = await updateRuleSettings(gateway.db, gateway.audit, principal, rule.data, update, gateway.now());
     if (!result.ok) return apiError(c, 400, result.error, result.message);
     return c.json({ schema: DIAGNOSTICS_SCHEMA, rule: result.rule });
+  });
+
+  api.get('/approvals', async (c) => {
+    const input = parseQuery(c, ApprovalCardQuery);
+    if (input instanceof Response) return input;
+    return answer(c, () => listApprovalCards(c.var.gateway, c.var.principal.subject, input));
+  });
+
+  api.get('/approvals/:id', async (c) => {
+    const id = ApprovalCardId.safeParse(c.req.param('id'));
+    if (!id.success) return apiError(c, 404, 'not_found', 'No such approval');
+    const approval = await getApprovalCard(c.var.gateway, c.var.principal.subject, id.data);
+    return approval
+      ? c.json({ schema: DIAGNOSTICS_SCHEMA, approval })
+      : apiError(c, 404, 'not_found', 'No such approval');
   });
 
   api.get('/telemetry', (c) => answer(c, async () => c.var.observability.telemetryStatus()));
