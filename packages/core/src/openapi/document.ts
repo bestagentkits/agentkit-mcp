@@ -1675,7 +1675,7 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
 ];
 
 const INBOX = `The Attention Inbox raises an incident only from state the gateway already records, never by contacting an upstream or calling a tool, and is evaluated when you read it or the health snapshot (never on the scheduled path). An incident resolves itself as \`recovered\` when its condition clears and reopens when it recurs; at most ${MAX_ACTIVE_INCIDENTS} are active and ${MAX_RESOLVED_INCIDENTS} resolved ones are kept per owner, each for ${RESOLVED_INCIDENT_RETENTION_DAYS} days.`;
-const INCIDENT_CHANGE = `The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 \`audit_unavailable\`. A management change: needs \`${SCOPES.mcpManage}\` without \`${SCOPES.mcpInvoke}\`, and only a person signed in directly (a service principal or delegated actor is refused with \`principal_not_allowed\`). Answers 404 \`observability_disabled\` when observability is off. No MCP tool changes an incident.`;
+const INCIDENT_CHANGE = `The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 \`audit_unavailable\`. A management change: needs \`${SCOPES.mcpManage}\` without \`${SCOPES.mcpInvoke}\`, and only a person signed in directly (a delegated actor never holds \`${SCOPES.observabilityRead}\` and gets 403 \`insufficient_scope\`; a service principal gets \`principal_not_allowed\`). Answers 404 \`observability_disabled\` when observability is off. No MCP tool changes an incident.`;
 
 const RULE_SETTINGS = `A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an \`attention.incident.opened\` event for your subscriptions to that type (signed and delivered like every event), at most ${MAX_ALERT_NOTIFICATIONS_PER_HOUR} per hour; \`event_delivery_failure\` is never notified, so a failing endpoint cannot feed itself.`;
 const RULE_CHANGE = INCIDENT_CHANGE.replace('No MCP tool changes an incident.', 'No MCP tool changes a rule.');
@@ -1821,13 +1821,13 @@ const SHARING_OPERATIONS: readonly Operation[] = [
     operationId: 'createDiagnosticShare',
     tag: 'diagnostics-sharing',
     summary: 'Share a frozen snapshot of a filtered window with named people on this gateway',
-    description: `Recipients are 1 to ${MAX_SHARE_RECIPIENTS} token subjects of people who have used this gateway, never yourself (400 \`unknown_recipient\` names the ones not found). The snapshot holds up to ${SHARE_MAX_RECORDS} records, is stored as your artifact and expires with the share (\`expiresInSeconds\` ${MIN_SHARE_TTL_S} to ${MAX_SHARE_TTL_S}, default ${DEFAULT_SHARE_TTL_S}); needs artifacts enabled (409 \`artifacts_unavailable\` otherwise). At most ${MAX_ACTIVE_SHARES_PER_OWNER} shares are active per owner (409 \`limit_reached\`). ${EXPORT_CONTENT} ${EXPORT_CHANGE} No MCP tool creates a share.`,
+    description: `Recipients are 1 to ${MAX_SHARE_RECIPIENTS} token subjects of people, never yourself. They are not looked up, so the answer never reveals who uses this gateway; only a person signed in directly with that subject and \`${SCOPES.observabilityRead}\` can read the share. The snapshot holds up to ${SHARE_MAX_RECORDS} records, is stored as your artifact and expires with the share (\`expiresInSeconds\` ${MIN_SHARE_TTL_S} to ${MAX_SHARE_TTL_S}, default ${DEFAULT_SHARE_TTL_S}); needs artifacts enabled (409 \`artifacts_unavailable\` otherwise). At most ${MAX_ACTIVE_SHARES_PER_OWNER} shares are active per owner (409 \`limit_reached\`). ${EXPORT_CONTENT} ${EXPORT_CHANGE} No MCP tool creates a share.`,
     access: 'manage',
     scopes: EXPORT_SCOPES,
     body: 'DiagnosticsShareRequest',
     ok: { 201: 'ShareEnvelope' },
     errors: {
-      400: ['unknown_recipient'],
+      400: ['invalid_request'],
       403: ['principal_not_allowed'],
       404: ['observability_disabled'],
       409: ['limit_reached', 'artifacts_unavailable', 'artifact_quota_exceeded'],

@@ -64,7 +64,9 @@ describe('outcomeUnknown', () => {
   it('trusts the gateway’s own refusals: they changed nothing', () => {
     expect(outcomeUnknown(classifyFailure(503, { error: 'audit_unavailable', message: 'x' }, 1))).toBe(false);
     expect(outcomeUnknown(classifyFailure(409, { error: { code: 'fingerprint_mismatch' } }, 1))).toBe(false);
-    expect(outcomeUnknown(classifyFailure(500, { error: 'internal_error', message: 'Internal error' }, 1))).toBe(false);
+    // A change that commits in several steps can fail after some of them, so internal_error is unknown.
+    expect(outcomeUnknown(classifyFailure(500, { error: 'internal_error', message: 'Internal error' }, 1))).toBe(true);
+    expect(outcomeUnknown(classifyFailure(503, { error: 'gateway_unavailable', message: 'x' }, 1))).toBe(false);
     expect(outcomeUnknown(classifyFailure(403, { error: 'csrf_failed', message: 'x' }, 1))).toBe(false);
   });
 });

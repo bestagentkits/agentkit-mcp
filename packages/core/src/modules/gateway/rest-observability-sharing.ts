@@ -3,7 +3,7 @@ import type * as z from 'zod/v4';
 import { ArtifactError } from '../../artifacts/artifact-service.js';
 import { findOwnedArtifact } from '../../artifacts/artifact-store.js';
 import { recordDurably } from '../../audit/audit.js';
-import { SCOPES } from '../../auth/scopes.js';
+import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { DIAGNOSTICS_SCHEMA } from '../../observability/envelope.js';
 import {
   appliedFilters,
@@ -45,7 +45,6 @@ import {
   SHARE_CREATE_ACTION,
   SHARE_REVOKE_ACTION,
   shareView,
-  unknownRecipients,
 } from './diagnostic-shares.js';
 import {
   DIAGNOSTICS_EXPORT_JOB,
@@ -78,6 +77,17 @@ export const SHARING_WRITE_PATH = /^\/api\/v1\/observability\/(exports|shares)(\
 const iso = (ms: number) => new Date(ms).toISOString();
 
 type SharingContext = Context<ObservabilityEnv>;
+
+/**
+ * The 403 answer unless the caller holds both `mcp:manage` and `observability:read`. The API gate
+ * checks this too; each handler repeats it so no spelling of the path can reach a handler with less.
+ */
+function missingSharingScopes(c: SharingContext): Response | null {
+  const required = [SCOPES.mcpManage, SCOPES.observabilityRead];
+  if (required.every((scope) => hasScope(c.var.principal, scope))) return null;
+  c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${required.join(' ')}"`);
+  return apiError(c, 403, 'insufficient_scope', 'This change requires the mcp:manage and observability:read scopes');
+}
 
 /** The window a request names, or its 400 answer. */
 function windowOf(c: SharingContext, filters: { since?: string | undefined; until?: string | undefined }) {
@@ -134,6 +144,8 @@ export function registerSharingRoutes(
   parseQuery: QueryParser,
 ): void {
   api.post('/exports', async (c) => {
+    const scopes = missingSharingScopes(c);
+    if (scopes) return scopes;
     const { gateway, principal } = c.var;
     if (principal.kind !== 'user') {
       return refuseServicePrincipal(
@@ -241,6 +253,8 @@ export function registerSharingRoutes(
   });
 
   api.post('/shares', async (c) => {
+    const scopes = missingSharingScopes(c);
+    if (scopes) return scopes;
     const { gateway, principal } = c.var;
     if (principal.kind !== 'user') {
       return refuseServicePrincipal(
@@ -263,15 +277,9 @@ export function registerSharingRoutes(
     if (recipients.includes(principal.subject)) {
       return apiError(c, 400, 'invalid_request', 'You cannot share with yourself; name other people');
     }
-    const unknown = await unknownRecipients(gateway.db, recipients);
-    if (unknown.length > 0) {
-      return apiError(
-        c,
-        400,
-        'unknown_recipient',
-        `Recipients must be people who have used this gateway; not found: ${unknown.join(', ')}`,
-      );
-    }
+    // Recipients are not looked up: an existence check would tell the caller which subjects use this
+    // gateway. A share is read only by a person signed in directly as a named subject, so a subject
+    // that is not a person can never read it.
     const now = gateway.now();
     if ((await activeShareCount(gateway.db, principal.subject, now)) >= MAX_ACTIVE_SHARES_PER_OWNER) {
       return apiError(
@@ -366,6 +374,8 @@ export function registerSharingRoutes(
   });
 
   api.post('/shares/:id/revoke', async (c) => {
+    const scopes = missingSharingScopes(c);
+    if (scopes) return scopes;
     const { gateway, principal } = c.var;
     const id = c.req.param('id');
     if (principal.kind !== 'user') {

@@ -5,6 +5,7 @@ import { findOwnedArtifact, listArtifacts } from '../../artifacts/artifact-store
 import { ARTIFACT_MIME_TYPES } from '../../artifacts/content-inspection.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
+import { hiddenDiagnostics, hidesDiagnostics } from './diagnostics-visibility.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
 import { budgetScope } from './service-tenants.js';
 
@@ -82,7 +83,7 @@ function service(c: ApiContext): ArtifactService | Response {
 async function ownedArtifact(c: ApiContext) {
   const { gateway, principal } = c.var;
   const record = await findOwnedArtifact(gateway.db, principal.subject, c.req.param('id') ?? '', gateway.now());
-  return record ?? apiError(c, 404, 'not_found', 'No such artifact');
+  return record && !hiddenDiagnostics(principal, record) ? record : apiError(c, 404, 'not_found', 'No such artifact');
 }
 
 /**
@@ -97,7 +98,9 @@ export function registerArtifactRoutes(api: Hono<ApiEnv>): void {
     const page = pageParams(c);
     if (page instanceof Response) return page;
     const { gateway, principal } = c.var;
-    const { items, total } = await listArtifacts(gateway.db, principal.subject, page, gateway.now());
+    const { items, total } = await listArtifacts(gateway.db, principal.subject, page, gateway.now(), undefined, {
+      hideDiagnostics: hidesDiagnostics(principal),
+    });
     const usage = await artifacts.usage(budgetScope(principal));
     return c.json({
       items: await Promise.all(items.map((record) => artifacts.view(record))),

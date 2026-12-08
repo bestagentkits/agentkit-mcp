@@ -48,7 +48,6 @@ async function setup(
 ) {
   const fixture = r2Fixture();
   const h = await createGatewayHarness(env, options, { artifactStorage: fixture.storage });
-  // user-2 has used this gateway, so it can be named as a recipient.
   expect((await h.addConnection(await h.token(MANAGE, 'user-2', 'console'))).status).toBe(201);
   const owner = await h.token(BOTH, 'user-1', 'console');
   return { h, fixture, owner };
@@ -105,6 +104,19 @@ describe('diagnostics export', () => {
     const manageOnly = await h.api('POST', '/observability/exports', await h.token(MANAGE), body);
     expect(manageOnly.status).toBe(403);
     expect(manageOnly.json.error).toBe('insufficient_scope');
+    // A percent-encoded spelling of a sharing path is the same path, and needs both scopes too.
+    const manage = await h.token(MANAGE);
+    for (const path of [
+      '/observability/%65xports',
+      '/observability/%73hares',
+      '/observability/%73hares/x/revoke',
+      '/observability/shares/x/%72evoke',
+      '/observability/%73hares/%ZZ/revoke',
+    ]) {
+      const encoded = await h.api('POST', path, manage, { ...body, recipients: ['user-2'] });
+      expect(encoded.status, path).toBe(403);
+      expect(encoded.json.error, path).toBe('insufficient_scope');
+    }
     const invoker = await h.api('POST', '/observability/exports', await h.token(`${BOTH} mcp:invoke`), body);
     expect(invoker.json.error).toBe('separation_of_duties');
     const delegated = await h.issuer.sign({ sub: 'user-1', client_id: 'console', scope: BOTH, act: { sub: 'bot' } });
@@ -173,7 +185,9 @@ describe('diagnostics export', () => {
     expect(result.artifact.mimeType).toBe('text/csv');
     expect(await fixture.count()).toBe(1);
 
-    const download = await h.api('POST', `/artifacts/${result.artifact.id}/download`, manager);
+    // The records inside are for a person with observability:read only, not a manager.
+    expect((await h.api('POST', `/artifacts/${result.artifact.id}/download`, manager)).status).toBe(404);
+    const download = await h.api('POST', `/artifacts/${result.artifact.id}/download`, owner);
     expect(download.status).toBe(200);
     const bytes = await h.fetchApp(download.json.download.url, { headers: download.json.download.headers });
     expect(bytes.status).toBe(200);
@@ -225,6 +239,29 @@ describe('diagnostic shares', () => {
   async function share(h: Harness, owner: string, extra: Record<string, unknown> = {}) {
     return h.api('POST', '/observability/shares', owner, { source: 'audit', recipients: ['user-2'], ...extra });
   }
+
+  it('hides share and export snapshots from the artifact routes unless a person with observability:read asks', async () => {
+    const { h, owner } = await setup();
+    await seedAudit(h, 'user-1', 3);
+    expect((await share(h, owner)).status).toBe(201);
+    const exported = await h.api('POST', '/observability/exports', owner, { source: 'audit' });
+    expect(exported.status).toBe(200);
+    const mine = await h.api('GET', '/artifacts', owner);
+    const snapshots = (mine.json.items as { id: string; origin: string }[]).filter((a) => a.origin === 'diagnostics');
+    expect(snapshots.length).toBeGreaterThan(0);
+    const id = snapshots[0]?.id ?? '';
+    // A delegated agent of the same person and client, and a manager without observability:read,
+    // never see them listed and get "not found" on read and download.
+    const delegated = await h.issuer.sign({ sub: 'user-1', client_id: 'console', scope: MANAGE, act: { sub: 'bot' } });
+    for (const token of [delegated, await h.token(MANAGE, 'user-1', 'console')]) {
+      const listed = await h.api('GET', '/artifacts', token);
+      expect(listed.status).toBe(200);
+      expect((listed.json.items as { origin: string }[]).some((a) => a.origin === 'diagnostics')).toBe(false);
+      expect((await h.api('GET', `/artifacts/${id}`, token)).status).toBe(404);
+      expect((await h.api('POST', `/artifacts/${id}/download`, token)).status).toBe(404);
+    }
+    expect((await h.api('POST', `/artifacts/${id}/download`, owner)).status).toBe(200);
+  });
 
   it('shares a frozen snapshot with a named person, counts and audits every read, and revokes it', async () => {
     const { h, fixture, owner } = await setup();
@@ -299,12 +336,12 @@ describe('diagnostic shares', () => {
     expect((await h.api('POST', `/observability/shares/${id}/revoke`, otherOwner)).status).toBe(404);
   });
 
-  it('refuses unknown recipients, yourself, a full quota of shares and an instance without artifacts', async () => {
+  it('never looks recipients up, and refuses yourself, a full quota of shares and an instance without artifacts', async () => {
     const { h, fixture, owner } = await setup();
-    const unknown = await share(h, owner, { recipients: ['user-2', 'ghost'] });
-    expect(unknown.status).toBe(400);
-    expect(unknown.json.error).toBe('unknown_recipient');
-    expect(unknown.json.message).toContain('ghost');
+    // A subject that never used this gateway is accepted like any other, so the answer reveals nothing.
+    const ghost = await share(h, owner, { recipients: ['user-2', 'ghost'] });
+    expect(ghost.status).toBe(201);
+    expect(JSON.stringify(ghost.json)).not.toContain('not found');
     expect((await share(h, owner, { recipients: ['user-1'] })).json.error).toBe('invalid_request');
     expect((await share(h, owner, { recipients: [] })).status).toBe(400);
     const now = Date.now();
@@ -320,7 +357,8 @@ describe('diagnostic shares', () => {
     const full = await share(h, owner);
     expect(full.status).toBe(409);
     expect(full.json.error).toBe('limit_reached');
-    expect(await fixture.count()).toBe(0);
+    // Only the accepted share stored a snapshot; the refused one stored nothing.
+    expect(await fixture.count()).toBe(1);
 
     const plain = await createGatewayHarness(ON);
     await plain.addConnection(await plain.token(MANAGE, 'user-2', 'console'));

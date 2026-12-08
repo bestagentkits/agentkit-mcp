@@ -159,7 +159,7 @@ export interface ArtifactView {
   sha256: string | null;
   status: 'pending' | 'ready' | 'quarantined';
   quarantineReason: string | null;
-  origin: 'upload' | 'pull';
+  origin: 'upload' | 'pull' | 'diagnostics';
   uploaded: boolean;
   sourceHost: string | null;
   connectionId: string | null;
@@ -298,6 +298,8 @@ export interface ArtifactService {
     principal: Principal,
     scope: OwnerScope,
     input: NewUpload,
+    /** `diagnostics` marks bytes the gateway generated from audit records; callers never choose it. */
+    options?: { origin?: 'diagnostics' },
   ): Promise<{ artifact: ArtifactView; upload: TransferTarget }>;
   /** A fresh upload target for a pending artifact nobody uploaded yet. */
   uploadTarget(record: ArtifactRecord): Promise<TransferTarget>;
@@ -500,7 +502,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     view,
     usage: (scope) => artifactUsage(db, scope, now()),
 
-    async createUpload(principal, scope, input) {
+    async createUpload(principal, scope, input, options) {
       if (!validFilename(input.filename)) throw new ArtifactError('invalid_request', 'Invalid filename');
       if (!Number.isSafeInteger(input.size) || input.size < 0) {
         throw new ArtifactError('invalid_request', 'size must be a non-negative integer');
@@ -537,7 +539,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
           mimeType: input.mimeType,
           size: input.size,
           sha256: input.sha256 ?? null,
-          origin: 'upload',
+          origin: options?.origin ?? 'upload',
           sealedMeta: await sealMeta(id, owner, { filename: input.filename }),
           ttlMs: ttlMs(input.ttlSeconds),
           uploadedAt: null,

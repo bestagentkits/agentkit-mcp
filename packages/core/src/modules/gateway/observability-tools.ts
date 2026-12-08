@@ -640,7 +640,8 @@ export function registerObservabilityTools(
         "readable until it expires or its owner revokes it, and each read is recorded in the owner's audit trail.",
       inputSchema: z.object({ id: ShareId }).strict(),
       outputSchema: ShareEnvelope,
-      annotations: DISCOVERY_ANNOTATIONS,
+      // Each read counts an access and writes an audit record, so it is neither read-only nor idempotent.
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     ({ id }) =>
       run(async (_service, _traces, _usage, _inbox, ctx) => {

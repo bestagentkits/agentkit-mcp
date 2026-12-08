@@ -78,13 +78,18 @@ export async function storeGeneratedArtifact(
 ): Promise<ArtifactView> {
   const artifacts = gateway.config.artifactsEnabled ? gateway.artifacts : undefined;
   if (!artifacts) throw new ArtifactError('storage_unavailable', 'Artifacts are not enabled on this instance');
-  const created = await artifacts.createUpload(principal, budgetScope(principal), {
-    filename: file.filename,
-    mimeType: file.mimeType,
-    size: file.bytes.byteLength,
-    sha256: await sha256Hex(file.bytes),
-    ttlSeconds: file.ttlSeconds,
-  });
+  const created = await artifacts.createUpload(
+    principal,
+    budgetScope(principal),
+    {
+      filename: file.filename,
+      mimeType: file.mimeType,
+      size: file.bytes.byteLength,
+      sha256: await sha256Hex(file.bytes),
+      ttlSeconds: file.ttlSeconds,
+    },
+    { origin: 'diagnostics' },
+  );
   const owner = principal.subject;
   const pending = await findOwnedArtifact(gateway.db, owner, created.artifact.id, gateway.now());
   if (!pending) throw new ArtifactError('artifact_not_found', 'The export artifact was removed before it was stored');

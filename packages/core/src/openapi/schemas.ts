@@ -121,7 +121,6 @@ export const API_ERROR_CODES = [
     'invalid_transition',
     'invalid_setting',
     // Diagnostics sharing.
-    'unknown_recipient',
     'share_ended',
     'share_unavailable',
     // Limits.
@@ -577,7 +576,7 @@ export const ArtifactView = z
       .string()
       .nullable()
       .describe('Why a quarantined artifact is not served: `archive`, `active_content` or `mime_mismatch`'),
-    origin: z.enum(['upload', 'pull']),
+    origin: z.enum(['upload', 'pull', 'diagnostics']),
     uploaded: z.boolean().describe('Whether bytes were received'),
     sourceHost: z.string().nullable().describe('Host a pulled artifact came from; the full URL is never shown'),
     connectionId: z.string().nullable(),

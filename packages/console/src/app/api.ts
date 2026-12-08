@@ -196,14 +196,18 @@ export function classifyFailure(
   return { ...base, kind: 'error' };
 }
 
+/** Gateway 5xx codes that mean the change was refused before anything was applied. */
+const NOTHING_APPLIED = new Set(['audit_unavailable', 'gateway_unavailable']);
+
 /**
- * Whether a failed change may still have been applied: no answer reached the page, or something
- * between the page and the gateway answered with an error that is not the gateway's own. The
+ * Whether a failed change may still have been applied: no answer reached the page, or any 5xx other
+ * than one that says nothing was applied. A change that commits in several steps (adding a
+ * connection, applying an import, a refresh) can fail with `internal_error` after some of them. The
  * console never retries such a change; it says the outcome is unknown and offers a reload.
  */
 export function outcomeUnknown(failure: Failure): boolean {
   if (failure.kind === 'offline') return true;
-  return failure.status !== null && failure.status >= 500 && failure.code === 'unknown';
+  return failure.status !== null && failure.status >= 500 && !NOTHING_APPLIED.has(failure.code);
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;

@@ -8085,7 +8085,7 @@ paths:
       tags:
         - incidents
       summary: "Acknowledge an open incident: it stays until its condition clears, then resolves itself"
-      description: "The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes an incident."
+      description: "The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a delegated actor never holds `observability:read` and gets 403 `insufficient_scope`; a service principal gets `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes an incident."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -8175,7 +8175,7 @@ paths:
       tags:
         - incidents
       summary: "Resolve an open or acknowledged incident; it reopens if its condition still holds"
-      description: "The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes an incident."
+      description: "The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a delegated actor never holds `observability:read` and gets 403 `insufficient_scope`; a service principal gets `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes an incident."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -8379,7 +8379,7 @@ paths:
       tags:
         - incidents
       summary: "Change the caller's threshold, sustained window, minimum samples, severity, cooldown, snooze or notification of one rule"
-      description: "Only the named settings change; null restores a default. A setting the rule does not support (a threshold on a rule without one, minimum samples on a rule that counts nothing, notification of `event_delivery_failure`) is refused with 400 `invalid_setting`. A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an `attention.incident.opened` event for your subscriptions to that type (signed and delivered like every event), at most 20 per hour; `event_delivery_failure` is never notified, so a failing endpoint cannot feed itself. The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes a rule."
+      description: "Only the named settings change; null restores a default. A setting the rule does not support (a threshold on a rule without one, minimum samples on a rule that counts nothing, notification of `event_delivery_failure`) is refused with 400 `invalid_setting`. A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an `attention.incident.opened` event for your subscriptions to that type (signed and delivered like every event), at most 20 per hour; `event_delivery_failure` is never notified, so a failing endpoint cannot feed itself. The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a delegated actor never holds `observability:read` and gets 403 `insufficient_scope`; a service principal gets `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes a rule."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -8586,7 +8586,7 @@ paths:
       tags:
         - diagnostics-sharing
       summary: "Share a frozen snapshot of a filtered window with named people on this gateway"
-      description: "Recipients are 1 to 10 token subjects of people who have used this gateway, never yourself (400 `unknown_recipient` names the ones not found). The snapshot holds up to 200 records, is stored as your artifact and expires with the share (`expiresInSeconds` 300 to 604800, default 86400); needs artifacts enabled (409 `artifacts_unavailable` otherwise). At most 20 shares are active per owner (409 `limit_reached`). An export or share holds only your own audit records or stored request summaries exactly as the explorers serve them (scrubbed, neutralized, `diagnostics/v1`): never recorded payloads, tool arguments, results, prompts or credentials. Needs `mcp:manage` and `observability:read` together, without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Charged to `api_mutation` and to `observability_query` in proportion to the window: 2 units per started day of an audit window (a 7-day window costs 14), 2 for traces. Recorded in your audit trail; when that record cannot be stored nothing is answered (503 `audit_unavailable`). Answers 404 `observability_disabled` when observability is off. No MCP tool creates a share."
+      description: "Recipients are 1 to 10 token subjects of people, never yourself. They are not looked up, so the answer never reveals who uses this gateway; only a person signed in directly with that subject and `observability:read` can read the share. The snapshot holds up to 200 records, is stored as your artifact and expires with the share (`expiresInSeconds` 300 to 604800, default 86400); needs artifacts enabled (409 `artifacts_unavailable` otherwise). At most 20 shares are active per owner (409 `limit_reached`). An export or share holds only your own audit records or stored request summaries exactly as the explorers serve them (scrubbed, neutralized, `diagnostics/v1`): never recorded payloads, tool arguments, results, prompts or credentials. Needs `mcp:manage` and `observability:read` together, without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Charged to `api_mutation` and to `observability_query` in proportion to the window: 2 units per started day of an audit window (a 7-day window costs 14), 2 for traces. Recorded in your audit trail; when that record cannot be stored nothing is answered (503 `audit_unavailable`). Answers 404 `observability_disabled` when observability is off. No MCP tool creates a share."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -8605,14 +8605,13 @@ paths:
               schema:
                 "$ref": "#/components/schemas/ShareEnvelope"
         "400":
-          description: "Invalid request: `invalid_request`, `unknown_recipient`"
+          description: "Invalid request: `invalid_request`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
             - invalid_request
-            - unknown_recipient
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
@@ -9279,7 +9278,6 @@ components:
         - transport_error
         - unauthorized_client
         - unavailable
-        - unknown_recipient
         - unknown_role
         - unsupported_server
       description: "Machine-readable error code; the operation lists the codes it can answer with in x-error-codes"
@@ -10875,6 +10873,7 @@ components:
           enum:
             - upload
             - pull
+            - diagnostics
         uploaded:
           type: boolean
           description: "Whether bytes were received"
@@ -17078,7 +17077,7 @@ components:
                 minLength: 1
                 maxLength: 256
                 pattern: "^[\\x21-\\x7e]+$"
-                description: "Token subject of a person who has used this gateway"
+                description: "Token subject of a person; not looked up, and only that person can read the share"
               description: "1 to 10 named recipients, never yourself"
             expiresInSeconds:
               type: integer
@@ -17145,7 +17144,7 @@ components:
                 minLength: 1
                 maxLength: 256
                 pattern: "^[\\x21-\\x7e]+$"
-                description: "Token subject of a person who has used this gateway"
+                description: "Token subject of a person; not looked up, and only that person can read the share"
               description: "1 to 10 named recipients, never yourself"
             expiresInSeconds:
               type: integer

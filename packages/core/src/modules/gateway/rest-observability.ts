@@ -92,6 +92,17 @@ function parseQuery<T extends z.ZodType>(c: Context, schema: T): z.infer<T> | Re
 }
 
 /** A response built elsewhere (the shared authenticator's refusal) with `Cache-Control: no-store`. */
+/** A URL path with each valid run of percent-escapes decoded, as the router decodes it. */
+function decodedPath(path: string): string {
+  return path.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
 function withNoStore(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set('Cache-Control', 'no-store');
@@ -157,8 +168,9 @@ export function registerObservabilityRoutes(
     // Exporting and sharing are management changes over records only observability:read may see,
     // so they need both scopes.
     const write = c.req.method !== 'GET' && c.req.method !== 'HEAD';
+    // Matched against the decoded path, the one the router dispatches on, so `%65xports` is `exports`.
     const required =
-      write && SHARING_WRITE_PATH.test(new URL(c.req.url).pathname)
+      write && SHARING_WRITE_PATH.test(decodedPath(new URL(c.req.url).pathname))
         ? [SCOPES.mcpManage, SCOPES.observabilityRead]
         : [write ? SCOPES.mcpManage : SCOPES.observabilityRead];
     if (!required.every((scope) => hasScope(auth, scope))) {

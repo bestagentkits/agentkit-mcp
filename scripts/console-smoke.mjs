@@ -120,6 +120,14 @@ try {
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'no_such_tool' } }),
   }).catch(() => undefined);
 
+  // Reads the gateway's own state as the signed-in person, so each step checks what it left behind.
+  const gatewayRead = async (path) => {
+    const res = await fetch(`${origin}/api/v1${path}`, {
+      headers: { authorization: `Bearer ${mint('mcp:manage observability:read')}` },
+    });
+    return res.ok ? res.json() : null;
+  };
+
   browser = await chromium.launch();
   const context = await browser.newContext();
   await context.addInitScript(() => {
@@ -145,7 +153,10 @@ try {
     'the shell carries the strict CSP',
   );
   await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor();
-  check(true, 'the sign-in page renders');
+  check(
+    (await page.getByLabel('Access token').isVisible()) && (await page.getByLabel('Access token').inputValue()) === '',
+    'the sign-in page renders with an empty token field',
+  );
 
   await page.getByLabel('Access token').fill(mint('mcp:manage mcp:invoke'));
   await page.getByRole('button', { name: 'Sign in' }).click();
@@ -156,8 +167,11 @@ try {
   await page.getByLabel('Access token').fill(mint('mcp:manage observability:read'));
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
-  check(true, 'a person with mcp:manage and observability:read signs in');
   const cookies = await context.cookies();
+  check(
+    cookies.some((cookie) => cookie.name.endsWith('akmcp_console')) && new URL(page.url()).pathname === '/console',
+    'a person with mcp:manage and observability:read signs in and gets a session',
+  );
   const sessionCookie = cookies.find((cookie) => cookie.name.endsWith('akmcp_console'));
   check(
     sessionCookie?.httpOnly === true && sessionCookie.sameSite === 'Strict',
@@ -205,7 +219,10 @@ try {
     .or(page.getByText('never runs commands', { exact: false }))
     .first()
     .waitFor();
-  check(true, 'an import preview refuses a local command without running it');
+  check(
+    (await gatewayRead('/connections'))?.total === 0,
+    'an import preview refuses a local command and stores no connection',
+  );
 
   await page.getByLabel('Name', { exact: true }).fill('smoke');
   await page.getByLabel('Streamable HTTP URL', { exact: true }).fill('https://127.0.0.1/mcp');
@@ -227,18 +244,30 @@ try {
   await page.getByRole('combobox', { name: /^Mode/ }).selectOption('direct');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.getByText('saved', { exact: true }).waitFor();
-  check(true, 'the exposure mode is saved as a stored default profile');
+  const profiles = await gatewayRead('/profiles');
+  check(
+    profiles?.effective?.mode === 'direct' &&
+      profiles.items.some((profile) => !profile.builtIn && profile.isDefault && profile.mode === 'direct'),
+    'the exposure mode is saved as a stored default profile',
+  );
 
   await page.goto(`${origin}/console/observability/health`);
   await page.getByRole('button', { name: 'Edit approval_waiting' }).click();
   await page.getByLabel(/^Threshold/).fill('15');
   await page.getByRole('button', { name: 'Save rule' }).click();
   await page.getByText('approval_waiting updated', { exact: false }).waitFor();
-  check(true, 'an Attention Inbox rule setting is saved');
+  const rules = await gatewayRead('/observability/attention/rules');
+  check(
+    rules?.items.find((item) => item.rule === 'approval_waiting')?.threshold === 15,
+    'an Attention Inbox rule setting is saved',
+  );
 
   await page.goto(`${origin}/console/approvals`);
   await page.getByText('No call is waiting for approval.').waitFor();
-  check(true, 'the approvals page lists the pending queue');
+  check(
+    (await gatewayRead('/approvals?status=pending'))?.items.length === 0,
+    'the approvals page shows the pending queue the gateway holds (empty)',
+  );
 
   await page.goto(`${origin}/console/observability/traces`);
   await page.getByRole('heading', { name: 'Traces', level: 1 }).waitFor();
@@ -287,7 +316,10 @@ try {
 
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor();
-  check(true, 'signing out returns to the sign-in page');
+  check(
+    !(await context.cookies()).some((cookie) => cookie.name.endsWith('akmcp_console')),
+    'signing out returns to the sign-in page and clears the session cookie',
+  );
 
   const violations = await page.evaluate(() => window.__violations);
   check(violations.length === 0, `no CSP violation (${violations.join('; ') || 'none'})`);

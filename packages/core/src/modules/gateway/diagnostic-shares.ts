@@ -124,22 +124,6 @@ export function shareView(row: ShareRow, recipients: readonly RecipientRow[] | n
   };
 }
 
-/**
- * The named recipients that are not people of this gateway: a subject with no audit record within
- * retention and no stored connection has never used it. One statement over a JSON list.
- */
-export async function unknownRecipients(db: SqlDatabase, recipients: readonly string[]): Promise<string[]> {
-  const { results } = await db
-    .prepare(
-      `SELECT value AS subject FROM json_each(?)
-        WHERE NOT EXISTS (SELECT 1 FROM audit_events WHERE subject = value)
-          AND NOT EXISTS (SELECT 1 FROM upstream_connections WHERE owner = value)`,
-    )
-    .bind(JSON.stringify(recipients))
-    .all<{ subject: string }>();
-  return results.map((row) => row.subject);
-}
-
 const ACTIVE_COUNT = 'SELECT COUNT(*) FROM diagnostic_shares WHERE owner = ? AND revoked_at IS NULL AND expires_at > ?';
 
 /** The owner's active shares (not revoked, not expired). */

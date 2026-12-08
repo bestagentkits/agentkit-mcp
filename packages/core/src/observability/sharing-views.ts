@@ -157,7 +157,7 @@ export const ShareRecipient = z
   .min(1)
   .max(256)
   .regex(/^[\x21-\x7e]+$/)
-  .describe('Token subject of a person who has used this gateway');
+  .describe('Token subject of a person; not looked up, and only that person can read the share');
 
 const ShareTtl = z
   .number()

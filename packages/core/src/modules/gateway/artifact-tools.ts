@@ -14,6 +14,7 @@ import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { downloadMeta, FILE_TRANSFER_COMPAT_TOOL_NAMES } from './artifact-file-meta.js';
 import type { GatewayContext } from './context.js';
+import { hiddenDiagnostics, hidesDiagnostics } from './diagnostics-visibility.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
 import { FIRST_PARTY_URI_PREFIX } from './resource-uris.js';
@@ -127,7 +128,9 @@ export function registerArtifactTools(
           const gateway = await load();
           const artifacts = artifactServiceOf(gateway);
           if (!artifacts) return artifactsUnavailable();
-          const page = await listArtifacts(gateway.db, principal.subject, { limit, offset }, gateway.now(), binding);
+          const page = await listArtifacts(gateway.db, principal.subject, { limit, offset }, gateway.now(), binding, {
+            hideDiagnostics: hidesDiagnostics(principal),
+          });
           return jsonResult({
             artifacts: await Promise.all(page.items.map((record) => artifacts.view(record))),
             total: page.total,
@@ -159,7 +162,7 @@ export function registerArtifactTools(
           const artifacts = artifactServiceOf(gateway);
           if (!artifacts) return artifactsUnavailable();
           const record = await findArtifactForPrincipal(gateway.db, binding, artifactId, gateway.now());
-          if (!record) return notFound();
+          if (!record || hiddenDiagnostics(principal, record)) return notFound();
           const view = await artifacts.view(record);
           if (!includeDownload) return artifactResult(view);
           const download = await artifacts.downloadTarget(record);
@@ -222,7 +225,7 @@ export function registerArtifactTools(
         const artifacts = artifactServiceOf(gateway);
         if (!artifacts) return artifactsUnavailable();
         const record = await findArtifactForPrincipal(gateway.db, binding, artifactId, gateway.now());
-        if (!record) return notFound();
+        if (!record || hiddenDiagnostics(principal, record)) return notFound();
         const limited = await charge(gateway, principal, 'gateway.artifact.finalize');
         if (limited) return limited;
         const settled = await artifacts.finalize(principal, record);
@@ -271,7 +274,7 @@ export async function readArtifactResource(
   // Enterprise principals are refused on artifacts, so their reads stop here, before any lookup.
   if (!id || principal.kind === 'enterprise' || !gateway.config.artifactsEnabled || !gateway.artifacts) return null;
   const record = await findArtifactForPrincipal(gateway.db, artifactPrincipal(principal), id, gateway.now());
-  if (!record) return null;
+  if (!record || hiddenDiagnostics(principal, record)) return null;
   const view = await gateway.artifacts.view(record);
   return {
     contents: [

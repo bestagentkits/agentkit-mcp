@@ -811,7 +811,10 @@ default": no option includes them.
   CSV text. A larger audit window, with artifacts enabled, becomes an `observability_export` job
   that reads at most 5,000 records in 1,000-record pages and writes one artifact (24 hours,
   owner's quota, size limit, content inspection and download intents unchanged,
-  [ADR 0017](0017-artifact-gateway.md)); the job's result names the artifact. Without artifacts the
+  [ADR 0017](0017-artifact-gateway.md)); the job's result names the artifact. Export and share
+  artifacts are marked `origin: diagnostics`: the artifact API and tools list, read and download
+  them only for a person signed in directly with `observability:read`, so a delegated agent or a
+  manager without that scope never reaches the records inside. Without artifacts the
   first 500 records are answered, marked `record_limit`. Records that do not fit the artifact size
   limit are dropped from the oldest end and marked `size_limit`; `retention` marks a window that
   starts before the retention horizon.
@@ -819,8 +822,9 @@ default": no option includes them.
   [`csv.ts`](../../packages/core/src/observability/csv.ts) and is shared: RFC 4180 quoting and a
   leading apostrophe on any cell that could start a formula.
 - **Every export is audited** (`gateway.observability.export`, durable: no record, no answer).
-- **Sharing model.** Recipients are 1 to 10 token subjects already known to this gateway (they have
-  an audit record or a connection), never the owner. A share freezes a snapshot of at most 200
+- **Sharing model.** Recipients are 1 to 10 token subjects, never the owner. They are not looked
+  up, so the answer never tells the caller which subjects use the gateway; only a person signed in
+  directly as a named subject, holding `observability:read`, can read the share. A share freezes a snapshot of at most 200
   records as a JSON artifact of the owner, expiring with the share (5 minutes to 7 days, default
   24 hours); recipients read that snapshot, never a live query, so a share cannot widen with time.
   At most 20 shares are active per owner. Creating (`.share.create`, naming the recipients),
@@ -845,9 +849,9 @@ default": no option includes them.
 - **Dedicated scope.** `observability:export` waits for the authorization server to advertise it.
 - **Shares are small.** A share holds at most 200 records and is not built from a large export
   job; share a narrower window instead.
-- **Recipient existence.** The `unknown_recipient` answer tells a person with export rights whether
-  a subject has used the gateway. It is limited to such a person, rate limited and audited
-  (threat model B2a).
+- **Recipients are not checked.** A mistyped subject makes a share nobody can read; the owner sees
+  the recipients in the share and can revoke it. The existence check was dropped because it told
+  the caller which subjects use the gateway.
 - **Snapshot removal by the owner.** Deleting the snapshot artifact through the artifact API ends
   recipients' access (`410 share_unavailable`) without revoking the share.
 

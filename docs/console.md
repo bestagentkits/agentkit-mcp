@@ -60,9 +60,9 @@ step and checks every route against [`openapi.yaml`](openapi.yaml).
 | Attention Inbox           | Acknowledge and resolve incidents; edit a rule's threshold, delay, sample size, severity, cooldown, snooze and notification                         |                                                                                          |
 | Approvals                 | Lists them, reads one approval's detail (an audited read), links each pending one to the trusted approval page                                      | Deciding: always on the approval page                                                    |
 
-Every change carries the session's CSRF token and is sent once. When no answer arrives, or something
-between the browser and the gateway answers with its own error page, the page says the outcome is
-unknown and asks for a reload instead of resending. Credential and client-secret fields are cleared
+Every change carries the session's CSRF token and is sent once. When no answer arrives, or any 5xx
+answer other than one that says nothing was applied (`audit_unavailable`, `gateway_unavailable`)
+comes back, the page says the outcome is unknown and asks for a reload instead of resending. Credential and client-secret fields are cleared
 as soon as their request leaves.
 
 ## Building
