@@ -653,20 +653,42 @@ token, refused or not, is charged to the person's `api_mutation` limit (`429 rat
 `__Host-akmcp_console` (`akmcp_console` on loopback HTTP): HttpOnly, `SameSite=Strict`, `Path=/`,
 `Secure` over HTTPS. It expires with the token, or after 8 hours, whichever is first.
 
-| Route                                                       | Purpose                                                                                                                                                                                                                                  |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /console/session`                                     | Sign in with `{"token": "..."}` (`application/json`, at most 8 KiB, token at most 2,400 characters). Needs a same-origin `Origin`. Answers `201` with the session view (subject, client, scopes, expiry, CSRF token) and sets the cookie |
-| `GET /console/session`                                      | The session view, or `401 no_session`                                                                                                                                                                                                    |
-| `DELETE /console/session`                                   | Sign out: needs `x-console-csrf`; clears the cookie and records `console.session.end` best effort (the cookie is cleared even when the record cannot be stored, so signing out always works)                                             |
-| `GET`, `HEAD` `/console/api/v1/{path}`                      | Replayed to `/api/v1/{path}` with the session's token as the bearer, so the route's own scope, separation-of-duties, owner and rate-limit checks apply unchanged. A `401` from the API clears the cookie                                 |
-| `POST /console/api/v1/connections/{id}/test` and `/refresh` | Replayed the same way; the only changes the console replays. Needs `x-console-csrf`. Any other method or path answers `405 method_not_allowed` with `Allow`, without reaching the API                                                    |
-| `GET /console`, `GET /console/{page}`                       | The app shell (`no-store`); `503` when this build has no console bundle                                                                                                                                                                  |
-| `GET /console/assets/{name}`                                | Content-hashed script and style files (`immutable`)                                                                                                                                                                                      |
+| Route                                                          | Purpose                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /console/session`                                        | Sign in with `{"token": "..."}` (`application/json`, at most 8 KiB, token at most 2,400 characters). Needs a same-origin `Origin`. Answers `201` with the session view (subject, client, scopes, expiry, CSRF token, and the trusted approval page and resource it links decisions to) and sets the cookie |
+| `GET /console/session`                                         | The session view, or `401 no_session`                                                                                                                                                                                                                                                                      |
+| `DELETE /console/session`                                      | Sign out: needs `x-console-csrf`; clears the cookie and records `console.session.end` best effort (the cookie is cleared even when the record cannot be stored, so signing out always works)                                                                                                               |
+| `GET`, `HEAD` `/console/api/v1/{path}`                         | Replayed to `/api/v1/{path}` with the session's token as the bearer, so the route's own scope, separation-of-duties, owner and rate-limit checks apply unchanged. A `401` from the API clears the cookie                                                                                                   |
+| `POST`, `PATCH` `/console/api/v1/{path}` (listed changes only) | Replayed the same way, for the changes listed below only. Needs `x-console-csrf`; never retried by the page. Any other method or path answers `405 method_not_allowed` with `Allow`, and a body field outside the change's list answers `403 field_not_allowed`, both without reaching the API             |
+| `GET /console`, `GET /console/{page}`                          | The app shell (`no-store`); `503` when this build has no console bundle                                                                                                                                                                                                                                    |
+| `GET /console/assets/{name}`                                   | Content-hashed script and style files (`immutable`)                                                                                                                                                                                                                                                        |
+
+The changes the console replays (`CONSOLE_CHANGES` in
+[`console/routes.ts`](../packages/core/src/console/routes.ts)); each lands on the documented
+`/api/v1` route with that route's own checks, audit and error codes:
+
+| Change                                                               | Body fields the proxy passes                         |
+| -------------------------------------------------------------------- | ---------------------------------------------------- |
+| `POST /connections`, `POST /connections/import/preview` and `/apply` | any (the route validates them)                       |
+| `PATCH /connections/{id}`                                            | `enabled` only                                       |
+| `POST /connections/{id}/test` and `/refresh`                         | any                                                  |
+| `POST /connections/{id}/oauth/start` and `/complete`                 | any                                                  |
+| `PATCH /connections/{id}/tools/{name}`                               | `enabled`, `approve`, `fingerprint`                  |
+| `POST /resources/approve`, `POST /prompts/approve`                   | any                                                  |
+| `POST /profiles`                                                     | `name`, `mode`, `hybridLimit`, `pinned`, `isDefault` |
+| `PATCH /profiles/{id}`                                               | `mode`, `hybridLimit`, `pinned`                      |
+| `POST /observability/incidents/{id}/acknowledge` and `/resolve`      | any                                                  |
+| `PATCH /observability/attention/rules/{rule}`                        | any                                                  |
+
+The console never decides an approval: it lists them and links to the trusted approval page
+(`APPROVAL_PAGE_URL`). A body that is not a JSON object reaches the route, which refuses it with its
+own validation error.
 
 Session and API requests with a foreign `Origin` or a `Sec-Fetch-Site` other than `same-origin`
 answer `403 forbidden_origin`. Console-only error codes: `401 no_session` (no or expired session),
 `403 csrf_failed` (missing or wrong `x-console-csrf`), `400 token_too_large`,
-`405 method_not_allowed` (a change the console does not replay), `415 unsupported_media_type`,
+`405 method_not_allowed` (a change the console does not replay),
+`403 field_not_allowed` (a body field the console does not send for that change), `415 unsupported_media_type`,
 `429 rate_limited` (sign-in attempts over the `api_mutation` limit), `503 audit_unavailable` (the
 sign-in could not be recorded, no session opened) and `503 temporarily_unavailable` (token
 verification or the rate limit check is down). Every

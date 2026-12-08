@@ -3,14 +3,31 @@ import { connectionTone, holds, signalTone, type Tone } from '../format.js';
 import { readIncidents, readSnapshot, type SignalView } from '../optional-views.js';
 import { href, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
+import {
+  AttentionRules,
+  type IncidentAction,
+  IncidentActionOutcome,
+  incidentActions,
+  useIncidentActions,
+} from './attention.js';
 
 const READ = 'observability:read';
 
 const severityTone = (severity: string): Tone =>
   severity === 'error' ? 'error' : severity === 'warning' ? 'warn' : severity === 'info' ? 'ok' : 'unknown';
 
-/** The Attention Inbox incidents of an inbox answer. */
-export function IncidentList({ data, now }: { data: unknown; now: number }) {
+/** The Attention Inbox incidents of an inbox answer, with acknowledge and resolve when `onAction` is given. */
+export function IncidentList({
+  data,
+  now,
+  onAction,
+  busy = false,
+}: {
+  data: unknown;
+  now: number;
+  onAction?: (id: string, title: string, action: IncidentAction) => void;
+  busy?: boolean;
+}) {
   const { items, dropped, truncated } = readIncidents(data);
   return (
     <>
@@ -34,6 +51,28 @@ export function IncidentList({ data, now }: { data: unknown; now: number }) {
           { header: 'Resource', render: (item) => item.resource ?? <span class="meta">unknown</span> },
           { header: 'Status', render: (item) => item.status },
           { header: 'Last seen', render: (item) => <Time value={item.lastSeenAt} now={now} /> },
+          ...(onAction
+            ? [
+                {
+                  header: 'Actions',
+                  render: (item: (typeof items)[number]) => (
+                    <span class="actions">
+                      {incidentActions(item.status).map((action) => (
+                        <button
+                          key={action}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onAction(item.id, item.title, action)}
+                          aria-label={`${action === 'acknowledge' ? 'Acknowledge' : 'Resolve'} ${item.title}`}
+                        >
+                          {action === 'acknowledge' ? 'Acknowledge' : 'Resolve'}
+                        </button>
+                      ))}
+                    </span>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
       {dropped > 0 ? <p class="meta">{dropped} incidents could not be read by this console version.</p> : null}
@@ -67,6 +106,10 @@ export function HealthPage() {
   const health = useResource(read ? () => client.get('GET /observability/health') : null, [read], 60_000);
   const snapshot = useResource(read ? () => client.get('GET /observability/health/snapshot') : null, [read]);
   const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read]);
+  const actions = useIncidentActions(() => {
+    incidents.reload();
+    snapshot.reload();
+  });
 
   if (!read) {
     return (
@@ -125,10 +168,22 @@ export function HealthPage() {
         </Resource>
       </Panel>
       <Panel title="Attention inbox" id="inbox">
+        {actions.allowed ? null : (
+          <p class="meta">Acknowledging and resolving incidents needs a session with mcp:manage.</p>
+        )}
+        <IncidentActionOutcome change={actions.change} />
         <Resource state={incidents} now={now} label="incidents">
-          {(data) => <IncidentList data={data} now={now} />}
+          {(data) => (
+            <IncidentList
+              data={data}
+              now={now}
+              busy={actions.change.busy !== null}
+              {...(actions.allowed ? { onAction: actions.run } : {})}
+            />
+          )}
         </Resource>
       </Panel>
+      <AttentionRules />
       <Panel title="Recording and connections" id="recording">
         <Resource state={health} now={now} label="health">
           {(data) => (

@@ -10,12 +10,28 @@ import type * as T from '@agentkit-mcp/core/console-api';
 export interface Endpoints {
   'GET /capabilities': T.Capabilities;
   'GET /connections': T.ConnectionList;
+  'POST /connections': T.ConnectionSetupResult;
+  'POST /connections/import/preview': T.ImportPreview;
+  'POST /connections/import/apply': T.ImportApplyResult;
   'GET /connections/{id}': T.ConnectionEnvelope;
+  'PATCH /connections/{id}': T.ConnectionEnvelope;
   'GET /connections/{id}/health': T.HealthEnvelope;
   'GET /connections/{id}/tools': T.ToolList;
+  'PATCH /connections/{id}/tools/{name}': T.ToolEnvelope;
   'POST /connections/{id}/test': T.ConnectionTestResult;
   'POST /connections/{id}/refresh': T.RefreshResult;
+  'POST /connections/{id}/oauth/start': T.OAuthStartResult;
+  'POST /connections/{id}/oauth/complete': T.OAuthCompleteResult;
+  'GET /resources': T.CatalogItemList;
+  'POST /resources/approve': T.CatalogItemEnvelope;
+  'GET /prompts': T.CatalogItemList;
+  'POST /prompts/approve': T.CatalogItemEnvelope;
   'GET /approvals': T.ApprovalList;
+  'GET /approvals/{id}': T.ApprovalDetailEnvelope;
+  'GET /policies': T.PolicyList;
+  'GET /profiles': T.ProfileList;
+  'POST /profiles': T.ProfileEnvelope;
+  'PATCH /profiles/{id}': T.ProfileEnvelope;
   'GET /observability/overview': T.ObservabilityOverviewView;
   'GET /observability/audit': T.AuditPageView;
   'GET /observability/logs/{id}': T.LogEnvelopeView;
@@ -25,6 +41,10 @@ export interface Endpoints {
   'GET /observability/telemetry': T.TelemetryStatusView;
   'GET /observability/health/snapshot': T.HealthSnapshotView;
   'GET /observability/incidents': T.IncidentPageView;
+  'POST /observability/incidents/{id}/acknowledge': T.IncidentEnvelopeView;
+  'POST /observability/incidents/{id}/resolve': T.IncidentEnvelopeView;
+  'GET /observability/attention/rules': T.AttentionRulesPageView;
+  'PATCH /observability/attention/rules/{rule}': T.AttentionRuleEnvelopeView;
 }
 
 export type EndpointKey = keyof Endpoints;
@@ -33,12 +53,28 @@ export type EndpointKey = keyof Endpoints;
 export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /capabilities',
   'GET /connections',
+  'POST /connections',
+  'POST /connections/import/preview',
+  'POST /connections/import/apply',
   'GET /connections/{id}',
+  'PATCH /connections/{id}',
   'GET /connections/{id}/health',
   'GET /connections/{id}/tools',
+  'PATCH /connections/{id}/tools/{name}',
   'POST /connections/{id}/test',
   'POST /connections/{id}/refresh',
+  'POST /connections/{id}/oauth/start',
+  'POST /connections/{id}/oauth/complete',
+  'GET /resources',
+  'POST /resources/approve',
+  'GET /prompts',
+  'POST /prompts/approve',
   'GET /approvals',
+  'GET /approvals/{id}',
+  'GET /policies',
+  'GET /profiles',
+  'POST /profiles',
+  'PATCH /profiles/{id}',
   'GET /observability/overview',
   'GET /observability/audit',
   'GET /observability/logs/{id}',
@@ -48,6 +84,10 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /observability/telemetry',
   'GET /observability/health/snapshot',
   'GET /observability/incidents',
+  'POST /observability/incidents/{id}/acknowledge',
+  'POST /observability/incidents/{id}/resolve',
+  'GET /observability/attention/rules',
+  'PATCH /observability/attention/rules/{rule}',
 ];
 
 export type QueryValue = string | number | boolean | undefined | null;
@@ -156,6 +196,16 @@ export function classifyFailure(
   return { ...base, kind: 'error' };
 }
 
+/**
+ * Whether a failed change may still have been applied: no answer reached the page, or something
+ * between the page and the gateway answered with an error that is not the gateway's own. The
+ * console never retries such a change; it says the outcome is unknown and offers a reload.
+ */
+export function outcomeUnknown(failure: Failure): boolean {
+  if (failure.kind === 'offline') return true;
+  return failure.status !== null && failure.status >= 500 && failure.code === 'unknown';
+}
+
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface ClientOptions {
@@ -228,6 +278,17 @@ export function createClient(options: ClientOptions = {}) {
       body: unknown = {},
     ): Promise<ApiResult<Endpoints[K]>> {
       return request('POST', `${API_BASE}${buildPath(key.slice(5), params)}`, {
+        headers: changeHeaders(),
+        body: JSON.stringify(body),
+      });
+    },
+    /** A documented partial update; never retried automatically either. */
+    patch<K extends EndpointKey & `PATCH ${string}`>(
+      key: K,
+      params: Readonly<Record<string, string>>,
+      body: unknown,
+    ): Promise<ApiResult<Endpoints[K]>> {
+      return request('PATCH', `${API_BASE}${buildPath(key.slice(6), params)}`, {
         headers: changeHeaders(),
         body: JSON.stringify(body),
       });

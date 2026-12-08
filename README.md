@@ -811,16 +811,26 @@ only what the code in this repository does today.
   render from the console's design tokens. `node scripts/apps-host-smoke.mjs` renders every view in
   headless Chromium. See [ADR 0024](docs/adr/0024-gateway-owned-mcp-apps.md).
 - Web console at `/console` (gateway module with `CONSOLE_ENABLED=true`, off by default; staging sets
-  it): a read-only console for the people who run the gateway, built with Preact into static,
+  it): a management console for the people who run the gateway, built with Preact into static,
   content-hashed files that both adapters embed and serve under a strict CSP (no inline script or
   style, no CDN, framing refused).
   - Pages: Overview (server status, version and environment, connection health with when it was
     last checked, enabled capabilities, pending approvals, recent audit records, open incidents),
     Audit Explorer, Traces with a waterfall, Telemetry exporter health, Health (snapshot and
     Attention Inbox, read through the console's typed API contract; with observability off they answer
-    503 and the page shows them as unavailable), and Connections with
-    their tools, plus the connection test and catalog refresh. Unknown, offline, stale and denied
-    states are shown as such, never filled in; every view is a deep link.
+    503 and the page shows them as unavailable), Connections with their tools, and Approvals.
+    Unknown, offline, stale and denied states are shown as such, never filled in; every view is a
+    deep link.
+  - Management: first-run onboarding on the Overview (each step read from the gateway, never
+    assumed); add a connection with a review step or import a client configuration with the
+    server's preview; enable or disable, test, refresh and authorize with OAuth (the existing
+    confirmation-code flow); review new or changed tool, resource and prompt definitions and approve
+    the exact fingerprint, enable or disable tools; pin and unpin tools and set the exposure mode,
+    with the policies that apply; acknowledge and resolve incidents and tune Attention Inbox rules;
+    list approvals with their target, impact and expiry. Approval decisions stay on the trusted
+    approval page, which the console links to. The gateway replays only the changes these pages
+    make, each limited to the body fields it needs; anything else answers `405` or `403`. Credential
+    values are never shown after they are sent.
   - Sign-in: a person pastes their own access token. It must be a user token for this gateway with
     `mcp:manage` or `observability:read` and without `mcp:invoke`. The gateway verifies it, seals it
     into an HttpOnly, `SameSite=Strict` cookie (never in browser storage) for at most 8 hours, and

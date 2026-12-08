@@ -13,10 +13,19 @@ describe('parseRoute', () => {
     expect(parseRoute('/console/observability/health')).toEqual({ page: 'health' });
     expect(parseRoute('/console/connections')).toEqual({ page: 'connections' });
     expect(parseRoute('/console/connections/a%2Fb')).toEqual({ page: 'connection', id: 'a/b' });
+    expect(parseRoute('/console/connections/new')).toEqual({ page: 'connection_new' });
+    expect(parseRoute('/console/approvals')).toEqual({ page: 'approvals' });
   });
 
   it('treats anything else as not found', () => {
-    for (const path of ['/', '/consoles', '/console/nope', '/console/connections/a/b', '/console/observability']) {
+    for (const path of [
+      '/',
+      '/consoles',
+      '/console/nope',
+      '/console/connections/a/b',
+      '/console/observability',
+      '/console/approvals/a1',
+    ]) {
       expect(parseRoute(path)).toEqual({ page: 'not_found' });
     }
   });

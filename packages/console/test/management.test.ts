@@ -1,0 +1,359 @@
+import type {
+  AttentionRuleView,
+  ConnectionList,
+  PolicyView,
+  ProfileView,
+  ToolList,
+} from '@agentkit-mcp/core/console-api';
+import { describe, expect, it } from 'vitest';
+import type { ApiResult, Failure } from '../src/app/api.js';
+import { ruleChange, ruleForm } from '../src/app/attention-rules.js';
+import {
+  connectionInScope,
+  policiesFor,
+  profileChange,
+  ruleOutcome,
+  toolInScope,
+  withPin,
+} from '../src/app/exposure.js';
+import { approvalLink, safeExternalUrl } from '../src/app/links.js';
+import { onboardingSteps } from '../src/app/onboarding.js';
+import { riskImpact } from '../src/app/pages/approvals.js';
+import { incidentActions } from '../src/app/pages/attention.js';
+import { needsReview } from '../src/app/pages/catalog-items.js';
+import { pinState, toolNeedsReview } from '../src/app/pages/connection-detail.js';
+import { addFormProblem, credentialOf, importOnly } from '../src/app/pages/connection-new.js';
+import { CONFIRMATION_CODE } from '../src/app/pages/oauth.js';
+
+const ok = <T>(data: T): ApiResult<T> => ({ ok: true, data, status: 200, receivedAt: 1 });
+const failed: Failure = { ok: false, kind: 'offline', status: null, code: 'no_answer', message: 'down', receivedAt: 1 };
+
+const profile = (patch: Partial<ProfileView> = {}): ProfileView => ({
+  id: null,
+  name: 'built-in',
+  builtIn: true,
+  isDefault: true,
+  mode: 'hybrid',
+  hybridLimit: 3,
+  connections: null,
+  tools: null,
+  pinned: [],
+  createdAt: null,
+  updatedAt: null,
+  ...patch,
+});
+
+const policy = (patch: Partial<PolicyView>): PolicyView => ({
+  id: 'p',
+  level: 'user',
+  target: '*',
+  action: 'invoke',
+  effect: 'allow',
+  createdAt: 1,
+  ...patch,
+});
+
+describe('exposure', () => {
+  it('stores a default profile from the built-in values on the first change', () => {
+    expect(profileChange(profile(), { pinned: ['c1/a'] })).toEqual({
+      kind: 'create',
+      body: { name: 'default', mode: 'hybrid', hybridLimit: 3, pinned: ['c1/a'], isDefault: true },
+    });
+  });
+
+  it('patches only what changed on a stored profile, never its scope or allow list', () => {
+    const stored = profile({ id: 'p1', builtIn: false, name: 'mine', tools: ['c1/a'] });
+    expect(profileChange(stored, { mode: 'direct' })).toEqual({ kind: 'patch', id: 'p1', body: { mode: 'direct' } });
+  });
+
+  it('refuses more pins than the hybrid limit before sending anything', () => {
+    const full = profile({ pinned: ['c1/a', 'c1/b', 'c1/c'] });
+    expect(profileChange(full, { pinned: withPin(full.pinned, 'c1/d', true) }).kind).toBe('refused');
+    expect(profileChange(full, { hybridLimit: 2 }).kind).toBe('refused');
+    expect(withPin(full.pinned, 'c1/b', false)).toEqual(['c1/a', 'c1/c']);
+    expect(withPin(['c1/a'], 'c1/a', true)).toEqual(['c1/a']);
+  });
+
+  it('reads scope from the connection list and the tool allow list', () => {
+    const scoped = profile({ connections: ['c1'], tools: ['c1/a'] });
+    expect(connectionInScope(scoped, 'c2')).toBe(false);
+    expect(toolInScope(scoped, 'c1', 'a')).toBe(true);
+    expect(toolInScope(scoped, 'c1', 'b')).toBe(false);
+    expect(toolInScope(profile(), 'c9', 'z')).toBe(true);
+  });
+
+  it('lists the policies of a connection or tool, most specific first', () => {
+    const rules = [
+      policy({ id: 'u' }),
+      policy({ id: 'c', level: 'connection', target: 'c1' }),
+      policy({ id: 'other', level: 'connection', target: 'c2' }),
+      policy({ id: 't', level: 'tool', target: 'c1/a' }),
+      policy({ id: 'tb', level: 'tool', target: 'c1/b' }),
+    ];
+    expect(policiesFor(rules, 'c1', 'a').map((rule) => rule.id)).toEqual(['t', 'c', 'u']);
+    expect(policiesFor(rules, 'c1').map((rule) => rule.id)).toEqual(['t', 'tb', 'c', 'u']);
+  });
+
+  it('previews the documented order: deny, then approve, then allow, then the risk default', () => {
+    const deny = policy({ id: 'd', effect: 'deny' });
+    const approve = policy({ id: 'a', effect: 'approve' });
+    const allow = policy({ id: 'l', effect: 'allow' });
+    expect(ruleOutcome([allow, approve, deny], 'invoke', 'read')).toMatchObject({ effect: 'deny', matched: ['d'] });
+    expect(ruleOutcome([allow, approve], 'invoke', 'read')).toMatchObject({ effect: 'approval_required' });
+    expect(ruleOutcome([allow], 'invoke', 'write')).toMatchObject({ effect: 'allow', matched: ['l'] });
+    expect(ruleOutcome([], 'invoke', 'read').effect).toBe('allow');
+    expect(ruleOutcome([], 'invoke', 'destructive').effect).toBe('approval_required');
+    expect(ruleOutcome([approve], 'discover', 'write').effect).toBe('allow');
+    expect(ruleOutcome([policy({ action: 'discover', effect: 'deny' })], 'discover', 'read').effect).toBe('deny');
+  });
+
+  it('offers a pin only while the hybrid limit has room', () => {
+    expect(pinState(undefined, 'c1/a').blocked).toMatch(/could not be read/);
+    expect(pinState(profile({ pinned: ['c1/a'] }), 'c1/a')).toEqual({ pinned: true, blocked: null });
+    expect(pinState(profile({ hybridLimit: 1, pinned: ['c1/b'] }), 'c1/a').blocked).toMatch(/limit/);
+  });
+});
+
+describe('catalog review', () => {
+  it('asks for review of a new or changed definition, not of a stale one', () => {
+    expect(toolNeedsReview({ fingerprint: 'f2', approvedFingerprint: 'f1', state: 'quarantined' })).toBe(true);
+    expect(toolNeedsReview({ fingerprint: 'f1', approvedFingerprint: null, state: 'active' })).toBe(true);
+    expect(toolNeedsReview({ fingerprint: 'f1', approvedFingerprint: 'f1', state: 'active' })).toBe(false);
+    expect(toolNeedsReview({ fingerprint: 'f2', approvedFingerprint: 'f1', state: 'stale' })).toBe(false);
+    expect(needsReview({ approved: false, state: 'quarantined' })).toBe(true);
+    expect(needsReview({ approved: false, state: 'stale' })).toBe(false);
+  });
+});
+
+describe('links', () => {
+  const session = { approvalPageUrl: 'https://auth.test/account/mcp/approvals/', resourceUrl: 'https://gw.test/mcp' };
+
+  it('links an approval to the trusted page with the resource, like an approval_required answer', () => {
+    expect(approvalLink(session, 'a/1')).toBe(
+      'https://auth.test/account/mcp/approvals/a%2F1?resource=https%3A%2F%2Fgw.test%2Fmcp',
+    );
+  });
+
+  it('never builds a script or data link', () => {
+    expect(approvalLink({ ...session, approvalPageUrl: 'javascript:alert(1)' }, 'a1')).toBeNull();
+    expect(safeExternalUrl('data:text/html,x')).toBeNull();
+    expect(safeExternalUrl('/relative')).toBeNull();
+    expect(safeExternalUrl('https://as.test/authorize?x=1')).toBe('https://as.test/authorize?x=1');
+  });
+});
+
+describe('add and import forms', () => {
+  const form = {
+    name: 'docs',
+    url: 'https://mcp.test/mcp',
+    auth: 'none' as const,
+    headerName: 'Authorization',
+    headerValue: '',
+  };
+
+  it('checks shapes before the review and leaves the rest to the gateway', () => {
+    expect(addFormProblem(form)).toBeNull();
+    expect(addFormProblem({ ...form, name: 'Docs' })).toMatch(/lowercase/);
+    expect(addFormProblem({ ...form, url: 'mcp.test' })).toMatch(/absolute/);
+    expect(addFormProblem({ ...form, url: 'ftp://mcp.test' })).toMatch(/https/);
+    expect(addFormProblem({ ...form, auth: 'api_key' })).toMatch(/key or token/);
+    expect(addFormProblem({ ...form, auth: 'api_key', headerName: 'bad header', headerValue: 'x' })).toMatch(/header/);
+  });
+
+  it('builds the credential only from the chosen type', () => {
+    expect(credentialOf(form)).toEqual({ type: 'none' });
+    expect(credentialOf({ ...form, auth: 'api_key', headerValue: 'k' })).toEqual({
+      type: 'api_key',
+      headers: { Authorization: 'k' },
+    });
+  });
+
+  it('applies every creatable entry unless some were deselected', () => {
+    const items = [
+      { source: 'a', name: 'a', action: 'create' as const, warnings: [] },
+      { source: 'b', name: 'b', action: 'create' as const, warnings: [] },
+      { source: 'c', name: null, action: 'refuse' as const, warnings: [] },
+    ];
+    expect(importOnly(items, new Set(['a', 'b']))).toBeUndefined();
+    expect(importOnly(items, new Set(['b']))).toEqual(['b']);
+  });
+
+  it('accepts a confirmation code of visible ASCII only', () => {
+    expect(CONFIRMATION_CODE.test('ABCD-1234')).toBe(true);
+    expect(CONFIRMATION_CODE.test('has space')).toBe(false);
+    expect(CONFIRMATION_CODE.test('')).toBe(false);
+  });
+});
+
+describe('approvals and incidents', () => {
+  it('names the impact of each risk', () => {
+    expect(riskImpact('read')).toMatch(/Reads/);
+    expect(riskImpact('destructive')).toMatch(/delete/);
+    expect(riskImpact('novel')).toBe('Risk novel');
+  });
+
+  it('offers acknowledge on open incidents and resolve until resolved', () => {
+    expect(incidentActions('open')).toEqual(['acknowledge', 'resolve']);
+    expect(incidentActions('acknowledged')).toEqual(['resolve']);
+    expect(incidentActions('resolved')).toEqual([]);
+  });
+});
+
+describe('attention rule form', () => {
+  const rule: AttentionRuleView = {
+    rule: 'approval_waiting',
+    threshold: 5,
+    thresholdDefault: 5,
+    thresholdUnit: 'minutes',
+    sustainMinutes: 0,
+    minSamples: 1,
+    severity: null,
+    cooldownMinutes: 0,
+    snoozedUntil: null,
+    notify: true,
+    updatedAt: null,
+  };
+
+  it('sends only the fields that changed, and an emptied field restores the default', () => {
+    const before = ruleForm(rule);
+    expect(ruleChange(rule, before, { ...before, threshold: '15', severity: 'error' })).toEqual({
+      ok: true,
+      change: { threshold: 15, severity: 'error' },
+    });
+    const tuned = ruleForm({ ...rule, threshold: 15, cooldownMinutes: 30 });
+    expect(ruleChange(rule, tuned, { ...tuned, threshold: '', cooldownMinutes: '' })).toEqual({
+      ok: true,
+      change: { threshold: null, cooldownMinutes: null },
+    });
+    expect(ruleChange(rule, before, { ...before, notify: false, snoozeMinutes: '60' })).toEqual({
+      ok: true,
+      change: { snoozeMinutes: 60, notify: false },
+    });
+  });
+
+  it('refuses a value that is not a number instead of guessing', () => {
+    const before = ruleForm(rule);
+    expect(ruleChange(rule, before, { ...before, sustainMinutes: '1.5' })).toMatchObject({
+      ok: false,
+      field: 'sustainMinutes',
+    });
+    expect(ruleChange(rule, before, { ...before, threshold: '-3' })).toMatchObject({ ok: false, field: 'threshold' });
+    expect(ruleChange(rule, before, { ...before, severity: 'loud' })).toMatchObject({ ok: false, field: 'severity' });
+  });
+
+  it('ignores settings a rule does not have', () => {
+    const plain = { ...rule, thresholdUnit: null, threshold: null, thresholdDefault: null, minSamples: null };
+    const before = ruleForm(plain);
+    expect(ruleChange(plain, before, { ...before, threshold: '9', minSamples: '4' })).toEqual({ ok: true, change: {} });
+  });
+});
+
+describe('onboarding', () => {
+  const scopes = ['mcp:manage'];
+  const connection = (patch: Partial<ConnectionList['items'][number]> = {}): ConnectionList['items'][number] => ({
+    id: 'c1',
+    name: 'docs',
+    url: 'https://mcp.test/mcp',
+    authType: 'none',
+    status: 'connected',
+    enabled: true,
+    trustAnnotations: false,
+    autoApproveContent: false,
+    negotiatedVersion: '2025-11-25',
+    serverInfo: null,
+    lastError: null,
+    lastRefreshedAt: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    ...patch,
+  });
+  const list = (items: ConnectionList['items']): ConnectionList => ({ items, total: items.length, nextOffset: null });
+  const tools = (count: number): ToolList => ({
+    items: Array.from({ length: count }, () => ({}) as ToolList['items'][number]),
+    nextOffset: null,
+  });
+  const stateOf = (result: ReturnType<typeof onboardingSteps>, id: string) =>
+    result.steps.find((s) => s.id === id)?.state;
+
+  it('starts at adding a connection and links the page that does it', () => {
+    const result = onboardingSteps({
+      scopes,
+      capabilities: undefined,
+      connections: ok(list([])),
+      tools: undefined,
+      profiles: ok({ items: [], nextOffset: null, effective: profile() }),
+    });
+    expect(stateOf(result, 'add')).toBe('todo');
+    expect(result.steps.find((s) => s.id === 'add')?.action?.path).toBe('/connections/new');
+    expect(stateOf(result, 'test')).toBe('blocked');
+    expect(result.complete).toBe(false);
+  });
+
+  it('never reports readiness it could not read', () => {
+    const result = onboardingSteps({
+      scopes,
+      capabilities: undefined,
+      connections: failed,
+      tools: undefined,
+      profiles: failed,
+    });
+    for (const id of ['add', 'test', 'authenticate', 'discover', 'pin', 'exposure'])
+      expect(stateOf(result, id)).toBe('unknown');
+    expect(result.steps.find((s) => s.id === 'add')?.detail).toContain('down');
+    expect(result.complete).toBe(false);
+    const toolsUnknown = onboardingSteps({
+      scopes,
+      capabilities: undefined,
+      connections: ok(list([connection()])),
+      tools: failed,
+      profiles: undefined,
+    });
+    expect(stateOf(toolsUnknown, 'discover')).toBe('unknown');
+  });
+
+  it('asks for OAuth when a connection needs it, and is complete once tools are discovered', () => {
+    const pending = onboardingSteps({
+      scopes,
+      capabilities: undefined,
+      connections: ok(list([connection({ id: 'c2', name: 'mail', status: 'auth_required', authType: 'oauth' })])),
+      tools: undefined,
+      profiles: undefined,
+    });
+    expect(stateOf(pending, 'test')).toBe('todo');
+    expect(stateOf(pending, 'authenticate')).toBe('todo');
+    const ready = onboardingSteps({
+      scopes,
+      capabilities: undefined,
+      connections: ok(list([connection()])),
+      tools: ok(tools(2)),
+      profiles: ok({ items: [], nextOffset: null, effective: profile({ mode: 'direct' }) }),
+    });
+    expect(ready.complete).toBe(true);
+    expect(stateOf(ready, 'pin')).toBe('skipped');
+    expect(stateOf(ready, 'exposure')).toBe('optional');
+  });
+
+  it('locks setup for a session without mcp:manage and explains an instance without the gateway module', () => {
+    const reader = onboardingSteps({
+      scopes: ['observability:read'],
+      capabilities: undefined,
+      connections: undefined,
+      tools: undefined,
+      profiles: undefined,
+    });
+    expect(stateOf(reader, 'sign_in')).toBe('todo');
+    expect(stateOf(reader, 'add')).toBe('locked');
+    const capabilities = { modules: [{ id: 'gateway', enabled: false, status: 'off' }] } as unknown as Parameters<
+      typeof onboardingSteps
+    >[0]['capabilities'];
+    const off = onboardingSteps({
+      scopes,
+      capabilities,
+      connections: undefined,
+      tools: undefined,
+      profiles: undefined,
+    });
+    expect(stateOf(off, 'add')).toBe('unavailable');
+    expect(off.steps.find((s) => s.id === 'add')?.detail).toContain('MODULES');
+  });
+});

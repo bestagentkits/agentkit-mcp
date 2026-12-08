@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseConfig } from '../../src/config.js';
 import type { ConsoleAssets } from '../../src/console/assets.js';
 import { isConsoleAssets } from '../../src/console/assets.js';
-import { CONSOLE_CSP, consoleOrigins } from '../../src/console/routes.js';
+import {
+  bodyFieldsAllowed,
+  CONSOLE_CSP,
+  consoleAllow,
+  consoleChange,
+  consoleOrigins,
+} from '../../src/console/routes.js';
 import {
   CONSOLE_SESSION_MAX_SECONDS,
   consoleCookieName,
@@ -170,6 +176,14 @@ describe('console session', () => {
     expect(setCookie).not.toContain(token);
     expect(json.session).toMatchObject({ subject: 'user-1', clientId: 'ak-cli', scopes: [MANAGE, READ] });
     expect((await auditRows(h, 'console.session.create')).map((row) => row.outcome)).toEqual(['success']);
+  });
+
+  it('names the trusted approval page and the resource, so pending approvals link there', async () => {
+    const h = await harness();
+    const { json } = await signIn(h, await h.token(MANAGE));
+    const session = json.session as unknown as { approvalPageUrl: string; resourceUrl: string };
+    expect(session.resourceUrl).toBe(RESOURCE);
+    expect(session.approvalPageUrl).toBe(`${ISSUER}/account/mcp/approvals`);
   });
 
   it('accepts a pasted value with a Bearer prefix', async () => {
@@ -397,7 +411,7 @@ describe('console API proxy', () => {
     expect(((await ok.json()) as { ok: boolean }).ok).toBe(true);
   });
 
-  it('replays only the connection test and refresh as changes; any other change is refused', async () => {
+  it('replays only the changes its pages make; any other change is refused before the API', async () => {
     const h = await harness();
     const manage = await h.token(MANAGE, 'user-1', 'ak-cli');
     expect((await h.addConnection(manage)).status).toBe(201);
@@ -405,17 +419,24 @@ describe('console API proxy', () => {
     const { cookie, csrf } = await signIn(h, manage);
     const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
     const refused: [string, string, string][] = [
-      ['DELETE', `/connections/${id}`, 'GET, HEAD'],
-      ['PATCH', `/connections/${id}`, 'GET, HEAD'],
-      ['POST', '/connections', 'GET, HEAD'],
-      ['PATCH', '/observability/attention/rules/connection_failure', 'GET, HEAD'],
+      ['DELETE', `/connections/${id}`, 'PATCH'],
+      ['PUT', `/connections/${id}`, 'PATCH'],
+      ['DELETE', '/profiles/p1', 'PATCH'],
+      ['POST', '/policies', 'GET, HEAD'],
+      ['DELETE', '/policies/p1', 'GET, HEAD'],
+      ['POST', '/approvals/a1/decision', 'GET, HEAD'],
+      ['POST', '/skills/library', 'GET, HEAD'],
+      ['POST', '/jobs', 'GET, HEAD'],
+      ['POST', '/events/subscriptions', 'GET, HEAD'],
       ['PUT', `/connections/${id}/test`, 'POST'],
       ['DELETE', `/connections/${id}/refresh`, 'POST'],
+      ['PATCH', '/observability/incidents/00000000-0000-4000-8000-000000000000/resolve', 'POST'],
+      ['POST', '/observability/attention/rules/connection_failure', 'PATCH'],
     ];
     for (const [method, path, allow] of refused) {
       const res = await req(h, method, `/console/api/v1${path}`, { headers, body: '{}' });
       expect(res.status, `${method} ${path}`).toBe(405);
-      expect(res.headers.get('allow')).toBe(allow);
+      expect(res.headers.get('allow'), `${method} ${path}`).toBe(allow);
       expect(((await res.json()) as { error: string }).error).toBe('method_not_allowed');
     }
     // Nothing reached the API: the connection is still there, and no change was audited.
@@ -423,6 +444,125 @@ describe('console API proxy', () => {
     expect(await auditRows(h, 'gateway.api.delete')).toEqual([]);
     const refresh = await req(h, 'POST', `/console/api/v1/connections/${id}/refresh`, { headers, body: '{}' });
     expect(refresh.status).not.toBe(405);
+  });
+
+  it('allows exactly the routes the console uses, each with its own method', () => {
+    const allowed: [string, string][] = [
+      ['POST', '/api/v1/connections'],
+      ['POST', '/api/v1/connections/import/preview'],
+      ['POST', '/api/v1/connections/import/apply'],
+      ['PATCH', '/api/v1/connections/c1'],
+      ['POST', '/api/v1/connections/c1/test'],
+      ['POST', '/api/v1/connections/c1/refresh'],
+      ['POST', '/api/v1/connections/c1/oauth/start'],
+      ['POST', '/api/v1/connections/c1/oauth/complete'],
+      ['PATCH', '/api/v1/connections/c1/tools/search%20docs'],
+      ['POST', '/api/v1/resources/approve'],
+      ['POST', '/api/v1/prompts/approve'],
+      ['POST', '/api/v1/profiles'],
+      ['PATCH', '/api/v1/profiles/p1'],
+      ['POST', '/api/v1/observability/incidents/i1/acknowledge'],
+      ['POST', '/api/v1/observability/incidents/i1/resolve'],
+      ['PATCH', '/api/v1/observability/attention/rules/approval_waiting'],
+    ];
+    for (const [method, path] of allowed) expect(consoleChange(method, path), `${method} ${path}`).toBeDefined();
+    const refused: [string, string][] = [
+      ['DELETE', '/api/v1/connections/c1'],
+      ['PATCH', '/api/v1/connections'],
+      ['POST', '/api/v1/connections/c1'],
+      ['POST', '/api/v1/connections/c1/tools/t1'],
+      ['PATCH', '/api/v1/connections/c1/tools/t1/extra'],
+      ['POST', '/api/v1/connections/c1/oauth/revoke'],
+      ['POST', '/api/v1/approvals/a1/decision'],
+      ['POST', '/api/v1/policies'],
+      ['PATCH', '/api/v1/profiles'],
+      ['DELETE', '/api/v1/profiles/p1'],
+      ['POST', '/api/v1/skills/library/p/s/update'],
+      ['POST', '/api/v1/artifacts'],
+      ['POST', '/api/v1/ema/orgs'],
+      ['POST', '/api/v1/observability/incidents/i1/reopen'],
+    ];
+    for (const [method, path] of refused) expect(consoleChange(method, path), `${method} ${path}`).toBeUndefined();
+    expect(consoleAllow('/api/v1/connections/c1')).toBe('PATCH');
+    expect(consoleAllow('/api/v1/connections')).toBe('POST');
+    expect(consoleAllow('/api/v1/policies')).toBe('GET, HEAD');
+  });
+
+  it('sends only the body fields a change allows, so a page script cannot widen it', async () => {
+    const h = await harness();
+    const manage = await h.token(MANAGE, 'user-1', 'ak-cli');
+    expect((await h.addConnection(manage)).status).toBe(201);
+    const id = (await h.api('GET', '/connections', manage)).json.items[0].id as string;
+    const { cookie, csrf } = await signIn(h, manage);
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    for (const body of [
+      { enabled: true, trustAnnotations: true },
+      { autoApproveContent: true },
+      { credential: { type: 'none' } },
+    ]) {
+      const res = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, { headers, body: JSON.stringify(body) });
+      expect(res.status, JSON.stringify(body)).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe('field_not_allowed');
+    }
+    const unchanged = await h.api('GET', `/connections/${id}`, manage);
+    expect(unchanged.json.connection).toMatchObject({ trustAnnotations: false, autoApproveContent: false });
+    expect(await auditRows(h, 'gateway.connection.update')).toEqual([]);
+
+    const disable = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, {
+      headers,
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(disable.status).toBe(200);
+    expect(((await disable.json()) as { connection: { enabled: boolean } }).connection.enabled).toBe(false);
+    expect((await auditRows(h, 'gateway.connection.update')).map((row) => row.outcome)).toEqual(['success']);
+
+    const widened = await req(h, 'POST', '/console/api/v1/profiles', {
+      headers,
+      body: JSON.stringify({ name: 'default', tools: [], isDefault: true }),
+    });
+    expect(widened.status).toBe(403);
+    const pinned = await req(h, 'POST', '/console/api/v1/profiles', {
+      headers,
+      body: JSON.stringify({ name: 'default', mode: 'direct', isDefault: true }),
+    });
+    expect(pinned.status).toBe(201);
+  });
+
+  it('lets the route refuse a body that is not a JSON object', () => {
+    expect(bodyFieldsAllowed('not json', ['enabled'])).toBe(true);
+    expect(bodyFieldsAllowed('[1]', ['enabled'])).toBe(true);
+    expect(bodyFieldsAllowed('{"enabled":true}', ['enabled'])).toBe(true);
+    expect(bodyFieldsAllowed('{"__proto__":{}}', ['enabled'])).toBe(false);
+    expect(bodyFieldsAllowed('{"anything":1}', undefined)).toBe(true);
+  });
+
+  it('replays Attention Inbox changes, which the observability gate still checks', async () => {
+    const h = await harness();
+    const manage = await h.token(`${MANAGE} ${READ}`, 'user-1', 'ak-cli');
+    const { cookie, csrf } = await signIn(h, manage);
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const rule = await req(h, 'PATCH', '/console/api/v1/observability/attention/rules/approval_waiting', {
+      headers,
+      body: JSON.stringify({ threshold: 15 }),
+    });
+    expect(rule.status).toBe(200);
+    expect(((await rule.json()) as { rule: { threshold: number } }).rule.threshold).toBe(15);
+    const missing = await req(
+      h,
+      'POST',
+      '/console/api/v1/observability/incidents/00000000-0000-4000-8000-000000000000/acknowledge',
+      { headers, body: '{}' },
+    );
+    expect(missing.status).toBe(404);
+
+    // A read-only session reaches the change, and the gate refuses it for want of mcp:manage.
+    const reader = await signIn(h, await h.token(READ, 'user-1', 'ak-cli'));
+    const denied = await req(h, 'PATCH', '/console/api/v1/observability/attention/rules/approval_waiting', {
+      headers: { ...headers, cookie: reader.cookie, 'x-console-csrf': reader.csrf },
+      body: JSON.stringify({ threshold: 20 }),
+    });
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as { error: string }).error).toBe('insufficient_scope');
   });
 
   it('never reaches outside /api/v1', async () => {
