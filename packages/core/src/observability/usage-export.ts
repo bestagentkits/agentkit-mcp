@@ -1,10 +1,10 @@
+import { csvCell, csvDocument } from './csv.js';
 import type { UsageReport } from './usage-views.js';
 
 /**
  * CSV serialization of a usage report. The report is already sanitized (aggregates of the owner's
- * own records, names scrubbed and neutralized); this adds spreadsheet safety: a text cell that could
- * start a formula (`=`, `+`, `-`, `@`, tab or carriage return first) gets a leading apostrophe, and
- * cells with a comma, quote or line break are quoted with doubled quotes (RFC 4180).
+ * own records, names scrubbed and neutralized); the shared CSV writer (`csv.ts`) adds the
+ * spreadsheet safety every observability export gets.
  */
 
 export const USAGE_CSV_COLUMNS = [
@@ -21,15 +21,7 @@ export const USAGE_CSV_COLUMNS = [
 
 type Cell = string | number | null;
 
-/** One CSV cell; numbers are written as they are, text is formula-guarded and quoted when needed. */
-export function csvCell(value: Cell): string {
-  if (value === null) return '';
-  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
-  const guarded = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-  return /[",\r\n]/.test(guarded) ? `"${guarded.replace(/"/g, '""')}"` : guarded;
-}
-
-const line = (cells: readonly Cell[]) => cells.map(csvCell).join(',');
+export { csvCell };
 
 const COUNT_FIELDS = ['attempted', 'direct', 'succeeded', 'toolError', 'failed', 'denied', 'approvalRequired'] as const;
 const DAY_FIELDS = ['attempted', 'succeeded', 'toolError', 'failed', 'denied'] as const;
@@ -112,10 +104,39 @@ export function toCsv(report: UsageReport): string {
       rows.push(['delta', change.measure, null, change.delta, 'count', null, 'audit_events', null, null]);
     }
   }
+  // Every cost row is an estimate from the rate card (its version in `key`), never a bill.
+  const { cost } = report;
+  meta('cost.status', cost.status);
+  if (cost.currency !== null) meta('cost.currency', cost.currency);
+  for (const entry of cost.lines) {
+    rows.push([
+      'cost',
+      entry.measure,
+      cost.rateVersion,
+      entry.amount,
+      'currency',
+      entry.amount === null ? 'unavailable' : 'estimated',
+      'rate_card',
+      null,
+      `quantity=${entry.quantity ?? ''} unitRate=${entry.unitRate}`,
+    ]);
+  }
+  // Kept from the first usage/v1 export, with the same shape, so existing parsers still find it.
   rows.push([
     'cost',
     'cost.attributed',
-    report.cost.status,
+    cost.status,
+    null,
+    'currency',
+    cost.status === 'estimate' ? 'estimated' : 'unavailable',
+    cost.status === 'estimate' ? 'rate_card' : 'none',
+    'not_applicable',
+    'not_recorded',
+  ]);
+  rows.push([
+    'cost',
+    'cost.provider',
+    cost.providerUsage.status,
     null,
     'currency',
     'unavailable',
@@ -123,5 +144,5 @@ export function toCsv(report: UsageReport): string {
     'not_applicable',
     'not_recorded',
   ]);
-  return `${[line(USAGE_CSV_COLUMNS), ...rows.map(line)].join('\r\n')}\r\n`;
+  return csvDocument(USAGE_CSV_COLUMNS, rows);
 }

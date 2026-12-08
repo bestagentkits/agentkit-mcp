@@ -1,7 +1,14 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { AuditWriteError } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
+import {
+  ApprovalCardEnvelope,
+  ApprovalCardId,
+  ApprovalCardPage,
+  ApprovalCardQuery,
+} from '../../observability/approval-views.js';
 import {
   AttentionRulesPage,
   HealthSnapshot,
@@ -18,13 +25,24 @@ import {
   sealedUsageCursorCodec,
 } from '../../observability/cursor.js';
 import { DIAGNOSTICS_SCHEMA } from '../../observability/envelope.js';
+import { productAnalyticsPreview, productAnalyticsState } from '../../observability/product-analytics.js';
 import {
   createObservabilityService,
   ObservabilityQueryError,
   type ObservabilityService,
 } from '../../observability/query-service.js';
+import { ShareEnvelope, ShareId, ShareListQuery, SharePage } from '../../observability/sharing-views.js';
 import { createTraceQueryService, type TraceQueryService } from '../../observability/trace-query.js';
-import { TraceId, TracePage, TraceSearchQuery, TraceView } from '../../observability/trace-views.js';
+import {
+  MAX_TRACES_PER_OWNER,
+  TRACE_RETENTION_DAYS,
+  TraceId,
+  TracePage,
+  type TraceSampling,
+  TraceSearchQuery,
+  TraceView,
+  traceSamplingOf,
+} from '../../observability/trace-views.js';
 import { createUsageService, type UsageService, usageReportUnits } from '../../observability/usage-query.js';
 import {
   TelemetryControls,
@@ -51,9 +69,17 @@ import {
   WindowQuery,
 } from '../../observability/views.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { getApprovalCard, listApprovalCards } from './approval-cards.js';
 import { type AttentionInbox, createAttentionInbox } from './attention-inbox.js';
 import { listRuleSettings } from './attention-settings.js';
 import type { GatewayContext } from './context.js';
+import { listSharePage, readShare } from './diagnostic-share-reads.js';
+import {
+  DEFAULT_AUDIT_RETENTION_DAYS,
+  DEFAULT_DIAGNOSTIC_RETENTION_DAYS,
+  MAX_AUDIT_RETENTION_DAYS,
+  MIN_AUDIT_RETENTION_DAYS,
+} from './limits.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { auditRateLimited, type RateLimitRefusal, rateLimitedToolResult } from './rate-limit.js';
 
@@ -77,6 +103,10 @@ export const OBSERVABILITY_TOOL_NAMES = [
   'observability_list_incidents',
   'observability_get_incident',
   'observability_list_attention_rules',
+  'observability_list_shares',
+  'observability_get_share',
+  'observability_list_approvals',
+  'observability_get_approval',
 ] as const;
 
 /** The audit action a refused observability query is recorded under (first refusal per window). */
@@ -101,17 +131,61 @@ export function observabilityFor(ctx: GatewayContext, retention: RetentionWindow
     eventsEnabled: ctx.config.mcpEventsEnabled,
     ...(ctx.traceStore ? { localTraces: ctx.traceStore } : {}),
     ...(ctx.telemetry ? { exporter: ctx.telemetry } : {}),
+    traceSampling: traceSamplingOf(ctx.config),
   });
 }
 
 /** The Trace Explorer over this gateway's stored traces, with cursors sealed by its keyring. */
 export function tracesFor(ctx: GatewayContext): TraceQueryService {
-  return createTraceQueryService({ db: ctx.db, now: ctx.now, cursors: sealedTraceCursorCodec(ctx.vault) });
+  return createTraceQueryService({
+    db: ctx.db,
+    now: ctx.now,
+    cursors: sealedTraceCursorCodec(ctx.vault),
+    sampling: traceSamplingOf(ctx.config),
+  });
+}
+
+/** Each local diagnostics retention and quota setting, with the value in force and its bounds. */
+function diagnosticSettings(
+  retention: RetentionWindows,
+  sampling: TraceSampling,
+): TelemetryControls['localDiagnostics']['settings'] {
+  return [
+    {
+      name: 'AUDIT_RETENTION_DAYS',
+      value: retention.auditRetentionDays,
+      default: DEFAULT_AUDIT_RETENTION_DAYS,
+      min: MIN_AUDIT_RETENTION_DAYS,
+      max: MAX_AUDIT_RETENTION_DAYS,
+    },
+    {
+      name: 'DIAGNOSTIC_RETENTION_DAYS',
+      value: retention.diagnosticRetentionDays,
+      default: Math.min(DEFAULT_DIAGNOSTIC_RETENTION_DAYS, retention.auditRetentionDays),
+      min: MIN_AUDIT_RETENTION_DAYS,
+      max: retention.auditRetentionDays,
+    },
+    {
+      name: 'LOCAL_TRACE_RETENTION_DAYS',
+      value: sampling.retentionDays,
+      default: TRACE_RETENTION_DAYS,
+      min: 1,
+      max: TRACE_RETENTION_DAYS,
+    },
+    {
+      name: 'LOCAL_TRACE_MAX_PER_OWNER',
+      value: sampling.maxTracesPerOwner,
+      default: MAX_TRACES_PER_OWNER,
+      min: 1,
+      max: MAX_TRACES_PER_OWNER,
+    },
+  ];
 }
 
 /** Usage analytics of the caller, computed on read from this gateway's own records of that owner. */
 export function usageFor(ctx: GatewayContext, retention: RetentionWindows): UsageService {
   const status = observabilityFor(ctx, retention);
+  const sampling = traceSamplingOf(ctx.config);
   return createUsageService({
     db: ctx.db,
     now: ctx.now,
@@ -120,6 +194,13 @@ export function usageFor(ctx: GatewayContext, retention: RetentionWindows): Usag
     diagnosticRetentionDays: retention.diagnosticRetentionDays,
     eventsEnabled: ctx.config.mcpEventsEnabled,
     localTraces: ctx.traceStore !== undefined,
+    traceRetentionDays: sampling.retentionDays,
+    diagnosticSettings: diagnosticSettings(retention, sampling),
+    rateCard: ctx.config.usageRateCard,
+    productAnalytics: () => ({
+      ...productAnalyticsState(ctx.config),
+      preview: productAnalyticsPreview(ctx.config, ctx.now()),
+    }),
     telemetryStatus: () => status.telemetryStatus(),
   });
 }
@@ -165,6 +246,8 @@ const REMEDIATION: Record<ObservabilityQueryError['code'], string> = {
     'Repeat the search without cursor or after, or with the nextCursor or pollCursor of the previous answer and the same filters.',
   not_found: 'Find record ids with observability_search_logs or observability_list_errors.',
 };
+
+const APPROVAL_NOT_FOUND = 'Find your approvals with observability_list_approvals (status all includes decided ones).';
 
 const INCIDENT_NOT_FOUND = 'Find your incidents with observability_list_incidents (status all includes resolved ones).';
 
@@ -368,7 +451,9 @@ export function registerObservabilityTools(
         'executions, successes, tool errors, failures, refusals and approvals (meta and direct), upstream time ' +
         'percentiles when enough calls support them, error codes, top tools with an other bucket, daily counts, jobs, ' +
         'MCP Events deliveries, artifact bytes and sampled request counts. Every figure states its unit, source, ' +
-        'freshness and coverage; a figure the gateway does not record is null, never 0, and cost stays unknown. Pass ' +
+        'freshness and coverage; a figure the gateway does not record is null, never 0. Cost is an estimate from the ' +
+        "operator's infrastructure rate card when one is configured (never a bill), else unknown; provider token cost " +
+        'is always unknown. Pass ' +
         'compare: previous to compare with the window before. Measures are defined by observability_get_usage_dictionary. ' +
         'Costs 3 observability query units per started week of the window, plus 1 per week compared.',
       inputSchema: UsageQuery,
@@ -437,8 +522,9 @@ export function registerObservabilityTools(
       title: 'Telemetry controls',
       description:
         'Show the three telemetry controls in one view: local diagnostics and audit (always on) with their retention ' +
-        'and quotas, the operator-configured OTLP export per signal, and product analytics, which is off and absent. ' +
-        'Settings are operator environment only; nothing here changes them.',
+        'and quotas, the operator-configured OTLP export per signal, and the optional product analytics contribution, ' +
+        'off unless the operator opted in and never sent (no receiver exists), with a preview of its aggregate-only ' +
+        'payload; plus the infrastructure rate card. Settings are operator environment only; nothing here changes them.',
       inputSchema: z.object({}).strict(),
       outputSchema: TelemetryControls,
       annotations: DISCOVERY_ANNOTATIONS,
@@ -516,5 +602,107 @@ export function registerObservabilityTools(
       run(async (_service, _traces, _usage, _inbox, ctx) =>
         jsonResult({ schema: DIAGNOSTICS_SCHEMA, items: await listRuleSettings(ctx.db, owner, ctx.now()) }),
       ),
+  );
+
+  server.registerTool(
+    'observability_list_shares',
+    {
+      title: 'List diagnostic shares',
+      description:
+        'List diagnostic shares, newest first: role owned (default) the ones you created, ended ones included for 7 ' +
+        'days, with who may read each and how often they did; role received the active ones shared with you. Creating ' +
+        'and revoking a share are management changes: POST /api/v1/observability/shares and ' +
+        '/shares/{id}/revoke with a management token that also holds observability:read.',
+      inputSchema: ShareListQuery,
+      outputSchema: SharePage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) =>
+      run(async (_service, _traces, _usage, _inbox, ctx) => {
+        const page = await listSharePage(ctx, principal, input);
+        return 'error' in page
+          ? toolError(
+              page.error,
+              page.message,
+              'Repeat the call without cursor, or with the nextCursor of the same role.',
+            )
+          : jsonResult(page);
+      }),
+  );
+
+  server.registerTool(
+    'observability_get_share',
+    {
+      title: 'Read a diagnostic share',
+      description:
+        'Read one diagnostic share by id with its frozen, read-only snapshot: sanitized audit records or request ' +
+        'summaries as the explorers serve them, never payloads, arguments or credentials. A share you received is ' +
+        "readable until it expires or its owner revokes it, and each read is recorded in the owner's audit trail.",
+      inputSchema: z.object({ id: ShareId }).strict(),
+      outputSchema: ShareEnvelope,
+      // Each read counts an access and writes an audit record, so it is neither read-only nor idempotent.
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ id }) =>
+      run(async (_service, _traces, _usage, _inbox, ctx) => {
+        try {
+          const result = await readShare(ctx, principal, id);
+          if (!('error' in result)) return jsonResult(result);
+          return toolError(
+            result.error,
+            result.message,
+            result.error === 'not_found'
+              ? 'List the shares you can read with observability_list_shares (role received).'
+              : 'Ask the owner to share it again.',
+          );
+        } catch (error) {
+          if (error instanceof AuditWriteError) {
+            return toolError(
+              'audit_unavailable',
+              "The read could not be recorded in the owner's audit trail, so the share was not returned",
+              'Try again later.',
+            );
+          }
+          throw error;
+        }
+      }),
+  );
+
+  server.registerTool(
+    'observability_list_approvals',
+    {
+      title: 'Approval cards',
+      description:
+        'List your approvals (default pending, newest first) with what a person decides on: the exact target ' +
+        '(connection, tool, tool fingerprint and argument digest), the tool risk, state and annotations as the ' +
+        'catalog has them now, its current revision and whether the approval still binds it, and the expiry. A ' +
+        'pending card names approvalUrl, the trusted page where a person signed in on their own client approves ' +
+        'or denies it; nothing here decides. Arguments are shown only on that page. Page with nextOffset.',
+      inputSchema: ApprovalCardQuery,
+      outputSchema: ApprovalCardPage,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) =>
+      run(async (_service, _traces, _usage, _inbox, ctx) => jsonResult(await listApprovalCards(ctx, owner, input))),
+  );
+
+  server.registerTool(
+    'observability_get_approval',
+    {
+      title: 'Read an approval card',
+      description:
+        'Read one of your approvals by id as a card: exact target, impact, current revision, expiry and, while ' +
+        'pending, approvalUrl, the trusted page that decides it. Nothing here approves or denies.',
+      inputSchema: z.object({ id: ApprovalCardId }).strict(),
+      outputSchema: ApprovalCardEnvelope,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    ({ id }) =>
+      run(async (_service, _traces, _usage, _inbox, ctx) => {
+        const approval = await getApprovalCard(ctx, owner, id);
+        return approval
+          ? jsonResult({ schema: DIAGNOSTICS_SCHEMA, approval })
+          : toolError('not_found', 'No approval with this id', APPROVAL_NOT_FOUND);
+      }),
   );
 }

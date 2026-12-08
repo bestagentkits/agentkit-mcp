@@ -40,6 +40,11 @@ services:
       # true serves the observability tools and /api/v1/observability (needs gateway in MODULES and
       # an authorization server that issues observability:read).
       OBSERVABILITY_ENABLED: ${OBSERVABILITY_ENABLED:-}
+      # Days the purge keeps security audit (default 90) and diagnostic (default 7) records.
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-}
+      DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-}
+      # Product analytics stays off unless you set true; no receiver exists, so nothing is sent.
+      PRODUCT_ANALYTICS_OPT_IN: ${PRODUCT_ANALYTICS_OPT_IN:-}
       # Prefer DATA_ENCRYPTION_KEYS_FILE with a Docker secret: the plain variable shows in `docker inspect`.
       DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:-}
       DATA_ENCRYPTION_KEYS_FILE: ${DATA_ENCRYPTION_KEYS_FILE:-}

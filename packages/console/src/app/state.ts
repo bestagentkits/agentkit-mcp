@@ -88,3 +88,45 @@ export function useResource<T>(
 /** A failed result, or undefined. */
 export const failureOf = <T>(result: ApiResult<T> | undefined): Failure | undefined =>
   result && !result.ok ? result : undefined;
+
+export interface ChangeState<T> {
+  /** Which change is running, or null. */
+  busy: string | null;
+  /** The last change's label and answer. */
+  last: { label: string; result: ApiResult<T> } | null;
+  /** Send one change once; resolves to its answer. A second call while one runs is ignored. */
+  run: (label: string, send: () => Promise<ApiResult<T>>) => Promise<ApiResult<T> | null>;
+  clear: () => void;
+}
+
+/**
+ * Run changes one at a time. Each is sent exactly once: a failure is shown, never retried, and a
+ * lost answer is reported as unknown by {@link ChangeOutcome}. A session found gone returns the
+ * shell to sign-in.
+ */
+export function useChange<T = unknown>(): ChangeState<T> {
+  const { onSignedOut } = useConsole();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [last, setLast] = useState<ChangeState<T>['last']>(null);
+  const running = useRef(false);
+  const run = useCallback(
+    async (label: string, send: () => Promise<ApiResult<T>>) => {
+      if (running.current) return null;
+      running.current = true;
+      setBusy(label);
+      setLast(null);
+      try {
+        const result = await send();
+        setLast({ label, result });
+        if (!result.ok && result.kind === 'signed_out') onSignedOut();
+        return result;
+      } finally {
+        running.current = false;
+        setBusy(null);
+      }
+    },
+    [onSignedOut],
+  );
+  const clear = useCallback(() => setLast(null), []);
+  return { busy, last, run, clear };
+}

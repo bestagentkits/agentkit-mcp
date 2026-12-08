@@ -238,8 +238,16 @@ export const TelemetryStatus = z.object({
         .object({
           scope: z.literal('process').describe('Counted in memory by the answering Worker isolate or Node process'),
           since: z.string().describe('When this process started counting'),
-          failed: z.number().int().describe('Trace writes that failed; the requests themselves were unaffected'),
-          lastFailureAt: z.string().nullable().describe('When the last trace write failed, or null'),
+          failed: z
+            .number()
+            .int()
+            .describe(
+              'Trace writes that failed, rounded down to 0 or a power of ten (a lower bound); the requests themselves were unaffected',
+            ),
+          lastFailureAt: z
+            .string()
+            .nullable()
+            .describe('When the last trace write failed, rounded down to the minute, or null'),
         })
         .nullable()
         .describe('What the trace recorder of this process did; null when traces are not stored. Not specific to you'),

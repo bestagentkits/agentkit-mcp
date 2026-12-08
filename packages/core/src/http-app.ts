@@ -54,6 +54,7 @@ import {
 import { DEFAULT_MODULES } from './modules/registry.js';
 import { logFailure, setLogLineSink } from './observability/log-line.js';
 import { createTraceStore, type TraceStoreOptions } from './observability/trace-store.js';
+import { traceSamplingOf } from './observability/trace-views.js';
 import { createCompositeSkillProvider } from './skills/composite-skill-provider.js';
 import { createSkillLibrary } from './skills/skill-library.js';
 import { SKILLX_TIMEOUT_MS } from './skills/skillx-skills.js';
@@ -164,7 +165,13 @@ export function resolveRuntime(
   if (telemetry) services.telemetry = telemetry;
   // Local trace storage for the Trace Explorer: on with the observability surface and storage.
   if (config.observabilityEnabled && deps.db) {
-    services.traceStore = createTraceStore({ db: deps.db, ...deps.traceStore });
+    const sampling = traceSamplingOf(config);
+    services.traceStore = createTraceStore({
+      db: deps.db,
+      retentionDays: sampling.retentionDays,
+      maxTracesPerOwner: sampling.maxTracesPerOwner,
+      ...deps.traceStore,
+    });
   }
   const modules: ModuleState[] = registry.map((module) => {
     if (!config.enabledModules.includes(module.id)) {

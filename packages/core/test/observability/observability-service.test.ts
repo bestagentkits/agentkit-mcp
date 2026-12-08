@@ -612,15 +612,16 @@ describe('observability query service: telemetry status', () => {
       },
     });
     expect(JSON.stringify(status)).not.toMatch(/collector-key|v1\/traces/);
-    const counts = { since: NOW - HOUR, stored: 3, sampledOut: 7, skipped: 1, failed: 2, lastFailureAt: NOW - 60_000 };
+    const counts = { since: NOW - HOUR, stored: 3, sampledOut: 7, skipped: 1, failed: 23, lastFailureAt: NOW - 61_234 };
     const storing = (await setup({ localTraces: { stats: () => counts } })).service.telemetryStatus().localTraces;
-    // Volume counts include other owners' requests, so only write failures are shown.
+    // Volume counts include other owners' requests, so only write failures are shown, and only
+    // coarsely: the count rounds down to a power of ten and the time to the minute.
     expect(storing).toMatchObject({ storing: true });
     expect(storing.recording).toEqual({
       scope: 'process',
       since: new Date(NOW - HOUR).toISOString(),
-      failed: 2,
-      lastFailureAt: new Date(NOW - 60_000).toISOString(),
+      failed: 10,
+      lastFailureAt: new Date(NOW - 120_000).toISOString(),
     });
     const off = (await setup()).service.telemetryStatus();
     expect(off.traces).toEqual({

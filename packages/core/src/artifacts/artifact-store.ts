@@ -10,7 +10,8 @@ import type { ArtifactMimeType, QuarantineReason } from './content-inspection.js
 
 export const ARTIFACT_STATUSES = ['pending', 'ready', 'quarantined', 'deleted'] as const;
 export type ArtifactStatus = (typeof ARTIFACT_STATUSES)[number];
-export type ArtifactOrigin = 'upload' | 'pull';
+/** `diagnostics`: a diagnostics export or share snapshot the gateway generated (audit records inside). */
+export type ArtifactOrigin = 'upload' | 'pull' | 'diagnostics';
 
 /** The principal an artifact is bound to: token subject, client and grant. */
 export interface ArtifactPrincipal {
@@ -239,8 +240,11 @@ export async function listArtifacts(
   page: { limit: number; offset: number },
   now: number,
   principal?: ArtifactPrincipal,
+  options: { hideDiagnostics?: boolean } = {},
 ): Promise<{ items: ArtifactRecord[]; total: number }> {
-  const binding = principal ? ' AND client_id = ? AND grant_id IS ?' : '';
+  const binding =
+    (principal ? ' AND client_id = ? AND grant_id IS ?' : '') +
+    (options.hideDiagnostics ? " AND origin != 'diagnostics'" : '');
   const params = principal ? [principal.clientId, principal.grantId] : [];
   const [rows, count] = await Promise.all([
     db

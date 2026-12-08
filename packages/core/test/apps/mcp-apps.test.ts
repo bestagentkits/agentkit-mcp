@@ -1,8 +1,11 @@
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { ServerContext } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
-import { appContentSecurityPolicy, appDocument, appScript } from '../../src/apps/app-document.js';
+import { APP_STYLE, appContentSecurityPolicy, appDocument, appScript } from '../../src/apps/app-document.js';
 import { APP_URI_PREFIX, APP_VIEWS } from '../../src/apps/app-views.js';
+import { DESIGN_TOKENS_CSS, DESIGN_TOKENS_VERSION } from '../../src/apps/design-tokens.js';
 import {
   APP_MIME_TYPE,
   APPS_EXTENSION_ID,
@@ -11,6 +14,7 @@ import {
   servedViews,
 } from '../../src/apps/mcp-apps.js';
 import type { Principal } from '../../src/auth/verifier.js';
+import { r2Fixture } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, payload } from '../gateway/gateway-harness.js';
 import { RESOURCE } from '../helpers.js';
 
@@ -136,7 +140,15 @@ function runView(script: string) {
   const doc = {
     getElementById: () => root,
     createElement: (tag: string) => new FakeNode(tag),
-    documentElement: { scrollWidth: 300, scrollHeight: 200, style: { setProperty: () => undefined } },
+    documentElement: {
+      scrollWidth: 300,
+      scrollHeight: 200,
+      style: { setProperty: () => undefined },
+      attributes: {} as Record<string, string>,
+      setAttribute(name: string, value: string) {
+        this.attributes[name] = value;
+      },
+    },
   };
   new Function('window', 'document', script)(win, doc);
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -144,7 +156,16 @@ function runView(script: string) {
     onMessage?.({ source, data, origin });
     await flush();
   };
-  return { root, posted, targets, deliver };
+  return { root, posted, targets, deliver, doc };
+}
+
+/** Run a view of `name` and finish its `ui/initialize` handshake. */
+async function startView(name: string, hostContext: Record<string, unknown> = {}) {
+  const view = APP_VIEWS.find((entry) => entry.uri === VIEW(name));
+  if (!view) throw new Error(name);
+  const run = runView(appScript(view));
+  await run.deliver({ jsonrpc: '2.0', id: run.posted[0]?.id, result: { hostContext } });
+  return { ...run, view };
 }
 
 describe('MCP Apps negotiation', () => {
@@ -168,10 +189,23 @@ describe('MCP Apps negotiation', () => {
       servedViews(scopes === undefined ? undefined : principal(scopes), new Set(tools)).map((view) => view.uri);
     const every = APP_VIEWS.flatMap((view) => view.tools);
     expect(uris(undefined, every)).toEqual([]);
-    expect(uris('mcp:discover', every)).toEqual([VIEW('capabilities'), VIEW('connections'), VIEW('tool-review')]);
+    expect(uris('mcp:discover', every)).toEqual([
+      VIEW('capabilities'),
+      VIEW('connections'),
+      VIEW('tool-review'),
+      VIEW('artifacts'),
+    ]);
     // observability:read alone without its tools registered (OBSERVABILITY_ENABLED off) serves nothing more.
     expect(uris('observability:read', ['server_info'])).toEqual([VIEW('capabilities')]);
-    expect(uris('observability:read', every)).toEqual([VIEW('capabilities'), VIEW('operations')]);
+    expect(uris('observability:read', every)).toEqual([
+      VIEW('capabilities'),
+      VIEW('operations'),
+      VIEW('approvals'),
+      VIEW('attention'),
+      VIEW('usage'),
+    ]);
+    // Artifacts need their tools, which ARTIFACTS_ENABLED registers.
+    expect(uris('mcp:discover', ['mcp_list_servers'])).toEqual([VIEW('connections')]);
   });
 });
 
@@ -212,6 +246,25 @@ describe('MCP Apps view documents', () => {
       }
       // Drill-down calls only the view's own read-only tools.
       expect(script).toContain(`var APP_TOOLS = ${JSON.stringify(view.appTools)};`);
+    }
+  });
+
+  it('render from the design tokens the web console uses, kept in sync with its token file', async () => {
+    // The generated module matches packages/console/src/styles/tokens.css byte for byte after minifying.
+    const script = fileURLToPath(new URL('../../../../scripts/sync-app-tokens.mjs', import.meta.url));
+    expect(() => execFileSync(process.execPath, [script, '--check'], { stdio: 'pipe' })).not.toThrow();
+    // A CRLF checkout of the token file yields the same module and version.
+    const { tokensModule } = (await import(script)) as { tokensModule: (css: string) => string };
+    const css = ':root {\n  --ak-x: 1px;\n}\n';
+    expect(tokensModule(css.replace(/\n/g, '\r\n'))).toBe(tokensModule(css));
+    expect(APP_STYLE.startsWith(DESIGN_TOKENS_CSS)).toBe(true);
+    // Every AgentKit token a view rule reads is defined by the shared token file.
+    const defined = new Set(DESIGN_TOKENS_CSS.match(/--ak-[a-z0-9-]+(?=:)/g));
+    const read = new Set([...APP_STYLE.matchAll(/var\((--ak-[a-z0-9-]+)\)/g)].map((m) => m[1] ?? ''));
+    expect(read.size).toBeGreaterThan(10);
+    expect([...read].filter((name) => !defined.has(name))).toEqual([]);
+    for (const view of APP_VIEWS) {
+      expect(await appDocument(view)).toContain(`<meta name="ak-design-tokens" content="${DESIGN_TOKENS_VERSION}">`);
     }
   });
 
@@ -301,6 +354,13 @@ describe('MCP Apps through the gateway', () => {
       observability_get_overview: VIEW('operations'),
       observability_list_errors: VIEW('operations'),
       observability_get_log: VIEW('operations'),
+      observability_list_approvals: VIEW('approvals'),
+      observability_get_approval: VIEW('approvals'),
+      observability_get_health_snapshot: VIEW('attention'),
+      observability_list_incidents: VIEW('attention'),
+      observability_get_incident: VIEW('attention'),
+      observability_get_usage: VIEW('usage'),
+      observability_list_usage_tools: VIEW('usage'),
     });
     // No tool is added and nothing else in the list changes.
     const withApps = (await apps.listTools()).tools;
@@ -332,12 +392,15 @@ describe('MCP Apps through the gateway', () => {
       ['connections', 'mcp_list_servers', {}],
       ['tool-review', 'mcp_get_tool', { server: 'upstream', tool: 'echo' }],
       ['operations', 'observability_list_errors', window],
+      ['approvals', 'observability_list_approvals', { status: 'all' }],
+      ['attention', 'observability_get_incident', { id: 'missing' }],
+      ['usage', 'observability_list_usage_tools', window],
     ];
     expect(new Set(sampled.map(([view]) => VIEW(view)))).toEqual(new Set(Object.values(linked)));
     for (const [view, name, args] of sampled) {
       const viaApps = await apps.callTool({ name, arguments: args });
       const viaPlain = await plain.callTool({ name, arguments: args });
-      expect(viaApps.isError, `${view} ${name}`).toBeFalsy();
+      expect(Boolean(viaApps.isError), `${view} ${name}`).toBe(name === 'observability_get_incident');
       expect(viaApps, `${view} ${name}`).toEqual(viaPlain);
     }
     const servers = await apps.callTool({ name: 'mcp_list_servers', arguments: {} });
@@ -385,11 +448,19 @@ describe('MCP Apps through the gateway', () => {
   it('render real tool results as text and drill down only through the host on a click', async () => {
     const h = await setup();
     const apps = await connect(h, await h.token(ALL, 'user-1'));
+    const held = await apps.callTool({
+      name: 'mcp_call_tool',
+      arguments: { server: 'upstream', tool: 'fails', arguments: { text: 'x' } },
+    });
+    expect(payload(held).status).toBe('approval_required');
     const results: Record<string, { view: string; tool: string; args: Record<string, unknown>; shows: string }> = {
       capabilities: { view: 'capabilities', tool: 'server_info', args: {}, shows: 'agentkit-mcp' },
       connections: { view: 'connections', tool: 'mcp_list_servers', args: {}, shows: 'upstream' },
       review: { view: 'tool-review', tool: 'mcp_get_tool', args: { server: 'upstream', tool: 'echo' }, shows: 'echo' },
       operations: { view: 'operations', tool: 'observability_get_overview', args: {}, shows: 'Operational status' },
+      approvals: { view: 'approvals', tool: 'observability_list_approvals', args: {}, shows: 'upstream / fails' },
+      attention: { view: 'attention', tool: 'observability_get_health_snapshot', args: {}, shows: 'Your functions' },
+      usage: { view: 'usage', tool: 'observability_get_usage', args: {}, shows: 'Top tools' },
     };
     for (const { view: name, tool, args, shows } of Object.values(results)) {
       const view = APP_VIEWS.find((entry) => entry.uri === VIEW(name));
@@ -406,9 +477,13 @@ describe('MCP Apps through the gateway', () => {
       expect(result.isError, tool).toBeFalsy();
       await deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: result });
       expect(root.textContent, name).toContain(shows);
+      // The cost is labelled an estimate, never a bare number.
+      if (name === 'usage') expect(root.textContent).toContain('Cost estimate');
+      if (name === 'usage') expect(root.textContent).toContain('not a bill');
       // Rendering called no tool; a drill-down button calls only one of the view's own tools.
       expect(posted.some((m) => m.method === 'tools/call')).toBe(false);
-      const buttons = root.find((node) => node.tag === 'button');
+      // Drill-down buttons only; a primary button hands off to a page instead (tested below).
+      const buttons = root.find((node) => node.tag === 'button' && node.className !== 'primary');
       expect(buttons.length, name).toBeGreaterThan(0);
       for (const listener of buttons[0]?.listeners.click ?? []) listener();
       const call = posted.find((m) => m.method === 'tools/call');
@@ -433,13 +508,134 @@ describe('MCP Apps through the gateway', () => {
     await apps.close();
   });
 
+  it('hand an approval to the trusted approval page and never decide it', async () => {
+    const h = await setup();
+    const apps = await connect(h, await h.token(ALL, 'user-1'));
+    const held = payload(
+      await apps.callTool({
+        name: 'mcp_call_tool',
+        arguments: { server: 'upstream', tool: 'fails', arguments: { text: 'x' } },
+      }),
+    );
+    const { root, posted, deliver, view, doc } = await startView('approvals', { theme: 'dark' });
+    // The host theme selects the matching token set.
+    expect(doc.documentElement.attributes['data-theme']).toBe('dark');
+    // Nothing the view may call decides: only the two read-only card tools.
+    expect(view.appTools).toEqual(['observability_list_approvals', 'observability_get_approval']);
+    expect(appScript(view)).not.toContain('decision');
+    const cards = await apps.callTool({ name: 'observability_list_approvals', arguments: {} });
+    await deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: cards });
+    const text = root.textContent;
+    for (const shown of [
+      'cannot approve or deny',
+      'upstream / fails',
+      'Arguments digest',
+      'Current revision',
+      'Expires',
+    ]) {
+      expect(text).toContain(shown);
+    }
+    expect(text).toContain(String(held.approvalId));
+    expect(text).not.toContain('"text"');
+    const [handOff] = root.find((node) => node.tag === 'button' && node.className === 'primary');
+    for (const listener of handOff?.listeners.click ?? []) listener();
+    const open = posted.at(-1);
+    expect(open).toMatchObject({ method: 'ui/open-link', params: { url: held.approvalUrl } });
+    expect(posted.some((m) => m.method === 'tools/call')).toBe(false);
+    // A host that refuses the link leaves the address for the person to open themselves.
+    await deliver({ jsonrpc: '2.0', id: open?.id, error: { code: -32000, message: 'Link opening denied by user' } });
+    expect(root.textContent).toContain(`Open this address yourself: ${held.approvalUrl}`);
+    // The approval is still pending: reading and handing off decided nothing.
+    const after = payload(
+      await apps.callTool({ name: 'observability_get_approval', arguments: { id: held.approvalId } }),
+    );
+    expect(after.approval.status).toBe('pending');
+    await apps.close();
+  });
+
+  it('offer no link that is not https, or http on loopback, or that carries credentials', async () => {
+    const { root, posted, deliver } = await startView('approvals');
+    const card = (approvalUrl: string, id: string) => ({
+      id,
+      status: 'pending',
+      target: { connectionId: 'c', connectionName: 'n', tool: 't', toolTitle: null },
+      binding: { fingerprint: 'f', argsDigest: 'd' },
+      impact: { risk: 'write', state: 'active', annotations: null },
+      revision: { current: 1, boundToCurrent: true },
+      requesterClientId: 'agent',
+      createdAt: '2026-12-06T00:00:00.000Z',
+      expiresAt: '2026-12-06T00:10:00.000Z',
+      decidedAt: null,
+      consumedAt: null,
+      approvalUrl,
+    });
+    const unsafe = ['javascript:alert(1)', 'data:text/html,x', 'http://example.com/a', 'https://user:pw@example.com/a'];
+    const items = [...unsafe.map((url, i) => card(url, `u${i}`)), card('http://127.0.0.1:8787/approve/a', 'ok')];
+    await deliver({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent: { schema: 'diagnostics/v1', status: 'pending', items, nextOffset: null } },
+    });
+    const links = root.find((node) => node.tag === 'button' && node.className === 'primary');
+    expect(links).toHaveLength(items.length);
+    const offered = links.filter((node) => (node.listeners.click ?? []).length > 0);
+    expect(offered).toHaveLength(1);
+    // A refused link says why instead of leaving a dead button.
+    expect(root.textContent).toContain('unavailable: the approval page address must use https');
+    for (const node of links) for (const listener of node.listeners.click ?? []) listener();
+    expect(posted.filter((m) => m.method === 'ui/open-link').map((m) => m.params?.url)).toEqual([
+      'http://127.0.0.1:8787/approve/a',
+    ]);
+  });
+
+  it('render the artifacts of this client and never ask for a download', async () => {
+    const fixture = r2Fixture();
+    const h = await createGatewayHarness(
+      { ...ON, ARTIFACTS_ENABLED: 'true' },
+      {},
+      { artifactStorage: fixture.storage },
+    );
+    const created = await h.api('POST', '/artifacts', await h.token(MANAGE, 'user-1'), {
+      filename: 'notes.txt',
+      mimeType: 'text/plain',
+      size: 3,
+    });
+    expect(created.status).toBe(201);
+    const apps = await connect(h, await h.token(ALL, 'user-1'));
+    const linked = await linkedViews(apps);
+    expect(linked.artifact_list).toBe(VIEW('artifacts'));
+    expect(linked.artifact_get).toBe(VIEW('artifacts'));
+    expect((await apps.readResource({ uri: VIEW('artifacts') })).contents).toHaveLength(1);
+    const { root, posted, deliver } = await startView('artifacts');
+    await deliver({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: await apps.callTool({ name: 'artifact_list', arguments: {} }),
+    });
+    expect(root.textContent).toContain('notes.txt');
+    const [details] = root.find((node) => node.tag === 'button');
+    for (const listener of details?.listeners.click ?? []) listener();
+    const call = posted.at(-1);
+    expect(call).toMatchObject({
+      method: 'tools/call',
+      params: { name: 'artifact_get', arguments: { artifactId: created.json.artifact.id } },
+    });
+    expect(call?.params?.arguments).not.toHaveProperty('includeDownload');
+    const drill = await apps.callTool({ name: 'artifact_get', arguments: { artifactId: created.json.artifact.id } });
+    await deliver({ jsonrpc: '2.0', id: call?.id, result: drill });
+    expect(root.textContent).toContain('Downloads are not offered here');
+    expect(root.textContent).toContain(String(created.json.artifact.id));
+    await apps.close();
+    fixture.cleanup();
+  });
+
   it('writes nothing when a host lists, renders or refreshes a view', async () => {
     const h = await setup();
     const apps = await connect(h, await h.token(ALL, 'user-1'));
     const before = await auditCount(h);
     for (let i = 0; i < 2; i++) {
-      await linkedViews(apps);
-      for (const view of APP_VIEWS) await apps.readResource({ uri: view.uri });
+      const served = new Set(Object.values(await linkedViews(apps)));
+      for (const uri of served) await apps.readResource({ uri });
     }
     expect(await auditCount(h)).toBe(before);
     await apps.close();

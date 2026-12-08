@@ -5,7 +5,16 @@
  */
 import type * as z from 'zod/v4';
 import type { CapabilitiesDocument } from '../capabilities.js';
-import type { HealthSnapshot, IncidentPage } from '../observability/attention-views.js';
+import type {
+  AttentionRuleEnvelope,
+  AttentionRuleSettings,
+  AttentionRulesPage,
+  AttentionRuleUpdate,
+  HealthSnapshot,
+  Incident,
+  IncidentEnvelope,
+  IncidentPage,
+} from '../observability/attention-views.js';
 import type { TracePage, TraceSearchQuery, TraceView } from '../observability/trace-views.js';
 import type {
   AuditPage,
@@ -47,3 +56,25 @@ export type AuditQuery = z.input<typeof AuditSearchQuery>;
 export type TraceQuery = z.input<typeof TraceSearchQuery>;
 export type HealthSnapshotView = z.infer<typeof HealthSnapshot>;
 export type IncidentPageView = z.infer<typeof IncidentPage>;
+export type IncidentViewData = z.infer<typeof Incident>;
+export type IncidentEnvelopeView = z.infer<typeof IncidentEnvelope>;
+export type AttentionRulesPageView = z.infer<typeof AttentionRulesPage>;
+export type AttentionRuleView = z.infer<typeof AttentionRuleSettings>;
+export type AttentionRuleEnvelopeView = z.infer<typeof AttentionRuleEnvelope>;
+export type AttentionRuleChange = z.input<typeof AttentionRuleUpdate>;
+export type CredentialInput = z.input<typeof S.CredentialInput>;
+export type ConnectionSetupResult = z.infer<typeof S.ConnectionSetupResult>;
+export type ImportItem = z.infer<typeof S.ImportItem>;
+export type ImportPreview = z.infer<typeof S.ImportPreview>;
+export type ImportApplyResult = z.infer<typeof S.ImportApplyResult>;
+export type OAuthStartResult = z.infer<typeof S.OAuthStartResult>;
+export type OAuthCompleteResult = z.infer<typeof S.OAuthCompleteResult>;
+export type CatalogItemView = z.infer<typeof S.CatalogItemView>;
+export type CatalogItemList = z.infer<typeof S.CatalogItemList>;
+export type CatalogItemEnvelope = z.infer<typeof S.CatalogItemEnvelope>;
+export type ApprovalDetailEnvelope = z.infer<typeof S.ApprovalDetailEnvelope>;
+export type PolicyView = z.infer<typeof S.PolicyView>;
+export type PolicyList = z.infer<typeof S.PolicyList>;
+export type ProfileView = z.infer<typeof S.ProfileView>;
+export type ProfileList = z.infer<typeof S.ProfileList>;
+export type ProfileEnvelope = z.infer<typeof S.ProfileEnvelope>;

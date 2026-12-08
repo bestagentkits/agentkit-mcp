@@ -41,6 +41,8 @@ tags:
     description: "Read-only diagnostics of the caller's own gateway activity (diagnostics/v1, observability:read)"
   - name: incidents
     description: "Acknowledge or resolve Attention Inbox incidents (management changes, only with OBSERVABILITY_ENABLED)"
+  - name: diagnostics-sharing
+    description: "Export or share your own sanitized diagnostics (mcp:manage and observability:read, only with OBSERVABILITY_ENABLED)"
   - name: events
     description: "MCP Events webhook subscriptions and delivery diagnostics (only with MCP_EVENTS_ENABLED)"
   - name: artifacts
@@ -7454,7 +7456,7 @@ paths:
       tags:
         - observability
       summary: "Report the caller's own usage over a window, optionally compared with the window before"
-      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0), and cost stays unknown. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). A report costs 3 `observability_query` units per started 7 days of its window, plus one per started 7 days of the comparison window (`compare=previous`); 429 `rate_limited` with `Retry-After` when the limit has no room for them. Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_usage`."
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 7 days before `until`, and one usage window spans at most 31 days. Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0). Cost is an estimate from the operator infrastructure rate card (`USAGE_RATE_CARD`) when one is configured, never a bill, else unknown; provider token cost is always unknown. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). A report costs 3 `observability_query` units per started 7 days of its window, plus one per started 7 days of the comparison window (`compare=previous`); 429 `rate_limited` with `Retry-After` when the limit has no room for them. Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_usage`."
       security:
         - bearerAuth:
             - "observability:read"
@@ -7795,7 +7797,7 @@ paths:
       operationId: getObservabilityTelemetryControls
       tags:
         - observability
-      summary: "Show local diagnostics, OTLP export and product analytics (off and absent) in one view"
+      summary: "Show local diagnostics, OTLP export, product analytics (opt-in, never sent) and the rate card in one view"
       description: "Read-only: settings are operator environment only. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_telemetry_controls`."
       security:
         - bearerAuth:
@@ -8083,7 +8085,7 @@ paths:
       tags:
         - incidents
       summary: "Acknowledge an open incident: it stays until its condition clears, then resolves itself"
-      description: "The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes an incident."
+      description: "The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a delegated actor never holds `observability:read` and gets 403 `insufficient_scope`; a service principal gets `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes an incident."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -8173,7 +8175,7 @@ paths:
       tags:
         - incidents
       summary: "Resolve an open or acknowledged incident; it reopens if its condition still holds"
-      description: "The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes an incident."
+      description: "The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a delegated actor never holds `observability:read` and gets 403 `insufficient_scope`; a service principal gets `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes an incident."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -8377,7 +8379,7 @@ paths:
       tags:
         - incidents
       summary: "Change the caller's threshold, sustained window, minimum samples, severity, cooldown, snooze or notification of one rule"
-      description: "Only the named settings change; null restores a default. A setting the rule does not support (a threshold on a rule without one, minimum samples on a rule that counts nothing, notification of `event_delivery_failure`) is refused with 400 `invalid_setting`. A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an `attention.incident.opened` event for your subscriptions to that type (signed and delivered like every event), at most 20 per hour; `event_delivery_failure` is never notified, so a failing endpoint cannot feed itself. The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes a rule."
+      description: "Only the named settings change; null restores a default. A setting the rule does not support (a threshold on a rule without one, minimum samples on a rule that counts nothing, notification of `event_delivery_failure`) is refused with 400 `invalid_setting`. A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an `attention.incident.opened` event for your subscriptions to that type (signed and delivered like every event), at most 20 per hour; `event_delivery_failure` is never notified, so a failing endpoint cannot feed itself. The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 `audit_unavailable`. A management change: needs `mcp:manage` without `mcp:invoke`, and only a person signed in directly (a delegated actor never holds `observability:read` and gets 403 `insufficient_scope`; a service principal gets `principal_not_allowed`). Answers 404 `observability_disabled` when observability is off. No MCP tool changes a rule."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -8470,6 +8472,651 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /observability/exports:
+    post:
+      operationId: exportDiagnostics
+      tags:
+        - diagnostics-sharing
+      summary: "Export a filtered window of your audit records or request summaries as JSON or CSV"
+      description: "The filters are the Audit or Trace Explorer's (paging aside); the window spans at most 7 days. Up to 500 records are answered inline (200 `DiagnosticsExport`). A larger audit window, with artifacts enabled, becomes a job (202 `DiagnosticsExportJob`): poll `GET /api/v1/jobs/{id}`; the completed job's `result` is a `DiagnosticsExportArtifact` naming an artifact of up to 5000 records, kept 24 hours, whose expiring download `POST /api/v1/artifacts/{id}/download` issues. Without artifacts the first 500 records are answered with `record_limit`. `partialReasons` names every reason records were left out. CSV cells that could start a formula are prefixed with an apostrophe. An export or share holds only your own audit records or stored request summaries exactly as the explorers serve them (scrubbed, neutralized, `diagnostics/v1`): never recorded payloads, tool arguments, results, prompts or credentials. Needs `mcp:manage` and `observability:read` together, without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Charged to `api_mutation` and to `observability_query` in proportion to the window: 2 units per started day of an audit window (a 7-day window costs 14), 2 for traces. Recorded in your audit trail; when that record cannot be stored nothing is answered (503 `audit_unavailable`). Answers 404 `observability_disabled` when observability is off. No MCP tool exports."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+            - "observability:read"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DiagnosticsExportRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DiagnosticsExport"
+        "202":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DiagnosticsExportJob"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "409":
+          description: "Conflict: `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+        - "observability:read"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+        - observability_query
+  /observability/shares:
+    post:
+      operationId: createDiagnosticShare
+      tags:
+        - diagnostics-sharing
+      summary: "Share a frozen snapshot of a filtered window with named people on this gateway"
+      description: "Recipients are 1 to 10 token subjects of people, never yourself. They are not looked up, so the answer never reveals who uses this gateway; only a person signed in directly with that subject and `observability:read` can read the share. The snapshot holds up to 200 records, is stored as your artifact and expires with the share (`expiresInSeconds` 300 to 604800, default 86400); needs artifacts enabled (409 `artifacts_unavailable` otherwise). At most 20 shares are active per owner (409 `limit_reached`). An export or share holds only your own audit records or stored request summaries exactly as the explorers serve them (scrubbed, neutralized, `diagnostics/v1`): never recorded payloads, tool arguments, results, prompts or credentials. Needs `mcp:manage` and `observability:read` together, without `mcp:invoke`, and only a person signed in directly (a service principal or delegated actor is refused with `principal_not_allowed`). Charged to `api_mutation` and to `observability_query` in proportion to the window: 2 units per started day of an audit window (a 7-day window costs 14), 2 for traces. Recorded in your audit trail; when that record cannot be stored nothing is answered (503 `audit_unavailable`). Answers 404 `observability_disabled` when observability is off. No MCP tool creates a share."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+            - "observability:read"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DiagnosticsShareRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ShareEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "409":
+          description: "Conflict: `artifact_quota_exceeded`, `artifacts_unavailable`, `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_quota_exceeded
+            - artifacts_unavailable
+            - limit_reached
+        "413":
+          description: "Request body too large: `artifact_too_large`, `payload_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_too_large
+            - payload_too_large
+        "422":
+          description: "Unprocessable: `artifact_refused`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - artifact_refused
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+        - "observability:read"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+        - observability_query
+    get:
+      operationId: listDiagnosticShares
+      tags:
+        - observability
+      summary: "List the shares you created, or the active ones shared with you, newest first"
+      description: "`role=owned` (default) lists your shares, revoked and expired ones included for 7 days, with each recipient's read count and last read (to the minute); `role=received` lists active shares naming you, without other recipients. Page with `nextCursor` (sealed, bound to you and the role). Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_shares`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: role
+          in: query
+          required: false
+          description: "`owned` (default): shares you created; `received`: active shares named for you"
+          schema:
+            type: string
+            enum:
+              - owned
+              - received
+            default: owned
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: "`nextCursor` of the previous page"
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SharePage"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/shares/{id}:
+    get:
+      operationId: getDiagnosticShare
+      tags:
+        - observability
+      summary: "Read one share with its frozen snapshot"
+      description: "A share is a frozen, read-only snapshot stored as one of the owner's artifacts (quota and expiry apply); a recipient reads it while it is active, and each read is counted and recorded in the owner's audit trail before the snapshot is answered (503 `audit_unavailable` when that record cannot be stored). A share you neither own nor are named on answers 404 like a missing one, as does an ended one for a recipient. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. Its owner reads it whatever its status, with the snapshot while it is stored (null after). 410 `share_unavailable` when a recipient's snapshot is no longer stored. MCP twin: `observability_get_share`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ShareEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "410":
+          description: "Error: `share_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - share_unavailable
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/shares/{id}/revoke:
+    post:
+      operationId: revokeDiagnosticShare
+      tags:
+        - diagnostics-sharing
+      summary: "Revoke one of your active shares; its snapshot artifact is removed"
+      description: "Recipients lose access at once. The change commits in one transaction with its audit record (503 `audit_unavailable` and nothing applied when it fails). Needs `mcp:manage` and `observability:read` together, without `mcp:invoke`, and only a person signed in directly. No MCP tool revokes a share."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+            - "observability:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ShareEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "409":
+          description: "Conflict: `share_ended`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - share_ended
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+        - "observability:read"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /observability/approvals:
+    get:
+      operationId: listApprovalCards
+      tags:
+        - observability
+      summary: "List the caller's approvals as read-only cards, newest first"
+      description: "A card names the exact target (connection, tool, tool fingerprint and argument digest), the tool risk, state and annotations as the catalog has them now, its current revision and whether the approval still binds it, and the expiry; a pending card also names `approvalUrl`, the trusted approval page. Never the arguments: the approval page reads those through `GET /approvals/{id}` with a management token, and each read is audited. Nothing here decides an approval. Page with `nextOffset`. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_approvals`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: "`pending` (default), one other status, or `all`"
+          schema:
+            type: string
+            enum:
+              - pending
+              - approved
+              - denied
+              - consumed
+              - expired
+              - all
+            default: pending
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 25
+            default: 10
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApprovalCardPage"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/approvals/{id}:
+    get:
+      operationId: getApprovalCard
+      tags:
+        - observability
+      summary: "Read one of the caller's approvals as a read-only card"
+      description: "A card names the exact target (connection, tool, tool fingerprint and argument digest), the tool risk, state and annotations as the catalog has them now, its current revision and whether the approval still binds it, and the expiry; a pending card also names `approvalUrl`, the trusted approval page. Never the arguments: the approval page reads those through `GET /approvals/{id}` with a management token, and each read is audited. Nothing here decides an approval. Another owner's approval answers 404 like a missing one. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_approval`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApprovalCardEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
 components:
   securitySchemes:
     bearerAuth:
@@ -8616,6 +9263,8 @@ components:
         - renewal_busy
         - self_approval
         - separation_of_duties
+        - share_ended
+        - share_unavailable
         - skill_library_unavailable
         - storage_unavailable
         - temporarily_unavailable
@@ -9989,8 +10638,9 @@ components:
           description: "Opaque job handle; the same id is the MCP `taskId` of a job created over MCP"
         kind:
           type: string
-          description: "What the job runs: `catalog_refresh` re-reads one connection catalog"
+          description: "What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact"
         connectionId:
+          description: "The connection a catalog refresh acts on; null for an export"
           type:
             - string
             - "null"
@@ -10032,7 +10682,7 @@ components:
           type: integer
           description: "After this the job and its result read as expired (410)"
         result:
-          description: "On a completed job read by id: the `mcp_refresh_catalog` tool result (`isError: true` when the refresh failed)"
+          description: "On a completed job read by id: the `mcp_refresh_catalog` tool result (`isError: true` when the refresh failed), or for an export the `delivery: artifact` answer naming the artifact (`error` when it could not be stored)"
           anyOf:
             - type: object
               propertyNames:
@@ -10223,6 +10873,7 @@ components:
           enum:
             - upload
             - pull
+            - diagnostics
         uploaded:
           type: boolean
           description: "Whether bytes were received"
@@ -12000,9 +12651,9 @@ components:
                       description: "When this process started counting"
                     failed:
                       type: integer
-                      description: "Trace writes that failed; the requests themselves were unaffected"
+                      description: "Trace writes that failed, rounded down to 0 or a power of ten (a lower bound); the requests themselves were unaffected"
                     lastFailureAt:
-                      description: "When the last trace write failed, or null"
+                      description: "When the last trace write failed, rounded down to the minute, or null"
                       type:
                         - string
                         - "null"
@@ -12993,6 +13644,7 @@ components:
                 enum:
                   - measured
                   - sampled
+                  - estimated
                   - unavailable
               provenance:
                 type: string
@@ -13002,6 +13654,7 @@ components:
                   - jobs
                   - event_deliveries
                   - artifacts
+                  - rate_card
                   - none
                 description: "The operational record the figure is read from"
               freshness:
@@ -13028,6 +13681,7 @@ components:
                         - feature_off
                         - not_recorded
                         - insufficient_sample
+                        - not_configured
                 required:
                   - complete
                   - reasons
@@ -13258,16 +13912,84 @@ components:
               type: string
               enum:
                 - unknown
-              description: "Always `unknown` today: no measured provider usage or documented rate exists"
+                - estimate
+              description: "`estimate`: priced from measured figures with the operator rate card (`USAGE_RATE_CARD`); `unknown`: no rate card, or nothing it prices was measured. Never a billed amount"
             amount:
-              type: "null"
+              description: "The estimate; null while unknown, never 0 in place of unknown"
+              type:
+                - number
+                - "null"
             currency:
-              type: "null"
+              description: "ISO 4217 code of the rate card; null while unknown"
+              type:
+                - string
+                - "null"
             basis:
-              type: "null"
-              description: "`measured` or `estimate` once a source exists; null while unknown"
+              anyOf:
+                - type: string
+                  enum:
+                    - estimate
+                - type: "null"
+              description: "`estimate` when there is an amount; never `billed`"
             rateVersion:
-              type: "null"
+              description: "The rate card's version: the provenance of the estimate"
+              type:
+                - string
+                - "null"
+            complete:
+              type: boolean
+              description: "False when a priced figure may leave out activity or is unavailable, so the amount is a lower bound"
+            lines:
+              type: array
+              items:
+                type: object
+                properties:
+                  measure:
+                    type: string
+                    enum:
+                      - tools.invoke.attempted
+                      - tools.invoke.executed
+                      - jobs.created
+                      - events.deliveries.delivered
+                      - events.deliveries.dead
+                      - artifacts.created
+                      - artifacts.bytes
+                      - overhead.audit_records
+                      - overhead.stored_trace_bytes
+                    description: "The measured figure this rate prices"
+                  quantity:
+                    description: "The figure; null when it is unavailable (its feature is off)"
+                    type:
+                      - number
+                      - "null"
+                  unitRate:
+                    type: number
+                    description: "Price of one unit, in the rate card's currency"
+                  amount:
+                    description: "quantity times unitRate; null when the quantity is unavailable"
+                    type:
+                      - number
+                      - "null"
+                required:
+                  - measure
+                  - quantity
+                  - unitRate
+                  - amount
+                additionalProperties: false
+              description: "One line per rate of the card, in its order; empty without a card"
+            providerUsage:
+              type: object
+              properties:
+                status:
+                  type: string
+                  const: unknown
+                reason:
+                  type: string
+              required:
+                - status
+                - reason
+              additionalProperties: false
+              description: "Provider and model token cost: unknown, since no authoritative token or billing record reaches the gateway"
             reason:
               type: string
           required:
@@ -13276,9 +13998,12 @@ components:
             - currency
             - basis
             - rateVersion
+            - complete
+            - lines
+            - providerUsage
             - reason
           additionalProperties: false
-          description: "Cost attribution. Unknown cost stays unknown: never estimated from inferred billing and never zero"
+          description: "Cost attribution. An infrastructure estimate from the operator rate card only, never a bill; provider cost stays unknown and unknown is never zero"
         partial:
           type: boolean
         partialReasons:
@@ -13441,6 +14166,10 @@ components:
           type: array
           items:
             type: string
+        coverageKinds:
+          type: array
+          items:
+            type: string
         percentiles:
           type: array
           items:
@@ -13487,13 +14216,30 @@ components:
                   - jobs
                   - event_deliveries
                   - artifacts
+                  - rate_card
                   - none
               availability:
                 type: string
                 enum:
                   - measured
                   - sampled
+                  - estimated
                   - unavailable
+              freshness:
+                type: string
+                enum:
+                  - live
+                  - after_response
+                  - not_applicable
+              coverage:
+                type: string
+                enum:
+                  - complete
+                  - lower_bound
+                  - sample
+                  - estimate
+                  - none
+                description: "`complete` (0 means none happened), `lower_bound` (records can be dropped or removed), `sample`, `estimate` or `none` (always null, never 0)"
               caveats:
                 type: array
                 items:
@@ -13506,6 +14252,8 @@ components:
               - denominator
               - provenance
               - availability
+              - freshness
+              - coverage
               - caveats
             additionalProperties: false
         events:
@@ -13523,6 +14271,7 @@ components:
                   - jobs
                   - event_deliveries
                   - artifacts
+                  - rate_card
                   - none
               fields:
                 type: array
@@ -13542,16 +14291,56 @@ components:
           type: array
           items:
             type: string
+        rateableMeasures:
+          type: array
+          items:
+            type: string
+          description: "The measures USAGE_RATE_CARD may price"
+        productAnalytics:
+          type: object
+          properties:
+            schema:
+              type: string
+              const: product-analytics/v1
+            fields:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  type:
+                    type: string
+                  description:
+                    type: string
+                required:
+                  - name
+                  - type
+                  - description
+                additionalProperties: false
+            never:
+              type: array
+              items:
+                type: string
+          required:
+            - schema
+            - fields
+            - never
+          additionalProperties: false
+          description: "The exact aggregate-only payload a product analytics contribution would hold"
       required:
         - schema
         - dictionaryVersion
         - units
         - availability
         - coverageReasons
+        - coverageKinds
         - percentiles
         - measures
         - events
         - neverRead
+        - rateableMeasures
+        - productAnalytics
       additionalProperties: false
     TelemetryControls:
       type: object
@@ -13589,9 +14378,9 @@ components:
                           description: "When this process started counting"
                         failed:
                           type: integer
-                          description: "Trace writes that failed; the requests themselves were unaffected"
+                          description: "Trace writes that failed, rounded down to 0 or a power of ten (a lower bound); the requests themselves were unaffected"
                         lastFailureAt:
-                          description: "When the last trace write failed, or null"
+                          description: "When the last trace write failed, rounded down to the minute, or null"
                           type:
                             - string
                             - "null"
@@ -13623,12 +14412,38 @@ components:
             configuredBy:
               type: string
               const: operator_env
+            settings:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    description: "The environment setting"
+                  value:
+                    type: integer
+                    description: "The value in force"
+                  default:
+                    type: integer
+                  min:
+                    type: integer
+                  max:
+                    type: integer
+                required:
+                  - name
+                  - value
+                  - default
+                  - min
+                  - max
+                additionalProperties: false
+              description: "Each retention and quota, individually set in the environment: the scheduled purge and every trace write honour them with the statements they already run"
           required:
             - enabled
             - auditRetentionDays
             - diagnosticRetentionDays
             - localTraces
             - configuredBy
+            - settings
           additionalProperties: false
           description: "Control 1: the necessary security audit and local operational diagnostics, with their retention and quotas"
         otlpExport:
@@ -13855,6 +14670,9 @@ components:
                 - exporting
                 - health
               additionalProperties: false
+            enabled:
+              type: boolean
+              description: "Whether any signal is exported"
             configuredBy:
               type: string
               const: operator_env
@@ -13863,6 +14681,7 @@ components:
             - traces
             - metrics
             - logs
+            - enabled
             - configuredBy
           additionalProperties: false
           description: "Control 2: optional, operator-configured OTLP export per signal; unset means off"
@@ -13872,6 +14691,10 @@ components:
             enabled:
               type: boolean
               const: false
+              description: "Whether contributions are sent: never, since no receiver exists"
+            optedIn:
+              type: boolean
+              description: "Whether the operator opted this deployment in (PRODUCT_ANALYTICS_OPT_IN)"
             receiver:
               type: "null"
               description: "No product analytics receiver exists"
@@ -13881,18 +14704,173 @@ components:
               description: "Nothing is sent to any analytics collector"
             configurable:
               type: boolean
-              const: false
-              description: "There is no setting that turns it on"
+              description: "Whether an operator setting exists for it: the opt-in, which records consent but sends nothing"
+            setting:
+              type: string
+              const: PRODUCT_ANALYTICS_OPT_IN
+            reason:
+              type: string
+              enum:
+                - not_opted_in
+                - no_receiver
+              description: "Why nothing is sent"
+            preview:
+              type: object
+              properties:
+                schema:
+                  type: string
+                  const: product-analytics/v1
+                week:
+                  type: string
+                  description: "UTC Monday the week starts on"
+                gatewayVersion:
+                  type: string
+                features:
+                  type: object
+                  properties:
+                    observability:
+                      type: boolean
+                    console:
+                      type: boolean
+                    mcpApps:
+                      type: boolean
+                    mcpEvents:
+                      type: boolean
+                    mcpTasks:
+                      type: boolean
+                    artifacts:
+                      type: boolean
+                    skillLibrary:
+                      type: boolean
+                    otlpExport:
+                      type: boolean
+                  required:
+                    - observability
+                    - console
+                    - mcpApps
+                    - mcpEvents
+                    - mcpTasks
+                    - artifacts
+                    - skillLibrary
+                    - otlpExport
+                  additionalProperties: false
+                volume:
+                  type: object
+                  properties:
+                    toolCalls:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - "0"
+                            - "1-9"
+                            - "10-99"
+                            - "100-999"
+                            - "1000-9999"
+                            - "10000+"
+                        - type: "null"
+                    connections:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - "0"
+                            - "1-9"
+                            - "10-99"
+                            - "100-999"
+                            - "1000-9999"
+                            - "10000+"
+                        - type: "null"
+                    activeOwners:
+                      anyOf:
+                        - type: string
+                          enum:
+                            - "0"
+                            - "1-9"
+                            - "10-99"
+                            - "100-999"
+                            - "1000-9999"
+                            - "10000+"
+                        - type: "null"
+                  required:
+                    - toolCalls
+                    - connections
+                    - activeOwners
+                  additionalProperties: false
+              required:
+                - schema
+                - week
+                - gatewayVersion
+                - features
+                - volume
+              additionalProperties: false
+              description: "The aggregate-only contribution this deployment would make this week; volume buckets are null because nothing computes them"
             description:
               type: string
           required:
             - enabled
+            - optedIn
             - receiver
             - outboundCalls
             - configurable
+            - setting
+            - reason
+            - preview
             - description
           additionalProperties: false
-          description: "Control 3: first-party product analytics, off and absent"
+          description: "Control 3: optional first-party product analytics, off by default and never sent"
+        costAttribution:
+          type: object
+          properties:
+            setting:
+              type: string
+              const: USAGE_RATE_CARD
+            rateCard:
+              anyOf:
+                - type: object
+                  properties:
+                    currency:
+                      type: string
+                    version:
+                      type: string
+                    rates:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          measure:
+                            type: string
+                            enum:
+                              - tools.invoke.attempted
+                              - tools.invoke.executed
+                              - jobs.created
+                              - events.deliveries.delivered
+                              - events.deliveries.dead
+                              - artifacts.created
+                              - artifacts.bytes
+                              - overhead.audit_records
+                              - overhead.stored_trace_bytes
+                          unitRate:
+                            type: number
+                        required:
+                          - measure
+                          - unitRate
+                        additionalProperties: false
+                  required:
+                    - currency
+                    - version
+                    - rates
+                  additionalProperties: false
+                - type: "null"
+              description: "The operator infrastructure rate card; null when none is configured, so cost stays unknown"
+            providerUsage:
+              type: string
+              const: unknown
+              description: "No authoritative token or billing record reaches the gateway"
+          required:
+            - setting
+            - rateCard
+            - providerUsage
+          additionalProperties: false
+          description: "How usage reports attribute cost"
         changes:
           type: object
           properties:
@@ -13911,6 +14889,7 @@ components:
         - localDiagnostics
         - otlpExport
         - productAnalytics
+        - costAttribution
         - changes
       additionalProperties: false
     HealthSignal:
@@ -14410,6 +15389,680 @@ components:
       required:
         - schema
         - rule
+      additionalProperties: false
+    DiagnosticsExport:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        source:
+          type: string
+          enum:
+            - audit
+            - traces
+        format:
+          type: string
+          enum:
+            - json
+            - csv
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        recordCount:
+          type: integer
+          description: "Records (or trace summaries) the export holds"
+        partial:
+          type: boolean
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - record_limit
+              - size_limit
+          description: "`retention`: the window starts before the retention horizon; `record_limit`: more records matched than the export holds; `size_limit`: records were left out to fit the artifact size limit"
+        delivery:
+          type: string
+          const: inline
+        mediaType:
+          type: string
+          enum:
+            - application/json
+            - text/csv
+        filename:
+          type: string
+        content:
+          type: string
+          description: "The sanitized export: your own records as the explorers serve them, never payloads, arguments, results or credentials. CSV cells that could start a formula are prefixed with an apostrophe"
+      required:
+        - schema
+        - source
+        - format
+        - window
+        - recordCount
+        - partial
+        - partialReasons
+        - delivery
+        - mediaType
+        - filename
+        - content
+      additionalProperties: false
+    DiagnosticsExportJob:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        delivery:
+          type: string
+          const: job
+        source:
+          type: string
+          enum:
+            - audit
+            - traces
+        format:
+          type: string
+          enum:
+            - json
+            - csv
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        jobId:
+          type: string
+        status:
+          type: string
+        poll:
+          type: string
+          description: "Poll this job route; the completed job result names the artifact, and POST /api/v1/artifacts/{id}/download issues its expiring download"
+        pollIntervalMs:
+          type: integer
+      required:
+        - schema
+        - delivery
+        - source
+        - format
+        - window
+        - jobId
+        - status
+        - poll
+        - pollIntervalMs
+      additionalProperties: false
+    DiagnosticsExportArtifact:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        source:
+          type: string
+          enum:
+            - audit
+            - traces
+        format:
+          type: string
+          enum:
+            - json
+            - csv
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        recordCount:
+          type: integer
+          description: "Records (or trace summaries) the export holds"
+        partial:
+          type: boolean
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - record_limit
+              - size_limit
+          description: "`retention`: the window starts before the retention horizon; `record_limit`: more records matched than the export holds; `size_limit`: records were left out to fit the artifact size limit"
+        delivery:
+          type: string
+          const: artifact
+        artifact:
+          type: object
+          properties:
+            id:
+              type: string
+            filename:
+              type: string
+            mimeType:
+              type: string
+            size:
+              type: integer
+            sha256:
+              type:
+                - string
+                - "null"
+            expiresAt:
+              type: string
+          required:
+            - id
+            - filename
+            - mimeType
+            - size
+            - sha256
+            - expiresAt
+          additionalProperties: false
+        download:
+          type: string
+          description: "The route that issues a short-lived download target for the artifact"
+      required:
+        - schema
+        - source
+        - format
+        - window
+        - recordCount
+        - partial
+        - partialReasons
+        - delivery
+        - artifact
+        - download
+      additionalProperties: false
+    DiagnosticsSnapshot:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        kind:
+          type: string
+          const: diagnostics_export
+        source:
+          type: string
+          enum:
+            - audit
+            - traces
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        filters:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type:
+              - string
+              - number
+              - boolean
+          description: "The filters applied besides the window"
+        generatedAt:
+          type: string
+        recordCount:
+          type: integer
+        partial:
+          type: boolean
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - record_limit
+              - size_limit
+        records:
+          type: array
+          items:
+            "$ref": "#/components/schemas/DiagnosticRecord"
+          description: "Audit records, newest first (empty for a traces export)"
+        traces:
+          type: array
+          items:
+            type: object
+            properties:
+              traceId:
+                type: string
+              spanId:
+                type: string
+                description: "The request's root span id; its audit records carry it as `correlation.spanId`"
+              name:
+                type: string
+                description: "Root span name: HTTP method and route template"
+              startTime:
+                type: string
+              durationMs:
+                type: integer
+              status:
+                type: string
+                enum:
+                  - unset
+                  - ok
+                  - error
+              outcome:
+                description: "Request outcome code: `success`, `tool_error` (HTTP 200 with a tool error result), `jsonrpc_error`, `policy_denied`, `approval_required`, `refused`, `rate_limited`, `error`, `outcome_unknown` (the upstream may have run the call), or null when not classified"
+                type:
+                  - string
+                  - "null"
+              error:
+                type: boolean
+              kept:
+                type: string
+                enum:
+                  - error
+                  - refusal
+                  - slow
+                  - sample
+                description: "Why the trace was stored"
+              invocationId:
+                type:
+                  - string
+                  - "null"
+              connectionIds:
+                type: array
+                items:
+                  type: string
+              spanCount:
+                type: integer
+                description: "Spans stored for this request"
+              droppedSpans:
+                type: integer
+                description: "Spans the per-request caps left out"
+              partial:
+                type: boolean
+                description: "Some spans were dropped or never finished"
+              timing:
+                type: object
+                properties:
+                  upstreamMs:
+                    type: integer
+                    description: "Time inside upstream calls (overlaps merged)"
+                  waitMs:
+                    type: integer
+                    description: "Time waiting for a person, such as an approval decision"
+                  overheadMs:
+                    type: integer
+                    description: "The rest of the request: the gateway itself"
+                required:
+                  - upstreamMs
+                  - waitMs
+                  - overheadMs
+                additionalProperties: false
+                description: "How the request time divides; derived from the stored spans"
+            required:
+              - traceId
+              - spanId
+              - name
+              - startTime
+              - durationMs
+              - status
+              - outcome
+              - error
+              - kept
+              - invocationId
+              - connectionIds
+              - spanCount
+              - droppedSpans
+              - partial
+              - timing
+            additionalProperties: false
+          description: "Stored request summaries, newest first (empty for an audit export)"
+      required:
+        - schema
+        - kind
+        - source
+        - window
+        - filters
+        - generatedAt
+        - recordCount
+        - partial
+        - partialReasons
+        - records
+        - traces
+      additionalProperties: false
+    ShareView:
+      type: object
+      properties:
+        id:
+          type: string
+        role:
+          type: string
+          enum:
+            - owner
+            - recipient
+          description: "Whether you shared it or it was shared with you"
+        sharedBy:
+          type: string
+          description: "Token subject of the owner"
+        source:
+          type: string
+          enum:
+            - audit
+            - traces
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        filters:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type:
+              - string
+              - number
+              - boolean
+        recordCount:
+          type: integer
+        partial:
+          type: boolean
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - record_limit
+              - size_limit
+        status:
+          type: string
+          enum:
+            - active
+            - revoked
+            - expired
+        createdAt:
+          type: string
+        expiresAt:
+          type: string
+        revokedAt:
+          type:
+            - string
+            - "null"
+        recipients:
+          anyOf:
+            - type: array
+              items:
+                type: object
+                properties:
+                  subject:
+                    type: string
+                  accessCount:
+                    type: integer
+                  lastAccessedAt:
+                    description: "Last read, rounded down to the minute"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - subject
+                  - accessCount
+                  - lastAccessedAt
+                additionalProperties: false
+            - type: "null"
+          description: "Who may read it and how often they did; only the owner sees this, null for a recipient"
+      required:
+        - id
+        - role
+        - sharedBy
+        - source
+        - window
+        - filters
+        - recordCount
+        - partial
+        - partialReasons
+        - status
+        - createdAt
+        - expiresAt
+        - revokedAt
+        - recipients
+      additionalProperties: false
+    ShareEnvelope:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        share:
+          "$ref": "#/components/schemas/ShareView"
+        snapshot:
+          anyOf:
+            - "$ref": "#/components/schemas/DiagnosticsSnapshot"
+            - type: "null"
+          description: "The frozen, read-only snapshot; null in a creation or revocation answer, and for an owner once it is no longer stored"
+      required:
+        - schema
+        - share
+        - snapshot
+      additionalProperties: false
+    SharePage:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        role:
+          type: string
+          enum:
+            - owned
+            - received
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ShareView"
+          description: "Newest first"
+        nextCursor:
+          type:
+            - string
+            - "null"
+      required:
+        - schema
+        - role
+        - items
+        - nextCursor
+      additionalProperties: false
+    ApprovalCard:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - denied
+            - consumed
+            - expired
+        target:
+          type: object
+          properties:
+            connectionId:
+              type: string
+            connectionName:
+              description: "null when the connection was removed"
+              type:
+                - string
+                - "null"
+            tool:
+              type: string
+            toolTitle:
+              type:
+                - string
+                - "null"
+          required:
+            - connectionId
+            - connectionName
+            - tool
+            - toolTitle
+          additionalProperties: false
+          description: "The connection and tool the approval is bound to"
+        binding:
+          type: object
+          properties:
+            fingerprint:
+              type: string
+              description: "Fingerprint of the tool definition the approval is bound to"
+            argsDigest:
+              type: string
+              description: "sha256 of the canonical JSON of the exact arguments"
+          required:
+            - fingerprint
+            - argsDigest
+          additionalProperties: false
+          description: "The exact call: only a retry with this tool definition and these arguments can use the approval"
+        impact:
+          type: object
+          properties:
+            risk:
+              description: "Risk class of the tool now; null when it is no longer in the catalog"
+              type:
+                - string
+                - "null"
+            state:
+              description: "Catalog state of the tool now"
+              type:
+                - string
+                - "null"
+            annotations:
+              anyOf:
+                - type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+                - type: "null"
+              description: "The upstream annotations of the tool now (untrusted hints, such as destructiveHint)"
+          required:
+            - risk
+            - state
+            - annotations
+          additionalProperties: false
+          description: "What the call may do, from the catalog as it is now"
+        revision:
+          type: object
+          properties:
+            current:
+              anyOf:
+                - type: integer
+                - type: "null"
+              description: "Catalog revision of the tool now; null when it is gone"
+            boundToCurrent:
+              type: boolean
+              description: "Whether the tool still has the definition the approval is bound to; false means it cannot be used"
+          required:
+            - current
+            - boundToCurrent
+          additionalProperties: false
+        requesterClientId:
+          type: string
+        createdAt:
+          type: string
+        expiresAt:
+          type: string
+        decidedAt:
+          type:
+            - string
+            - "null"
+        consumedAt:
+          type:
+            - string
+            - "null"
+        approvalUrl:
+          description: "While pending: the trusted approval page where a person signed in on their own client decides; null otherwise"
+          type:
+            - string
+            - "null"
+      required:
+        - id
+        - status
+        - target
+        - binding
+        - impact
+        - revision
+        - requesterClientId
+        - createdAt
+        - expiresAt
+        - decidedAt
+        - consumedAt
+        - approvalUrl
+      additionalProperties: false
+    ApprovalCardPage:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - denied
+            - consumed
+            - expired
+            - all
+          description: "The status filter of this page"
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ApprovalCard"
+          description: "Newest first"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - schema
+        - status
+        - items
+        - nextOffset
+      additionalProperties: false
+    ApprovalCardEnvelope:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        approval:
+          "$ref": "#/components/schemas/ApprovalCard"
+      required:
+        - schema
+        - approval
       additionalProperties: false
     CredentialInput:
       oneOf:
@@ -15204,3 +16857,301 @@ components:
           description: "Whether opening an incident of the rule records an `attention.incident.opened` event for your subscriptions"
           type: boolean
       additionalProperties: false
+    DiagnosticsExportRequest:
+      oneOf:
+        - type: object
+          properties:
+            source:
+              type: string
+              const: audit
+              description: "Audit Explorer records"
+            format:
+              type: string
+              enum:
+                - json
+                - csv
+              description: "`json` (the diagnostics snapshot document) or `csv`; default `json`"
+            filters:
+              description: "Window (at most 7 days) and Audit Explorer filters"
+              type: object
+              properties:
+                since:
+                  description: "Start of the window (inclusive, RFC 3339); defaults to 24 hours before until"
+                  type: string
+                  format: date-time
+                  pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                until:
+                  description: "End of the window (exclusive, RFC 3339); defaults to now and never passes now"
+                  type: string
+                  format: date-time
+                  pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                action:
+                  type: string
+                  maxLength: 100
+                  pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*(\\.\\*)?$"
+                  description: "Exact action, or a dotted prefix ending in `.*`, for example `gateway.tool.*`"
+                outcome:
+                  type: string
+                  enum:
+                    - allowed
+                    - denied
+                    - error
+                    - success
+                    - approval_required
+                severity:
+                  description: "`error` (failures), `warning` (refusals) or `info` (everything else)"
+                  type: string
+                  enum:
+                    - info
+                    - warning
+                    - error
+                errorCode:
+                  description: "Failures and refusals with this error code, as observability_list_errors groups them"
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  pattern: "^[A-Za-z0-9_.:-]+$"
+                clientId:
+                  description: "Records made through this OAuth client"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                actor:
+                  description: "Records whose delegated actor chain names this actor"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                connectionId:
+                  description: "Records about this connection"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                tool:
+                  description: "Records whose detail names this upstream tool (tool calls and their approvals)"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+              additionalProperties: false
+          required:
+            - source
+          additionalProperties: false
+        - type: object
+          properties:
+            source:
+              type: string
+              const: traces
+              description: "Trace Explorer request summaries (never span attributes)"
+            format:
+              type: string
+              enum:
+                - json
+                - csv
+              description: "`json` (the diagnostics snapshot document) or `csv`; default `json`"
+            filters:
+              description: "Window (at most 7 days) and Trace Explorer filters"
+              type: object
+              properties:
+                since:
+                  description: "Start of the window (inclusive, RFC 3339); defaults to 24 hours before until"
+                  type: string
+                  format: date-time
+                  pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                until:
+                  description: "End of the window (exclusive, RFC 3339); defaults to now and never passes now"
+                  type: string
+                  format: date-time
+                  pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                traceId:
+                  description: "Only requests of this trace id"
+                  type: string
+                  pattern: "^[0-9a-f]{32}$"
+                spanId:
+                  description: "Only the request whose root span has this id (the `correlation.spanId` of its audit records)"
+                  type: string
+                  pattern: "^[0-9a-f]{16}$"
+                invocationId:
+                  description: "Only the request of this tool invocation (`correlation.invocationId`)"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                connectionId:
+                  description: "Only requests that called this connection"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                error:
+                  description: "`true`: only requests that failed (an error, a tool error, a JSON-RPC error or an unknown outcome)"
+                  type: boolean
+                minDurationMs:
+                  description: "Only requests that took at least this many milliseconds"
+                  type: integer
+                  minimum: 0
+                  maximum: 86400000
+              additionalProperties: false
+          required:
+            - source
+          additionalProperties: false
+    DiagnosticsShareRequest:
+      oneOf:
+        - type: object
+          properties:
+            source:
+              type: string
+              const: audit
+            filters:
+              type: object
+              properties:
+                since:
+                  description: "Start of the window (inclusive, RFC 3339); defaults to 24 hours before until"
+                  type: string
+                  format: date-time
+                  pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                until:
+                  description: "End of the window (exclusive, RFC 3339); defaults to now and never passes now"
+                  type: string
+                  format: date-time
+                  pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                action:
+                  type: string
+                  maxLength: 100
+                  pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*(\\.\\*)?$"
+                  description: "Exact action, or a dotted prefix ending in `.*`, for example `gateway.tool.*`"
+                outcome:
+                  type: string
+                  enum:
+                    - allowed
+                    - denied
+                    - error
+                    - success
+                    - approval_required
+                severity:
+                  description: "`error` (failures), `warning` (refusals) or `info` (everything else)"
+                  type: string
+                  enum:
+                    - info
+                    - warning
+                    - error
+                errorCode:
+                  description: "Failures and refusals with this error code, as observability_list_errors groups them"
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  pattern: "^[A-Za-z0-9_.:-]+$"
+                clientId:
+                  description: "Records made through this OAuth client"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                actor:
+                  description: "Records whose delegated actor chain names this actor"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                connectionId:
+                  description: "Records about this connection"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                tool:
+                  description: "Records whose detail names this upstream tool (tool calls and their approvals)"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+              additionalProperties: false
+            recipients:
+              minItems: 1
+              maxItems: 10
+              type: array
+              items:
+                type: string
+                minLength: 1
+                maxLength: 256
+                pattern: "^[\\x21-\\x7e]+$"
+                description: "Token subject of a person; not looked up, and only that person can read the share"
+              description: "1 to 10 named recipients, never yourself"
+            expiresInSeconds:
+              type: integer
+              minimum: 300
+              maximum: 604800
+              description: "Seconds until the share expires, 300 to 604800; default 86400"
+          required:
+            - source
+            - recipients
+          additionalProperties: false
+        - type: object
+          properties:
+            source:
+              type: string
+              const: traces
+            filters:
+              type: object
+              properties:
+                since:
+                  description: "Start of the window (inclusive, RFC 3339); defaults to 24 hours before until"
+                  type: string
+                  format: date-time
+                  pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                until:
+                  description: "End of the window (exclusive, RFC 3339); defaults to now and never passes now"
+                  type: string
+                  format: date-time
+                  pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                traceId:
+                  description: "Only requests of this trace id"
+                  type: string
+                  pattern: "^[0-9a-f]{32}$"
+                spanId:
+                  description: "Only the request whose root span has this id (the `correlation.spanId` of its audit records)"
+                  type: string
+                  pattern: "^[0-9a-f]{16}$"
+                invocationId:
+                  description: "Only the request of this tool invocation (`correlation.invocationId`)"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                connectionId:
+                  description: "Only requests that called this connection"
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                error:
+                  description: "`true`: only requests that failed (an error, a tool error, a JSON-RPC error or an unknown outcome)"
+                  type: boolean
+                minDurationMs:
+                  description: "Only requests that took at least this many milliseconds"
+                  type: integer
+                  minimum: 0
+                  maximum: 86400000
+              additionalProperties: false
+            recipients:
+              minItems: 1
+              maxItems: 10
+              type: array
+              items:
+                type: string
+                minLength: 1
+                maxLength: 256
+                pattern: "^[\\x21-\\x7e]+$"
+                description: "Token subject of a person; not looked up, and only that person can read the share"
+              description: "1 to 10 named recipients, never yourself"
+            expiresInSeconds:
+              type: integer
+              minimum: 300
+              maximum: 604800
+              description: "Seconds until the share expires, 300 to 604800; default 86400"
+          required:
+            - source
+            - recipients
+          additionalProperties: false

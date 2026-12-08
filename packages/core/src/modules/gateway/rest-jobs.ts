@@ -44,7 +44,7 @@ export function jobView(job: Job, detail = false) {
 }
 
 /** Keep the job's attempt alive past the response: the Workers `waitUntil`; Node outlives the request. */
-function keepAlive(c: ApiContext) {
+export function keepAlive(c: Pick<ApiContext, 'executionCtx'>) {
   return (_authInfo: unknown, work: () => Promise<unknown>) => {
     let waitUntil: ((promise: Promise<unknown>) => void) | undefined;
     try {

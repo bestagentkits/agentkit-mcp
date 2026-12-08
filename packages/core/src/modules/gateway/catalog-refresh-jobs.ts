@@ -16,6 +16,7 @@ import { clientDeclaresTasks, createTaskResult, runInBackground, type TaskAccess
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
+import { diagnosticsExportKind } from './diagnostics-export.js';
 import { enabledServer, guarded, isToolResult, ServerRef } from './meta-shared.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
 import { connectionWarnings, withRenewal } from './rest-connections.js';
@@ -68,8 +69,9 @@ export const JOB_MAINTENANCE_COST: RunCost = { queries: 3, fetches: 0 };
  * scheduled connection refresh costs at worst. A bounded attempt keeps to the scheduled request,
  * redirect and byte limits, so its fetches are a scheduled connection's; its catalog read, catalog
  * batch, connection update, bookkeeping and audit row match the scheduled refresh's, and its
- * renewal has the same lease waits and compare-and-swap rounds. Gateway job kinds are all catalog
- * refreshes today; a costlier kind must raise this.
+ * renewal has the same lease waits and compare-and-swap rounds. Catalog refreshes are the only job
+ * kind a scheduled run resumes: a diagnostics export takes a single attempt, so the bounded
+ * recovery query never selects it. A costlier resumable kind must raise this.
  */
 export const JOB_RECOVERY_COST: RunCost = {
   queries: 1 + 1 + 1 + 1 + SCHEDULED_CONNECTION_QUERIES,
@@ -257,7 +259,11 @@ const runners = new WeakMap<GatewayContext, JobRunner>();
 export function gatewayJobRunner(gateway: GatewayContext): JobRunner {
   let runner = runners.get(gateway);
   if (!runner) {
-    runner = createJobRunner({ db: gateway.db, kinds: [catalogRefreshKind(gateway)], now: gateway.now });
+    runner = createJobRunner({
+      db: gateway.db,
+      kinds: [catalogRefreshKind(gateway), diagnosticsExportKind(gateway)],
+      now: gateway.now,
+    });
     runners.set(gateway, runner);
   }
   return runner;

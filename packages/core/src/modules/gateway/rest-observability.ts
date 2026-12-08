@@ -2,6 +2,7 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import type * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
+import { ApprovalCardId, ApprovalCardQuery } from '../../observability/approval-views.js';
 import {
   AttentionRuleUpdate,
   IncidentId,
@@ -17,6 +18,7 @@ import { type UsageService, usageReportUnits } from '../../observability/usage-q
 import { UsageExportQuery, UsageQuery, UsageToolsQuery } from '../../observability/usage-views.js';
 import { AuditSearchQuery, ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
 import type { ModuleServices } from '../module.js';
+import { getApprovalCard, listApprovalCards } from './approval-cards.js';
 import { type AttentionInbox, type IncidentTransition, transitionIncident } from './attention-inbox.js';
 import { listRuleSettings, updateRuleSettings } from './attention-settings.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
@@ -38,10 +40,11 @@ import {
   refuseIfMutationLimited,
   refuseServicePrincipal,
 } from './rest-helpers.js';
+import { registerSharingRoutes, SHARING_WRITE_PATH } from './rest-observability-sharing.js';
 import { touchServiceTenant } from './service-tenants.js';
 
 /** The management API's variables plus the caller's observability service. */
-interface ObservabilityEnv {
+export interface ObservabilityEnv {
   Variables: ApiEnv['Variables'] & {
     observability: ObservabilityService;
     traces: TraceQueryService;
@@ -51,7 +54,7 @@ interface ObservabilityEnv {
 }
 
 /** Query parameters that are numbers on the wire; everything else is validated as text. */
-const NUMERIC = new Set(['limit', 'minDurationMs']);
+const NUMERIC = new Set(['limit', 'minDurationMs', 'offset']);
 /** The audit action of each incident transition. */
 const RULE_UPDATE_ACTION = 'gateway.observability.attention_rule.update';
 const TRANSITION_ACTION: Record<IncidentTransition, string> = {
@@ -89,6 +92,17 @@ function parseQuery<T extends z.ZodType>(c: Context, schema: T): z.infer<T> | Re
 }
 
 /** A response built elsewhere (the shared authenticator's refusal) with `Cache-Control: no-store`. */
+/** A URL path with each valid run of percent-escapes decoded, as the router decodes it. */
+function decodedPath(path: string): string {
+  return path.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
 function withNoStore(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set('Cache-Control', 'no-store');
@@ -151,11 +165,23 @@ export function registerObservabilityRoutes(
     if (auth instanceof Response) return withNoStore(auth);
     // Reads need observability:read; the only changes here (acknowledging and resolving incidents)
     // are management changes, gated like the management API: mcp:manage without mcp:invoke.
+    // Exporting and sharing are management changes over records only observability:read may see,
+    // so they need both scopes.
     const write = c.req.method !== 'GET' && c.req.method !== 'HEAD';
-    const required = write ? SCOPES.mcpManage : SCOPES.observabilityRead;
-    if (!hasScope(auth, required)) {
-      c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${required}"`);
-      return apiError(c, 403, 'insufficient_scope', `This ${write ? 'change' : 'API'} requires the ${required} scope`);
+    // Matched against the decoded path, the one the router dispatches on, so `%65xports` is `exports`.
+    const required =
+      write && SHARING_WRITE_PATH.test(decodedPath(new URL(c.req.url).pathname))
+        ? [SCOPES.mcpManage, SCOPES.observabilityRead]
+        : [write ? SCOPES.mcpManage : SCOPES.observabilityRead];
+    if (!required.every((scope) => hasScope(auth, scope))) {
+      const scope = required.join(' ');
+      c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${scope}"`);
+      return apiError(
+        c,
+        403,
+        'insufficient_scope',
+        `This ${write ? 'change' : 'API'} requires the ${required.join(' and ')} scope${required.length > 1 ? 's' : ''}`,
+      );
     }
     let gateway: GatewayContext;
     try {
@@ -333,6 +359,21 @@ export function registerObservabilityRoutes(
     return c.json({ schema: DIAGNOSTICS_SCHEMA, rule: result.rule });
   });
 
+  api.get('/approvals', async (c) => {
+    const input = parseQuery(c, ApprovalCardQuery);
+    if (input instanceof Response) return input;
+    return answer(c, () => listApprovalCards(c.var.gateway, c.var.principal.subject, input));
+  });
+
+  api.get('/approvals/:id', async (c) => {
+    const id = ApprovalCardId.safeParse(c.req.param('id'));
+    if (!id.success) return apiError(c, 404, 'not_found', 'No such approval');
+    const approval = await getApprovalCard(c.var.gateway, c.var.principal.subject, id.data);
+    return approval
+      ? c.json({ schema: DIAGNOSTICS_SCHEMA, approval })
+      : apiError(c, 404, 'not_found', 'No such approval');
+  });
+
   api.get('/telemetry', (c) => answer(c, async () => c.var.observability.telemetryStatus()));
 
   api.get('/telemetry/controls', (c) => answer(c, async () => c.var.usage.controls()));
@@ -369,6 +410,8 @@ export function registerObservabilityRoutes(
   });
 
   api.get('/usage/dictionary', (c) => answer(c, async () => c.var.usage.dictionary()));
+
+  registerSharingRoutes(api, retention, parseQuery);
 
   // Anything else under this prefix is answered here, after the gate, never by the management API.
   api.all('*', (c) => apiError(c, 404, 'not_found', 'No such route'));

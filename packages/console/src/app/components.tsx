@@ -1,6 +1,6 @@
 import { type ComponentChildren, Fragment } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import type { Failure } from './api.js';
+import { type ApiResult, type Failure, outcomeUnknown } from './api.js';
 import { formatTime, freshness, relativeTime, type Tone } from './format.js';
 import type { ResourceState } from './state.js';
 
@@ -51,16 +51,27 @@ const FAILURE_TONES: Record<Failure['kind'], 'notice-error' | 'notice-warn' | ''
   error: 'notice-error',
 };
 
+/** What a person can do about a failure, or null when the gateway's own message says it all. */
+export function failureRemedy(failure: Failure): string | null {
+  if (failure.code === 'audit_unavailable') {
+    return 'Nothing was changed: the gateway could not record the change in its audit log. Try again later.';
+  }
+  if (failure.code === 'field_not_allowed' || failure.code === 'method_not_allowed') {
+    return 'The console does not make this change; use the management API or the ak CLI.';
+  }
+  if (failure.kind === 'denied') return 'Sign in with a token that holds the scope this view needs.';
+  if (failure.kind === 'rate_limited') return `Wait ${failure.retryAfter ?? 60} seconds before retrying.`;
+  if (failure.kind === 'unavailable') {
+    return failure.status === 503
+      ? 'The gateway or the feature is temporarily unavailable, or the operator has not enabled it.'
+      : 'The operator has not enabled this feature, or this gateway version does not serve it.';
+  }
+  return null;
+}
+
 /** Explains a failed request: what happened, the gateway's own message, and what to do next. */
 export function FailureNotice({ failure, onRetry }: { failure: Failure; onRetry?: () => void }) {
-  const remedy =
-    failure.kind === 'denied'
-      ? 'Sign in with a token that holds the scope this view needs.'
-      : failure.kind === 'rate_limited'
-        ? `Wait ${failure.retryAfter ?? 60} seconds before retrying.`
-        : failure.kind === 'unavailable'
-          ? 'The operator has not enabled this feature, or this gateway version does not serve it.'
-          : null;
+  const remedy = failureRemedy(failure);
   return (
     <div class={`notice ${FAILURE_TONES[failure.kind]}`} role={failure.kind === 'error' ? 'alert' : 'status'}>
       <strong>{FAILURE_TITLES[failure.kind]}</strong>
@@ -244,3 +255,37 @@ export function RefreshButton({ onClick, busy }: { onClick: () => void; busy: bo
 
 /** The event of a text input or select change handler. */
 export type InputEvent = Event & { readonly currentTarget: HTMLInputElement | HTMLSelectElement };
+
+/**
+ * The answer to a change: the caller's success message, or the failure without a Retry button. When
+ * no answer arrived, the change may have been applied, so it says the outcome is unknown and asks
+ * for a reload instead of offering to send it again.
+ */
+export function ChangeOutcome<T>({
+  label,
+  result,
+  success,
+}: {
+  label: string;
+  result: ApiResult<T>;
+  success: (data: T) => ComponentChildren;
+}) {
+  if (result.ok) {
+    return (
+      <div class="notice" role="status">
+        {success(result.data)}
+      </div>
+    );
+  }
+  return (
+    <>
+      <FailureNotice failure={result} />
+      {outcomeUnknown(result) ? (
+        <div class="notice notice-warn" role="alert">
+          <strong>Outcome unknown.</strong> The gateway may have applied “{label}”. Reload this page to see the current
+          state before trying again; the console never resends a change on its own.
+        </div>
+      ) : null}
+    </>
+  );
+}

@@ -4,8 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { createClient, type Failure, type SessionView } from './api.js';
 import { FailureNotice, type InputEvent } from './components.js';
 import { holds } from './format.js';
+import { ApprovalsPage } from './pages/approvals.js';
 import { AuditPage } from './pages/audit.js';
-import { ConnectionPage, ConnectionsPage } from './pages/connections.js';
+import { ConnectionPage } from './pages/connection-detail.js';
+import { ConnectionNewPage } from './pages/connection-new.js';
+import { ConnectionsPage } from './pages/connections.js';
 import { HealthPage } from './pages/health.js';
 import { OverviewPage } from './pages/overview.js';
 import { TelemetryPage } from './pages/telemetry.js';
@@ -38,7 +41,16 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
     ],
   },
   {
-    items: [{ label: 'Connections', path: '/connections', pages: ['connections', 'connection'], scope: MANAGE }],
+    group: 'Manage',
+    items: [
+      {
+        label: 'Connections',
+        path: '/connections',
+        pages: ['connections', 'connection', 'connection_new'],
+        scope: MANAGE,
+      },
+      { label: 'Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE },
+    ],
   },
 ];
 
@@ -62,6 +74,8 @@ export const TITLES: Record<Route['page'], string> = {
   health: 'Health',
   connections: 'Connections',
   connection: 'Connection',
+  connection_new: 'Add a connection',
+  approvals: 'Approvals',
   not_found: 'Not found',
 };
 
@@ -272,8 +286,12 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <HealthPage />;
     case 'connections':
       return <ConnectionsPage query={query} />;
+    case 'connection_new':
+      return <ConnectionNewPage />;
     case 'connection':
       return <ConnectionPage id={route.id} query={query} />;
+    case 'approvals':
+      return <ApprovalsPage query={query} />;
     default:
       return (
         <>

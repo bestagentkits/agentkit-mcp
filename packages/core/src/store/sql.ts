@@ -915,6 +915,44 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS event_deliveries_owner_updated_at ON event_deliveries (owner, updated_at)',
     ],
   },
+  {
+    id: '0025_diagnostic_shares',
+    // Read-only diagnostics shares: one row per share, owned by the person who created it, pointing
+    // at the frozen, sanitized snapshot it grants (an artifact of that owner), with the window,
+    // filters and record count it holds, an expiry and a revocation time. One row per named
+    // recipient carries how often that recipient read it. Rows are written only by the owner's
+    // create and revoke requests and a recipient's read (never on the scheduled path); ended shares
+    // are pruned by the owner's next creation. `(owner, created_at)` serves the owner's list and the
+    // active-share cap; `(recipient, created_at)` serves the list of shares named for a recipient.
+    // Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS diagnostic_shares (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        window_since INTEGER NOT NULL,
+        window_until INTEGER NOT NULL,
+        filters TEXT NOT NULL,
+        record_count INTEGER NOT NULL,
+        partial_reasons TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS diagnostic_shares_owner_created ON diagnostic_shares (owner, created_at)',
+      `CREATE TABLE IF NOT EXISTS diagnostic_share_recipients (
+        share_id TEXT NOT NULL,
+        recipient TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        access_count INTEGER NOT NULL DEFAULT 0,
+        last_accessed_at INTEGER,
+        PRIMARY KEY (share_id, recipient)
+      )`,
+      'CREATE INDEX IF NOT EXISTS diagnostic_share_recipients_recipient ON diagnostic_share_recipients (recipient, created_at)',
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

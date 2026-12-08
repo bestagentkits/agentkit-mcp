@@ -15,7 +15,7 @@ import {
   neutralizeText,
 } from './envelope.js';
 import type { TraceStoreStats } from './trace-store.js';
-import { DEFAULT_TRACE_SAMPLING } from './trace-views.js';
+import { DEFAULT_TRACE_SAMPLING, type TraceSampling } from './trace-views.js';
 import {
   AUDIT_POLL_BACKLOG_SECONDS,
   AUDIT_POLL_INTERVAL_SECONDS,
@@ -77,6 +77,8 @@ export interface ObservabilityServiceOptions {
   eventsEnabled: boolean;
   /** The local request trace store (the Trace Explorer), whose counts the status reports; off when absent. */
   localTraces?: { stats(): TraceStoreStats } | undefined;
+  /** The trace sampling, retention and quota in force; defaults to {@link DEFAULT_TRACE_SAMPLING}. */
+  traceSampling?: TraceSampling | undefined;
 }
 
 /**
@@ -96,6 +98,12 @@ export interface ObservabilityService {
    * with `after`, only the records newer than an earlier answer, oldest first, in a capped batch.
    */
   searchAudit(owner: string, input: AuditSearchQuery): Promise<AuditPage>;
+  /**
+   * Up to `limit` of the owner's audit records matching Audit Explorer filters over one window,
+   * newest first, read in pages of at most `pageSize` records (one statement each); `more` when more
+   * matched. The export and share surfaces build on it.
+   */
+  exportAudit(owner: string, input: AuditFilterInput, page: { limit: number; pageSize: number }): Promise<AuditExport>;
   /** One record, or null when the owner has none with this id. */
   getLog(owner: string, id: string): Promise<DiagnosticRecord | null>;
   /** The records of one tool invocation and those linked to it, or null when the owner has none. */
@@ -109,10 +117,30 @@ interface Window {
   until: number;
 }
 
+/** The window and Audit Explorer filters of a query, without paging. */
+export type AuditFilterInput = Omit<AuditSearchQuery, 'limit' | 'cursor' | 'after'>;
+
+/** What {@link ObservabilityService.exportAudit} read. */
+export interface AuditExport {
+  window: Window;
+  /** The window starts before the audit retention horizon. */
+  beforeRetention: boolean;
+  records: DiagnosticRecord[];
+  more: boolean;
+}
+
 const iso = (ms: number) => new Date(ms).toISOString();
 /** Oldest first, ties broken by id, as the record queries order. */
 const byTime = (a: AuditRow, b: AuditRow) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms));
+
+/** Rounds a time down to the minute. */
+const floorToMinute = (at: number) => at - (at % 60_000);
+
+/** Rounds a count down to 0 or a power of ten (1, 10, 100, ...), a lower bound. */
+export function coarseCount(n: number): number {
+  return n <= 0 ? 0 : 10 ** Math.floor(Math.log10(n));
+}
 
 /**
  * The trace recorder's per-process health as the telemetry status reports it; null when off. Only
@@ -125,8 +153,9 @@ function localTraceRecording(store: { stats(): TraceStoreStats } | undefined) {
   return {
     scope: 'process' as const,
     since: iso(stats.since),
-    failed: stats.failed,
-    lastFailureAt: isoOrNull(stats.lastFailureAt),
+    // Coarse on purpose: the exact count and time track every owner's request rate and activity.
+    failed: coarseCount(stats.failed),
+    lastFailureAt: stats.lastFailureAt === null ? null : iso(floorToMinute(stats.lastFailureAt)),
   };
 }
 
@@ -212,7 +241,7 @@ const FILTER_NAMES = [
 ] as const;
 
 /** The filters of an Audit Explorer query; absent ones are null. */
-function auditFilters(input: AuditSearchQuery): AuditCursorFilters {
+function auditFilters(input: AuditFilterInput): AuditCursorFilters {
   return {
     action: input.action ?? null,
     outcome: input.outcome ?? null,
@@ -284,6 +313,7 @@ const laterOf = (a: Position, b: Position): Position => (a.at > b.at || (a.at ==
 export function createObservabilityService(options: ObservabilityServiceOptions): ObservabilityService {
   const { db, cursors, retentionDays } = options;
   const diagnosticRetentionDays = Math.min(options.diagnosticRetentionDays ?? 7, retentionDays);
+  const traceSampling = options.traceSampling ?? DEFAULT_TRACE_SAMPLING;
 
   const meta = (window: Window, reasons: PartialReason[]) => {
     if (window.since < options.now() - retentionDays * DAY_MS) reasons.unshift('retention');
@@ -362,10 +392,10 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
       localTraces: {
         storing: options.localTraces !== undefined,
         recording: localTraceRecording(options.localTraces),
-        successSampleRatio: DEFAULT_TRACE_SAMPLING.successSampleRatio,
-        slowThresholdMs: DEFAULT_TRACE_SAMPLING.slowThresholdMs,
-        maxTracesPerOwner: DEFAULT_TRACE_SAMPLING.maxTracesPerOwner,
-        retentionDays: DEFAULT_TRACE_SAMPLING.retentionDays,
+        successSampleRatio: traceSampling.successSampleRatio,
+        slowThresholdMs: traceSampling.slowThresholdMs,
+        maxTracesPerOwner: traceSampling.maxTracesPerOwner,
+        retentionDays: traceSampling.retentionDays,
       },
     };
   }
@@ -691,6 +721,48 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
       // records of the last few seconds, which a reader deduplicates by id.
       const poll = positionBefore(Math.min(window.until, horizon + 1));
       return answer('page', window, items, poll, filters, false, nextCursor);
+    },
+
+    async exportAudit(owner, input, page) {
+      const window = resolveWindow(input, options.now());
+      const where = auditFilterSql(auditFilters(input));
+      const records: DiagnosticRecord[] = [];
+      let after: Position | null = null;
+      let more = false;
+      // Keyset pages over (subject, at): each statement reads at most pageSize + 1 rows.
+      while (records.length <= page.limit) {
+        const size = Math.min(page.pageSize, page.limit + 1 - records.length);
+        const position: string = after ? ' AND (at < ? OR (at = ? AND id < ?))' : '';
+        const { results }: { results: AuditRow[] } = await db
+          .prepare(
+            `SELECT ${AUDIT_COLUMNS} FROM audit_events
+              WHERE subject = ? AND at >= ? AND at < ?${where.sql}${position}
+              ORDER BY at DESC, id DESC LIMIT ?`,
+          )
+          .bind(
+            owner,
+            window.since,
+            window.until,
+            ...where.params,
+            ...(after ? [after.at, after.at, after.id] : []),
+            size,
+          )
+          .all<AuditRow>();
+        records.push(...results.map(auditRecord));
+        const last: AuditRow | undefined = results.at(-1);
+        if (results.length < size || !last) break;
+        after = { at: last.at, id: last.id };
+      }
+      if (records.length > page.limit) {
+        more = true;
+        records.length = page.limit;
+      }
+      return {
+        window,
+        beforeRetention: window.since < options.now() - retentionDays * DAY_MS,
+        records,
+        more,
+      };
     },
 
     async getLog(owner, id) {

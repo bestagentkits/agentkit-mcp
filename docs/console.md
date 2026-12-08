@@ -1,6 +1,7 @@
 # Web console
 
-The web console is the gateway's read-only browser UI for the people who run it. It is off unless
+The web console is the gateway's browser UI for the people who run it: it reads the gateway's state
+and makes the management changes listed below. It is off unless
 `CONSOLE_ENABLED=true`. Why it is built this way is in
 [ADR 0023](adr/0023-web-console-framework-and-session.md). Who may sign in and what each route
 answers is in the [auth contract](auth-contract.md#web-console-console-console_enabled). The
@@ -21,24 +22,48 @@ threats and mitigations are under [B15](threat-model.md#b15-browser-to-the-web-c
 
 Every page is a deep link under `/console`; filters are kept in the query string.
 
-| Path                                                    | Needs                | Shows                                                                                                                             |
-| ------------------------------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `/console`                                              | any console session  | Status, version and environment, connection health, enabled capabilities, pending approvals, recent audit records, open incidents |
-| `/console/observability/audit`                          | `observability:read` | Audit and log explorer with a record detail panel                                                                                 |
-| `/console/observability/traces` and `/traces/{traceId}` | `observability:read` | Stored requests, and one trace as a waterfall with related audit records                                                          |
-| `/console/observability/telemetry`                      | `observability:read` | OTLP collector and per-signal exporter health, local trace storage                                                                |
-| `/console/observability/health`                         | `observability:read` | Health snapshot and Attention Inbox, recording counts and connection health                                                       |
-| `/console/connections` and `/connections/{id}`          | `mcp:manage`         | Connections, their health and tools; the connection test and catalog refresh                                                      |
+| Path                                                    | Needs                | Shows                                                                                                                              |
+| ------------------------------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `/console`                                              | any console session  | First-run checklist, status, version and environment, connection health, capabilities, pending approvals, recent audit, incidents  |
+| `/console/observability/audit`                          | `observability:read` | Audit and log explorer with a record detail panel                                                                                  |
+| `/console/observability/traces` and `/traces/{traceId}` | `observability:read` | Stored requests, and one trace as a waterfall with related audit records                                                           |
+| `/console/observability/telemetry`                      | `observability:read` | OTLP collector and per-signal exporter health, local trace storage                                                                 |
+| `/console/observability/health`                         | `observability:read` | Health snapshot, Attention Inbox (acknowledge and resolve with `mcp:manage`), rule settings, recording counts                      |
+| `/console/connections`                                  | `mcp:manage`         | Connections, and the exposure profile: mode, hybrid limit and pinned tools                                                         |
+| `/console/connections/new`                              | `mcp:manage`         | Add one server with a review step, or import a client configuration with the server's preview                                      |
+| `/console/connections/{id}`                             | `mcp:manage`         | Health, test, refresh, enable or disable, OAuth; tools with review, approve, enable, disable, pin; resources and prompts; policies |
+| `/console/approvals`                                    | `mcp:manage`         | Approvals by status with target, impact, expiry and bound definition; links to the trusted approval page                           |
 
 A page the session may not open is shown as locked with the scope it needs. A feature the instance
 does not serve is shown as off or unavailable. Data that could not be read is shown as unknown,
 offline or stale, with when it was last read, and is never filled in.
 
-The connection test and catalog refresh are the only changes the console makes. The gateway's
-proxy replays reads and those two `POST` routes only; any other change sent through
-`/console/api/v1` answers `405 method_not_allowed` without reaching the API. A new write workflow
-must add its route to `CONSOLE_CHANGES` in
-[`console/routes.ts`](../packages/core/src/console/routes.ts).
+## Changes the console makes
+
+The gateway's proxy replays reads and exactly the changes the pages use, listed in `CONSOLE_CHANGES`
+in [`console/routes.ts`](../packages/core/src/console/routes.ts) and explained in the
+[ADR 0023 addendum](adr/0023-web-console-framework-and-session.md#addendum-management-workflows).
+Any other change sent through `/console/api/v1` answers `405 method_not_allowed`, and a body field a
+change does not allow answers `403 field_not_allowed`, without reaching the API. A new write
+workflow adds its route (and, where the route accepts more than the page needs, its fields) to that
+list and to the client's `Endpoints`; `packages/console/test/api-contract.test.ts` keeps the two in
+step and checks every route against [`openapi.yaml`](openapi.yaml).
+
+| Workflow                  | What the console does                                                                                                                               | What stays elsewhere                                                                     |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| First-run onboarding      | Checklist on the Overview: sign in, add, test, authenticate, discover tools, pin, exposure profile; every state comes from an answer                | Host setup and skill installation are not in the checklist yet                           |
+| Add or import connections | One server with a review step (credential sealed, never shown again), or a client configuration through the import preview and apply                | Deleting a connection, replacing its credential                                          |
+| Connection state          | Enable or disable, test, refresh                                                                                                                    | Vouching for annotations or content (`trustAnnotations`, `autoApproveContent`)           |
+| OAuth                     | Starts the existing flow, links the authorization page (opened by the person in a new tab) and redeems the one-time confirmation code               | Renewal has no route of its own: a refreshable grant renews when used, Test renews it    |
+| Catalog review            | Shows current and approved fingerprints and the definition; approves the exact fingerprint shown (refused if it changed); enables or disables tools | Quarantining an approved tool on demand (disable it instead); a diff with the old schema |
+| Exposure                  | Mode, hybrid limit, pin and unpin on the default profile (creating it from the built-in values when none is stored); policies that apply            | Connection scope, tool allow list, adding or removing policies                           |
+| Attention Inbox           | Acknowledge and resolve incidents; edit a rule's threshold, delay, sample size, severity, cooldown, snooze and notification                         |                                                                                          |
+| Approvals                 | Lists them, reads one approval's detail (an audited read), links each pending one to the trusted approval page                                      | Deciding: always on the approval page                                                    |
+
+Every change carries the session's CSRF token and is sent once. When no answer arrives, or any 5xx
+answer other than one that says nothing was applied (`audit_unavailable`, `gateway_unavailable`)
+comes back, the page says the outcome is unknown and asks for a reload instead of resending. Credential and client-secret fields are cleared
+as soon as their request leaves.
 
 ## Building
 
@@ -48,15 +73,21 @@ Node build (`pnpm --filter @agentkit-mcp/node build`, also used by the Docker im
 A gateway built without it still serves everything else and answers `503` on the console pages.
 
 To try it locally, build the Node adapter and run `node scripts/console-smoke.mjs`. It starts a
-loopback issuer and gateway, signs in with a minted token, opens every page and fails on any CSP
-violation or page error. It needs the `playwright` package with Chromium installed.
+loopback issuer and gateway, signs in with a minted token, opens every page, walks the onboarding,
+import preview, add (refused for a loopback URL), exposure, rule and approvals workflows, and fails on
+any CSP violation or page error. It stops the gateway it started. It needs the `playwright` package
+with Chromium installed.
 
 ## Design tokens
 
 [`packages/console/src/styles/tokens.css`](../packages/console/src/styles/tokens.css) holds the
 custom properties every console style reads. A new gateway page should link the same file instead of
-choosing its own values. The MCP Apps views (ADR 0024) do not use it yet; they ship their own
-hash-pinned style that follows the host's theme.
+choosing its own values. The MCP Apps views (ADR 0024) render from the same tokens: run
+`node scripts/sync-app-tokens.mjs` after changing this file, and it regenerates
+[`design-tokens.ts`](../packages/core/src/apps/design-tokens.ts), which each view inlines in its
+hash-pinned style (a core test fails while the module is stale). A view reads the host's theme
+variable first and the token as the fallback, and follows the host's `light` or `dark` theme through
+`data-theme`.
 
 | Group           | Tokens                                                                                                                                               |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
