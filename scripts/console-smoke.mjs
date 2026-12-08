@@ -154,17 +154,17 @@ try {
   );
   await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor();
   check(
-    (await page.getByLabel('Access token').isVisible()) && (await page.getByLabel('Access token').inputValue()) === '',
+    (await page.getByLabel('Access token', { exact: true }).isVisible()) && (await page.getByLabel('Access token', { exact: true }).inputValue()) === '',
     'the sign-in page renders with an empty token field',
   );
 
-  await page.getByLabel('Access token').fill(mint('mcp:manage mcp:invoke'));
+  await page.getByLabel('Access token', { exact: true }).fill(mint('mcp:manage mcp:invoke'));
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('alert').waitFor();
   check((await page.getByRole('alert').textContent())?.includes('mcp:invoke'), 'a token with mcp:invoke is refused');
-  check((await page.getByLabel('Access token').inputValue()) === '', 'the token field is cleared after an answer');
+  check((await page.getByLabel('Access token', { exact: true }).inputValue()) === '', 'the token field is cleared after an answer');
 
-  await page.getByLabel('Access token').fill(mint('mcp:manage observability:read'));
+  await page.getByLabel('Access token', { exact: true }).fill(mint('mcp:manage observability:read'));
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
   const cookies = await context.cookies();
