@@ -22,6 +22,8 @@ export interface Endpoints {
   'POST /connections/{id}/refresh': T.RefreshResult;
   'POST /connections/{id}/oauth/start': T.OAuthStartResult;
   'POST /connections/{id}/oauth/complete': T.OAuthCompleteResult;
+  'POST /connections/{id}/oauth/renew': T.OAuthRenewResult;
+  'POST /connections/{id}/quarantine': T.ConnectionQuarantineResult;
   'GET /resources': T.CatalogItemList;
   'POST /resources/approve': T.CatalogItemEnvelope;
   'GET /prompts': T.CatalogItemList;
@@ -45,6 +47,13 @@ export interface Endpoints {
   'POST /observability/incidents/{id}/resolve': T.IncidentEnvelopeView;
   'GET /observability/attention/rules': T.AttentionRulesPageView;
   'PATCH /observability/attention/rules/{rule}': T.AttentionRuleEnvelopeView;
+  'POST /observability/exports': T.DiagnosticsExport | T.DiagnosticsExportJob;
+  'GET /observability/shares': T.SharePage;
+  'GET /observability/shares/{id}': T.ShareEnvelope;
+  'POST /observability/shares': T.ShareEnvelope;
+  'POST /observability/shares/{id}/revoke': T.ShareEnvelope;
+  'GET /jobs/{id}': T.JobEnvelope;
+  'POST /artifacts/{id}/download': T.ArtifactDownloadResult;
 }
 
 export type EndpointKey = keyof Endpoints;
@@ -65,6 +74,8 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /connections/{id}/refresh',
   'POST /connections/{id}/oauth/start',
   'POST /connections/{id}/oauth/complete',
+  'POST /connections/{id}/oauth/renew',
+  'POST /connections/{id}/quarantine',
   'GET /resources',
   'POST /resources/approve',
   'GET /prompts',
@@ -88,6 +99,13 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /observability/incidents/{id}/resolve',
   'GET /observability/attention/rules',
   'PATCH /observability/attention/rules/{rule}',
+  'POST /observability/exports',
+  'GET /observability/shares',
+  'GET /observability/shares/{id}',
+  'POST /observability/shares',
+  'POST /observability/shares/{id}/revoke',
+  'GET /jobs/{id}',
+  'POST /artifacts/{id}/download',
 ];
 
 export type QueryValue = string | number | boolean | undefined | null;

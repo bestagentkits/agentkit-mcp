@@ -9,6 +9,7 @@ import { AuditPage } from './pages/audit.js';
 import { ConnectionPage } from './pages/connection-detail.js';
 import { ConnectionNewPage } from './pages/connection-new.js';
 import { ConnectionsPage } from './pages/connections.js';
+import { DiagnosticsPage } from './pages/diagnostics.js';
 import { HealthPage } from './pages/health.js';
 import { OverviewPage } from './pages/overview.js';
 import { TelemetryPage } from './pages/telemetry.js';
@@ -38,6 +39,7 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
       { label: 'Traces', path: '/observability/traces', pages: ['traces', 'trace'], scope: READ },
       { label: 'Telemetry', path: '/observability/telemetry', pages: ['telemetry'], scope: READ },
       { label: 'Health', path: '/observability/health', pages: ['health'], scope: READ },
+      { label: 'Export and share', path: '/observability/diagnostics', pages: ['diagnostics'], scope: READ },
     ],
   },
   {
@@ -72,6 +74,7 @@ export const TITLES: Record<Route['page'], string> = {
   trace: 'Trace',
   telemetry: 'Telemetry',
   health: 'Health',
+  diagnostics: 'Export and share',
   connections: 'Connections',
   connection: 'Connection',
   connection_new: 'Add a connection',
@@ -284,6 +287,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <TelemetryPage />;
     case 'health':
       return <HealthPage />;
+    case 'diagnostics':
+      return <DiagnosticsPage query={query} />;
     case 'connections':
       return <ConnectionsPage query={query} />;
     case 'connection_new':

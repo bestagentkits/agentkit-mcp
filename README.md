@@ -219,6 +219,9 @@ only what the code in this repository does today.
       has an object input schema, is not hidden by a `discover` deny and is not denied for
       `invoke`. The profile also scopes `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`,
       `mcp_get_tool` and `mcp_call_tool`; a left-out tool answers like a missing one.
+    - A tool its upstream marks app-only for MCP Apps (`_meta.ui.visibility` without `"model"`) is
+      never catalogued: the gateway forwards no upstream view, so the tool is not listed, searched
+      or callable through it, and a stored one is removed at the connection's next refresh.
     - Listed tools need both `mcp:discover` and `mcp:invoke`. Each is named
       `<connection>__<tool>`, for example `github__search_issues`. A name with characters outside
       `[A-Za-z0-9_-]`, longer than 64 characters, ambiguous at the `__` split or whose alias would
@@ -291,7 +294,8 @@ only what the code in this repository does today.
       catalog. Only enabled connections that the effective profile covers (it exposes the
       connection and, when it names tools, at least one of its tools, the reach it gives
       `mcp_call_tool`) and that a `discover` and an `invoke` rule both allow are listed, read or
-      completed.
+      completed. Upstream MCP Apps views (resources and templates with a `ui:` URI) are not
+      federated.
     - Like tools, each item is fingerprinted over its full upstream definition. A changed resource,
       template or prompt is quarantined (not listed, read, fetched or completed) until the owner
       approves the new fingerprint, one no longer listed upstream becomes stale and keeps its
@@ -855,8 +859,9 @@ only what the code in this repository does today.
   (`observability_get_usage`, `observability_list_usage_tools`) and artifacts (`artifact_list`,
   `artifact_get`). Each view needs the scope of the tools it renders. Tool results do not change.
   The approvals view decides nothing: its button asks the host to open the approval page. Views
-  render from the console's design tokens. `node scripts/apps-host-smoke.mjs` renders every view in
-  headless Chromium. See [ADR 0024](docs/adr/0024-gateway-owned-mcp-apps.md).
+  render from the console's design tokens. `pnpm apps:reference-host` renders every view through the
+  official ext-apps host bridge (`AppBridge`) in headless Chromium, and
+  `node scripts/apps-host-smoke.mjs` renders them in a fake host. See [ADR 0024](docs/adr/0024-gateway-owned-mcp-apps.md).
 - Web console at `/console` (gateway module with `CONSOLE_ENABLED=true`, off by default; staging sets
   it): a management console for the people who run the gateway, built with Preact into static,
   content-hashed files that both adapters embed and serve under a strict CSP (no inline script or
@@ -865,15 +870,18 @@ only what the code in this repository does today.
     last checked, enabled capabilities, pending approvals, recent audit records, open incidents),
     Audit Explorer, Traces with a waterfall, Telemetry exporter health, Health (snapshot and
     Attention Inbox, read through the console's typed API contract; with observability off they answer
-    503 and the page shows them as unavailable), Connections with their tools, and Approvals.
+    503 and the page shows them as unavailable), Export and share for diagnostics, Connections with
+    their tools, and Approvals.
     Unknown, offline, stale and denied states are shown as such, never filled in; every view is a
     deep link.
   - Management: first-run onboarding on the Overview (each step read from the gateway, never
     assumed); add a connection with a review step or import a client configuration with the
-    server's preview; enable or disable, test, refresh and authorize with OAuth (the existing
-    confirmation-code flow); review new or changed tool, resource and prompt definitions and approve
-    the exact fingerprint, enable or disable tools; pin and unpin tools and set the exposure mode,
-    with the policies that apply; acknowledge and resolve incidents and tune Attention Inbox rules;
+    server's preview; enable or disable, test, refresh, quarantine and authorize with OAuth (the
+    existing confirmation-code flow), renew a grant on request or reconnect; review new or changed
+    tool, resource and prompt definitions and approve the exact fingerprint (which also releases a
+    quarantine), quarantine, enable or disable tools; pin and unpin tools and set the exposure mode,
+    with the policies that apply, refused when the profile changed meanwhile; export audit records
+    or traces and share or revoke a snapshot with named people; acknowledge and resolve incidents and tune Attention Inbox rules;
     list approvals with their target, impact and expiry. Approval decisions stay on the trusted
     approval page, which the console links to. The gateway replays only the changes these pages
     make, each limited to the body fields it needs; anything else answers `405` or `403`. Credential

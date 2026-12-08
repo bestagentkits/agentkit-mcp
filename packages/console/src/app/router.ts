@@ -8,6 +8,7 @@ export type Route =
   | { page: 'trace'; traceId: string }
   | { page: 'telemetry' }
   | { page: 'health' }
+  | { page: 'diagnostics' }
   | { page: 'connections' }
   | { page: 'connection_new' }
   | { page: 'connection'; id: string }
@@ -40,6 +41,7 @@ export function parseRoute(pathname: string): Route {
     if (second === 'traces' && third && parts.length === 3) return { page: 'trace', traceId: third };
     if (second === 'telemetry' && parts.length === 2) return { page: 'telemetry' };
     if (second === 'health' && parts.length === 2) return { page: 'health' };
+    if (second === 'diagnostics' && parts.length === 2) return { page: 'diagnostics' };
   }
   if (first === 'connections') {
     if (parts.length === 1) return { page: 'connections' };

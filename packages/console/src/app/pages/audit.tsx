@@ -134,6 +134,21 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
         <h1>Audit Explorer</h1>
         <RefreshButton busy={first.loading} onClick={first.reload} />
       </div>
+      <p>
+        <a
+          href={href('/observability/diagnostics', {
+            source: 'audit',
+            hours: String(filters.hours),
+            outcome: filters.outcome,
+            severity: filters.severity,
+            action: filters.action,
+            connectionId: filters.connectionId,
+            errorCode: filters.errorCode,
+          })}
+        >
+          Export or share these records
+        </a>
+      </p>
       <form class="filters" onSubmit={apply} aria-label="Audit filters">
         <label class="field">
           Window

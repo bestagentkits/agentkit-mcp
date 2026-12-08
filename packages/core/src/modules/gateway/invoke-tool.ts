@@ -63,7 +63,7 @@ export interface InvokeVia {
 
 /**
  * Why a tool is hidden from the caller, or null when it is discoverable: excluded by the exposure
- * profile, disabled, quarantined, or denied by a `discover` policy (a disabled connection is already
+ * profile, disabled, held by a manager's quarantine (stale or not), quarantined, or denied by a `discover` policy (a disabled connection is already
  * `server_not_found`).
  */
 async function hiddenReason(
@@ -74,6 +74,7 @@ async function hiddenReason(
 ): Promise<string | null> {
   if (!profileAllowsTool(profile, tool.connectionId, tool.name)) return 'profile_excluded';
   if (!tool.enabled) return 'tool_disabled';
+  if (tool.hold !== null) return 'tool_held';
   if (tool.state === 'quarantined') return 'schema_drift';
   const discover = await evaluatePolicy(ctx.db, { subject: owner, action: 'discover', tool: policyRow(tool) });
   return discover.effect === 'allow' ? null : `discover_${discover.reason}`;

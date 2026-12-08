@@ -111,13 +111,23 @@ and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/cl
   uses `ui/open-link`, and only to hand the person to the existing approval page.
 - **Not served.**
   - The 2025-11-25 era: stateless serving keeps no `initialize` capabilities.
-  - Upstream views: upstream tool `_meta` is still dropped.
+  - Upstream views: upstream tool `_meta` is still dropped, a tool its upstream marks app-only
+    (`_meta.ui.visibility` without `"model"`) is not catalogued, and upstream `ui://` resources and
+    templates are not federated.
   - App-only tools (`visibility: ["app"]`), `ui/message` and approval decisions from a view.
   - Views for jobs and MCP Events deliveries, which have no read tool to link.
-- **Hosts.** No real host rendering of the views is verified here; every host stays Unverified
-  until a run is recorded. [`apps-host-smoke.mjs`](../scripts/apps-host-smoke.mjs) renders every
-  view in headless Chromium, in a sandboxed iframe of a fake host page, with zero CSP violations
-  (BROWSER, not part of `pnpm test`).
+- **Hosts.** No shipping host product has rendered the views, so every host stays Unverified
+  until a run is recorded. Two browser checks run in headless Chromium, neither part of
+  `pnpm test` (BROWSER):
+  - [`apps-reference-host.mjs`](../scripts/apps-reference-host.mjs) (`pnpm apps:reference-host`)
+    renders every view through the official `@modelcontextprotocol/ext-apps` 2.1.0 `AppBridge`,
+    framed by a sandbox proxy as in the ext-apps `basic-host` example. It covers drill-downs and the
+    approval card's `ui/open-link` hand-off, both opened and refused, and the decided call runs once
+    ([ADR 0024](adr/0024-gateway-owned-mcp-apps.md#addendum-reference-host-check)).
+  - [`apps-host-smoke.mjs`](../scripts/apps-host-smoke.mjs) renders every view in a
+    `sandbox="allow-scripts"` iframe of a fake host page, at an opaque origin.
+
+  Both checks pass with zero CSP violations.
 
 A client that declares an extension the gateway does not serve is served as if it had not, and the
 methods of such an extension answer `-32601`. Malformed extension metadata is refused: `400` with

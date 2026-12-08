@@ -1,4 +1,9 @@
-import type { ConnectionView, OAuthCompleteResult, OAuthStartResult } from '@agentkit-mcp/core/console-api';
+import type {
+  ConnectionView,
+  OAuthCompleteResult,
+  OAuthRenewResult,
+  OAuthStartResult,
+} from '@agentkit-mcp/core/console-api';
 import { useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, KeyValues, Panel, Status, Time, useNow } from '../components.js';
 import { safeExternalUrl } from '../links.js';
@@ -24,6 +29,14 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
   const [started, setStarted] = useState<OAuthStartResult | null>(null);
   const starting = useChange<OAuthStartResult>();
   const completing = useChange<OAuthCompleteResult>();
+  const renewing = useChange<OAuthRenewResult>();
+
+  const renew = async () => {
+    const result = await renewing.run('Renew authorization', () =>
+      client.post('POST /connections/{id}/oauth/renew', { id }),
+    );
+    if (result) onChanged();
+  };
 
   const start = async () => {
     const body = {
@@ -63,9 +76,41 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
           : reconnect
             ? 'This connection uses an OAuth grant. '
             : ''}
-        A refreshable grant renews itself when the gateway uses it; <strong>Test connection</strong> renews an expired
-        one now. Authorize again to replace the grant, for example after it was revoked.
+        A refreshable grant renews itself when the gateway uses it; <strong>Renew now</strong> renews it at once with
+        its refresh token. Reconnect to replace the grant, for example after it was revoked or can no longer be renewed.
       </p>
+      {reconnect ? (
+        <>
+          <button
+            type="button"
+            onClick={renew}
+            disabled={renewing.busy !== null || starting.busy !== null || completing.busy !== null}
+            aria-busy={renewing.busy !== null}
+          >
+            {renewing.busy ? 'Renewing…' : 'Renew now'}
+          </button>
+          {renewing.last ? (
+            <ChangeOutcome
+              label={renewing.last.label}
+              result={renewing.last.result}
+              success={(data) =>
+                data.renewed ? (
+                  <>
+                    <Status tone="ok">renewed</Status> The gateway holds a fresh access token, valid until{' '}
+                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} />.
+                  </>
+                ) : (
+                  <>
+                    <Status tone="ok">current</Status> Another request renewed the grant at the same moment, so this one
+                    sent no second renewal. The grant is valid until{' '}
+                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} />.
+                  </>
+                )
+              }
+            />
+          ) : null}
+        </>
+      ) : null}
       <details>
         <summary>Advanced: scope and a registered client</summary>
         <div class="filters">
@@ -103,7 +148,11 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
           Only for servers that do not register clients themselves. The secret is sealed on the gateway and never shown.
         </p>
       </details>
-      <button type="button" onClick={start} disabled={starting.busy !== null || completing.busy !== null}>
+      <button
+        type="button"
+        onClick={start}
+        disabled={starting.busy !== null || completing.busy !== null || renewing.busy !== null}
+      >
         {starting.busy ? 'Starting…' : reconnect ? 'Reconnect with OAuth' : 'Authorize with OAuth'}
       </button>
       {starting.last && !starting.last.result.ok ? (

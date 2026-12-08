@@ -12,6 +12,10 @@ import {
   type CatalogState,
   type CatalogTool,
   capText,
+  HOLD_ASSIGNMENT,
+  HOLD_MARKERS,
+  holdOf,
+  isAppOnlyTool,
   MAX_DESCRIPTION_CHARS,
   MAX_TITLE_CHARS,
   TOOL_NAME,
@@ -38,9 +42,16 @@ export interface RefreshSummary {
   changed: number;
   /** Tools that are quarantined after this refresh (drifted or awaiting first approval). */
   quarantined: number;
-  /** Tools no longer listed upstream, now `stale`. */
+  /**
+   * Tools that left the catalog in this refresh: no longer listed upstream (now `stale`), or now
+   * listed app-only (deleted, or kept `stale` while a manager's hold is on them). A tool that was
+   * already `stale` is not counted again.
+   */
   removed: number;
-  /** Definitions skipped for an invalid or duplicate name. */
+  /**
+   * Definitions skipped for an invalid name (app-only ones included) or a duplicate name. A
+   * model-visible copy of a name that is also listed app-only counts as a duplicate.
+   */
   skipped: number;
 }
 
@@ -50,6 +61,11 @@ export interface ToolUpdate {
   approve?: boolean;
   /** Required when approving: the fingerprint the manager reviewed; a different current one is refused. */
   expectedFingerprint?: string;
+  /**
+   * Quarantine the tool on a manager's request: its approval is replaced by a hold, so agents can
+   * neither discover nor call it until a manager approves its current fingerprint again.
+   */
+  quarantine?: boolean;
 }
 
 export type ToolUpdateResult =
@@ -84,7 +100,14 @@ export interface SchemaChange {
  * Per-owner cache of upstream tool metadata in `catalog_tools`. Every query filters on `owner`. A
  * refresh replaces one connection's rows atomically: new tools are added, a changed fingerprint
  * quarantines the tool until its new fingerprint is approved, and tools that disappeared become
- * `stale` (kept for display, never invocable). Titles and descriptions are stored capped
+ * `stale` (kept for display, never invocable). A tool the upstream marks app-only (see
+ * {@link isAppOnlyTool}) is never stored, and a stored row of it is deleted, approval included,
+ * because stale rows stay visible to discovery; listed for the model again later, it is a new tool.
+ * A row a manager's quarantine holds is never deleted: it turns `stale` and keeps its hold marker,
+ * so the tool is still held when the upstream lists it for the model again, and discovery never
+ * shows a held row (see `visibleTools`). A name listed both app-only and for the model counts as
+ * app-only, so a duplicate can never make an app-only tool visible.
+ * Titles and descriptions are stored capped
  * ({@link MAX_TITLE_CHARS}, {@link MAX_DESCRIPTION_CHARS}); fingerprints cover the full text.
  *
  * Concurrent refreshes of one connection are safe: inserts upsert on the primary key, and the state
@@ -130,13 +153,31 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         .bind(owner, connectionId)
         .all<CatalogRow>();
       const existing = new Map(results.map((row) => [row.name, row]));
+      // While a connection quarantine still holds any of its tools, a tool it lists for the first
+      // time is held too: quarantining the connection holds what it adds later, until every held
+      // tool was reviewed. Read from the rows above, so the refresh runs no extra query.
+      const connectionHeld = results.some((row) => row.approved_fingerprint === HOLD_MARKERS.connection);
       const seen = new Set<string>();
       const statements: SqlStatement[] = [];
       const summary: RefreshSummary = { total: 0, added: 0, changed: 0, quarantined: 0, removed: 0, skipped: 0 };
       const changes: SchemaChange[] = [];
+      // Names the upstream lists app-only in any copy; their stored rows leave the catalog (or stay
+      // `stale` while held), and a model-visible copy of the same name is skipped as a duplicate.
+      const appOnly = new Set<string>();
+      for (const tool of tools) {
+        if (!isAppOnlyTool(tool)) continue;
+        if (typeof tool?.name === 'string' && TOOL_NAME.test(tool.name)) appOnly.add(tool.name);
+        else summary.skipped += 1;
+      }
 
       for (const tool of tools) {
-        if (typeof tool?.name !== 'string' || !TOOL_NAME.test(tool.name) || seen.has(tool.name)) {
+        if (isAppOnlyTool(tool)) continue;
+        if (
+          typeof tool?.name !== 'string' ||
+          !TOOL_NAME.test(tool.name) ||
+          seen.has(tool.name) ||
+          appOnly.has(tool.name)
+        ) {
           summary.skipped += 1;
           continue;
         }
@@ -155,9 +196,11 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         const previous = existing.get(tool.name);
         const approved = previous
           ? previous.approved_fingerprint
-          : options.requireApprovalForNewTools
-            ? null
-            : fingerprint;
+          : connectionHeld
+            ? HOLD_MARKERS.connection
+            : options.requireApprovalForNewTools
+              ? null
+              : fingerprint;
         const state: CatalogState = approved === fingerprint ? 'active' : 'quarantined';
         if (state === 'quarantined') summary.quarantined += 1;
         if (!previous) {
@@ -199,7 +242,20 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         );
       }
       for (const row of results) {
-        if (seen.has(row.name) || row.state === 'stale') continue;
+        if (seen.has(row.name)) continue;
+        if (appOnly.has(row.name) && holdOf(row.approved_fingerprint) === null) {
+          // A stale row stays visible to discovery, so an app-only tool's row leaves the catalog.
+          if (row.state !== 'stale') summary.removed += 1;
+          statements.push(
+            db
+              .prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ? AND name = ?')
+              .bind(owner, connectionId, row.name),
+          );
+          continue;
+        }
+        // A held row, app-only now or not, turns stale and keeps its hold marker: deleting it would
+        // let the tool return as a new, auto-approved one. Discovery never shows a held row.
+        if (row.state === 'stale') continue;
         summary.removed += 1;
         statements.push(
           db
@@ -259,6 +315,8 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       patch: ToolUpdate,
       commit: ChangeCommit = plainCommit(db),
     ): Promise<ToolUpdateResult> {
+      // Approving and quarantining at once is contradictory; the REST layer refuses it, the store too.
+      if (patch.approve && patch.quarantine) throw new Error('approve and quarantine cannot be combined');
       const current = await get(owner, connectionId, name);
       if (!current) return { ok: false, reason: 'not_found' };
       if (patch.approve) {
@@ -287,6 +345,11 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
                WHERE ${where}`,
             )
             .bind(...params),
+        );
+      }
+      if (patch.quarantine) {
+        statements.push(
+          db.prepare(`UPDATE catalog_tools SET ${HOLD_ASSIGNMENT} WHERE ${where}`).bind(HOLD_MARKERS.tool, ...params),
         );
       }
       if (statements.length > 0) {

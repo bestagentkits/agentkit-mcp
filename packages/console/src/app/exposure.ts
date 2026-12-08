@@ -35,13 +35,19 @@ export type ProfileChange =
       kind: 'create';
       body: { name: string; mode: ExposureMode; hybridLimit: number; pinned: string[]; isDefault: true };
     }
-  | { kind: 'patch'; id: string; body: { mode?: ExposureMode; hybridLimit?: number; pinned?: string[] } }
+  | {
+      kind: 'patch';
+      id: string;
+      body: { mode?: ExposureMode; hybridLimit?: number; pinned?: string[]; revision: number };
+    }
   | { kind: 'refused'; reason: string };
 
 /**
  * The request that applies `update` to the effective profile: a patch of the stored default, or,
  * while only the built-in profile applies, a new stored default that starts from the built-in
- * values. Nothing else of the profile (its connection scope or tool allow list) is touched.
+ * values. Nothing else of the profile (its connection scope or tool allow list) is touched. A patch
+ * carries the revision `effective` was read at, so the gateway refuses it (409 `conflict`) when the
+ * profile changed since; a create is refused (409 `name_taken`) when another editor stored one first.
  */
 export function profileChange(
   effective: ProfileView,
@@ -62,7 +68,7 @@ export function profileChange(
       body: { name: CONSOLE_PROFILE_NAME, mode, hybridLimit, pinned: [...pinned], isDefault: true },
     };
   }
-  return { kind: 'patch', id: effective.id, body: update };
+  return { kind: 'patch', id: effective.id, body: { ...update, revision: effective.revision } };
 }
 
 /** The pinned list with `ref` added or removed, in its existing order. */

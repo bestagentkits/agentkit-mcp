@@ -545,6 +545,19 @@ describe('MCP Apps through the gateway', () => {
     // A host that refuses the link leaves the address for the person to open themselves.
     await deliver({ jsonrpc: '2.0', id: open?.id, error: { code: -32000, message: 'Link opening denied by user' } });
     expect(root.textContent).toContain(`Open this address yourself: ${held.approvalUrl}`);
+    // A host may also refuse with a result that sets isError; that is no success either.
+    for (const listener of handOff?.listeners.click ?? []) listener();
+    const again = posted.at(-1);
+    expect(again).toMatchObject({ method: 'ui/open-link', params: { url: held.approvalUrl } });
+    const before = root.textContent;
+    await deliver({ jsonrpc: '2.0', id: again?.id, result: { isError: true } });
+    const added = root.textContent.slice(before.length);
+    expect(added).toContain(`Open this address yourself: ${held.approvalUrl}`);
+    expect(added).not.toContain('Opened the page');
+    // Only a result without isError reports the page as opened.
+    for (const listener of handOff?.listeners.click ?? []) listener();
+    await deliver({ jsonrpc: '2.0', id: posted.at(-1)?.id, result: {} });
+    expect(root.textContent.slice(before.length + added.length)).toContain('Opened the page');
     // The approval is still pending: reading and handing off decided nothing.
     const after = payload(
       await apps.callTool({ name: 'observability_get_approval', arguments: { id: held.approvalId } }),

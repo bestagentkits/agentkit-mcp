@@ -31,6 +31,7 @@ export interface BridgeRule {
 const ALL: readonly ProtocolEra[] = ['modern', 'legacy'];
 const UPSTREAM_ERA_TEST = 'packages/core/test/upstream/upstream-era.test.ts';
 const MIXED_ERA_TEST = 'packages/core/test/gateway/gateway-mixed-era.test.ts';
+const APP_ONLY_TEST = 'packages/core/test/gateway/gateway-app-only.test.ts';
 
 export const PROTOCOL_BRIDGE: readonly BridgeRule[] = [
   {
@@ -60,8 +61,8 @@ export const PROTOCOL_BRIDGE: readonly BridgeRule[] = [
     clientEras: ALL,
     upstreamEras: ALL,
     description:
-      'Rebuilt for the client: free text scrubbed and capped, x-mcp-header annotations, outputSchema, icons, execution (task support) and the upstream _meta dropped, annotations reduced to the cautionary hints, and the gateway provenance _meta added.',
-    evidence: ['packages/core/test/gateway/direct-tools.test.ts', MIXED_ERA_TEST],
+      'Rebuilt for the client: free text scrubbed and capped, x-mcp-header annotations, outputSchema, icons, execution (task support) and the upstream _meta dropped, annotations reduced to the cautionary hints, and the gateway provenance _meta added. A tool its upstream marks app-only (MCP Apps _meta.ui.visibility present without "model") is never catalogued, so it is not listed, searched, routed or callable, and a call by its name is refused as an unknown tool.',
+    evidence: ['packages/core/test/gateway/direct-tools.test.ts', MIXED_ERA_TEST, APP_ONLY_TEST],
   },
   {
     id: 'tool-results',
@@ -149,10 +150,11 @@ export const PROTOCOL_BRIDGE: readonly BridgeRule[] = [
     clientEras: ALL,
     upstreamEras: ALL,
     description:
-      'Upstream resource URIs and templates are wrapped in agentkit-mcp:// URIs bound to the connection, and unwrapped only for catalogued items or expansions of catalogued templates.',
+      'Upstream resource URIs and templates are wrapped in agentkit-mcp:// URIs bound to the connection, and unwrapped only for catalogued items or expansions of catalogued templates. Resources and templates with a ui: URI (MCP Apps views) are neither catalogued nor served.',
     evidence: [
       'packages/core/test/gateway/resource-uris.test.ts',
       'packages/core/test/gateway/gateway-content.test.ts',
+      APP_ONLY_TEST,
     ],
   },
   {

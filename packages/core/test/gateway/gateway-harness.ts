@@ -23,6 +23,8 @@ export type ToolDef = {
   description?: string;
   inputSchema: typeof OBJECT;
   annotations?: Record<string, unknown>;
+  /** Upstream tool `_meta`, such as an MCP Apps `ui` object. */
+  _meta?: Record<string, unknown>;
 };
 
 export const defaultTools = (): ToolDef[] => [

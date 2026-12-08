@@ -153,6 +153,10 @@ export const API_ERROR_CODES = [
     'unknown_role',
     'invalid_link_code',
     'consent_mismatch',
+    // Upstream OAuth renewal.
+    'not_oauth',
+    'authorization_required',
+    'renewal_failed',
     // Server side.
     'renewal_busy',
     'import_failed',
@@ -219,7 +223,12 @@ export const RefreshSummary = z.object({
   added: z.number().int(),
   changed: z.number().int().describe('Tools whose fingerprint changed'),
   quarantined: z.number().int().describe('Tools quarantined after this refresh'),
-  removed: z.number().int().describe('Tools no longer listed upstream, now stale'),
+  removed: z
+    .number()
+    .int()
+    .describe(
+      'Tools no longer listed upstream, now stale, or now marked app-only by MCP Apps and deleted from the catalog',
+    ),
   skipped: z.number().int().describe('Definitions skipped for an invalid or duplicate name'),
 });
 
@@ -278,7 +287,16 @@ export const ToolDetail = z.object({
   outputSchema: objectRecord().nullable(),
   annotations: objectRecord().nullable(),
   fingerprint: z.string(),
-  approvedFingerprint: z.string().nullable(),
+  approvedFingerprint: z
+    .string()
+    .nullable()
+    .describe('The approved fingerprint; null until approved and while on hold'),
+  hold: z
+    .enum(['tool', 'connection'])
+    .nullable()
+    .describe(
+      'Set while a manager quarantined it (`tool`: this tool alone, `connection`: its whole connection); approving the reviewed current fingerprint releases it',
+    ),
   revision: z.number().int(),
   risk: z.string(),
   state: z.string(),
@@ -320,6 +338,12 @@ export const CatalogItemView = z.object({
     .describe('`quarantined` until its current fingerprint is approved; `stale` once the upstream stops listing it'),
   fingerprint: z.string(),
   approved: z.boolean().describe('Whether the current fingerprint is the approved one'),
+  hold: z
+    .enum(['connection'])
+    .nullable()
+    .describe(
+      'Set while a quarantine of its whole connection holds it; approving the reviewed current fingerprint releases it',
+    ),
   definition: z
     .union([ResourceDefinition, ResourceTemplateDefinition, PromptDefinition])
     .describe('The sanitized definition the gateway stores (credential values removed)'),
@@ -398,6 +422,10 @@ export const ProfileView = z.object({
   connections: z.array(z.string()).nullable().describe('Connection ids in scope, or null for every connection'),
   tools: z.array(z.string()).nullable().describe('`<connectionId>/<toolName>` allow list, or null for every tool'),
   pinned: z.array(z.string()).describe('`<connectionId>/<toolName>` tools hybrid mode always exposes'),
+  revision: z
+    .number()
+    .int()
+    .describe('Raised by every change (0 for the built-in default); send it back to refuse a change on a stale read'),
   createdAt: timestamp().nullable(),
   updatedAt: timestamp().nullable(),
 });
@@ -433,6 +461,32 @@ export const ConnectionTestResult = z.object({
   health: ConnectionHealth,
   error: z.string().optional(),
   message: z.string().optional(),
+});
+export const ConnectionQuarantineResult = z.object({
+  connection: ConnectionView,
+  held: z
+    .object({
+      tools: z
+        .number()
+        .int()
+        .describe('Listed tools this request put on hold (already held and stale ones are not counted)'),
+      items: z
+        .number()
+        .int()
+        .describe(
+          'Listed resources, resource templates and prompts this request put on hold (already held and stale ones are not counted)',
+        ),
+    })
+    .describe('How many catalog rows the quarantine newly holds'),
+});
+export const OAuthRenewResult = z.object({
+  renewed: z
+    .boolean()
+    .describe(
+      'False only when another request renewed the grant at the same moment (a failed renewal answers an error instead); `health` shows the current grant',
+    ),
+  connection: ConnectionView,
+  health: ConnectionHealth,
 });
 export const RefreshResult = z.object({
   connection: ConnectionView,

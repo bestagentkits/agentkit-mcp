@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { recordDurably } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
@@ -18,11 +19,19 @@ import {
   OAUTH_CLIENT_METADATA_PATH,
 } from '../../upstream/oauth-service.js';
 import type { ModuleServices } from '../module.js';
+import { connectionHealth } from './connection-health.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { type ApiEnv, apiError, parseBody, readCappedText } from './rest-helpers.js';
 import { budgetScope } from './service-tenants.js';
-import { auditRefresh, currentGrant, isRenewalBusy, refreshConnection, testUpstream } from './upstream-ops.js';
+import {
+  auditRefresh,
+  currentGrant,
+  isRenewalBusy,
+  RENEWAL_BUSY_RETRY_AFTER_S,
+  refreshConnection,
+  testUpstream,
+} from './upstream-ops.js';
 import { connectionView } from './views.js';
 
 /**
@@ -128,6 +137,74 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
       await gateway.audit.record(principal, { action, outcome, target: id, detail: { code: error.code } });
       return apiError(c, FLOW_STATUS[error.code], error.code, error.message);
     }
+  });
+
+  /**
+   * Renew the connection's OAuth grant now with its refresh token, without waiting for the next call
+   * to need it. A grant that cannot be renewed (none stored, no refresh token, or refused for good by
+   * its authorization server) answers 409 `authorization_required`: reconnect through `oauth/start`.
+   * A renewal the authorization server fails answers 502 `renewal_failed` and is noted on the
+   * connection, also when the current access token is still usable and stays in use.
+   * The stored renewal is recorded as `gateway.connection.renew` (security retention), best effort as
+   * every renewal is, since the authorization server already issued the new token; a refusal or
+   * failure is recorded durably as `gateway.connection.oauth.renew` (503 `audit_unavailable` when
+   * that record cannot be stored).
+   */
+  api.post('/connections/:id/oauth/renew', async (c) => {
+    const { gateway, principal } = c.var;
+    const action = 'gateway.connection.oauth.renew';
+    const owner = principal.subject;
+    const id = c.req.param('id');
+    const fail = async (
+      status: ContentfulStatusCode,
+      error: string,
+      message: string,
+      outcome: 'denied' | 'error' = 'denied',
+    ) => {
+      await recordDurably(gateway.db, gateway.audit, principal, {
+        action,
+        outcome,
+        target: id,
+        detail: { code: error },
+      });
+      return apiError(c, status, error, message);
+    };
+    const connection = await gateway.connections.get(owner, id);
+    if (!connection) return fail(404, 'not_found', 'No such connection');
+    if (connection.authType !== 'oauth') {
+      return fail(409, 'not_oauth', 'This connection does not use OAuth; there is no grant to renew');
+    }
+    const reconnect = `reconnect it: POST /api/v1/connections/${id}/oauth/start`;
+    const stored = (await gateway.connections.peekCredential(owner, id))?.oauth;
+    if (!stored) return fail(409, 'authorization_required', `The connection holds no OAuth grant; ${reconnect}`);
+    if (!stored.refreshToken) {
+      return fail(
+        409,
+        'authorization_required',
+        `The grant has no refresh token, so it cannot be renewed; ${reconnect}`,
+      );
+    }
+    const renewal = await gateway.connections.refreshOAuth(owner, id, principal);
+    if (renewal.failure) {
+      const { code, message } = renewal.failure;
+      if (code === 'renewal_busy') {
+        c.header('Retry-After', String(RENEWAL_BUSY_RETRY_AFTER_S));
+        return fail(503, 'renewal_busy', message, 'error');
+      }
+      await gateway.connections.update(owner, id, { lastErrorCode: code, lastError: message });
+      if (code === 'auth_required') {
+        return fail(409, 'authorization_required', `${message}; ${reconnect}`, 'error');
+      }
+      return fail(502, 'renewal_failed', message, 'error');
+    }
+    // A renewed grant fixes the connection, so earlier failures no longer back off the scheduler.
+    if (renewal.renewed) await resetRefreshFailures(gateway.db, owner, id);
+    const current = (await gateway.connections.get(owner, id)) ?? connection;
+    return c.json({
+      renewed: renewal.renewed,
+      connection: connectionView(current),
+      health: await connectionHealth(gateway, current),
+    });
   });
 
   api.post('/connections/:id/oauth/complete', async (c) => {

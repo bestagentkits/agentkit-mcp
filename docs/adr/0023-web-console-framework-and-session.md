@@ -170,3 +170,54 @@ catalog keeps only the current definition, so a review cannot show a diff with t
 profile updates carry no revision precondition, so two simultaneous editors can overwrite each
 other's pins, and the add, import, profile and OAuth routes record their success audit best effort,
 as they did before the console.
+
+## Addendum: quarantine, renewal, revisions and diagnostics
+
+Status: accepted for the third console increment (#64). It closes the gaps the
+[management addendum](#addendum-management-workflows) recorded, except the definition diff, and
+adds the diagnostics export and share screen. The decisions above stand.
+
+**Context.** The management increment left four gaps: no on-demand quarantine, no explicit OAuth
+renewal, no revision on profile edits, and no browser access to the diagnostics export and share
+routes (#70). Each needs a route or a field, not new authority: every change below needs
+`mcp:manage` without `mcp:invoke`, counts against `api_mutation` and keeps the route's own audit.
+
+**Decisions.**
+
+1. **Quarantine is a hold, released only by review.** `PATCH /connections/{id}/tools/{name}` takes
+   `quarantine: true`, and `POST /connections/{id}/quarantine` holds every tool, resource, template
+   and prompt of a connection. A hold replaces the stored approval with a marker that never equals a
+   fingerprint, so a refresh keeps the item quarantined and the bulk approval of pending content
+   skips it; the connection hold also turns `autoApproveContent` off and holds tools a later refresh
+   lists for the first time while any of its tools stays held. Release is the existing approval of
+   the reviewed current fingerprint, one item at a time. There is deliberately no bulk release: the
+   gateway never approves a definition nobody reviewed. Each hold is committed with its durable
+   audit record (`gateway.tool.update` with `quarantined: true`, `gateway.connection.quarantine`
+   with the held counts). Responses report `hold: "tool" | "connection" | null`. No migration: the
+   marker lives in the existing `approved_fingerprint` column.
+2. **Renewal on request.** `POST /connections/{id}/oauth/renew` refreshes a stored grant now. When it
+   cannot (no grant, no refresh token, or the authorization server refuses), it answers
+   `409 authorization_required` and the console offers reconnecting through the existing flow. The
+   failure is recorded on the connection and audited; the success record stays the store's
+   best-effort `gateway.connection.renew`, because the authorization server has already rotated the
+   grant and dropping the new token would break the connection.
+3. **Profiles carry a revision.** Every profile view has `revision` (its `updatedAt`, bumped to stay
+   strictly increasing on every write). `PATCH /profiles/{id}` with `revision` is refused
+   `409 conflict`, audited, when the profile changed since; the guard sits in the same statement as
+   the write, so a write landing between the check and the update is refused too. The console sends
+   the revision it read, refuses a form edit locally when a fresh read shows another revision, and
+   reapplies a pin or unpin on top of the fresh read.
+4. **Diagnostics in the browser reuse #70.** `/console/observability/diagnostics` sends
+   `POST /observability/exports` and `/shares`, lists and revokes the person's shares, and opens
+   shares naming them (an audited read, with `observability:read` alone). An inline export is saved
+   from memory; a job is polled at its suggested pace (at least every 2 s, at most 60 times) and its
+   artifact downloaded through `POST /artifacts/{id}/download` and a same-origin fetch that sends the
+   short-lived intent header and no cookie. A target on another origin is not fetched, since the
+   page may only connect to its own. Nothing is kept in browser storage.
+
+**Consequences and gaps.** No migration, no query on the scheduled path. The proxy allowlist grows
+by the routes above with explicit body fields for exports and shares. Remaining gaps: the catalog
+keeps only the current definition, so a review still cannot show a diff with the approved one; a
+connection with no catalogued tool has nothing to carry its hold, so tools it lists later follow the
+instance's approval rule; the add, import, profile and OAuth routes still record their
+success audit best effort.

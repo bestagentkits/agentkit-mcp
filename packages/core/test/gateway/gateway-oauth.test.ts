@@ -1096,3 +1096,83 @@ describe('mcp_diagnose meta-tool', () => {
     expect(JSON.stringify(result)).not.toContain('Ignore previous');
   });
 });
+
+describe('upstream OAuth: renewal on request', () => {
+  const refreshes = (h: Awaited<ReturnType<typeof setup>>) =>
+    h.as.tokenRequests.filter((form) => form.get('grant_type') === 'refresh_token').length;
+
+  it('renews the grant now and records the renewal as the requesting client', async () => {
+    const h = await setup();
+    const id = await h.authorized();
+    const renewed = await h.api('POST', `/connections/${id}/oauth/renew`);
+    expect(renewed.status).toBe(200);
+    expect(renewed.json).toMatchObject({
+      renewed: true,
+      connection: { id, authType: 'oauth' },
+      health: { auth: { oauth: { issuer: AS_ISSUER, refreshable: true } } },
+    });
+    expect(refreshes(h)).toBe(1);
+    // The next use runs on the renewed token without another refresh.
+    expect((await h.api('POST', `/connections/${id}/test`)).json.ok).toBe(true);
+    expect(h.as.upstreamAuth.at(-1)).toMatch(/^Bearer at-2-/);
+    expect(refreshes(h)).toBe(1);
+    const renewals = await h.db
+      .prepare("SELECT client_id, target FROM audit_events WHERE action = 'gateway.connection.renew'")
+      .all<{ client_id: string; target: string }>();
+    expect(renewals.results).toEqual([{ client_id: 'client-1', target: id }]);
+    await h.expectNoTokenLeak();
+  });
+
+  it('asks for a reconnect when the authorization server refuses the refresh token, then without asking it', async () => {
+    const h = await setup();
+    const id = await h.authorized();
+    h.as.revokeAllRefreshTokens();
+    const refused = await h.api('POST', `/connections/${id}/oauth/renew`);
+    expect([refused.status, refused.json.error]).toEqual([409, 'authorization_required']);
+    expect(refused.json.message).toContain(`/connections/${id}/oauth/start`);
+    const attempts = h.as.tokenRequests.length;
+    // The refused refresh token was dropped, so a second request never reaches the server.
+    const again = await h.api('POST', `/connections/${id}/oauth/renew`);
+    expect([again.status, again.json.error]).toEqual([409, 'authorization_required']);
+    expect(h.as.tokenRequests).toHaveLength(attempts);
+    expect((await h.auditRows('gateway.connection.oauth.renew')).map((row) => [row.outcome, row.detail])).toEqual([
+      ['error', { code: 'authorization_required' }],
+      ['denied', { code: 'authorization_required' }],
+    ]);
+    await h.expectNoTokenLeak();
+  });
+
+  it('reports a failed renewal as a failure while the current token is still usable, and keeps using it', async () => {
+    const h = await setup();
+    const id = await h.authorized();
+    h.as.state.failRefresh = true;
+    const failed = await h.api('POST', `/connections/${id}/oauth/renew`);
+    expect([failed.status, failed.json.error]).toEqual([502, 'renewal_failed']);
+    expect(failed.json.message).toContain('the current access token stays in use until it expires');
+    expect(refreshes(h)).toBe(1);
+    const health = (await h.api('GET', `/connections/${id}/health`)).json.health;
+    expect(health.lastErrorCode).toBe('transport_error');
+    expect(health.lastError).toContain('Could not renew the upstream access token');
+    expect((await h.auditRows('gateway.connection.oauth.renew')).map((row) => [row.outcome, row.detail])).toEqual([
+      ['error', { code: 'renewal_failed' }],
+    ]);
+    // Calls keep running on the still-valid token.
+    h.as.state.failRefresh = false;
+    expect((await h.api('POST', `/connections/${id}/test`)).json.ok).toBe(true);
+    expect(h.as.upstreamAuth.at(-1)).toMatch(/^Bearer at-1-/);
+    await h.expectNoTokenLeak();
+  });
+
+  it('refuses a connection without OAuth, an unknown one and a token that can invoke tools', async () => {
+    const h = await setup();
+    const id = (await h.addConnection()).json.connection.id as string;
+    const plain = await h.api('POST', `/connections/${id}/oauth/renew`);
+    expect([plain.status, plain.json.error]).toEqual([409, 'not_oauth']);
+    const missing = await h.api('POST', '/connections/nope/oauth/renew');
+    expect([missing.status, missing.json.error]).toEqual([404, 'not_found']);
+    const invoker = await h.token(`${MANAGE} mcp:invoke`);
+    const sod = await h.api('POST', `/connections/${id}/oauth/renew`, invoker);
+    expect([sod.status, sod.json.error]).toEqual([403, 'separation_of_duties']);
+    expect(h.as.tokenRequests.filter((form) => form.get('grant_type') === 'refresh_token')).toHaveLength(0);
+  });
+});

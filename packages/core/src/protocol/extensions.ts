@@ -271,7 +271,7 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     },
     upstream: both({
       mode: 'not-forwarded',
-      note: 'Listed upstream tools drop their _meta, so no upstream ui:// resource reference reaches a host',
+      note: 'Listed upstream tools drop their _meta, so no upstream ui:// resource reference reaches a host; a tool its upstream marks app-only (_meta.ui.visibility without "model") is not catalogued at all, and upstream ui:// resources and templates are not federated',
     }),
     fallback: {
       kind: 'core',

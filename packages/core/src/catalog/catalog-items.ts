@@ -1,7 +1,7 @@
 import { canonicalJson } from '../policy/canonical-json.js';
 import { batchChanges, type ChangeCommit, plainCommit, type SqlDatabase, type SqlStatement } from '../store/sql.js';
 import { scrubUpstreamContent } from '../upstream/upstream-error.js';
-import { capText, MAX_TITLE_CHARS, TOOL_NAME } from './catalog-model.js';
+import { capText, HOLD_ASSIGNMENT, HOLD_MARKERS, holdOf, MAX_TITLE_CHARS, TOOL_NAME } from './catalog-model.js';
 import { toolNameHash } from './fingerprint.js';
 
 /**
@@ -10,6 +10,9 @@ import { toolNameHash } from './fingerprint.js';
  * first page of each list the upstream advertises and replaces that connection's rows of each kind
  * it could read in the same batch as the tools; a list it could not read keeps its previous rows.
  * Listing them therefore costs D1 reads only, never an upstream request.
+ *
+ * Resources and templates with a `ui:` URI (MCP Apps view documents, see {@link isViewUri}) are
+ * skipped like malformed ones, since the gateway forwards no upstream view.
  *
  * Everything stored is untrusted upstream text: names must be well formed, text fields are capped
  * and stripped of hidden characters and of the connection's own credential values on the way in.
@@ -133,6 +136,17 @@ function isUri(value: unknown): value is string {
   );
 }
 
+const VIEW_URI = /^ui:/i;
+
+/**
+ * Whether a resource URI or URI template names an MCP Apps view document (`ui:` scheme, which like
+ * every URI scheme is case-insensitive). The gateway forwards no upstream view, so such an item is
+ * neither stored nor served.
+ */
+export function isViewUri(uri: string): boolean {
+  return VIEW_URI.test(uri);
+}
+
 function mimeType(value: unknown): string | null {
   return typeof value === 'string' && MIME_TYPE.test(value) ? value : null;
 }
@@ -147,7 +161,7 @@ const asRecord = (value: unknown): Untrusted | null =>
 
 export function sanitizeResource(value: unknown, secrets: readonly string[]): ResourceDefinition | null {
   const item = asRecord(value);
-  if (!item || !isUri(item.uri)) return null;
+  if (!item || !isUri(item.uri) || isViewUri(item.uri)) return null;
   const size = typeof item.size === 'number' && Number.isSafeInteger(item.size) && item.size >= 0 ? item.size : null;
   return {
     uri: item.uri,
@@ -164,7 +178,9 @@ export function sanitizeResourceTemplate(
   secrets: readonly string[],
 ): ResourceTemplateDefinition | null {
   const item = asRecord(value);
-  if (!item || !isUri(item.uriTemplate) || !parseUriTemplate(item.uriTemplate)) return null;
+  if (!item || !isUri(item.uriTemplate) || isViewUri(item.uriTemplate) || !parseUriTemplate(item.uriTemplate)) {
+    return null;
+  }
   return {
     uriTemplate: item.uriTemplate,
     name: itemName(item.name, item.uriTemplate.slice(0, 128), secrets),
@@ -505,6 +521,8 @@ export interface ManagedCatalogItem {
   fingerprint: string;
   /** Whether the current fingerprint is the approved one. */
   approved: boolean;
+  /** Set while a manager's connection quarantine holds the item; approving it releases it. */
+  hold: 'connection' | null;
   definition: ResourceDefinition | ResourceTemplateDefinition | PromptDefinition;
   discoveredAt: number;
 }
@@ -531,6 +549,8 @@ function toManaged(row: ManagedRow): ManagedCatalogItem | null {
       state: row.state,
       fingerprint: row.fingerprint,
       approved: row.approved_fingerprint === row.fingerprint,
+      // Only a connection quarantine holds an item; there is no per-item quarantine.
+      hold: holdOf(row.approved_fingerprint) === 'connection' ? 'connection' : null,
       definition: JSON.parse(row.definition) as ManagedCatalogItem['definition'],
       discoveredAt: row.discovered_at,
     };
@@ -676,4 +696,44 @@ export async function approveCatalogItem(
   if (!item) return { ok: false, reason: 'not_found' };
   if (batchChanges(written) === 0) return { ok: false, reason: 'fingerprint_mismatch', item };
   return { ok: true, item };
+}
+
+/**
+ * How many of one connection's listed tools and items a connection quarantine would newly hold (one
+ * query): rows not held already (by either marker) and not `stale`. Stale rows get the marker too,
+ * but the upstream no longer lists them, so they are not counted.
+ */
+export async function countUnheldCatalogRows(
+  db: SqlDatabase,
+  owner: string,
+  connectionId: string,
+): Promise<{ tools: number; items: number }> {
+  const unheld = "(approved_fingerprint IS NULL OR approved_fingerprint NOT IN (?, ?)) AND state <> 'stale'";
+  const markers = [HOLD_MARKERS.tool, HOLD_MARKERS.connection];
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM catalog_tools WHERE owner = ? AND connection_id = ? AND ${unheld}) AS tools,
+         (SELECT COUNT(*) FROM catalog_items WHERE owner = ? AND connection_id = ? AND ${unheld}) AS items`,
+    )
+    .bind(owner, connectionId, ...markers, owner, connectionId, ...markers)
+    .first<{ tools: number; items: number }>();
+  return { tools: row?.tools ?? 0, items: row?.items ?? 0 };
+}
+
+/**
+ * The statements that quarantine every tool, resource, resource template and prompt of one
+ * connection: each approval is replaced by the connection hold, so nothing of it is listed, read or
+ * called until a manager approves its reviewed current fingerprint again. For the caller's batch.
+ */
+export function holdConnectionStatements(db: SqlDatabase, owner: string, connectionId: string): SqlStatement[] {
+  const marker = HOLD_MARKERS.connection;
+  return [
+    db
+      .prepare(`UPDATE catalog_tools SET ${HOLD_ASSIGNMENT} WHERE owner = ? AND connection_id = ?`)
+      .bind(marker, owner, connectionId),
+    db
+      .prepare(`UPDATE catalog_items SET ${HOLD_ASSIGNMENT} WHERE owner = ? AND connection_id = ?`)
+      .bind(marker, owner, connectionId),
+  ];
 }

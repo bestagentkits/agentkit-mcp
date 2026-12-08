@@ -69,6 +69,11 @@ export interface ConsoleChange {
    * field is refused before it reaches the API. Unset: the route's own schema is the whole limit.
    */
   fields?: readonly string[];
+  /**
+   * Replayed only for an artifact of this origin: the proxy first reads the artifact named by the
+   * path's first capture group through the API, with the same token, and refuses any other origin.
+   */
+  artifactOrigin?: 'diagnostics';
 }
 
 /**
@@ -80,25 +85,38 @@ export interface ConsoleChange {
  */
 export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   // Connections: add one (its credential is sealed and never returned), import with preview and
-  // apply, enable or disable, test, refresh, and the OAuth start and confirmation-code steps.
+  // apply, enable or disable, test, refresh, quarantine, and the OAuth start, confirmation-code and
+  // renewal steps.
   { method: 'POST', path: /^\/api\/v1\/connections$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/import\/(?:preview|apply)$/ },
   { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled'] },
-  { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/(?:test|refresh)$/ },
-  { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/oauth\/(?:start|complete)$/ },
-  // Catalog review: enable, disable or approve the reviewed fingerprint of a tool, resource or prompt.
+  { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/(?:test|refresh|quarantine)$/ },
+  { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/oauth\/(?:start|complete|renew)$/ },
+  // Catalog review: enable, disable, quarantine or approve the reviewed fingerprint of a tool, and
+  // approve a resource or prompt (which also releases a quarantined one).
   {
     method: 'PATCH',
     path: /^\/api\/v1\/connections\/[^/]+\/tools\/[^/]+$/,
-    fields: ['enabled', 'approve', 'fingerprint'],
+    fields: ['enabled', 'approve', 'fingerprint', 'quarantine'],
   },
   { method: 'POST', path: /^\/api\/v1\/(?:resources|prompts)\/approve$/ },
-  // Exposure: the default profile's mode, hybrid limit and pinned tools.
+  // Exposure: the default profile's mode, hybrid limit and pinned tools, guarded by the revision read.
   { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned', 'isDefault'] },
-  { method: 'PATCH', path: /^\/api\/v1\/profiles\/[^/]+$/, fields: ['mode', 'hybridLimit', 'pinned'] },
+  { method: 'PATCH', path: /^\/api\/v1\/profiles\/[^/]+$/, fields: ['mode', 'hybridLimit', 'pinned', 'revision'] },
   // Attention Inbox: acknowledge or resolve an incident, and a rule's settings.
   { method: 'POST', path: /^\/api\/v1\/observability\/incidents\/[^/]+\/(?:acknowledge|resolve)$/ },
   { method: 'PATCH', path: /^\/api\/v1\/observability\/attention\/rules\/[^/]+$/ },
+  // Diagnostics: export, share and revoke a share (each needs mcp:manage and observability:read and a
+  // person signed in directly), and the short-lived download target of an exported artifact, never
+  // of an upload or a pull.
+  { method: 'POST', path: /^\/api\/v1\/observability\/exports$/, fields: ['source', 'format', 'filters'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/observability\/shares$/,
+    fields: ['source', 'filters', 'recipients', 'expiresInSeconds'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/observability\/shares\/[^/]+\/revoke$/ },
+  { method: 'POST', path: /^\/api\/v1\/artifacts\/([^/]+)\/download$/, artifactOrigin: 'diagnostics' },
 ];
 
 /** The change the console replays for `method` on `path`, or undefined. */
@@ -456,10 +474,9 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       }
       body = text;
     }
-    const upstream = await deps.dispatch(
-      new Request(target, { method, headers, ...(body !== undefined ? { body } : {}) }),
-      c,
-    );
+    const upstream =
+      (change?.artifactOrigin ? await artifactOriginRefusal(c, change, target, headers) : null) ??
+      (await deps.dispatch(new Request(target, { method, headers, ...(body !== undefined ? { body } : {}) }), c));
     const answer = new Headers(upstream.headers);
     answer.delete('set-cookie');
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) answer.set(name, value);
@@ -468,6 +485,45 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     if (upstream.status === 401) answer.append('Set-Cookie', consoleCookie(config.resourceUrl, null));
     return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: answer });
   });
+
+  /**
+   * The answer that stops a change limited to one artifact origin, or null to replay it: the API's
+   * own answer when the artifact cannot be read (not found, not allowed), or 403 when it is of
+   * another origin. The read goes through the API with the session's token, so it applies the same
+   * owner and scope checks as the change.
+   */
+  async function artifactOriginRefusal(
+    c: Context,
+    change: ConsoleChange,
+    target: URL,
+    headers: Headers,
+  ): Promise<Response | null> {
+    const id = change.path.exec(target.pathname)?.[1];
+    if (!id) return Response.json({ error: 'not_found', message: 'No such route' }, { status: 404 });
+    const read = await deps.dispatch(
+      new Request(new URL(`/api/v1/artifacts/${id}`, config.resourceUrl), {
+        method: 'GET',
+        headers: new Headers({ authorization: headers.get('authorization') ?? '', accept: 'application/json' }),
+      }),
+      c,
+    );
+    if (read.status !== 200) return read;
+    let origin: unknown;
+    try {
+      origin = ((await read.json()) as { artifact?: { origin?: unknown } }).artifact?.origin;
+    } catch {
+      origin = undefined;
+    }
+    if (origin === change.artifactOrigin) return null;
+    return Response.json(
+      {
+        error: 'artifact_not_allowed',
+        message:
+          'The console downloads only diagnostics exports; fetch other artifacts through the management API or the ak CLI',
+      },
+      { status: 403 },
+    );
+  }
 
   app.get(`${CONSOLE_PATH}/assets/:name`, (c) => {
     const name = c.req.param('name');

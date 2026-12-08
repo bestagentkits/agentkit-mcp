@@ -16,6 +16,7 @@ import {
   type CatalogItemPosition,
   type CatalogItemRow,
   connectionCatalogItems,
+  isViewUri,
   listCatalogItemPage,
   MAX_ITEM_DESCRIPTION_CHARS,
   type ParsedUriTemplate,
@@ -134,10 +135,21 @@ const provenance = (what: string, name: string, connectionName: string) =>
 const withDescription = (prefix: string, description: string | null) =>
   description ? `${prefix} ${description}` : prefix;
 
+/**
+ * A stored resource the gateway can serve: any but an MCP Apps view document (`ui:` URI). The
+ * refresh no longer stores those, and this check keeps a row stored before that from being listed,
+ * searched or read until the next refresh marks it stale.
+ */
+function servableResource(definition: ResourceDefinition): boolean {
+  return typeof definition.uri === 'string' && !isViewUri(definition.uri);
+}
+
+/** The listing entry of a stored resource, or null for one the gateway does not serve. */
 export async function resourceEntry({
   connectionName,
   definition,
-}: CatalogItem<ResourceDefinition>): Promise<Resource> {
+}: CatalogItem<ResourceDefinition>): Promise<Resource | null> {
+  if (!servableResource(definition)) return null;
   return {
     uri: wrapResourceUri(connectionName, definition.uri),
     name: await toolAlias(connectionName, definition.name),
@@ -150,12 +162,13 @@ export async function resourceEntry({
 }
 
 /**
- * A catalogued template the gateway can serve: one that parses and that some expansion can match
- * (see `isMatchableUriTemplate`). Any other template is left out of listings and completions, since
- * every read of it would answer not found.
+ * A catalogued template the gateway can serve: one that parses, that some expansion can match
+ * (see `isMatchableUriTemplate`) and that is no MCP Apps view (`ui:` URI, its scheme being literal
+ * in every matchable template). Any other template is left out of listings and completions, and
+ * every read of it answers not found.
  */
 function servableTemplate(template: unknown): ParsedUriTemplate | null {
-  const parsed = typeof template === 'string' ? parseUriTemplate(template) : null;
+  const parsed = typeof template === 'string' && !isViewUri(template) ? parseUriTemplate(template) : null;
   return parsed && isMatchableUriTemplate(parsed) ? parsed : null;
 }
 
@@ -572,7 +585,11 @@ function matchResource(
   const original = unwrapResourceUri(rest);
   if (original !== null) {
     for (const { kind, definition } of items) {
-      if (kind === 'resource' && (definition as ResourceDefinition).uri === original) {
+      if (
+        kind === 'resource' &&
+        servableResource(definition as ResourceDefinition) &&
+        (definition as ResourceDefinition).uri === original
+      ) {
         return { kind, key: original, original };
       }
     }

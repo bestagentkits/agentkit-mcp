@@ -3,6 +3,34 @@ import type { CatalogToolRow } from '../policy/evaluate.js';
 /** Catalog row lifecycle. Only `active` tools can be invoked; see `evaluatePolicy`. */
 export type CatalogState = 'active' | 'quarantined' | 'stale';
 
+/**
+ * Why a manager put a catalog row on hold: its own quarantine (`tool`) or the quarantine of its whole
+ * connection (`connection`). Null when no manager put it on hold.
+ */
+export type CatalogHold = 'tool' | 'connection';
+
+/**
+ * The stored approved fingerprint of a row a manager quarantined. Neither value can equal a
+ * fingerprint (those start with `sha256:`), so the row stays quarantined through every refresh and
+ * is never approved in bulk (`approvePendingStatement` approves only rows never approved); only an
+ * approval of the reviewed current fingerprint replaces it.
+ */
+export const HOLD_MARKERS: Readonly<Record<CatalogHold, string>> = {
+  tool: 'hold:tool',
+  connection: 'hold:connection',
+};
+
+/** The hold an approved-fingerprint column names, or null for a fingerprint or no approval. */
+export function holdOf(approvedFingerprint: string | null): CatalogHold | null {
+  if (approvedFingerprint === HOLD_MARKERS.tool) return 'tool';
+  if (approvedFingerprint === HOLD_MARKERS.connection) return 'connection';
+  return null;
+}
+
+/** SQL that puts rows on hold: the marker as approval, quarantined unless they already left upstream. */
+export const HOLD_ASSIGNMENT =
+  "approved_fingerprint = ?, state = CASE WHEN state = 'stale' THEN 'stale' ELSE 'quarantined' END";
+
 /** A tool definition as an upstream lists it (structurally the MCP `Tool`). Untrusted content. */
 export interface UpstreamToolDefinition {
   name: string;
@@ -11,6 +39,24 @@ export interface UpstreamToolDefinition {
   inputSchema: object;
   outputSchema?: object | undefined;
   annotations?: object | undefined;
+  _meta?: object | undefined;
+}
+
+/**
+ * Whether the upstream marked the tool callable only by its own MCP Apps view: `_meta.ui.visibility`
+ * is present (not absent or null) and is not an array naming `"model"`. The MCP Apps specification
+ * says a host must not list such a tool to the model, and the gateway forwards no upstream view, so
+ * the catalog never stores it. A malformed visibility counts as app-only rather than as visible.
+ * A tool without `_meta.ui.visibility` (visible to the model by default) is unaffected.
+ */
+export function isAppOnlyTool(tool: unknown): boolean {
+  const meta = (tool as { _meta?: unknown } | null | undefined)?._meta;
+  if (!meta || typeof meta !== 'object') return false;
+  const ui = (meta as { ui?: unknown }).ui;
+  if (!ui || typeof ui !== 'object') return false;
+  const visibility = (ui as { visibility?: unknown }).visibility;
+  if (visibility === undefined || visibility === null) return false;
+  return !(Array.isArray(visibility) && visibility.includes('model'));
 }
 
 /** One cached upstream tool of one owner's connection. */
@@ -26,8 +72,10 @@ export interface CatalogTool {
   outputSchema: Record<string, unknown> | null;
   annotations: Record<string, unknown> | null;
   fingerprint: string;
-  /** The fingerprint a manager (or the first discovery) approved; null until approved. */
+  /** The fingerprint a manager (or the first discovery) approved; null until approved or while on hold. */
   approvedFingerprint: string | null;
+  /** Set while a manager's quarantine holds the tool; approving its current fingerprint releases it. */
+  hold: CatalogHold | null;
   risk: string;
   state: string;
   enabled: boolean;
@@ -106,7 +154,8 @@ export function toCatalogTool(row: CatalogRow): CatalogTool {
     outputSchema: parseObject(row.output_schema),
     annotations: parseObject(row.annotations),
     fingerprint: row.fingerprint,
-    approvedFingerprint: row.approved_fingerprint,
+    approvedFingerprint: holdOf(row.approved_fingerprint) ? null : row.approved_fingerprint,
+    hold: holdOf(row.approved_fingerprint),
     risk: row.risk,
     state: row.state,
     enabled: row.enabled === 1,

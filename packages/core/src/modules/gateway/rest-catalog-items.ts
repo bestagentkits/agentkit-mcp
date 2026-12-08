@@ -49,6 +49,7 @@ export function catalogItemView(item: ManagedCatalogItem) {
     state: item.state,
     fingerprint: item.fingerprint,
     approved: item.approved,
+    hold: item.hold,
     definition: item.definition,
     discoveredAt: item.discoveredAt,
   };

@@ -1,5 +1,5 @@
 import { type OwnerScope, ownerScope } from '../../store/owner-scope.js';
-import type { SqlDatabase, SqlStatement } from '../../store/sql.js';
+import { batchChanges, type SqlDatabase, type SqlStatement } from '../../store/sql.js';
 
 /**
  * How a host sees the owner's upstream tools:
@@ -69,7 +69,13 @@ export interface ProfileFields {
 
 export type ProfileWriteResult =
   | { ok: true; profile: ExposureProfile }
-  | { ok: false; reason: 'not_found' | 'name_taken' | 'limit_reached' };
+  | { ok: false; reason: 'not_found' | 'name_taken' | 'limit_reached' | 'conflict' };
+
+/**
+ * Every write raises `updated_at` past its stored value, even within one millisecond, so a stored
+ * profile's `updated_at` is also its revision: two writes never leave the same value behind.
+ */
+const BUMP_UPDATED_AT = 'updated_at = MAX(?, updated_at + 1)';
 
 interface ProfileRow {
   id: string;
@@ -209,7 +215,7 @@ export function createProfileStore(db: SqlDatabase, now: () => number = Date.now
         statements.push(
           db
             .prepare(
-              `UPDATE exposure_profiles SET is_default = 0, updated_at = ? WHERE owner = ? AND is_default = 1 AND ${insertable}`,
+              `UPDATE exposure_profiles SET is_default = 0, ${BUMP_UPDATED_AT} WHERE owner = ? AND is_default = 1 AND ${insertable}`,
             )
             .bind(at, owner, ...guard),
         );
@@ -248,24 +254,35 @@ export function createProfileStore(db: SqlDatabase, now: () => number = Date.now
     /**
      * Change a profile (two queries). `makeDefault: true` moves the default to it in the same batch;
      * `false` on the default leaves the owner on the built-in default. A rename onto another
-     * profile's name changes nothing.
+     * profile's name changes nothing. With `expectedRevision` (the `updatedAt` the caller read) the
+     * whole batch applies only while the stored profile still has it, else `conflict` and nothing
+     * changed, so two editors cannot silently overwrite each other.
      */
     async update(
       owner: string,
       id: string,
       fields: ProfileFields,
       makeDefault: boolean | undefined,
+      expectedRevision?: number,
     ): Promise<ProfileWriteResult> {
       const at = now();
-      const applicable = `EXISTS (SELECT 1 FROM exposure_profiles WHERE owner = ? AND id = ?)
+      const revised = expectedRevision === undefined ? '' : ' AND updated_at = ?';
+      const applicable = `EXISTS (SELECT 1 FROM exposure_profiles WHERE owner = ? AND id = ?${revised})
         AND NOT EXISTS (SELECT 1 FROM exposure_profiles WHERE owner = ? AND name = ? AND id <> ?)`;
-      const guard = [owner, id, owner, fields.name, id] as const;
+      const guard = [
+        owner,
+        id,
+        ...(expectedRevision === undefined ? [] : [expectedRevision]),
+        owner,
+        fields.name,
+        id,
+      ] as const;
       const statements: SqlStatement[] = [];
       if (makeDefault === true) {
         statements.push(
           db
             .prepare(
-              `UPDATE exposure_profiles SET is_default = 0, updated_at = ?
+              `UPDATE exposure_profiles SET is_default = 0, ${BUMP_UPDATED_AT}
                WHERE owner = ? AND is_default = 1 AND id <> ? AND ${applicable}`,
             )
             .bind(at, owner, id, ...guard),
@@ -276,7 +293,7 @@ export function createProfileStore(db: SqlDatabase, now: () => number = Date.now
         db
           .prepare(
             `UPDATE exposure_profiles SET name = ?, mode = ?, hybrid_limit = ?, connections = ?, tools = ?, pinned = ?,
-               updated_at = ?${defaultAssignment}
+               ${BUMP_UPDATED_AT}${defaultAssignment}
              WHERE owner = ? AND id = ? AND ${applicable}`,
           )
           .bind(
@@ -293,12 +310,14 @@ export function createProfileStore(db: SqlDatabase, now: () => number = Date.now
             ...guard,
           ),
       );
-      await db.batch(statements);
+      const results = await db.batch(statements);
       const rows = await readBack(owner, id, fields.name);
       const updated = rows.find((row) => row.id === id);
       if (!updated) return { ok: false, reason: 'not_found' };
       // The guard refused the batch when another profile holds the name, so nothing changed.
       if (rows.some((row) => row.id !== id && row.name === fields.name)) return { ok: false, reason: 'name_taken' };
+      if (expectedRevision !== undefined && batchChanges(results.at(-1)) === 0)
+        return { ok: false, reason: 'conflict' };
       return { ok: true, profile: toProfile(updated) };
     },
 

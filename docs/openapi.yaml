@@ -661,6 +661,86 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /connections/{id}/quarantine:
+    post:
+      operationId: quarantineConnection
+      tags:
+        - connections
+      summary: "Quarantine every tool, resource and prompt of a connection until each reviewed definition is approved again"
+      description: "Each approval is replaced by a hold (`hold: connection`), and `autoApproveContent` is turned off, so agents can neither discover nor call anything of the connection; tools it lists for the first time are held too while any of its tools stays held. Release an item by approving its reviewed current fingerprint (`PATCH /connections/{id}/tools/{name}` with `approve`, `POST /resources/approve`, `POST /prompts/approve`); the gateway never releases a definition nobody reviewed. Nothing is deleted and the connection stays enabled; disable it to stop its health checks and refreshes too. A connection with no catalogued tool has none to hold, so tools it lists later follow the instance's approval rule. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionQuarantineResult"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /connections/import/preview:
     post:
       operationId: previewImport
@@ -930,6 +1010,104 @@ paths:
       x-rate-limit-buckets:
         - api_mutation
         - oauth_start
+  /connections/{id}/oauth/renew:
+    post:
+      operationId: renewConnectionOAuth
+      tags:
+        - oauth
+      summary: "Renew the connection's OAuth grant now with its refresh token"
+      description: "A grant that cannot be renewed (none stored, no refresh token, or refused for good by its authorization server, which drops the refresh token) answers 409 `authorization_required`: reconnect with `POST /connections/{id}/oauth/start`. A renewal the authorization server fails answers 502 `renewal_failed` and sets the connection's `lastError`, also when the current access token is still usable (it stays in use until it expires). A stored renewal is recorded as `gateway.connection.renew` with security retention, best effort like every renewal, since the authorization server has already issued the new token; a refusal or failure is recorded durably as `gateway.connection.oauth.renew`, and answers 503 `audit_unavailable` when that record cannot be stored."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OAuthRenewResult"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `authorization_required`, `not_oauth`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - authorization_required
+            - not_oauth
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "502":
+          description: "Upstream or authorization server failure: `renewal_failed`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - renewal_failed
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `renewal_busy`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - renewal_busy
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /connections/{id}/oauth/complete:
     post:
       operationId: completeConnectionOAuth
@@ -1105,8 +1283,8 @@ paths:
       operationId: updateConnectionTool
       tags:
         - tools
-      summary: "Enable or disable a tool, or approve the fingerprint you reviewed"
-      description: "The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      summary: "Enable or disable a tool, approve the fingerprint you reviewed, or quarantine it"
+      description: "`quarantine: true` replaces the tool's approval with a hold (`hold: tool`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). `approve` and `quarantine` cannot be combined. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -3920,7 +4098,7 @@ paths:
       tags:
         - profiles
       summary: "Change an exposure profile; only the lists being written are checked against your connections"
-      description: "Demoting the default returns the owner to the built-in hybrid default, which reaches every connection."
+      description: "Demoting the default returns the owner to the built-in hybrid default, which reaches every connection. With `revision` (the value last read) the change applies only while the profile still has it, else 409 `conflict` and nothing changed."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -3982,12 +4160,13 @@ paths:
           x-error-codes:
             - not_found
         "409":
-          description: "Conflict: `name_taken`"
+          description: "Conflict: `conflict`, `name_taken`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - conflict
             - name_taken
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
@@ -10174,6 +10353,7 @@ components:
         - audit_unavailable
         - auth_required
         - authorization_denied
+        - authorization_required
         - blocked_destination
         - cancelled
         - challenge_failed
@@ -10221,6 +10401,7 @@ components:
         - name_taken
         - not_approved
         - not_found
+        - not_oauth
         - not_pending
         - observability_disabled
         - payload_too_large
@@ -10230,6 +10411,7 @@ components:
         - registry_unavailable
         - release_unusable
         - renewal_busy
+        - renewal_failed
         - self_approval
         - separation_of_duties
         - share_ended
@@ -10310,7 +10492,7 @@ components:
           description: "Tools quarantined after this refresh"
         removed:
           type: integer
-          description: "Tools no longer listed upstream, now stale"
+          description: "Tools no longer listed upstream, now stale, or now marked app-only by MCP Apps and deleted from the catalog"
         skipped:
           type: integer
           description: "Definitions skipped for an invalid or duplicate name"
@@ -10551,9 +10733,18 @@ components:
         fingerprint:
           type: string
         approvedFingerprint:
+          description: "The approved fingerprint; null until approved and while on hold"
           type:
             - string
             - "null"
+        hold:
+          anyOf:
+            - type: string
+              enum:
+                - tool
+                - connection
+            - type: "null"
+          description: "Set while a manager quarantined it (`tool`: this tool alone, `connection`: its whole connection); approving the reviewed current fingerprint releases it"
         revision:
           type: integer
         risk:
@@ -10575,6 +10766,7 @@ components:
         - annotations
         - fingerprint
         - approvedFingerprint
+        - hold
         - revision
         - risk
         - state
@@ -10743,6 +10935,44 @@ components:
           type: string
       required:
         - ok
+        - connection
+        - health
+      additionalProperties: false
+    ConnectionQuarantineResult:
+      type: object
+      properties:
+        connection:
+          "$ref": "#/components/schemas/ConnectionView"
+        held:
+          type: object
+          properties:
+            tools:
+              type: integer
+              description: "Listed tools this request put on hold (already held and stale ones are not counted)"
+            items:
+              type: integer
+              description: "Listed resources, resource templates and prompts this request put on hold (already held and stale ones are not counted)"
+          required:
+            - tools
+            - items
+          additionalProperties: false
+          description: "How many catalog rows the quarantine newly holds"
+      required:
+        - connection
+        - held
+      additionalProperties: false
+    OAuthRenewResult:
+      type: object
+      properties:
+        renewed:
+          type: boolean
+          description: "False only when another request renewed the grant at the same moment (a failed renewal answers an error instead); `health` shows the current grant"
+        connection:
+          "$ref": "#/components/schemas/ConnectionView"
+        health:
+          "$ref": "#/components/schemas/ConnectionHealth"
+      required:
+        - renewed
         - connection
         - health
       additionalProperties: false
@@ -10981,6 +11211,13 @@ components:
         approved:
           type: boolean
           description: "Whether the current fingerprint is the approved one"
+        hold:
+          anyOf:
+            - type: string
+              enum:
+                - connection
+            - type: "null"
+          description: "Set while a quarantine of its whole connection holds it; approving the reviewed current fingerprint releases it"
         definition:
           anyOf:
             - type: object
@@ -11086,6 +11323,7 @@ components:
         - state
         - fingerprint
         - approved
+        - hold
         - definition
         - discoveredAt
       additionalProperties: false
@@ -11549,6 +11787,9 @@ components:
           items:
             type: string
           description: "`<connectionId>/<toolName>` tools hybrid mode always exposes"
+        revision:
+          type: integer
+          description: "Raised by every change (0 for the built-in default); send it back to refuse a change on a stale read"
         createdAt:
           anyOf:
             - type: integer
@@ -11569,6 +11810,7 @@ components:
         - connections
         - tools
         - pinned
+        - revision
         - createdAt
         - updatedAt
       additionalProperties: false
@@ -18447,6 +18689,9 @@ components:
         fingerprint:
           type: string
           maxLength: 80
+        quarantine:
+          type: boolean
+          const: true
       additionalProperties: false
     ResourceApprovalRequest:
       type: object
@@ -18645,6 +18890,10 @@ components:
             maxLength: 200
         isDefault:
           type: boolean
+        revision:
+          description: "The revision last read; the change is refused with 409 `conflict` when the profile changed since"
+          type: integer
+          minimum: 0
       additionalProperties: false
     NewJobRequest:
       type: object

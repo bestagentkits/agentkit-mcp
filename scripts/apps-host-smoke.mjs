@@ -9,66 +9,22 @@
 // It needs a built Node adapter (`pnpm --filter @agentkit-mcp/node build`) and the `playwright`
 // package with Chromium already installed; it is not part of `pnpm test`.
 // Usage: node scripts/apps-host-smoke.mjs   (APPS_SMOKE_PORT picks the gateway port, default 8797)
-import { spawn } from 'node:child_process';
-import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import {
+  APPS,
+  checks,
+  connectAppsClient,
+  listen,
+  requirePrerequisites,
+  startGateway,
+  startIssuer,
+  waitFor,
+} from './lib/apps-gateway.mjs';
 
-const root = resolve(import.meta.dirname, '..');
-const entry = resolve(root, 'apps/node/dist/main.js');
-if (!existsSync(entry)) {
-  console.error(`No Node build at ${entry}; run pnpm --filter @agentkit-mcp/node build first`);
-  process.exit(2);
-}
-let chromium;
-try {
-  ({ chromium } = createRequire(import.meta.url)('playwright'));
-} catch {
-  console.error('The playwright package is not installed; install it (with Chromium) to run this check');
-  process.exit(2);
-}
-
-const APPS = 'io.modelcontextprotocol/ui';
-const APP_MIME = 'text/html;profile=mcp-app';
+const chromium = requirePrerequisites();
 const port = Number(process.env.APPS_SMOKE_PORT ?? 8797);
-const origin = `http://127.0.0.1:${port}`;
-const resource = `${origin}/mcp`;
-
-// A throwaway ES256 issuer on loopback; its key never leaves this process.
-const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'smoke', alg: 'ES256', use: 'sig' };
-const issuerServer = createServer((request, response) => {
-  if (request.url === '/jwks') {
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ keys: [jwk] }));
-    return;
-  }
-  response.writeHead(404).end();
-});
-await new Promise((done) => issuerServer.listen(0, '127.0.0.1', done));
-const issuer = `http://127.0.0.1:${issuerServer.address().port}`;
-
-const b64 = (value) => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
-function mint(scope, subject = 'smoke-person') {
-  const now = Math.floor(Date.now() / 1000);
-  const header = b64({ alg: 'ES256', typ: 'at+jwt', kid: 'smoke' });
-  const payload = b64({
-    iss: issuer,
-    aud: resource,
-    sub: subject,
-    client_id: 'smoke-host',
-    scope,
-    iat: now,
-    exp: now + 600,
-    jti: randomUUID(),
-  });
-  const signature = sign('sha256', Buffer.from(`${header}.${payload}`), { key: privateKey, dsaEncoding: 'ieee-p1363' });
-  return `${header}.${payload}.${signature.toString('base64url')}`;
-}
+const resource = `http://127.0.0.1:${port}/mcp`;
+const { issuer, mint: mintFor, close: closeIssuer } = await startIssuer();
 
 // The fake host: one page that frames a view in a sandboxed iframe and speaks the host side of the
 // MCP Apps postMessage dialect. It is served from its own loopback origin, apart from the gateway.
@@ -127,44 +83,9 @@ const hostServer = createServer((request, response) => {
   }
   response.writeHead(404).end();
 });
-await new Promise((done) => hostServer.listen(0, '127.0.0.1', done));
-const hostUrl = `http://127.0.0.1:${hostServer.address().port}/host`;
+const hostUrl = `${await listen(hostServer)}/host`;
 
-const artifactsDir = mkdtempSync(join(tmpdir(), 'akmcp-apps-smoke-'));
-const gateway = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', entry], {
-  cwd: root,
-  stdio: ['ignore', 'pipe', 'pipe'],
-  env: {
-    PATH: process.env.PATH,
-    AGENTKIT_MCP_HOST: '127.0.0.1',
-    PORT: String(port),
-    DATABASE_PATH: ':memory:',
-    MCP_RESOURCE_URL: resource,
-    OAUTH_ISSUER: issuer,
-    OAUTH_JWKS_URL: `${issuer}/jwks`,
-    AUTH_MODE: 'required',
-    DEPLOY_ENV: 'smoke',
-    MODULES: 'gateway',
-    DATA_ENCRYPTION_KEYS: JSON.stringify({ smoke: randomBytes(32).toString('base64') }),
-    OBSERVABILITY_ENABLED: 'true',
-    MCP_APPS_ENABLED: 'true',
-    ARTIFACTS_ENABLED: 'true',
-    ARTIFACTS_DIR: artifactsDir,
-  },
-});
-let gatewayLog = '';
-gateway.stdout.on('data', (chunk) => {
-  gatewayLog += chunk;
-});
-gateway.stderr.on('data', (chunk) => {
-  gatewayLog += chunk;
-});
-
-const failures = [];
-const check = (condition, message) => {
-  if (!condition) failures.push(message);
-  else console.log(`ok  ${message}`);
-};
+const { failures, check } = checks();
 
 /** The linked tool each view is checked with, its arguments and a text its render must show. */
 const SAMPLES = {
@@ -203,29 +124,12 @@ const PENDING_CARD = {
 
 let browser;
 let client;
+let gateway;
 try {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    if (gateway.exitCode !== null) throw new Error('The gateway exited during startup');
-    try {
-      if ((await fetch(`${origin}/healthz`)).ok) break;
-    } catch {
-      // Not listening yet.
-    }
-    if (Date.now() > deadline) throw new Error('The gateway did not answer /healthz within 30 s');
-    await new Promise((done) => setTimeout(done, 250));
-  }
-
-  client = new Client(
-    { name: 'apps-host-smoke', version: '1.0.0' },
-    { capabilities: { extensions: { [APPS]: { mimeTypes: [APP_MIME] } } }, versionNegotiation: { mode: 'auto' } },
-  );
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(resource), {
-      requestInit: {
-        headers: { Authorization: `Bearer ${mint('mcp:discover mcp:invoke observability:read skills:read')}` },
-      },
-    }),
+  gateway = await startGateway({ port, issuer });
+  client = await connectAppsClient(
+    resource,
+    mintFor(resource, 'mcp:discover mcp:invoke observability:read skills:read'),
   );
   check(client.getNegotiatedProtocolVersion() === '2026-07-28', 'the client negotiated the 2026-07-28 era');
   check(APPS in (client.getServerCapabilities()?.extensions ?? {}), 'the gateway advertises MCP Apps');
@@ -269,15 +173,6 @@ try {
 
   const viewFrame = () => page.frames().find((frame) => frame.parentFrame() === page.mainFrame());
   const hostLog = () => page.evaluate(() => window.__log);
-  const waitFor = async (predicate, what) => {
-    const until = Date.now() + 10_000;
-    for (;;) {
-      const value = await predicate();
-      if (value) return value;
-      if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
-      await new Promise((done) => setTimeout(done, 50));
-    }
-  };
   const viewText = async () => (await viewFrame()?.evaluate(() => document.getElementById('app')?.textContent)) ?? '';
 
   async function open(html, result, theme = 'light') {
@@ -353,14 +248,13 @@ try {
 } finally {
   await client?.close().catch(() => undefined);
   await browser?.close().catch(() => undefined);
-  gateway.kill('SIGTERM');
-  issuerServer.close();
+  await gateway?.stop();
+  closeIssuer();
   hostServer.close();
-  rmSync(artifactsDir, { recursive: true, force: true });
 }
 
 if (failures.length > 0) {
-  console.error(gatewayLog.split('\n').slice(-20).join('\n'));
+  if (gateway) console.error(gateway.tail());
   for (const failure of failures) console.error(`FAIL ${failure}`);
   process.exit(1);
 }
