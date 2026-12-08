@@ -50,6 +50,24 @@ export interface TraceQueryService {
   searchTraces(owner: string, input: TraceSearchQuery): Promise<TracePage>;
   /** One trace as a waterfall of the owner's requests in it, or null when the owner has none. */
   getTrace(owner: string, traceId: string): Promise<TraceView | null>;
+  /**
+   * Up to `limit` of the owner's stored request summaries matching Trace Explorer filters over one
+   * window, newest first, in one statement; `more` when more matched. The export and share surfaces
+   * build on it. Span lists are never read.
+   */
+  exportTraces(owner: string, input: TraceFilterInput, limit: number): Promise<TraceExport>;
+}
+
+/** The window and Trace Explorer filters of a query, without paging. */
+export type TraceFilterInput = Omit<TraceSearchQuery, 'limit' | 'cursor'>;
+
+/** What {@link TraceQueryService.exportTraces} read. */
+export interface TraceExport {
+  window: { since: number; until: number };
+  /** The window starts before the trace retention horizon. */
+  beforeRetention: boolean;
+  traces: TraceSummary[];
+  more: boolean;
 }
 
 /** A `trace_summaries` row as these queries select it (without the span list). */
@@ -221,7 +239,7 @@ function waterfall(rows: { requestSpanId: string; spans: StoredSpan[] }[]): { sp
 
 const FILTER_NAMES = ['traceId', 'spanId', 'invocationId', 'connectionId', 'error', 'minDurationMs'] as const;
 
-function traceFilters(input: TraceSearchQuery): TraceCursorFilters {
+function traceFilters(input: TraceFilterInput): TraceCursorFilters {
   return {
     traceId: input.traceId ?? null,
     spanId: input.spanId ?? null,
@@ -344,6 +362,27 @@ export function createTraceQueryService(options: TraceQueryServiceOptions): Trac
         sampling,
         items: items.map(summary),
         nextCursor,
+      };
+    },
+
+    async exportTraces(owner, input, limit) {
+      const now = options.now();
+      const window = resolveWindow(input, now);
+      const horizon = now - retentionMs;
+      const where = filterSql(traceFilters(input));
+      const { results } = await db
+        .prepare(
+          `SELECT ${SUMMARY_COLUMNS} FROM trace_summaries
+            WHERE owner = ? AND started_at >= ? AND started_at < ? AND started_at >= ?${where.sql}
+            ORDER BY started_at DESC, span_id DESC LIMIT ?`,
+        )
+        .bind(owner, window.since, window.until, horizon, ...where.params, limit + 1)
+        .all<SummaryRow>();
+      return {
+        window,
+        beforeRetention: window.since < horizon,
+        traces: results.slice(0, limit).map(summary),
+        more: results.length > limit,
       };
     },
 

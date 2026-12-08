@@ -96,6 +96,12 @@ export interface ObservabilityService {
    * with `after`, only the records newer than an earlier answer, oldest first, in a capped batch.
    */
   searchAudit(owner: string, input: AuditSearchQuery): Promise<AuditPage>;
+  /**
+   * Up to `limit` of the owner's audit records matching Audit Explorer filters over one window,
+   * newest first, read in pages of at most `pageSize` records (one statement each); `more` when more
+   * matched. The export and share surfaces build on it.
+   */
+  exportAudit(owner: string, input: AuditFilterInput, page: { limit: number; pageSize: number }): Promise<AuditExport>;
   /** One record, or null when the owner has none with this id. */
   getLog(owner: string, id: string): Promise<DiagnosticRecord | null>;
   /** The records of one tool invocation and those linked to it, or null when the owner has none. */
@@ -107,6 +113,18 @@ export interface ObservabilityService {
 interface Window {
   since: number;
   until: number;
+}
+
+/** The window and Audit Explorer filters of a query, without paging. */
+export type AuditFilterInput = Omit<AuditSearchQuery, 'limit' | 'cursor' | 'after'>;
+
+/** What {@link ObservabilityService.exportAudit} read. */
+export interface AuditExport {
+  window: Window;
+  /** The window starts before the audit retention horizon. */
+  beforeRetention: boolean;
+  records: DiagnosticRecord[];
+  more: boolean;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -212,7 +230,7 @@ const FILTER_NAMES = [
 ] as const;
 
 /** The filters of an Audit Explorer query; absent ones are null. */
-function auditFilters(input: AuditSearchQuery): AuditCursorFilters {
+function auditFilters(input: AuditFilterInput): AuditCursorFilters {
   return {
     action: input.action ?? null,
     outcome: input.outcome ?? null,
@@ -691,6 +709,48 @@ export function createObservabilityService(options: ObservabilityServiceOptions)
       // records of the last few seconds, which a reader deduplicates by id.
       const poll = positionBefore(Math.min(window.until, horizon + 1));
       return answer('page', window, items, poll, filters, false, nextCursor);
+    },
+
+    async exportAudit(owner, input, page) {
+      const window = resolveWindow(input, options.now());
+      const where = auditFilterSql(auditFilters(input));
+      const records: DiagnosticRecord[] = [];
+      let after: Position | null = null;
+      let more = false;
+      // Keyset pages over (subject, at): each statement reads at most pageSize + 1 rows.
+      while (records.length <= page.limit) {
+        const size = Math.min(page.pageSize, page.limit + 1 - records.length);
+        const position: string = after ? ' AND (at < ? OR (at = ? AND id < ?))' : '';
+        const { results }: { results: AuditRow[] } = await db
+          .prepare(
+            `SELECT ${AUDIT_COLUMNS} FROM audit_events
+              WHERE subject = ? AND at >= ? AND at < ?${where.sql}${position}
+              ORDER BY at DESC, id DESC LIMIT ?`,
+          )
+          .bind(
+            owner,
+            window.since,
+            window.until,
+            ...where.params,
+            ...(after ? [after.at, after.at, after.id] : []),
+            size,
+          )
+          .all<AuditRow>();
+        records.push(...results.map(auditRecord));
+        const last: AuditRow | undefined = results.at(-1);
+        if (results.length < size || !last) break;
+        after = { at: last.at, id: last.id };
+      }
+      if (records.length > page.limit) {
+        more = true;
+        records.length = page.limit;
+      }
+      return {
+        window,
+        beforeRetention: window.since < options.now() - retentionDays * DAY_MS,
+        records,
+        more,
+      };
     },
 
     async getLog(owner, id) {
