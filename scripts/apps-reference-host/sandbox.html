@@ -1,0 +1,70 @@
+<!doctype html>
+<!--
+  The sandbox proxy of the MCP Apps reference host check. It follows the double-iframe layout of the
+  ext-apps basic-host example (examples/basic-host/sandbox.html in modelcontextprotocol/ext-apps): it is
+  served from its own origin, apart from the host page, with a Content-Security-Policy header that the
+  check builds from the view resource's `_meta.ui.csp` the way basic-host's serve.ts does. It refuses to
+  run unframed or framed by any page but a loopback host, tells the host it is ready, writes the view
+  HTML it receives into an inner frame and relays JSON-RPC messages both ways, checking each sender's
+  window and origin.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MCP Apps sandbox proxy</title>
+<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style>
+</head>
+<body>
+<script>
+(() => {
+  if (window.self === window.top) throw new Error('The sandbox proxy must run in a frame');
+  const referrer = document.referrer;
+  if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(referrer)) {
+    throw new Error('The sandbox proxy only serves a loopback host');
+  }
+  const HOST_ORIGIN = new URL(referrer).origin;
+  const OWN_ORIGIN = window.location.origin;
+  // The host must be another origin: reaching into the top window would mean no isolation at all.
+  let isolated = false;
+  try {
+    void window.top.document.title;
+  } catch {
+    isolated = true;
+  }
+  if (!isolated) throw new Error('The sandbox proxy shares an origin with its host');
+
+  const inner = document.createElement('iframe');
+  inner.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+  inner.setAttribute('title', 'MCP App view');
+  document.body.appendChild(inner);
+
+  function load(params) {
+    if (typeof params.sandbox === 'string') inner.setAttribute('sandbox', params.sandbox);
+    if (typeof params.html !== 'string') return;
+    const doc = inner.contentDocument;
+    if (!doc) {
+      inner.srcdoc = params.html;
+      return;
+    }
+    doc.open();
+    doc.write(params.html);
+    doc.close();
+  }
+
+  window.addEventListener('message', (event) => {
+    const message = event.data;
+    if (event.source === window.parent) {
+      if (event.origin !== HOST_ORIGIN) return;
+      if (message?.method === 'ui/notifications/sandbox-resource-ready') load(message.params || {});
+      else inner.contentWindow?.postMessage(message, '*');
+      return;
+    }
+    if (event.source === inner.contentWindow && event.origin === OWN_ORIGIN) {
+      window.parent.postMessage(message, HOST_ORIGIN);
+    }
+  });
+  window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready', params: {} }, HOST_ORIGIN);
+})();
+</script>
+</body>
+</html>

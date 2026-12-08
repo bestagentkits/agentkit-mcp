@@ -1,0 +1,170 @@
+// Shared fixture of the MCP Apps browser checks (`apps-host-smoke.mjs`, `apps-reference-host.mjs`): a
+// throwaway loopback token issuer, a local Node gateway with MCP Apps on, and a 2026-07-28 client that
+// declares the MCP Apps extension. Nothing here reads a real credential: every key and token is made at
+// run time and never printed.
+import { spawn } from 'node:child_process';
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+
+export const APPS = 'io.modelcontextprotocol/ui';
+export const APP_MIME = 'text/html;profile=mcp-app';
+export const root = resolve(import.meta.dirname, '../..');
+const entry = resolve(root, 'apps/node/dist/main.js');
+
+/** Exits with status 2, the "prerequisite missing" code, unless the Node adapter build and Playwright are present. */
+export function requirePrerequisites() {
+  if (!existsSync(entry)) {
+    console.error(`No Node build at ${entry}; run pnpm --filter @agentkit-mcp/node build first`);
+    process.exit(2);
+  }
+  try {
+    return createRequire(import.meta.url)('playwright').chromium;
+  } catch {
+    console.error('The playwright package is not installed; install it (with Chromium) to run this check');
+    process.exit(2);
+  }
+}
+
+/** Listens on an ephemeral loopback port and resolves with the server's base URL. */
+export async function listen(server, host = '127.0.0.1') {
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  return `http://${host}:${server.address().port}`;
+}
+
+/** A throwaway ES256 issuer on loopback; its key never leaves this process. */
+export async function startIssuer() {
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'smoke', alg: 'ES256', use: 'sig' };
+  const server = createServer((request, response) => {
+    if (request.url === '/jwks') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ keys: [jwk] }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  const issuer = await listen(server);
+  const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  /** An access token for `audience` with `scope`, for one person (`subject`) on one client. */
+  function mint(audience, scope, { subject = 'smoke-person', clientId = 'smoke-host' } = {}) {
+    const now = Math.floor(Date.now() / 1000);
+    const header = b64({ alg: 'ES256', typ: 'at+jwt', kid: 'smoke' });
+    const payload = b64({
+      iss: issuer,
+      aud: audience,
+      sub: subject,
+      client_id: clientId,
+      scope,
+      iat: now,
+      exp: now + 600,
+      jti: randomUUID(),
+    });
+    const signature = sign('sha256', Buffer.from(`${header}.${payload}`), {
+      key: privateKey,
+      dsaEncoding: 'ieee-p1363',
+    });
+    return `${header}.${payload}.${signature.toString('base64url')}`;
+  }
+  return { issuer, mint, close: () => server.close() };
+}
+
+/**
+ * Starts the built Node gateway on loopback with the gateway module, observability, artifacts and MCP
+ * Apps on, an in-memory database and the given issuer; `env` adds or overrides variables. Resolves once
+ * `/healthz` answers.
+ */
+export async function startGateway({ port, issuer, env = {} }) {
+  const origin = `http://127.0.0.1:${port}`;
+  const resource = `${origin}/mcp`;
+  const artifactsDir = mkdtempSync(join(tmpdir(), 'akmcp-apps-smoke-'));
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', entry], {
+    cwd: root,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      PATH: process.env.PATH,
+      AGENTKIT_MCP_HOST: '127.0.0.1',
+      PORT: String(port),
+      DATABASE_PATH: ':memory:',
+      MCP_RESOURCE_URL: resource,
+      OAUTH_ISSUER: issuer,
+      OAUTH_JWKS_URL: `${issuer}/jwks`,
+      AUTH_MODE: 'required',
+      DEPLOY_ENV: 'smoke',
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: JSON.stringify({ smoke: randomBytes(32).toString('base64') }),
+      OBSERVABILITY_ENABLED: 'true',
+      MCP_APPS_ENABLED: 'true',
+      ARTIFACTS_ENABLED: 'true',
+      ARTIFACTS_DIR: artifactsDir,
+      ...env,
+    },
+  });
+  let log = '';
+  child.stdout.on('data', (chunk) => {
+    log += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    log += chunk;
+  });
+  const stop = () => {
+    child.kill('SIGTERM');
+    rmSync(artifactsDir, { recursive: true, force: true });
+  };
+  try {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      if (child.exitCode !== null) throw new Error('The gateway exited during startup');
+      try {
+        if ((await fetch(`${origin}/healthz`)).ok) break;
+      } catch {
+        // Not listening yet.
+      }
+      if (Date.now() > deadline) throw new Error('The gateway did not answer /healthz within 30 s');
+      await new Promise((done) => setTimeout(done, 250));
+    }
+  } catch (error) {
+    stop();
+    throw new Error(`${error.message}\n${log.split('\n').slice(-20).join('\n')}`);
+  }
+  return { origin, resource, stop, tail: () => log.split('\n').slice(-20).join('\n') };
+}
+
+/** A 2026-07-28 MCP client that declares MCP Apps with the view MIME type, connected with `token`. */
+export async function connectAppsClient(resource, token) {
+  const client = new Client(
+    { name: 'apps-host-smoke', version: '1.0.0' },
+    { capabilities: { extensions: { [APPS]: { mimeTypes: [APP_MIME] } } }, versionNegotiation: { mode: 'auto' } },
+  );
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(resource), {
+      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    }),
+  );
+  return client;
+}
+
+/** Polls `predicate` until it returns a truthy value, or throws after `ms`. */
+export async function waitFor(predicate, what, ms = 10_000) {
+  const until = Date.now() + ms;
+  for (;;) {
+    const value = await predicate();
+    if (value) return value;
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
+
+/** A pass/fail recorder that prints each passing check. */
+export function checks() {
+  const failures = [];
+  const check = (condition, message) => {
+    if (!condition) failures.push(message);
+    else console.log(`ok  ${message}`);
+  };
+  return { failures, check };
+}
