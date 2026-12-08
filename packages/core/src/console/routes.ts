@@ -60,12 +60,73 @@ const IMMUTABLE = 'public, max-age=31536000, immutable';
 const MAX_SESSION_BODY_BYTES = 8 * 1024;
 const API_PREFIX = `${CONSOLE_PATH}/api/v1`;
 
+/** One change the console replays: its method, its exact `/api/v1` path and, when set, the body fields it may send. */
+export interface ConsoleChange {
+  method: 'POST' | 'PATCH';
+  path: RegExp;
+  /**
+   * The only top-level body fields the console may send to this route; a body naming any other
+   * field is refused before it reaches the API. Unset: the route's own schema is the whole limit.
+   */
+  fields?: readonly string[];
+}
+
 /**
- * The only changes the console replays: the connection test and the catalog refresh its pages offer.
- * The console is read-only otherwise, so a script running in it cannot use the rest of the token's
- * management authority through the proxy. Widen this list as write workflows land in the console.
+ * The only changes the console replays: exactly the management routes its pages use. A script
+ * running in the page therefore cannot use the rest of the token's management authority through
+ * the proxy (deleting connections, replacing credentials, vouching for an upstream, adding policies,
+ * deciding approvals, ...). Approval decisions stay on the trusted approval page. Add a route here
+ * only together with the page that uses it.
  */
-const CONSOLE_CHANGES: readonly RegExp[] = [/^\/api\/v1\/connections\/[^/]+\/(?:test|refresh)$/];
+export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
+  // Connections: add one (its credential is sealed and never returned), import with preview and
+  // apply, enable or disable, test, refresh, and the OAuth start and confirmation-code steps.
+  { method: 'POST', path: /^\/api\/v1\/connections$/ },
+  { method: 'POST', path: /^\/api\/v1\/connections\/import\/(?:preview|apply)$/ },
+  { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled'] },
+  { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/(?:test|refresh)$/ },
+  { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/oauth\/(?:start|complete)$/ },
+  // Catalog review: enable, disable or approve the reviewed fingerprint of a tool, resource or prompt.
+  {
+    method: 'PATCH',
+    path: /^\/api\/v1\/connections\/[^/]+\/tools\/[^/]+$/,
+    fields: ['enabled', 'approve', 'fingerprint'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/(?:resources|prompts)\/approve$/ },
+  // Exposure: the default profile's mode, hybrid limit and pinned tools.
+  { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned', 'isDefault'] },
+  { method: 'PATCH', path: /^\/api\/v1\/profiles\/[^/]+$/, fields: ['mode', 'hybridLimit', 'pinned'] },
+  // Attention Inbox: acknowledge or resolve an incident, and a rule's settings.
+  { method: 'POST', path: /^\/api\/v1\/observability\/incidents\/[^/]+\/(?:acknowledge|resolve)$/ },
+  { method: 'PATCH', path: /^\/api\/v1\/observability\/attention\/rules\/[^/]+$/ },
+];
+
+/** The change the console replays for `method` on `path`, or undefined. */
+export function consoleChange(method: string, path: string): ConsoleChange | undefined {
+  return CONSOLE_CHANGES.find((change) => change.method === method && change.path.test(path));
+}
+
+/** The methods the console accepts on `path`, for an `Allow` header. */
+export function consoleAllow(path: string): string {
+  const methods = [...new Set(CONSOLE_CHANGES.filter((change) => change.path.test(path)).map((c) => c.method))];
+  return methods.length > 0 ? methods.join(', ') : 'GET, HEAD';
+}
+
+/**
+ * Whether a change body names only `fields`. A body that is not a JSON object is let through to the
+ * route, whose own schema refuses it, so the console adds no second parser of what is valid.
+ */
+export function bodyFieldsAllowed(text: string, fields: readonly string[] | undefined): boolean {
+  if (!fields) return true;
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return true;
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return true;
+  return Object.keys(body).every((key) => fields.includes(key));
+}
 
 const SessionBody = z.object({ token: z.string().min(1) }).strict();
 
@@ -100,14 +161,23 @@ export interface ConsoleSessionView {
   scopes: string[];
   expiresAt: number;
   csrf: string;
+  /**
+   * The trusted approval page (`APPROVAL_PAGE_URL`) and this gateway's resource URL. The console
+   * links a pending approval to `{approvalPageUrl}/{id}?resource={resourceUrl}`, the same page an
+   * `approval_required` answer names; decisions are made there, never in the console.
+   */
+  approvalPageUrl: string;
+  resourceUrl: string;
 }
 
-const sessionView = (session: ConsoleSession): ConsoleSessionView => ({
+const sessionView = (session: ConsoleSession, config: GatewayConfig): ConsoleSessionView => ({
   subject: session.subject,
   clientId: session.clientId,
   scopes: session.scopes,
   expiresAt: session.expiresAt,
   csrf: session.csrf,
+  approvalPageUrl: config.approvalPageUrl,
+  resourceUrl: config.resourceUrl,
 });
 
 /** The audit principal of a session: the person who signed in, through the console. */
@@ -134,7 +204,7 @@ export function consoleOrigins(resourceUrl: string): string[] {
 /**
  * The web console under `/console`: the static shell and assets, the browser session (sign in with
  * the person's own access token, sign out) and `/console/api/v1/*`, which replays a read, or one of
- * the {@link CONSOLE_CHANGES}, to `/api/v1/*` with the session's sealed token as its bearer. Every
+ * the {@link CONSOLE_CHANGES} with only its allowed body fields, to `/api/v1/*` with the session's sealed token as its bearer. Every
  * check of the management and diagnostics API therefore applies unchanged; the console adds no
  * authority of its own.
  */
@@ -302,7 +372,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     }
     secure(c, NO_STORE);
     c.header('Set-Cookie', consoleCookie(config.resourceUrl, sealed, session.expiresAt - issuedAt));
-    return c.json({ session: sessionView(session) }, 201);
+    return c.json({ session: sessionView(session, config) }, 201);
   });
 
   app.get(`${CONSOLE_PATH}/session`, async (c) => {
@@ -315,7 +385,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       return fail(c, 401, 'no_session', 'Sign in to the console');
     }
     secure(c, NO_STORE);
-    return c.json({ session: sessionView(session) });
+    return c.json({ session: sessionView(session, config) });
   });
 
   // Sign out clears the cookie. A session cannot be revoked server-side before it expires (nothing
@@ -359,25 +429,31 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     if (!target.pathname.startsWith('/api/v1/') || /%2e/i.test(incoming.pathname)) {
       return fail(c, 404, 'not_found', 'No such route');
     }
-    if (mutating(method)) {
-      const allowed = CONSOLE_CHANGES.some((pattern) => pattern.test(target.pathname));
-      if (method !== 'POST' || !allowed) {
-        c.header('Allow', allowed ? 'POST' : 'GET, HEAD');
-        return fail(
-          c,
-          405,
-          'method_not_allowed',
-          'The console only reads, apart from testing and refreshing a connection; make other changes through the management API',
-        );
-      }
+    const change = mutating(method) ? consoleChange(method, target.pathname) : undefined;
+    if (mutating(method) && !change) {
+      c.header('Allow', consoleAllow(target.pathname));
+      return fail(
+        c,
+        405,
+        'method_not_allowed',
+        'The console does not make this change; make it through the management API or the ak CLI',
+      );
     }
     const headers = new Headers({ authorization: `Bearer ${session.token}`, accept: 'application/json' });
     const contentType = c.req.header('content-type');
     let body: string | undefined;
-    if (mutating(method)) {
+    if (change) {
       if (contentType) headers.set('content-type', contentType);
       const text = await readCappedText(c.req.raw, MAX_BODY_BYTES);
       if (text === null) return fail(c, 413, 'payload_too_large', `Request body exceeds ${MAX_BODY_BYTES} bytes`);
+      if (!bodyFieldsAllowed(text, change.fields)) {
+        return fail(
+          c,
+          403,
+          'field_not_allowed',
+          `The console may send only ${change.fields?.join(', ')} to this route; make other changes through the management API`,
+        );
+      }
       body = text;
     }
     const upstream = await deps.dispatch(

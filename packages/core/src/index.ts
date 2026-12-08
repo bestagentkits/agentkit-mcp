@@ -74,7 +74,7 @@ export {
   type SkillxConfig,
 } from './config.js';
 export { type ConsoleAsset, type ConsoleAssets, isConsoleAssets } from './console/assets.js';
-export { CONSOLE_CSP, consoleOrigins } from './console/routes.js';
+export { CONSOLE_CHANGES, CONSOLE_CSP, type ConsoleChange, consoleChange, consoleOrigins } from './console/routes.js';
 export { CONSOLE_CSRF_HEADER, CONSOLE_PATH } from './console/session.js';
 export {
   DEFAULT_DELIVERIES_PER_RUN,
