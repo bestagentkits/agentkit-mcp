@@ -41,7 +41,7 @@
       "vars": {
         "MCP_RESOURCE_URL": "https://staging.mcp.agentkit.best/mcp",
         "OAUTH_ISSUER": "https://staging.agentkit.best",
-        "AUTH_MODE": "optional",
+        "AUTH_MODE": "required",
         "DEPLOY_ENV": "staging",
         "MODULES": "gateway,build_with_ak",
         // Advertises the MCP Tasks extension and serves catalog refreshes as tasks (see README).
@@ -49,6 +49,9 @@
         // Mounts the MCP Events webhook subscriptions under /api/v1/events and delivers signed
         // webhooks (ADR 0015); the native Events extension stays unadvertised.
         "MCP_EVENTS_ENABLED": "true",
+        // Serves the eight read-only gateway-owned MCP Apps views on the 2026-07-28 era (ADR 0024),
+        // so a shipping MCP Apps host can be checked against staging.
+        "MCP_APPS_ENABLED": "true",
         // Serves the observability tools and /api/v1/observability and advertises observability:read
         // (ADR 0019); staging only, since the authorization server must issue the scope first.
         "OBSERVABILITY_ENABLED": "true",
