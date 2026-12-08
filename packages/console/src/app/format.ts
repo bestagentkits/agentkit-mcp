@@ -106,3 +106,12 @@ export function barGeometry(offsetMs: number, durationMs: number, totalMs: numbe
 export function holds(scopes: readonly string[] | undefined, scope: string): boolean {
   return scopes?.includes(scope) === true;
 }
+
+/**
+ * A version as the console shows it, with exactly one leading `v`: the gateway reports whatever its
+ * deployment set (`0.1.0`, `v0.1.0`), so the label never doubles the prefix. Blank reads as `unknown`.
+ */
+export function versionLabel(version: string | null | undefined): string {
+  const value = (version ?? '').trim().replace(/^v(?=\d)/i, '');
+  return value ? `v${value}` : 'unknown';
+}

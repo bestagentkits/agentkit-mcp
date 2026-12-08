@@ -2,8 +2,9 @@ import type { Capabilities } from '@agentkit-mcp/core/console-api';
 import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { createClient, type Failure, type SessionView } from './api.js';
-import { FailureNotice, type InputEvent } from './components.js';
-import { holds } from './format.js';
+import { AuthFrame, FailureNotice, type InputEvent } from './components.js';
+import { holds, versionLabel } from './format.js';
+import { BrandMark, Icon, type IconName } from './icons.js';
 import { ApprovalsPage } from './pages/approvals.js';
 import { AuditPage } from './pages/audit.js';
 import { ConnectionPage } from './pages/connection-detail.js';
@@ -20,6 +21,8 @@ import { ConsoleContext, type ConsoleContextValue } from './state.js';
 import { applyTheme, readTheme, THEME_CHOICES, type ThemeChoice } from './theme.js';
 
 const MANAGE = 'mcp:manage';
+
+const THEME_LABELS: Record<ThemeChoice, string> = { system: 'System theme', light: 'Light', dark: 'Dark' };
 const READ = 'observability:read';
 
 /** One navigation entry and the authority it needs. */
@@ -28,18 +31,25 @@ export interface NavItem {
   path: string;
   pages: readonly Route['page'][];
   scope?: string;
+  icon: IconName;
 }
 
 export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
-  { items: [{ label: 'Overview', path: '', pages: ['overview'] }] },
+  { items: [{ label: 'Overview', path: '', pages: ['overview'], icon: 'overview' }] },
   {
     group: 'Observability',
     items: [
-      { label: 'Audit Explorer', path: '/observability/audit', pages: ['audit'], scope: READ },
-      { label: 'Traces', path: '/observability/traces', pages: ['traces', 'trace'], scope: READ },
-      { label: 'Telemetry', path: '/observability/telemetry', pages: ['telemetry'], scope: READ },
-      { label: 'Health', path: '/observability/health', pages: ['health'], scope: READ },
-      { label: 'Export and share', path: '/observability/diagnostics', pages: ['diagnostics'], scope: READ },
+      { label: 'Audit Explorer', path: '/observability/audit', pages: ['audit'], scope: READ, icon: 'audit' },
+      { label: 'Traces', path: '/observability/traces', pages: ['traces', 'trace'], scope: READ, icon: 'traces' },
+      { label: 'Telemetry', path: '/observability/telemetry', pages: ['telemetry'], scope: READ, icon: 'telemetry' },
+      { label: 'Health', path: '/observability/health', pages: ['health'], scope: READ, icon: 'health' },
+      {
+        label: 'Export and share',
+        path: '/observability/diagnostics',
+        pages: ['diagnostics'],
+        scope: READ,
+        icon: 'export',
+      },
     ],
   },
   {
@@ -50,8 +60,9 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
         path: '/connections',
         pages: ['connections', 'connection', 'connection_new'],
         scope: MANAGE,
+        icon: 'connections',
       },
-      { label: 'Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE },
+      { label: 'Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'approvals' },
     ],
   },
 ];
@@ -118,17 +129,19 @@ export function App() {
 
   if (phase.kind === 'loading') {
     return (
-      <main id="main" class="sign-in" aria-busy="true">
-        <p class="meta">Checking your session…</p>
-      </main>
+      <AuthFrame busy>
+        <p class="meta" role="status">
+          Checking your session…
+        </p>
+      </AuthFrame>
     );
   }
   if (phase.kind === 'failed') {
     return (
-      <main id="main" class="sign-in">
+      <AuthFrame>
         <h1>Console</h1>
         <FailureNotice failure={phase.failure} onRetry={check} />
-      </main>
+      </AuthFrame>
     );
   }
   if (phase.kind === 'signed_out') return <SignIn client={client} onSignedIn={signedIn} />;
@@ -188,45 +201,56 @@ function Shell({
         <header class="topbar">
           <button
             type="button"
-            class="menu-toggle"
+            class="menu-toggle ghost icon-button"
             aria-expanded={menuOpen}
             aria-controls="sidenav"
             onClick={() => setMenuOpen(!menuOpen)}
           >
-            Menu
+            <Icon name="menu" />
+            <span class="visually-hidden">Menu</span>
           </button>
-          <span class="brand">
-            AgentKit MCP console
-            {capabilities ? (
-              <span class="meta">
-                {' '}
-                {capabilities.server.environment} · v{capabilities.server.version}
+          <a class="brand" href={href('')}>
+            <BrandMark />
+            <span class="brand-name">
+              AgentKit MCP <span class="brand-product">Console</span>
+            </span>
+          </a>
+          {capabilities ? (
+            <span class="env-chip" title="Environment and gateway version">
+              <span class="env-name">{capabilities.server.environment}</span>
+              <span class="env-version">{versionLabel(capabilities.server.version)}</span>
+            </span>
+          ) : null}
+          <div class="topbar-end">
+            <label class="theme-field">
+              <span class="visually-hidden">Theme</span>
+              <select
+                value={theme}
+                onChange={(event: InputEvent) => {
+                  const choice = THEME_CHOICES.find((value) => value === event.currentTarget.value) ?? 'system';
+                  setTheme(choice);
+                  applyTheme(choice);
+                }}
+              >
+                {THEME_CHOICES.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {THEME_LABELS[choice]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span class="who" title={`${session.subject}\nScopes: ${session.scopes.join(' ')}`}>
+              <span class="who-avatar" aria-hidden="true">
+                {session.subject.trim().charAt(0).toUpperCase() || '?'}
               </span>
-            ) : null}
-          </span>
-          <label class="field field-inline">
-            Theme{' '}
-            <select
-              value={theme}
-              onChange={(event: InputEvent) => {
-                const choice = THEME_CHOICES.find((value) => value === event.currentTarget.value) ?? 'system';
-                setTheme(choice);
-                applyTheme(choice);
-              }}
-            >
-              {THEME_CHOICES.map((choice) => (
-                <option key={choice} value={choice}>
-                  {choice}
-                </option>
-              ))}
-            </select>
-          </label>
-          <span class="who" title={session.scopes.join(' ')}>
-            {session.subject}
-          </span>
-          <button type="button" onClick={signOut}>
-            Sign out
-          </button>
+              <span class="visually-hidden">Signed in as </span>
+              <span class="who-id">{session.subject}</span>
+            </span>
+            <button type="button" class="ghost" onClick={signOut}>
+              <Icon name="sign-out" />
+              Sign out
+            </button>
+          </div>
         </header>
         <nav id="sidenav" class={menuOpen ? 'sidenav open' : 'sidenav'} aria-label="Console">
           <ul>
@@ -260,15 +284,19 @@ function NavLink({ item, route, lock }: { item: NavItem; route: Route; lock: str
   if (lock) {
     return (
       <span class="nav-locked" aria-disabled="true">
-        {item.label}
-        <small>{lock}</small>
+        <Icon name={item.icon} />
+        <span class="nav-label">
+          {item.label}
+          <small>{lock}</small>
+        </span>
       </span>
     );
   }
   const current = item.pages.includes(route.page);
   return (
-    <a href={href(item.path)} aria-current={current ? 'page' : undefined}>
-      {item.label}
+    <a class="nav-link" href={href(item.path)} aria-current={current ? 'page' : undefined}>
+      <Icon name={item.icon} />
+      <span class="nav-label">{item.label}</span>
     </a>
   );
 }
