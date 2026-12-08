@@ -4619,7 +4619,7 @@ paths:
       tags:
         - decisions
       summary: "Search every capability the owner may use: upstream tools, skills, resources and prompts"
-      description: "BM25 relevance over name (weighted twice), title and description, scaled to 0..1, best first; at most 25 results. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission. Counts against the owner's `decision_query` limit (60 a minute, 5000 a day); 429 `rate_limited` with `Retry-After` when it has no room. MCP twin: `capabilities_search`."
+      description: "BM25 relevance over name (weighted twice), title and description, scaled to 0..1, best first; at most 25 results. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). No upstream MCP contact, and no model unless a route opts in to the owner's own rerank provider (`DECISION_RERANK_ENABLED`, see the route). A result never grants permission. Counts against the owner's `decision_query` limit (60 a minute, 5000 a day); 429 `rate_limited` with `Retry-After` when it has no room. MCP twin: `capabilities_search`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -4697,7 +4697,7 @@ paths:
       tags:
         - decisions
       summary: "Recommend capabilities for a task with an explainable deterministic ranking"
-      description: "Each recommendation carries its identity and version, the matched task terms, the preference rules applied, trust and compatibility, and how to use it. Uses the owner's decision config. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission. With `DECISION_RERANK_ENABLED=true`, `rerank=true` (or the owner's `rerankByDefault`) asks the owner's own model provider to reorder the best deterministic candidates; it is sent only the task and their ids, kinds, names and descriptions (at most 500 characters each), its answer must name only those candidates, and a timeout, provider error, invalid answer or spent rerank budget answers the deterministic order with `fallback` saying why. Each provider attempt counts against the owner's own daily rerank budget, not `decision_query`. With the feature off, `rerank` is an unknown field (400). Counts against the owner's `decision_query` limit (60 a minute, 5000 a day); 429 `rate_limited` with `Retry-After` when it has no room. MCP twin: `decisions_route`."
+      description: "Each recommendation carries its identity and version, the matched task terms, the preference rules applied, trust and compatibility, and how to use it. Uses the owner's decision config. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). No upstream MCP contact, and no model unless a route opts in to the owner's own rerank provider (`DECISION_RERANK_ENABLED`, see the route). A result never grants permission. With `DECISION_RERANK_ENABLED=true`, `rerank=true` (or the owner's `rerankByDefault`) asks the owner's own model provider to reorder the best deterministic candidates; it is sent only the task and their ids, kinds, names and descriptions (at most 500 characters each), its answer must name only those candidates, and a timeout, provider error, invalid answer or spent rerank budget answers the deterministic order with `fallback` saying why. The owner's preference rules are reapplied to the model's order (preferred, then neutral, then avoided, keeping its order within each), so a candidate description can never lift an avoided capability above another. Each provider attempt counts against the owner's own daily rerank budget, not `decision_query`. With the feature off, `rerank` is an unknown field (400). Counts against the owner's `decision_query` limit (60 a minute, 5000 a day); 429 `rate_limited` with `Retry-After` when it has no room. MCP twin: `decisions_route`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -4781,7 +4781,7 @@ paths:
       tags:
         - decisions
       summary: "Dry-run a decision config against a sample task; nothing is stored"
-      description: "Routes the task with the supplied config (validated like a stored one) or, without one, the stored config. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission. A POST, so it is a management request: refused to a token holding `mcp:invoke` and charged to `api_mutation` as well as `decision_query`. MCP twin: `decisions_test`."
+      description: "Routes the task with the supplied config (validated like a stored one) or, without one, the stored config. Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy. Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding `mcp:discover` and `mcp:invoke` may use, and skills appear only when the token also holds `skills:read`. Upstream resources and prompts are read up to 3 pages each (`truncated` says when more exist). No upstream MCP contact, and no model unless a route opts in to the owner's own rerank provider (`DECISION_RERANK_ENABLED`, see the route). A result never grants permission. A POST, so it is a management request: refused to a token holding `mcp:invoke` and charged to `api_mutation` as well as `decision_query`. MCP twin: `decisions_test`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -4979,7 +4979,7 @@ paths:
       tags:
         - decisions
       summary: "Read the status of the owner's rerank model providers; never a key"
-      description: "Providers (primary first, then fallbacks), models, base URL or account id, whether a key is set and its last characters (at most 4), the limits and today's budget use. `configured: false` and `revision: 0` while nothing is stored. Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404. MCP twin: the `rerank` field of `decisions_get_config`."
+      description: "Providers (primary first, then fallbacks), models, base URL or account id, whether a key is set and its last characters (at most 4), the limits, today's budget use and `lastFailure` (the reason code of the last rerank fallback and its minute, never provider error text). `configured: false` and `revision: 0` while nothing is stored. Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404. MCP twin: the `rerank` field of `decisions_get_config`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -5020,7 +5020,7 @@ paths:
       tags:
         - decisions
       summary: "Replace the owner's rerank model providers and keys (bring your own key)"
-      description: "Up to 3 providers, tried in order: `openrouter`, `openai_compatible` (an https `baseUrl` on a public host; private networks are refused whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says) or `workers_ai` (the owner's Cloudflare `accountId` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's `key` keeps the one stored at the same position only while its provider, `baseUrl` and `accountId` are unchanged (400 `invalid_request` otherwise). With `revision` the change applies only while the stored revision still matches (409 `conflict` otherwise). A service principal is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
+      description: "Up to 3 providers, tried in order: `openrouter`, `openai_compatible` (an https `baseUrl` on a public host; private networks are refused whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says) or `workers_ai` (the owner's Cloudflare `accountId` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's `key` keeps the one stored at the same position only while its provider, `baseUrl` and `accountId` are unchanged (400 `invalid_request` otherwise). With `revision` the change applies only while the stored revision still matches (409 `conflict` otherwise). Saving clears `lastFailure`. Only a person signed in directly may change it: a service principal or a delegated token is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -5113,7 +5113,7 @@ paths:
       tags:
         - decisions
       summary: "Delete the owner's rerank model providers and their sealed keys"
-      description: "Routing is deterministic again afterwards. 404 `not_found` when nothing is stored. A service principal is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
+      description: "Routing is deterministic again afterwards. 404 `not_found` when nothing is stored. Only a person signed in directly may delete it: a service principal or a delegated token is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17733,6 +17733,27 @@ components:
           type:
             - string
             - "null"
+        lastFailure:
+          anyOf:
+            - type: object
+              properties:
+                reason:
+                  type: string
+                  enum:
+                    - timeout
+                    - invalid_output
+                    - provider_error
+                    - budget_exhausted
+                  description: "Why the last reranked route fell back to the deterministic order"
+                at:
+                  type: string
+                  description: "When it happened, rounded down to the minute"
+              required:
+                - reason
+                - at
+              additionalProperties: false
+            - type: "null"
+          description: "The last rerank failure since the config was last saved, or null: a reason code only, never provider error text"
       required:
         - configured
         - available
@@ -17744,6 +17765,7 @@ components:
         - usedToday
         - revision
         - updatedAt
+        - lastFailure
       additionalProperties: false
     CapabilitySearchResult:
       type: object

@@ -133,7 +133,8 @@ describe('provider chain', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]?.headers.get('authorization')).toBe(`Bearer ${KEY}`);
     expect(seen[0]?.body).not.toContain(KEY);
-    expect(JSON.parse(seen[0]?.body ?? '{}')).toMatchObject({ model: 'm', temperature: 0 });
+    // Only the model and messages: no temperature or token limit that reasoning models refuse.
+    expect(Object.keys(JSON.parse(seen[0]?.body ?? '{}')).sort()).toEqual(['messages', 'model']);
   });
 
   it('tries the next provider after an error and charges each attempt', async () => {

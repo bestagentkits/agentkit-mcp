@@ -3,7 +3,13 @@ import { RerankError, type Reranker } from '../../decisions/decision-engine.js';
 import { createProviderChain, type RerankAttempt } from '../../decisions/rerank-provider.js';
 import { logFailure } from '../../observability/log-line.js';
 import type { GatewayContext } from './context.js';
-import { type DecisionProviderView, openProviderKeys, providerView, readProviders } from './decision-provider-store.js';
+import {
+  type DecisionProviderView,
+  openProviderKeys,
+  providerView,
+  readProviders,
+  resealProviderKeys,
+} from './decision-provider-store.js';
 import { DAY_MS } from './limits.js';
 import { consumeOwnerBudget, peekOwnerBudget } from './rate-limit.js';
 
@@ -62,6 +68,7 @@ export async function rerankPlanFor(
     if (keys.length !== settings.providers.length) {
       throw new RerankError('provider_error', 'the stored provider keys do not match the providers');
     }
+    if (ctx.vault.needsRotation(stored.envelope)) await resealProviderKeys(ctx.db, ctx.vault, owner, stored, keys);
     return settings.providers.map((target, index) => ({ target, key: keys[index] as string }));
   };
   return {

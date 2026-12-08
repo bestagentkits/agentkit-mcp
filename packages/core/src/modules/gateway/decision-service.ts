@@ -20,6 +20,7 @@ import {
 import type { SkillProvider } from '../../skills/skill-provider.js';
 import { type CandidateAccess, collectCandidates } from './capability-candidates.js';
 import type { GatewayContext } from './context.js';
+import { recordProviderFailure } from './decision-provider-store.js';
 import { type RerankPlan, rerankPlanFor } from './decision-rerank.js';
 import { type DecisionConfigView, readDecisionConfig } from './decision-store.js';
 import { auditRateLimited, type RateLimitRefusal } from './rate-limit.js';
@@ -159,8 +160,12 @@ export async function routeDecision(
   input: RouteInput,
 ): Promise<z.infer<typeof RouteResultView>> {
   const { rerank, ...route } = input;
-  const { config } = await readDecisionConfig(caller.ctx.db, caller.principal.subject);
-  return routeUnder(caller, route, config, await rerankPlanFor(caller.ctx, caller.principal, rerank));
+  const owner = caller.principal.subject;
+  const { config } = await readDecisionConfig(caller.ctx.db, owner);
+  const plan = await rerankPlanFor(caller.ctx, caller.principal, rerank);
+  const view = await routeUnder(caller, route, config, plan);
+  if (plan && view.fallback) await recordProviderFailure(caller.ctx.db, owner, view.fallback, caller.ctx.now());
+  return view;
 }
 
 /**

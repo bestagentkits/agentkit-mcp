@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import { type AuditSink, recordWithChange } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
+import { RERANK_FALLBACKS, type RerankFallback } from '../../decisions/decision-engine.js';
 import { DEFAULT_RERANK_LIMITS, RerankProviderView, RerankSettings } from '../../decisions/rerank-provider.js';
 import { logFailure } from '../../observability/log-line.js';
 import { batchRows, type SqlDatabase } from '../../store/sql.js';
@@ -11,8 +12,9 @@ import type { CredentialVault, EncryptedCredential } from '../../upstream/creden
  * one row per owner, absent until configured. The targets and limits are stored in clear; the keys
  * are sealed together with the data keyring, bound to the owner and a purpose of their own, so a
  * sealed key list can be opened for no other owner and as nothing else. Only the management change
- * writes a row, committed with its durable audit record; reads never cross owners and no read
- * returns a key.
+ * writes or deletes a row, committed with its durable audit record; routing only re-seals the keys
+ * under a rotated keyring and records the coarse last-failure status. Reads never cross owners and
+ * no read returns a key.
  */
 
 export const DECISION_PROVIDER_UPDATE_ACTION = 'gateway.decisions.provider.update';
@@ -29,6 +31,16 @@ interface ProviderRow {
   ciphertext: string;
   revision: number;
   updated_at: number;
+  last_failure: string | null;
+  last_failure_at: number | null;
+}
+
+const COLUMNS = 'config, key_id, iv, ciphertext, revision, updated_at, last_failure, last_failure_at';
+
+/** The coarse reason and minute of the owner's last failed rerank: never provider error text. */
+export interface ProviderFailure {
+  reason: RerankFallback;
+  at: string;
 }
 
 /** A stored provider config: its settings (null when they no longer parse) and its sealed keys. */
@@ -37,9 +49,16 @@ export interface StoredProviders {
   envelope: EncryptedCredential;
   revision: number;
   updatedAt: string;
+  lastFailure: ProviderFailure | null;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
+const MINUTE_MS = 60_000;
+
+function failureOf(row: ProviderRow): ProviderFailure | null {
+  const reason = RERANK_FALLBACKS.find((known) => known === row.last_failure);
+  return reason && row.last_failure_at !== null ? { reason, at: iso(row.last_failure_at) } : null;
+}
 
 function storedOf(row: ProviderRow | null | undefined): StoredProviders | null {
   if (!row) return null;
@@ -63,13 +82,14 @@ function storedOf(row: ProviderRow | null | undefined): StoredProviders | null {
     envelope: { keyId: row.key_id, iv: row.iv, ciphertext: row.ciphertext },
     revision: row.revision,
     updatedAt: iso(row.updated_at),
+    lastFailure: failureOf(row),
   };
 }
 
 /** The owner's stored providers, or null when none is configured. One query. */
 export async function readProviders(db: SqlDatabase, owner: string): Promise<StoredProviders | null> {
   const row = await db
-    .prepare('SELECT config, key_id, iv, ciphertext, revision, updated_at FROM decision_providers WHERE owner = ?')
+    .prepare(`SELECT ${COLUMNS} FROM decision_providers WHERE owner = ?`)
     .bind(owner)
     .first<ProviderRow>();
   return storedOf(row);
@@ -88,6 +108,66 @@ export async function openProviderKeys(
   return opened.data.keys;
 }
 
+/**
+ * Re-seal the owner's provider keys under the current data key after a keyring rotation, the way
+ * connection credentials are re-sealed on use. Applies only while the row still holds the envelope
+ * that was opened, so a concurrent management change wins. Best effort: a failure is logged and the
+ * route goes on with the keys it already opened.
+ */
+export async function resealProviderKeys(
+  db: SqlDatabase,
+  vault: CredentialVault,
+  owner: string,
+  stored: StoredProviders,
+  keys: readonly string[],
+): Promise<void> {
+  try {
+    const envelope = await vault.sealData({ keys: [...keys] }, { owner, connectionId: KEY_SLOT }, KEY_PURPOSE);
+    await db
+      .prepare(
+        `UPDATE decision_providers SET key_id = ?, iv = ?, ciphertext = ?
+         WHERE owner = ? AND revision = ? AND key_id = ? AND ciphertext = ?`,
+      )
+      .bind(
+        envelope.keyId,
+        envelope.iv,
+        envelope.ciphertext,
+        owner,
+        stored.revision,
+        stored.envelope.keyId,
+        stored.envelope.ciphertext,
+      )
+      .run();
+  } catch (error) {
+    logFailure('gateway.decisions', 'provider_keys_reseal_failed', error);
+  }
+}
+
+/**
+ * Record the coarse reason of a failed rerank with the time rounded down to the minute, for the
+ * provider status. Writes only when the reason or the minute changed. Best effort: a failure is
+ * logged and never fails the route.
+ */
+export async function recordProviderFailure(
+  db: SqlDatabase,
+  owner: string,
+  reason: RerankFallback,
+  now: number,
+): Promise<void> {
+  const at = now - (now % MINUTE_MS);
+  try {
+    await db
+      .prepare(
+        `UPDATE decision_providers SET last_failure = ?, last_failure_at = ?
+         WHERE owner = ? AND (last_failure IS NOT ? OR last_failure_at IS NOT ?)`,
+      )
+      .bind(reason, at, owner, reason, at)
+      .run();
+  } catch (error) {
+    logFailure('gateway.decisions', 'provider_failure_unrecorded', error);
+  }
+}
+
 /** The non-secret status of an owner's providers, as the management API and MCP show it. */
 export const DecisionProviderView = z.object({
   configured: z.boolean().describe('The owner has stored a provider config that the gateway can read'),
@@ -104,6 +184,15 @@ export const DecisionProviderView = z.object({
   usedToday: z.number().int().min(0).describe('Provider calls counted against the budget this UTC day'),
   revision: z.number().int().min(0).describe('0 while nothing is stored; pass it back to change the config'),
   updatedAt: z.string().nullable(),
+  lastFailure: z
+    .object({
+      reason: z.enum(RERANK_FALLBACKS).describe('Why the last reranked route fell back to the deterministic order'),
+      at: z.string().describe('When it happened, rounded down to the minute'),
+    })
+    .nullable()
+    .describe(
+      'The last rerank failure since the config was last saved, or null: a reason code only, never provider error text',
+    ),
 });
 export type DecisionProviderView = z.infer<typeof DecisionProviderView>;
 
@@ -123,6 +212,7 @@ export function providerView(
     usedToday,
     revision: stored?.revision ?? 0,
     updatedAt: stored?.updatedAt ?? null,
+    lastFailure: settings ? (stored?.lastFailure ?? null) : null,
   };
 }
 
@@ -157,9 +247,10 @@ export async function writeProviders(
            WHERE ? IS NULL OR ? = 0 OR EXISTS (SELECT 1 FROM decision_providers WHERE owner = ?)
            ON CONFLICT (owner) DO UPDATE SET config = excluded.config, key_id = excluded.key_id, iv = excluded.iv,
              ciphertext = excluded.ciphertext, revision = decision_providers.revision + 1,
-             change_id = excluded.change_id, updated_at = excluded.updated_at
+             change_id = excluded.change_id, updated_at = excluded.updated_at,
+             last_failure = NULL, last_failure_at = NULL
              WHERE ? IS NULL OR decision_providers.revision = ?
-           RETURNING config, key_id, iv, ciphertext, revision, updated_at`,
+           RETURNING ${COLUMNS}`,
         )
         .bind(
           owner,

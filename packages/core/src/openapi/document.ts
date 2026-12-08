@@ -1930,10 +1930,10 @@ const APPROVAL_CARD_OPERATIONS: readonly Operation[] = [
 ];
 
 const DECISION_RATE = `Counts against the owner's \`decision_query\` limit (${DECISION_QUERIES_PER_MINUTE} a minute, ${DECISION_QUERIES_PER_DAY} a day); 429 \`rate_limited\` with \`Retry-After\` when it has no room.`;
-const DECISION_SCOPE = `Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding \`${SCOPES.mcpDiscover}\` and \`${SCOPES.mcpInvoke}\` may use, and skills appear only when the token also holds \`${SCOPES.skillsRead}\`. Upstream resources and prompts are read up to ${MAX_CONTENT_PAGES} pages each (\`truncated\` says when more exist). Deterministic: no model, no upstream contact. A result never grants permission.`;
+const DECISION_SCOPE = `Answers only with capabilities the owner may use, filtered before any ranking exactly as the MCP serving paths filter them: enabled connections, the effective exposure profile, the owner's discover and invoke policies, the tool state gates (disabled, quarantined, drifted or stale tools are never candidates) and an object input schema; the management API previews what the owner's MCP sessions holding \`${SCOPES.mcpDiscover}\` and \`${SCOPES.mcpInvoke}\` may use, and skills appear only when the token also holds \`${SCOPES.skillsRead}\`. Upstream resources and prompts are read up to ${MAX_CONTENT_PAGES} pages each (\`truncated\` says when more exist). No upstream MCP contact, and no model unless a route opts in to the owner's own rerank provider (\`DECISION_RERANK_ENABLED\`, see the route). A result never grants permission.`;
 const RERANK_ONLY = 'Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404.';
 const RERANK_ROUTE =
-  "With `DECISION_RERANK_ENABLED=true`, `rerank=true` (or the owner's `rerankByDefault`) asks the owner's own model provider to reorder the best deterministic candidates; it is sent only the task and their ids, kinds, names and descriptions (at most 500 characters each), its answer must name only those candidates, and a timeout, provider error, invalid answer or spent rerank budget answers the deterministic order with `fallback` saying why. Each provider attempt counts against the owner's own daily rerank budget, not `decision_query`. With the feature off, `rerank` is an unknown field (400).";
+  "With `DECISION_RERANK_ENABLED=true`, `rerank=true` (or the owner's `rerankByDefault`) asks the owner's own model provider to reorder the best deterministic candidates; it is sent only the task and their ids, kinds, names and descriptions (at most 500 characters each), its answer must name only those candidates, and a timeout, provider error, invalid answer or spent rerank budget answers the deterministic order with `fallback` saying why. The owner's preference rules are reapplied to the model's order (preferred, then neutral, then avoided, keeping its order within each), so a candidate description can never lift an avoided capability above another. Each provider attempt counts against the owner's own daily rerank budget, not `decision_query`. With the feature off, `rerank` is an unknown field (400).";
 const DECISION_RULES =
   'Preference rules (prefer or avoid by kind, connection or tag) only reorder capabilities that already match the task; they never add one, and they are not security policy.';
 
@@ -2005,7 +2005,7 @@ const DECISION_OPERATIONS: readonly Operation[] = [
     operationId: 'getDecisionProvider',
     tag: 'decisions',
     summary: "Read the status of the owner's rerank model providers; never a key",
-    description: `Providers (primary first, then fallbacks), models, base URL or account id, whether a key is set and its last characters (at most 4), the limits and today's budget use. \`configured: false\` and \`revision: 0\` while nothing is stored. ${RERANK_ONLY} MCP twin: the \`rerank\` field of \`decisions_get_config\`.`,
+    description: `Providers (primary first, then fallbacks), models, base URL or account id, whether a key is set and its last characters (at most 4), the limits, today's budget use and \`lastFailure\` (the reason code of the last rerank fallback and its minute, never provider error text). \`configured: false\` and \`revision: 0\` while nothing is stored. ${RERANK_ONLY} MCP twin: the \`rerank\` field of \`decisions_get_config\`.`,
     access: 'manage',
     ok: { 200: 'DecisionProviderView' },
   },
@@ -2015,7 +2015,7 @@ const DECISION_OPERATIONS: readonly Operation[] = [
     operationId: 'putDecisionProvider',
     tag: 'decisions',
     summary: "Replace the owner's rerank model providers and keys (bring your own key)",
-    description: `Up to ${MAX_RERANK_PROVIDERS} providers, tried in order: \`openrouter\`, \`openai_compatible\` (an https \`baseUrl\` on a public host; private networks are refused whatever \`UPSTREAM_ALLOW_PRIVATE_NETWORKS\` says) or \`workers_ai\` (the owner's Cloudflare \`accountId\` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's \`key\` keeps the one stored at the same position only while its provider, \`baseUrl\` and \`accountId\` are unchanged (400 \`invalid_request\` otherwise). With \`revision\` the change applies only while the stored revision still matches (409 \`conflict\` otherwise). A service principal is refused (403 \`principal_not_allowed\`). ${DURABLE_AUDIT} ${RERANK_ONLY}`,
+    description: `Up to ${MAX_RERANK_PROVIDERS} providers, tried in order: \`openrouter\`, \`openai_compatible\` (an https \`baseUrl\` on a public host; private networks are refused whatever \`UPSTREAM_ALLOW_PRIVATE_NETWORKS\` says) or \`workers_ai\` (the owner's Cloudflare \`accountId\` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's \`key\` keeps the one stored at the same position only while its provider, \`baseUrl\` and \`accountId\` are unchanged (400 \`invalid_request\` otherwise). With \`revision\` the change applies only while the stored revision still matches (409 \`conflict\` otherwise). Saving clears \`lastFailure\`. Only a person signed in directly may change it: a service principal or a delegated token is refused (403 \`principal_not_allowed\`). ${DURABLE_AUDIT} ${RERANK_ONLY}`,
     access: 'manage',
     body: 'DecisionProviderUpdateRequest',
     ok: { 200: 'DecisionProviderView' },
@@ -2032,7 +2032,7 @@ const DECISION_OPERATIONS: readonly Operation[] = [
     operationId: 'deleteDecisionProvider',
     tag: 'decisions',
     summary: "Delete the owner's rerank model providers and their sealed keys",
-    description: `Routing is deterministic again afterwards. 404 \`not_found\` when nothing is stored. A service principal is refused (403 \`principal_not_allowed\`). ${DURABLE_AUDIT} ${RERANK_ONLY}`,
+    description: `Routing is deterministic again afterwards. 404 \`not_found\` when nothing is stored. Only a person signed in directly may delete it: a service principal or a delegated token is refused (403 \`principal_not_allowed\`). ${DURABLE_AUDIT} ${RERANK_ONLY}`,
     access: 'manage',
     ok: { 204: null },
     errors: { 403: ['principal_not_allowed'], 404: ['not_found'], ...AUDIT_503 },

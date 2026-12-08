@@ -219,13 +219,9 @@ export async function callProvider(
   const response = await fetchImpl(chatCompletionsUrl(attempt.target), {
     method: 'POST',
     headers: { authorization: `Bearer ${attempt.key}`, 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({
-      model: attempt.target.model,
-      messages: rerankMessages(request),
-      temperature: 0,
-      // Room for the requested ids (each at most a few dozen tokens) plus the JSON around them.
-      max_tokens: Math.min(4096, 64 + request.limit * 48),
-    }),
+    // No temperature or token limit: reasoning models refuse one or the other, or spend a small limit
+    // on hidden reasoning. The answer is bounded by the response byte cap and the timeout instead.
+    body: JSON.stringify({ model: attempt.target.model, messages: rerankMessages(request) }),
     signal,
   });
   if (!response.ok) {

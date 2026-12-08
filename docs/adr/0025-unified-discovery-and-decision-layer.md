@@ -190,7 +190,11 @@ the operator chose, and nothing private may reach a model.
 3. **Keys are write-only and sealed.** The keys are sealed together with the data keyring
    (`DATA_ENCRYPTION_KEYS`), bound to the owner and a purpose of their own, so they open for no other
    owner and as nothing else. No read returns a key: the status shows `keySet: true` and at most its
-   last 4 characters (fewer for a short key). Keys are never logged, put in an error message or in an
+   last 4 characters (fewer for a short key). That hint is stored in clear in the config column so
+   the status can show it without opening the keys; nothing else of a key is. When the data keyring
+   rotates, the sealed keys are re-sealed under the current key the next time a route opens them, as
+   connection credentials are, conditional on the row still holding what was opened. Keys are never
+   logged, put in an error message or in an
    audit detail, which names provider kinds and limits only. A key is accepted only by
    `PUT /api/v1/decisions/provider`: no MCP tool takes or returns one. Omitting a provider's `key`
    keeps the stored one only while its provider, base URL and account id are unchanged, so a stored
@@ -199,8 +203,11 @@ the operator chose, and nothing private may reach a model.
    query or fragment, on a public host: it is checked like an upstream URL (with the DNS check) when
    stored, and private networks are refused whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says. Calls go
    through the SSRF guard with private addresses refused, no redirect followed (the key rides the
-   `Authorization` header), a 256 KiB answer cap and the owner's timeout. On Node they use the pinned
-   public egress of webhooks and artifact pulls.
+   `Authorization` header), a 256 KiB answer cap and the owner's timeout; the DNS check runs again on
+   every call, so a host that later resolves to a private address is not called. On Node they use the
+   pinned public egress of webhooks and artifact pulls. The request carries only `model` and
+   `messages`: no `temperature` or token limit, which some models and gateways refuse, so the answer
+   is bounded by the byte cap and the timeout instead.
 5. **Only public metadata leaves.** The provider receives the task and, for each of at most
    `maxCandidates` (2 to 50, default 20) of the best deterministic candidates, its id, kind, name and
    description capped at 500 characters. Never a schema, a policy, a credential, another key, a skill
@@ -209,14 +216,18 @@ the operator chose, and nothing private may reach a model.
 6. **The answer is untrusted.** It must parse as a JSON id list and pass the validation of decision 4:
    one unknown, foreign or repeated id discards it. It must name at least as many ids as the route
    recommends (or every candidate shown, when fewer); candidates it does not name follow in their
-   deterministic order. Prompt injection through candidate text can at worst reorder capabilities the
-   caller may already use, and a result still grants nothing.
+   deterministic order. The owner's preference rules are then reapplied as a stable partition:
+   preferred capabilities first, then neutral, then avoided, keeping the model's order within each
+   tier. Prompt injection through candidate text can therefore at worst reorder capabilities of the
+   same tier that the caller may already use, never lift an avoided one above another, and a result
+   still grants nothing.
 7. **Deterministic fallback, explained.** A timeout, a provider error (non-2xx, unreadable body,
    unopenable keys), an invalid answer, or a spent budget answers the deterministic order, and
    `fallback` says which: `timeout`, `provider_error`, `invalid_output` or the new
    `budget_exhausted`. The owner's `timeoutMs` (500 to 10,000, default 3,000) bounds the whole chain,
    fallback providers included. A failed provider hands over to the next one; the last failure is
-   reported.
+   reported. The provider status keeps the last fallback as `lastFailure`: its reason code and the
+   time rounded down to the minute, never provider error text, cleared when the config is saved.
 8. **Cost is bounded per owner.** Each provider attempt counts against the owner's own daily budget
    (`maxCallsPerDay`, 1 to 10,000, default 100, UTC days), kept in the rate limit counter table with
    the same atomic conditional upsert. Before the first attempt a spent budget is `budget_exhausted`
@@ -224,13 +235,17 @@ the operator chose, and nothing private may reach a model.
    `decision_query`. A route costs one extra query for the provider row (none with `rerank: false`)
    and, when the provider is called, one budget statement per attempt; nothing is added to the
    scheduled run.
-9. **Who may rerank.** People and delegated actors acting on their own rows. A service principal
-   works in its own tenant and may not store a provider (`403 principal_not_allowed`, like the
-   decision config). An enterprise principal always routes deterministically and sees no provider
+9. **Who may rerank.** People and delegated actors acting on their own rows. Only a person signed in
+   directly may store, replace or delete a provider: the config decides where the owner's task text
+   goes and which account pays, so a delegated actor (an agent acting for the user) and a service
+   principal are refused with `403 principal_not_allowed`, the rule webhook subscriptions and
+   approval decisions follow. A delegated actor can still read the status and rerank its routes.
+   An enterprise principal always routes deterministically and sees no provider
    status: its organization never approved the linked user's model provider, so its task text is
    never sent to it.
 10. **Management.** `GET`, `PUT` and `DELETE /api/v1/decisions/provider` behind `mcp:manage`; the
-    changes need a token without `mcp:invoke` (separation of duties) and count against
+    changes need a person signed in directly (decision 9) with a token without `mcp:invoke`
+    (separation of duties) and count against
     `api_mutation`, commit with their durable audit record (`gateway.decisions.provider.update`,
     `gateway.decisions.provider.delete`) or not at all (`503 audit_unavailable`), and take an optional
     `revision` (`409 conflict`). `decisions_get_config` adds the same non-secret status under
@@ -239,11 +254,14 @@ the operator chose, and nothing private may reach a model.
 Tests: [`rerank-provider.test.ts`](../../packages/core/test/decisions/rerank-provider.test.ts) (endpoints,
 input validation, prompt contents, answer parsing, the provider chain),
 [`decision-engine.test.ts`](../../packages/core/test/decisions/decision-engine.test.ts) (fallback
-reasons, candidate cap), [`gateway-decision-rerank.test.ts`](../../packages/core/test/gateway/gateway-decision-rerank.test.ts)
+reasons, candidate cap, rules reapplied over an injected description),
+[`gateway-decision-rerank.test.ts`](../../packages/core/test/gateway/gateway-decision-rerank.test.ts)
 (a fake provider through the injected fetch: reordering within the candidate set, invalid ids,
-garbled output, 5xx, timeout, budget, fallback order, keys absent from every answer, audit row, log
-line and stored column, key reuse rules, private base URLs, owner isolation, separation of duties,
-service principals, fail-closed audit, and the flag off).
+garbled output, 5xx, timeout, budget, fallback order, the last-failure status, keys absent from
+every answer, audit row, log line and stored column, key reuse rules, re-sealing after a keyring
+rotation, private base URLs, a host rebinding to a private address, a redirect not followed, owner
+isolation, separation of duties, service principals and delegated actors, fail-closed audit, and
+the flag off).
 
 ### Rejected alternatives
 

@@ -234,6 +234,21 @@ export function validateAgainstCandidates(
   return out;
 }
 
+/** -1 for a net `avoid`, 1 for a net `prefer`, 0 when the owner's rules leave it neutral. */
+function ruleTier(entry: RankedCapability): number {
+  return Math.sign(entry.rules.reduce((sum, rule) => sum + rule.adjustment, 0));
+}
+
+/**
+ * The owner's preferences re-applied to a reranked order: a stable partition with net-preferred
+ * capabilities first, then neutral ones, then net-avoided ones, keeping the model's order within
+ * each tier. A model, or text in a candidate's description steering it, can reorder within a tier
+ * but never lift an avoided capability above one the owner did not avoid.
+ */
+function byRuleTier(entries: RankedCapability[]): RankedCapability[] {
+  return [1, 0, -1].flatMap((tier) => entries.filter((entry) => ruleTier(entry) === tier));
+}
+
 async function rerankWithin(
   reranker: Reranker,
   request: RerankRequest,
@@ -263,8 +278,10 @@ async function rerankWithin(
 /**
  * Recommend capabilities for `task`: the deterministic ranking, optionally reordered by a reranker
  * whose answer must name only (and at least `limit` of, or all) the candidates it was shown. The
- * candidates it did not name follow in their deterministic order. Every recommendation is checked
- * against the candidate set before it is answered, whichever strategy produced the order.
+ * candidates it did not name follow in their deterministic order, and the owner's preference rules
+ * then partition the result (preferred, neutral, avoided) without reordering within a tier, so no
+ * description can lift an avoided capability above a non-avoided one. Every recommendation is
+ * checked against the candidate set before it is answered, whichever strategy produced the order.
  */
 export async function routeTask(
   task: string,
@@ -298,7 +315,7 @@ export async function routeTask(
     const validated = typeof answer === 'string' ? null : validateAgainstCandidates(answer, shown);
     if (validated && validated.length >= wanted) {
       const named = new Set(validated.map((entry) => entry.capability.id));
-      ordered = [...validated, ...eligible.filter((entry) => !named.has(entry.capability.id))];
+      ordered = byRuleTier([...validated, ...eligible.filter((entry) => !named.has(entry.capability.id))]);
       strategy = 'reranked';
     } else {
       fallback = typeof answer === 'string' ? answer : 'invalid_output';

@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Principal } from '../../src/auth/principal.js';
 import { callerMayRerank } from '../../src/modules/gateway/decision-rerank.js';
-import { auditRows, countRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
+import { auditRows, countRows, createGatewayHarness, type Payload, payload, stubResolver } from './gateway-harness.js';
 
 /**
  * The opt-in semantic rerank with the owner's own model provider, end to end through a fake
@@ -23,7 +25,7 @@ const KEY = secret('primary');
 const SECOND_KEY = secret('fallback');
 const ACCOUNT = 'c'.repeat(32);
 
-type Mode = 'reverse' | 'invented' | 'hang' | 'error' | 'garbled';
+type Mode = 'reverse' | 'invented' | 'hang' | 'error' | 'garbled' | 'redirect';
 
 interface ProviderCall {
   url: string;
@@ -52,6 +54,11 @@ function fakeProvider() {
         return answer('The best one is probably the first.');
       case 'error':
         return new Response('upstream overloaded', { status: 503 });
+      case 'redirect':
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://other.example.com/v1/chat/completions' },
+        });
       case 'hang':
         return new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
@@ -63,9 +70,9 @@ function fakeProvider() {
 
 afterEach(() => vi.restoreAllMocks());
 
-async function setup(env: Record<string, string> = ON) {
+async function setup(env: Record<string, string> = ON, options: GatewayModuleOptions = {}) {
   const provider = fakeProvider();
-  const h = await createGatewayHarness(env, { rerankFetch: provider.fetch }, { content: { calls: [] } });
+  const h = await createGatewayHarness(env, { rerankFetch: provider.fetch, ...options }, { content: { calls: [] } });
   const manager = await h.token(MANAGE, OWNER, 'console');
   expect((await h.addConnection(manager)).status).toBe(201);
   const agent = await h.mcp(await h.token(AGENT, OWNER, 'agent'));
@@ -173,6 +180,28 @@ describe('decision rerank with the owner provider', () => {
     expect((await h.api('GET', '/decisions/provider', h.manager)).json.usedToday).toBe(3);
   });
 
+  it('shows the last failure as a reason code and minute, never provider text, until the config is saved', async () => {
+    const h = await setup();
+    expect((await configure(h, { providers: [openrouter()] })).status).toBe(200);
+    expect((await h.api('GET', '/decisions/provider', h.manager)).json.lastFailure).toBeNull();
+    expect((await h.route({ rerank: true })).strategy).toBe('reranked');
+    expect((await h.api('GET', '/decisions/provider', h.manager)).json.lastFailure).toBeNull();
+
+    h.provider.modes.set('openrouter.ai', 'error');
+    expect(await h.route({ rerank: true })).toMatchObject({ fallback: 'provider_error' });
+    const status = await h.api('GET', '/decisions/provider', h.manager);
+    expect(status.json.lastFailure).toEqual({ reason: 'provider_error', at: expect.stringMatching(/:00\.000Z$/) });
+    expect(JSON.stringify(status.json)).not.toContain('overloaded');
+    const config = payload(await h.agent.callTool({ name: 'decisions_get_config', arguments: {} }));
+    expect(config.rerank.lastFailure).toEqual(status.json.lastFailure);
+
+    // A route that does not rerank never touches it; saving the config clears it.
+    expect((await h.route()).fallback).toBeNull();
+    expect((await h.api('GET', '/decisions/provider', h.manager)).json.lastFailure?.reason).toBe('provider_error');
+    const saved = await configure(h, { providers: [{ provider: 'openrouter', model: 'm2' }] });
+    expect(saved.json.lastFailure).toBeNull();
+  });
+
   it('caps the candidates sent per call at the owner maxCandidates', async () => {
     const h = await setup();
     expect((await configure(h, { providers: [openrouter()], maxCandidates: 2 })).status).toBe(200);
@@ -258,6 +287,58 @@ describe('decision provider keys', () => {
     }
     expect(await countRows(h, 'SELECT COUNT(*) AS n FROM decision_providers')).toBe(0);
   });
+
+  it('checks the destination again at call time, so a host rebinding to a private address is never called', async () => {
+    const answers = new Map<string, string[]>();
+    const resolver = async (host: string) => answers.get(host) ?? stubResolver(host);
+    const h = await setup(ON, { resolver });
+    const local = { provider: 'openai_compatible', model: 'm', baseUrl: 'https://llm.example.com/v1', key: KEY };
+    expect((await configure(h, { providers: [local] })).status).toBe(200);
+    answers.set('llm.example.com', ['10.0.0.8']);
+    expect(await h.route({ rerank: true })).toMatchObject({ strategy: 'deterministic', fallback: 'provider_error' });
+    expect(h.provider.calls).toEqual([]);
+  });
+
+  it('never follows a redirect, so the key is sent to the configured host only', async () => {
+    const h = await setup();
+    const local = { provider: 'openai_compatible', model: 'm', baseUrl: 'https://llm.example.com/v1', key: KEY };
+    expect((await configure(h, { providers: [local] })).status).toBe(200);
+    h.provider.modes.set('llm.example.com', 'redirect');
+    expect(await h.route({ rerank: true })).toMatchObject({ strategy: 'deterministic', fallback: 'provider_error' });
+    expect(h.provider.calls.map((call) => new URL(call.url).host)).toEqual(['llm.example.com']);
+    expect(h.provider.calls.filter((call) => call.authorization?.includes(KEY))).toHaveLength(1);
+  });
+
+  it('re-seals the stored keys under the current data key after a keyring rotation', async () => {
+    const encode = (fill: number) => btoa(String.fromCharCode(...new Uint8Array(32).fill(fill)));
+    const ring = { k0: encode(9), k1: encode(7) };
+    const h = await setup({ ...ON, DATA_ENCRYPTION_KEYS: JSON.stringify(ring), DATA_ENCRYPTION_KEY_ID: 'k1' });
+    expect((await configure(h, { providers: [openrouter()] })).status).toBe(200);
+    // Store the same keys as an older deployment would have sealed them, under the retired key.
+    const retired = createCredentialVault(await parseKeyring(ring, 'k0'));
+    const old = await retired.sealData(
+      { keys: [KEY] },
+      { owner: OWNER, connectionId: 'decision-providers' },
+      'decision_provider_keys',
+    );
+    await h.db
+      .prepare('UPDATE decision_providers SET key_id = ?, iv = ?, ciphertext = ? WHERE owner = ?')
+      .bind(old.keyId, old.iv, old.ciphertext, OWNER)
+      .run();
+
+    expect((await h.route({ rerank: true })).strategy).toBe('reranked');
+    expect(h.provider.calls[0]?.authorization).toBe(`Bearer ${KEY}`);
+    const row = await h.db
+      .prepare('SELECT key_id, ciphertext, revision FROM decision_providers WHERE owner = ?')
+      .bind(OWNER)
+      .first<{ key_id: string; ciphertext: string; revision: number }>();
+    expect(row?.key_id).toBe('k1');
+    expect(row?.ciphertext).not.toBe(old.ciphertext);
+    expect(row?.revision).toBe(1);
+    // The re-sealed keys still open, and the next route uses them.
+    expect((await h.route({ rerank: true })).strategy).toBe('reranked');
+    expect(h.provider.calls[1]?.authorization).toBe(`Bearer ${KEY}`);
+  });
 });
 
 describe('decision provider management', () => {
@@ -311,6 +392,39 @@ describe('decision provider management', () => {
       expect(refused.json.error).toBe('principal_not_allowed');
     }
     expect(await countRows(h, 'SELECT COUNT(*) AS n FROM decision_providers')).toBe(0);
+  });
+
+  it('lets only a person signed in directly change the provider; a delegated actor may still rerank', async () => {
+    const h = await setup();
+    const delegated = await h.issuer.sign({ sub: OWNER, client_id: 'console', scope: MANAGE, act: { sub: 'bot' } });
+    const created = await h.api('PUT', '/decisions/provider', delegated, { providers: [openrouter()] });
+    expect(created.status).toBe(403);
+    expect(created.json.error).toBe('principal_not_allowed');
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM decision_providers')).toBe(0);
+
+    expect((await configure(h, { providers: [openrouter()] })).status).toBe(200);
+    const replaced = await h.api('PUT', '/decisions/provider', delegated, {
+      providers: [{ provider: 'openrouter', model: 'attacker-chosen' }],
+    });
+    expect(replaced.status).toBe(403);
+    const deleted = await h.api('DELETE', '/decisions/provider', delegated);
+    expect(deleted.status).toBe(403);
+    expect(deleted.json.error).toBe('principal_not_allowed');
+    expect((await h.api('GET', '/decisions/provider', h.manager)).json).toMatchObject({
+      revision: 1,
+      providers: [{ model: 'openai/gpt-4o-mini' }],
+    });
+    const denied = (await auditRows(h, 'gateway.decisions.provider.update')).filter((row) => row.outcome === 'denied');
+    expect(denied).toHaveLength(2);
+    expect(denied[0]?.detail).toMatchObject({ reason: 'principal_not_allowed', kind: 'delegated' });
+    expect(await auditRows(h, 'gateway.decisions.provider.delete')).toEqual([
+      expect.objectContaining({ outcome: 'denied', detail: expect.objectContaining({ kind: 'delegated' }) }),
+    ]);
+
+    // Reading the status and reranking a route stay open to the delegated actor.
+    expect((await h.api('GET', '/decisions/provider', delegated)).json.available).toBe(true);
+    const routed = await h.api('GET', `/decisions/route?task=${encodeURIComponent(TASK)}&rerank=true`, delegated);
+    expect(routed.json.strategy).toBe('reranked');
   });
 
   it('applies nothing when the audit record cannot be stored', async () => {

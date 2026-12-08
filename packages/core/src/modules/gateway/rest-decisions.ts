@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { canDecideApprovals } from '../../auth/principal.js';
 import { DecisionConfig } from '../../decisions/decision-config.js';
 import {
   chatCompletionsUrl,
@@ -249,6 +250,24 @@ async function resolveProviders(
   return { settings, keys, keysReplaced, expected };
 }
 
+/**
+ * Refuses a principal that is not a person acting directly ({@link canDecideApprovals}, the rule of
+ * deciding an approval and of webhook subscriptions): the provider decides where the person's task
+ * text is sent and what their account is billed, so a delegated actor (an agent acting for the
+ * person) may use a provider but never choose, change or remove one, and a service tenant routes
+ * deterministically and keeps none. The refusal is audited with the principal kind only.
+ */
+async function refuseNonPerson(c: ApiContext, action: string): Promise<Response | null> {
+  const { principal } = c.var;
+  if (canDecideApprovals(principal)) return null;
+  return refuseServicePrincipal(
+    c,
+    action,
+    'The rerank provider is chosen, changed and deleted by a person: use a management client signed in as a user, not a service principal or a delegated token',
+    { detail: { kind: principal.kind } },
+  );
+}
+
 const CONFLICT = 'The rerank provider config changed since that revision; read it again and retry';
 
 function registerProviderRoutes(api: Hono<ApiEnv>): void {
@@ -256,14 +275,8 @@ function registerProviderRoutes(api: Hono<ApiEnv>): void {
 
   api.put('/decisions/provider', async (c) => {
     const { gateway, principal } = c.var;
-    // Service tenants route with the defaults (see the decision config), so they keep no provider.
-    if (principal.kind === 'service') {
-      return refuseServicePrincipal(
-        c,
-        DECISION_PROVIDER_UPDATE_ACTION,
-        'A service principal routes deterministically and keeps no rerank provider; configure it as a person',
-      );
-    }
+    const refused = await refuseNonPerson(c, DECISION_PROVIDER_UPDATE_ACTION);
+    if (refused) return refused;
     const body = await readBody(c, DecisionProviderUpdateBody);
     if (body instanceof Response) return body;
     const resolved = await resolveProviders(c, body);
@@ -284,13 +297,8 @@ function registerProviderRoutes(api: Hono<ApiEnv>): void {
 
   api.delete('/decisions/provider', async (c) => {
     const { gateway, principal } = c.var;
-    if (principal.kind === 'service') {
-      return refuseServicePrincipal(
-        c,
-        DECISION_PROVIDER_DELETE_ACTION,
-        'A service principal keeps no rerank provider; there is nothing to delete',
-      );
-    }
+    const refused = await refuseNonPerson(c, DECISION_PROVIDER_DELETE_ACTION);
+    if (refused) return refused;
     if (!(await deleteProviders(gateway.db, gateway.audit, principal))) {
       return apiError(c, 404, 'not_found', 'No rerank provider is configured');
     }
