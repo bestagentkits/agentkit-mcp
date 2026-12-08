@@ -63,7 +63,10 @@ export function createDohResolver(options: DohResolverOptions = {}): Resolver {
     const url = new URL(endpoint);
     url.searchParams.set('name', hostname);
     url.searchParams.set('type', type);
-    const res = await fetchImpl(url.href, { headers: { accept: 'application/dns-json' }, signal, redirect: 'error' });
+    // `manual`, not `error`: Cloudflare Workers reject `redirect: 'error'` unless the fetch_redirect_error
+    // compatibility flag is set, which made every lookup fail there. A redirect is still never followed:
+    // its 3xx (or opaque redirect, status 0) is not ok and fails the lookup.
+    const res = await fetchImpl(url.href, { headers: { accept: 'application/dns-json' }, signal, redirect: 'manual' });
     if (!res.ok) throw new Error(`DoH HTTP ${res.status}`);
     return parseDohBody(await res.json(), type);
   }

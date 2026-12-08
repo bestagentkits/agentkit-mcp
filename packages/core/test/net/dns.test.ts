@@ -10,6 +10,8 @@ function stubDoh(byType: Record<string, () => Response | Promise<Response>>) {
     const url = new URL(String(input));
     expect(url.origin + url.pathname).toBe('https://cloudflare-dns.com/dns-query');
     expect(new Headers(init?.headers).get('accept')).toBe('application/dns-json');
+    // Workers refuse `redirect: 'error'` without a compatibility flag; redirects are refused as non-ok answers.
+    expect(init?.redirect).toBe('manual');
     const handler = byType[url.searchParams.get('type') ?? ''];
     if (!handler) throw new Error('unexpected type');
     return handler();
@@ -50,6 +52,7 @@ describe('createDohResolver', () => {
   it.each([
     ['SERVFAIL', () => dohAnswer(2)],
     ['HTTP error', () => new Response('nope', { status: 502 })],
+    ['redirect', () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/' } })],
     ['non-JSON body', () => new Response('<html>')],
     ['malformed A record', () => dohAnswer(0, [{ type: 1, data: '999.1.1.1' }])],
     ['network error', () => Promise.reject(new TypeError('fetch failed'))],
