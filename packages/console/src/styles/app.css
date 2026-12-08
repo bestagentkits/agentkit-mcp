@@ -1137,6 +1137,11 @@ main > .panel-head {
     padding: 0 var(--ak-space-3);
   }
 
+  .brand,
+  .theme-field select {
+    min-height: var(--ak-control-height-lg);
+  }
+
   .sidenav > ul {
     position: static;
   }
