@@ -117,6 +117,7 @@ export const API_ERROR_CODES = [
     'fingerprint_mismatch',
     'invalid_cursor',
     'observability_disabled',
+    'view_disabled',
     // Attention Inbox.
     'invalid_transition',
     'invalid_setting',

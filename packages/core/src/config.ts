@@ -74,6 +74,13 @@ export interface GatewayConfig {
    */
   observabilityEnabled: boolean;
   /**
+   * `OBSERVABILITY_OPERATOR_SUBJECTS`: the AgentKit user ids (1 to
+   * {@link MAX_OBSERVABILITY_OPERATOR_SUBJECTS}) who may read the instance operator diagnostics view
+   * with a token holding `observability:operator`. Absent, the default, means no one may: the view
+   * answers `404 view_disabled` and the scope is not advertised. Needs `OBSERVABILITY_ENABLED`.
+   */
+  observabilityOperatorSubjects?: string[];
+  /**
    * `CONSOLE_ENABLED`: serve the web management console under `/console` (static shell, browser
    * session and the session-bound proxy to `/api/v1`). Off by default; needs the gateway module and
    * `DATA_ENCRYPTION_KEYS`, which seal the browser session. Off means every `/console` path is 404.
@@ -452,10 +459,45 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (gatewayClient) config.gatewayClient = gatewayClient;
   const ema = parseEma(env, config);
   if (ema) config.ema = ema;
+  const operators = parseOperatorSubjects(env, config);
+  if (operators) config.observabilityOperatorSubjects = operators;
   return config;
 }
 
-/** An AgentKit subject in `EMA_ADMIN_SUBJECTS`: one id without whitespace, control characters or commas. */
+/** Most `OBSERVABILITY_OPERATOR_SUBJECTS` entries. */
+export const MAX_OBSERVABILITY_OPERATOR_SUBJECTS = 20;
+
+/**
+ * The operators of the instance diagnostics view: off unless `OBSERVABILITY_OPERATOR_SUBJECTS` names
+ * at least one subject, and then it needs `OBSERVABILITY_ENABLED`, so a half-configured instance
+ * fails at startup. Errors name the setting and entry positions, never values.
+ */
+function parseOperatorSubjects(env: Record<string, string | undefined>, config: GatewayConfig): string[] | undefined {
+  const subjects = [...new Set(csv(env.OBSERVABILITY_OPERATOR_SUBJECTS))];
+  if (subjects.length === 0) return undefined;
+  if (!config.observabilityEnabled) {
+    throw new Error('OBSERVABILITY_OPERATOR_SUBJECTS is set but OBSERVABILITY_ENABLED is not true');
+  }
+  if (config.authMode === 'disabled') {
+    throw new Error('OBSERVABILITY_OPERATOR_SUBJECTS cannot be combined with AUTH_MODE=disabled');
+  }
+  if (subjects.length > MAX_OBSERVABILITY_OPERATOR_SUBJECTS) {
+    throw new Error(`OBSERVABILITY_OPERATOR_SUBJECTS allows at most ${MAX_OBSERVABILITY_OPERATOR_SUBJECTS} entries`);
+  }
+  for (const [position, subject] of subjects.entries()) {
+    if (!EMA_ADMIN_SUBJECT.test(subject)) {
+      throw new Error(
+        `OBSERVABILITY_OPERATOR_SUBJECTS entry ${position + 1} must be one subject id without whitespace`,
+      );
+    }
+  }
+  return subjects;
+}
+
+/**
+ * An AgentKit subject in `EMA_ADMIN_SUBJECTS` or `OBSERVABILITY_OPERATOR_SUBJECTS`: one id without
+ * whitespace, control characters or commas.
+ */
 const EMA_ADMIN_SUBJECT = /^[^\s\p{Cc},]{1,128}$/u;
 /** Most `EMA_ADMIN_SUBJECTS` entries. */
 export const MAX_EMA_ADMIN_SUBJECTS = 20;

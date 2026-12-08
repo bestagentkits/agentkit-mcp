@@ -1755,3 +1755,151 @@ describe('enterprise-managed authorization: what an enterprise principal reaches
     expect(JSON.stringify(scoped)).not.toMatch(/other|secret_tool/);
   });
 });
+
+describe('enterprise-managed authorization: tenant diagnostics view', () => {
+  const TENANT = 'observability:tenant';
+
+  /** Two organizations; each member calls a tool through their organization and user-1 also directly. */
+  async function tenantSetup() {
+    const t = await emaHarness({ env: { OBSERVABILITY_ENABLED: 'true' } });
+    const { h, idps } = t;
+    const orgA = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice@acme',
+      user: 'user-1',
+    });
+    const orgB = await setUpOrg(t, idps.b, {
+      admin: 'admin-b',
+      name: 'globex',
+      clientId: 'globex-agent',
+      enterpriseSubject: 'bob@globex',
+      user: 'user-2',
+    });
+    await addConnections(t, 'user-1');
+    await addConnections(t, 'user-2');
+    const alice = await accessToken(t, idps.a, orgA, 'alice@acme');
+    const bob = await accessToken(t, idps.b, orgB, 'bob@globex');
+    for (const bearer of [alice, bob, await h.token(AGENT, 'user-1')]) {
+      const agent = await h.mcp(bearer);
+      const echo = await agent.callTool({
+        name: 'mcp_call_tool',
+        arguments: { server: 'upstream', tool: 'echo', arguments: { text: 'hi' } },
+      });
+      expect(echo.isError).not.toBe(true);
+    }
+    return { ...t, orgA, orgB, alice };
+  }
+
+  const orgRows = async (h: EmaHarness['h'], orgId: string) =>
+    (await countRows(h, 'SELECT COUNT(*) AS n FROM audit_events WHERE enterprise LIKE ?', `org:${orgId}/%`)) ?? 0;
+
+  it("shows an admin only what their own organization's grants did for its active members", async () => {
+    const { h, orgA, orgB } = await tenantSetup();
+    const adminA = await h.token(TENANT, 'admin-a', 'console');
+    const adminB = await h.token(TENANT, 'admin-b', 'console');
+
+    const audit = await h.api('GET', `/observability/tenant/${orgA.orgId}/audit?limit=100`, adminA);
+    expect(audit.status).toBe(200);
+    expect(audit.headers.get('cache-control')).toBe('no-store');
+    const items = audit.json.items as { principal: { kind: string; enterprise: string | null } }[];
+    expect(items.length).toBeGreaterThan(0);
+    // Exactly the organization's rows: none of user-1's direct activity, none of the other organization.
+    expect(items).toHaveLength(await orgRows(h, orgA.orgId));
+    for (const item of items) {
+      expect(item.principal.kind).toBe('enterprise');
+      expect(item.principal.enterprise?.startsWith(`org:${orgA.orgId}/link:${orgA.linkId}/grant:`)).toBe(true);
+    }
+    expect(
+      await countRows(
+        h,
+        "SELECT COUNT(*) AS n FROM audit_events WHERE subject = 'user-1' AND enterprise IS NULL AND action = 'gateway.tool.invoke'",
+      ),
+    ).toBeGreaterThan(0);
+    expect(JSON.stringify(audit.json)).not.toContain(orgB.orgId);
+
+    const overview = await h.api('GET', `/observability/tenant/${orgA.orgId}/overview`, adminA);
+    expect(overview.status).toBe(200);
+    expect(overview.json).toMatchObject({
+      schema: 'diagnostics/v1',
+      organization: { id: orgA.orgId, name: 'acme', disabled: false },
+      members: { active: 1, pending: 0 },
+      outcomes: { total: await orgRows(h, orgA.orgId) },
+    });
+    // No process-wide figure is part of a tenant answer.
+    expect(overview.json).not.toHaveProperty('telemetry');
+    expect(JSON.stringify(overview.json)).not.toContain('"scope":"process"');
+
+    // Another admin's organization answers exactly like a missing one, on every route.
+    for (const path of ['overview', 'audit']) {
+      const foreign = await h.api('GET', `/observability/tenant/${orgB.orgId}/${path}`, adminA);
+      const missing = await h.api('GET', `/observability/tenant/${crypto.randomUUID()}/${path}`, adminA);
+      expect(foreign.status).toBe(404);
+      expect(foreign.json).toEqual(missing.json);
+    }
+    const own = await h.api('GET', `/observability/tenant/${orgB.orgId}/audit?limit=100`, adminB);
+    expect(own.json.items).toHaveLength(await orgRows(h, orgB.orgId));
+    expect(JSON.stringify(own.json)).not.toContain(orgA.orgId);
+    expect(JSON.stringify(own.json)).not.toContain('user-1');
+  });
+
+  it('serves the same rows through separate tools, and a cursor of one organization never opens another', async () => {
+    const { h, orgA, orgB } = await tenantSetup();
+    const adminA = await h.token(TENANT, 'admin-a', 'console');
+    const client = await h.mcp(adminA);
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    expect(names).toEqual(
+      expect.arrayContaining(['observability_tenant_get_overview', 'observability_tenant_search_audit']),
+    );
+    // Separate from the person's own view: a tenant token gets none of the observability:read tools.
+    expect(names).not.toContain('observability_get_overview');
+    expect(names).not.toContain('observability_search_audit');
+
+    const rest = await h.api('GET', `/observability/tenant/${orgA.orgId}/audit?limit=1`, adminA);
+    const tool = payload(
+      await client.callTool({ name: 'observability_tenant_search_audit', arguments: { orgId: orgA.orgId, limit: 1 } }),
+    );
+    expect(tool.items).toEqual(rest.json.items);
+    expect(rest.json.nextCursor).toEqual(expect.any(String));
+    const foreign = payload(
+      await client.callTool({ name: 'observability_tenant_get_overview', arguments: { orgId: orgB.orgId } }),
+    );
+    expect(foreign.error.code).toBe('not_found');
+
+    // A tenant cursor opens neither in the person's own Audit Explorer nor for another organization.
+    const cursor = encodeURIComponent(rest.json.nextCursor as string);
+    const person = await h.api(
+      'GET',
+      `/observability/audit?cursor=${cursor}`,
+      await h.token('observability:read', 'admin-a'),
+    );
+    expect(person.status).toBe(400);
+    expect(person.json.error).toBe('invalid_cursor');
+    const adminB = await h.token(TENANT, 'admin-b', 'console');
+    const other = await h.api('GET', `/observability/tenant/${orgB.orgId}/audit?cursor=${cursor}`, adminB);
+    expect(other.json.error).toBe('invalid_cursor');
+  });
+
+  it('refuses the enterprise principal, a member, and drops a member who unlinks', async () => {
+    const { h, orgA, alice } = await tenantSetup();
+    // An enterprise token never holds the scope, whatever its organization's role grants.
+    const enterprise = await h.api('GET', `/observability/tenant/${orgA.orgId}/overview`, alice);
+    expect(enterprise.status).toBe(403);
+    expect(enterprise.json.error).toBe('insufficient_scope');
+    // A linked member holding the scope is not the organization's admin.
+    const member = await h.api('GET', `/observability/tenant/${orgA.orgId}/overview`, await h.token(TENANT, 'user-1'));
+    expect(member.status).toBe(403);
+    expect(member.json.error).toBe('principal_not_allowed');
+
+    expect(
+      (await h.api('DELETE', `/ema/links/${orgA.linkId}`, await h.token(MANAGE, 'user-1', 'console'))).status,
+    ).toBe(200);
+    const adminA = await h.token(TENANT, 'admin-a', 'console');
+    const after = await h.api('GET', `/observability/tenant/${orgA.orgId}/audit`, adminA);
+    expect(after.status).toBe(200);
+    expect(after.json.items).toEqual([]);
+    const overview = await h.api('GET', `/observability/tenant/${orgA.orgId}/overview`, adminA);
+    expect(overview.json).toMatchObject({ members: { active: 0 }, outcomes: { total: 0 } });
+  });
+});

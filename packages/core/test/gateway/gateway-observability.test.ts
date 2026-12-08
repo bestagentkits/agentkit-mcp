@@ -466,6 +466,11 @@ describe('observability surface: audit explorer', () => {
       auditRetentionDays: 90,
       diagnosticRetentionDays: 5,
     });
+    const { droppedSecurityRecords, droppedDiagnosticRecords, since } = health.json.recording;
+    for (const count of [droppedSecurityRecords, droppedDiagnosticRecords]) {
+      expect(count === 0 || Number.isInteger(Math.log10(count))).toBe(true);
+    }
+    expect(Date.parse(since) % 3_600_000).toBe(0);
   });
 
   it('answers the route with observability_disabled when the flag is off', async () => {

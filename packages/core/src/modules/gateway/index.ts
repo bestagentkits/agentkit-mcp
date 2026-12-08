@@ -44,6 +44,7 @@ import { registerCallTool } from './meta-call-tool.js';
 import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { type RetentionWindows, registerObservabilityTools } from './observability-tools.js';
+import { registerOperatorViewTools, registerTenantViewTools, viewServed } from './observability-view-tools.js';
 import {
   auditRateLimited,
   createRateLimiter,
@@ -582,11 +583,24 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
   const module: GatewayModuleWithMaintenance = {
     id: 'gateway',
     description: 'MCP over MCP: policy-governed discovery and invocation of connected upstream MCP tools',
-    scopes: [SCOPES.mcpDiscover, SCOPES.mcpInvoke, SCOPES.mcpManage, SCOPES.observabilityRead],
-    // observability:read is enforced and advertised only with OBSERVABILITY_ENABLED, so an instance
-    // never advertises a scope its authorization server may not issue yet.
+    scopes: [
+      SCOPES.mcpDiscover,
+      SCOPES.mcpInvoke,
+      SCOPES.mcpManage,
+      SCOPES.observabilityRead,
+      SCOPES.observabilityTenant,
+      SCOPES.observabilityOperator,
+    ],
+    // observability:read is enforced and advertised only with OBSERVABILITY_ENABLED, and the tenant
+    // and operator view scopes only while their view is served (EMA_ENABLED, or named operators), so
+    // an instance never advertises a scope its authorization server may not issue yet.
     scopesFor: (config) =>
-      module.scopes.filter((scope) => scope !== SCOPES.observabilityRead || config.observabilityEnabled),
+      module.scopes.filter((scope) => {
+        if (scope === SCOPES.observabilityRead) return config.observabilityEnabled;
+        if (scope === SCOPES.observabilityTenant) return viewServed(config, 'tenant');
+        if (scope === SCOPES.observabilityOperator) return viewServed(config, 'operator');
+        return true;
+      }),
     // A service principal works in its own tenant (its client ID), never its owner's rows, and the
     // invocation path refuses it human approval; see invokeTool and the approval service.
     servicePrincipals: true,
@@ -612,6 +626,14 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {
         registerObservabilityTools(server, principal, context, retentionOf(services.config));
+      }
+      // The tenant and operator views: separate tools behind their own scopes, never mixed into the
+      // person's own; each call also checks that the instance names the caller for the view.
+      if (viewServed(services.config, 'tenant') && hasScope(principal, SCOPES.observabilityTenant)) {
+        registerTenantViewTools(server, principal, context, retentionOf(services.config));
+      }
+      if (viewServed(services.config, 'operator') && hasScope(principal, SCOPES.observabilityOperator)) {
+        registerOperatorViewTools(server, principal, context, retentionOf(services.config));
       }
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
