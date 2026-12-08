@@ -462,12 +462,14 @@
     },
     {
       "host": "Claude Code",
-      "version": null,
+      "version": "Claude desktop app 18.35363.2, Code tab",
       "direction": "client",
       "cells": {
         "modern": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "verified",
+          "evidence": [],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"],
+          "note": "Run from the Code tab of the Claude desktop app through the claude.ai connector; the CLI `claude mcp add` path was not run"
         },
         "legacy": {
           "status": "not verified here",
@@ -478,12 +480,16 @@
           "evidence": []
         },
         "compatTools": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "verified",
+          "evidence": [],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"],
+          "note": "Run from the Code tab of the Claude desktop app through the claude.ai connector; the CLI `claude mcp add` path was not run"
         },
         "oauth": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "partial",
+          "evidence": ["docs/phase-0-evidence.md"],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"],
+          "note": "Tokens from the claude.ai OAuth client are accepted; the sign-in was the connector's own, so the CLI's 401 challenge and sign-in were not run"
         }
       },
       "connect": [
@@ -503,16 +509,20 @@
           "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545"]
         },
         "legacy": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "partial",
+          "evidence": ["docs/phase-0-evidence.md"],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"],
+          "note": "Connector management uses 2025-11-25 for notifications/initialized, resources/list and prompts/list; no legacy tools/call seen"
         },
         "nativeSkills": {
           "status": "not verified here",
-          "evidence": []
+          "evidence": [],
+          "note": "In the logged windows the host sent no skills/list or skills/get (it sent resources/list) and read skills through the compat tools"
         },
         "compatTools": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "verified",
+          "evidence": [],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7512082498"]
         },
         "oauth": {
           "status": "verified",
