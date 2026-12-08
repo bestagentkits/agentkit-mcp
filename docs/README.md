@@ -1,0 +1,22 @@
+# Documentation
+
+Code, tests and configuration own what the gateway does and how. These documents explain why and
+point to the owning source. Start with the root [README](../README.md) for what works today.
+
+| Question                                                  | Read                                                          |
+| --------------------------------------------------------- | ------------------------------------------------------------- |
+| What can go wrong, what is mitigated, what is still open? | [Threat model](threat-model.md)                               |
+| Which token and scope does an operation need?             | [Auth contract and scope registry](auth-contract.md)          |
+| What does the management API accept and answer?           | [OpenAPI 3.1 contract](openapi.yaml)                          |
+| What does each usage figure count, in which unit?         | [Usage data dictionary](usage-data-dictionary.md)             |
+| How is the web console built, served and themed?          | [Web console](console.md)                                     |
+| Which hosts and clients are known to work?                | [Support matrix](support-matrix.md)                           |
+| Which extensions and protocol eras are bridged, tested?   | [Compatibility matrix](conformance/compatibility-matrix.json) |
+| How does Build with AK on the gateway match the old MCP?  | [Build with AK compatibility](build-with-ak-compatibility.md) |
+| Why is the architecture shaped this way?                  | [Architecture decisions](adr/)                                |
+| How do I report a vulnerability?                          | [SECURITY.md](../SECURITY.md)                                 |
+
+## Records
+
+[Phase 0 evidence report](phase-0-evidence.md) is a dated snapshot of the evidence gathered for
+the Phase 0 go/no-go review. It is not current authority; re-run its checks before relying on it.

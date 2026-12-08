@@ -1,0 +1,863 @@
+import * as z from 'zod/v4';
+import type { ArtifactErrorCode } from '../artifacts/artifact-service.js';
+import { ARTIFACT_MIME_TYPES } from '../artifacts/content-inspection.js';
+import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
+import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
+import type { ApprovalFailure } from '../policy/approvals.js';
+import { JOB_STATUSES } from '../tasks/job-store.js';
+import type { ConnectionStoreErrorCode } from '../upstream/connection-model.js';
+import type { OAuthFlowErrorCode } from '../upstream/oauth-http.js';
+import type { UpstreamErrorCode } from '../upstream/upstream-error.js';
+
+/**
+ * Response and documentation schemas of the `/api/v1` management API. Request bodies are the zod
+ * schemas the routes validate with (exported from `modules/gateway/rest-*.ts`); responses are built
+ * by the view functions in `modules/gateway/views.ts`, and `test/openapi.test.ts` checks at compile
+ * time that each view and its schema here have the same fields. Response objects stay open
+ * (additional properties allowed) so adding a field is not a breaking change for clients.
+ */
+
+const timestamp = () => z.number().int().describe('Unix time in milliseconds');
+const objectRecord = () => z.record(z.string(), z.unknown());
+
+/** Every value `{ "error": <code> }` of a management API error envelope can carry. */
+const exhaustive =
+  <T extends string>() =>
+  <const L extends readonly T[]>(list: L & ([Exclude<T, L[number]>] extends [never] ? unknown : never)) =>
+    list;
+
+/** Codes a connection store refusal answers with. */
+export const CONNECTION_STORE_CODES = exhaustive<ConnectionStoreErrorCode>()([
+  'invalid_name',
+  'invalid_url',
+  'invalid_update',
+  'name_taken',
+  'limit_reached',
+  'not_found',
+]);
+/** Codes of the upstream OAuth flow (start, callback, complete). */
+export const OAUTH_FLOW_CODES = exhaustive<OAuthFlowErrorCode>()([
+  'discovery_failed',
+  'unsupported_server',
+  'client_registration_failed',
+  'client_required',
+  'invalid_state',
+  'issuer_mismatch',
+  'authorization_denied',
+  'token_request_failed',
+  'invalid_grant',
+  'invalid_client',
+  'unauthorized_client',
+  'too_many_pending',
+  'blocked_destination',
+]);
+/** Codes of a failed upstream operation (test, refresh). */
+export const UPSTREAM_CODES = exhaustive<UpstreamErrorCode>()([
+  'auth_required',
+  'blocked_destination',
+  'transport_error',
+  'timeout',
+  'renewal_busy',
+  'cancelled',
+  'protocol_error',
+  'too_large',
+  'tool_error',
+]);
+/** Codes an approval decision is refused with. */
+export const APPROVAL_FAILURE_CODES = exhaustive<ApprovalFailure>()([
+  'not_found',
+  'self_approval',
+  'principal_not_allowed',
+  'not_pending',
+  'not_approved',
+  'expired',
+  'mismatch',
+]);
+/** Codes an artifact operation or transfer is refused with. */
+export const ARTIFACT_CODES = exhaustive<ArtifactErrorCode>()([
+  'artifact_not_found',
+  'artifact_quota_exceeded',
+  'invalid_intent',
+  'artifact_upload_used',
+  'artifact_too_large',
+  'artifact_size_mismatch',
+  'artifact_digest_mismatch',
+  'artifact_refused',
+  'artifact_not_uploaded',
+  'artifact_integrity_failed',
+  'artifact_not_ready',
+  'transfer_host_not_allowed',
+  'transfer_failed',
+  'storage_unavailable',
+  'rate_limited',
+  'invalid_request',
+]);
+/** Destination checks run on a new connection's URL before it is stored. */
+export const DESTINATION_CODES = ['blocked_destination', 'insecure_scheme', 'dns_failed'] as const;
+
+/** Every machine-readable error code the management API and its gate answer with. */
+export const API_ERROR_CODES = [
+  ...new Set([
+    // Authentication, authorization and request gate.
+    'invalid_token',
+    'insufficient_scope',
+    'separation_of_duties',
+    'principal_not_allowed',
+    'forbidden_host',
+    'forbidden_origin',
+    'temporarily_unavailable',
+    // Request validation.
+    'invalid_request',
+    'payload_too_large',
+    'not_found',
+    'invalid_config',
+    'invalid_target',
+    'invalid_credential',
+    'fingerprint_required',
+    'fingerprint_mismatch',
+    'invalid_cursor',
+    'observability_disabled',
+    'view_disabled',
+    // Attention Inbox.
+    'invalid_transition',
+    'invalid_setting',
+    // Diagnostics sharing.
+    'share_ended',
+    'share_unavailable',
+    // Limits.
+    'limit_reached',
+    'rate_limited',
+    // MCP Events webhooks.
+    'challenge_failed',
+    // Exposure profiles.
+    'invalid_name',
+    ...Object.keys(PROFILE_WRITE_FAILURES),
+    // Domain refusals.
+    ...CONNECTION_STORE_CODES,
+    ...DESTINATION_CODES,
+    ...APPROVAL_FAILURE_CODES,
+    ...OAUTH_FLOW_CODES,
+    ...UPSTREAM_CODES,
+    // Background jobs.
+    'connection_disabled',
+    'idempotency_conflict',
+    'job_expired',
+    'job_finished',
+    // Skill library.
+    ...SKILL_LIBRARY_CODES,
+    // Artifacts.
+    'artifacts_unavailable',
+    ...ARTIFACT_CODES,
+    // Enterprise-Managed Authorization.
+    'issuer_taken',
+    'unknown_role',
+    'invalid_link_code',
+    'consent_mismatch',
+    // Upstream OAuth renewal.
+    'not_oauth',
+    'authorization_required',
+    'renewal_failed',
+    // Server side.
+    'renewal_busy',
+    'import_failed',
+    'gateway_unavailable',
+    'storage_unavailable',
+    'audit_unavailable',
+    'internal_error',
+    'unavailable',
+  ]),
+].sort();
+
+export const ErrorCode = z
+  .enum(API_ERROR_CODES as [string, ...string[]])
+  .describe('Machine-readable error code; the operation lists the codes it can answer with in x-error-codes');
+
+export const ErrorEnvelope = z
+  .object({
+    error: ErrorCode,
+    message: z.string().describe('Gateway-written explanation and next step; never carries a credential'),
+    retryAfter: z
+      .number()
+      .int()
+      .optional()
+      .describe('Seconds to wait before retrying (with `rate_limited`, next to the Retry-After header)'),
+  })
+  .describe('Management API error envelope');
+
+export const OAuthErrorBody = z
+  .object({ error: z.string(), error_description: z.string().optional() })
+  .describe(
+    'RFC 6750 error from the bearer-token gate: `invalid_token` (401) or `temporarily_unavailable` (503, issuer keys unreachable)',
+  );
+
+export const GatewayErrorBody = z
+  .object({ error: z.object({ code: ErrorCode, message: z.string().optional() }) })
+  .describe(
+    'Error from the shared HTTP gate, outside the management API envelope: `forbidden_host`, `forbidden_origin`, `storage_unavailable`, `unavailable`',
+  );
+
+export const CredentialInput = z
+  .discriminatedUnion('type', [
+    z.object({ type: z.literal('none') }).strict(),
+    z
+      .object({
+        type: z.literal('api_key'),
+        headers: z
+          .record(z.string().max(64), z.string().max(4096))
+          .describe('Exactly one header, for example {"Authorization": "Bearer ..."}'),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal('headers'),
+        headers: z.record(z.string().max(64), z.string().max(4096)).describe('1 to 16 headers, 8 KiB in total'),
+      })
+      .strict(),
+  ])
+  .describe(
+    'Upstream credential, sealed at rest and never returned. `oauth` credentials are created only by the OAuth flow',
+  );
+
+export const RefreshSummary = z.object({
+  total: z.number().int(),
+  added: z.number().int(),
+  changed: z.number().int().describe('Tools whose fingerprint changed'),
+  quarantined: z.number().int().describe('Tools quarantined after this refresh'),
+  removed: z
+    .number()
+    .int()
+    .describe(
+      'Tools no longer listed upstream, now stale, or now marked app-only by MCP Apps and deleted from the catalog',
+    ),
+  skipped: z.number().int().describe('Definitions skipped for an invalid or duplicate name'),
+});
+
+export const ConnectionView = z.object({
+  id: z.string(),
+  name: z.string(),
+  url: z.string().describe('Stored URL, with credential-like query values redacted'),
+  authType: z.enum(['none', 'api_key', 'headers', 'oauth']),
+  status: z.enum(['pending', 'connected', 'auth_required', 'error']),
+  enabled: z.boolean(),
+  trustAnnotations: z
+    .boolean()
+    .describe("The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"),
+  autoApproveContent: z
+    .boolean()
+    .describe(
+      'Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)',
+    ),
+  negotiatedVersion: z.string().nullable(),
+  serverInfo: objectRecord().nullable(),
+  lastError: z.string().nullable(),
+  lastRefreshedAt: timestamp().nullable(),
+  createdAt: timestamp(),
+  updatedAt: timestamp(),
+});
+
+export const OAuthGrantSummary = z.object({
+  issuer: z.string(),
+  resource: z.string(),
+  scope: z.string().nullable(),
+  expiresAt: timestamp().nullable(),
+  refreshable: z.boolean(),
+  registration: z.enum(['preregistered', 'metadata_document', 'dynamic']),
+  obtainedAt: timestamp(),
+});
+
+export const ConnectionHealth = z.object({
+  status: ConnectionView.shape.status,
+  enabled: z.boolean(),
+  lastSuccessAt: timestamp().nullable(),
+  lastErrorAt: timestamp().nullable(),
+  lastErrorCode: z.string().nullable(),
+  lastError: z.string().nullable(),
+  lastRefreshedAt: timestamp().nullable(),
+  negotiatedVersion: z.string().nullable(),
+  auth: z.object({ type: ConnectionView.shape.authType, oauth: OAuthGrantSummary.optional() }),
+  hint: z.string().nullable().describe('Next step, naming the exact route when one applies'),
+});
+
+export const ToolDetail = z.object({
+  connectionId: z.string(),
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  inputSchema: objectRecord(),
+  outputSchema: objectRecord().nullable(),
+  annotations: objectRecord().nullable(),
+  fingerprint: z.string(),
+  approvedFingerprint: z
+    .string()
+    .nullable()
+    .describe('The approved fingerprint; null until approved and while on hold'),
+  hold: z
+    .enum(['tool', 'connection'])
+    .nullable()
+    .describe(
+      'Set while a manager quarantined it (`tool`: this tool alone, `connection`: its whole connection); approving the reviewed current fingerprint releases it',
+    ),
+  revision: z.number().int(),
+  risk: z.string(),
+  state: z.string(),
+  enabled: z.boolean(),
+  discoveredAt: timestamp(),
+});
+
+const ResourceDefinition = z.object({
+  uri: z.string(),
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  mimeType: z.string().nullable(),
+  size: z.number().int().nullable(),
+});
+
+const ResourceTemplateDefinition = z.object({
+  uriTemplate: z.string(),
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  mimeType: z.string().nullable(),
+});
+
+const PromptDefinition = z.object({
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  arguments: z.array(z.object({ name: z.string(), description: z.string().nullable(), required: z.boolean() })),
+});
+
+export const CatalogItemView = z.object({
+  connectionId: z.string(),
+  connection: z.string().describe('Name of the connection'),
+  kind: z.enum(['resource', 'resource_template', 'prompt']),
+  key: z.string().describe('The resource URI, the URI template or the prompt name, as the upstream lists it'),
+  state: z
+    .enum(['active', 'quarantined', 'stale'])
+    .describe('`quarantined` until its current fingerprint is approved; `stale` once the upstream stops listing it'),
+  fingerprint: z.string(),
+  approved: z.boolean().describe('Whether the current fingerprint is the approved one'),
+  hold: z
+    .enum(['connection'])
+    .nullable()
+    .describe(
+      'Set while a quarantine of its whole connection holds it; approving the reviewed current fingerprint releases it',
+    ),
+  definition: z
+    .union([ResourceDefinition, ResourceTemplateDefinition, PromptDefinition])
+    .describe('The sanitized definition the gateway stores (credential values removed)'),
+  discoveredAt: timestamp(),
+});
+
+export const ApprovalView = z.object({
+  id: z.string(),
+  status: z.enum(['pending', 'approved', 'denied', 'consumed', 'expired']),
+  connectionId: z.string(),
+  toolName: z.string(),
+  fingerprint: z.string(),
+  argsDigest: z.string(),
+  requesterClientId: z.string(),
+  decidedByClientId: z.string().nullable(),
+  createdAt: timestamp(),
+  expiresAt: timestamp(),
+  decidedAt: timestamp().nullable(),
+  consumedAt: timestamp().nullable(),
+});
+
+export const EventSubscriptionView = z.object({
+  id: z.string(),
+  url: z
+    .string()
+    .describe(
+      "The https endpoint with its path and query redacted: scheme, host and port, then `/REDACTED` when a path or query was left out (either may carry the receiver's token). Only the creation response shows the full URL",
+    ),
+  types: z.array(z.string()),
+  status: z
+    .enum(['pending_verification', 'active'])
+    .describe('Nothing is delivered until the endpoint passes the verification challenge'),
+  createdAt: timestamp(),
+  verifiedAt: timestamp().nullable(),
+  lastDeliveryAt: timestamp().nullable(),
+  lastErrorCode: z.string().nullable().describe('Code of the last failed verification or delivery attempt'),
+});
+
+export const EventDeliveryView = z.object({
+  id: z.string().describe('The Standard Webhooks `webhook-id`, the same on every retry'),
+  eventId: z.string(),
+  type: z.string(),
+  status: z.enum(['pending', 'delivered', 'dead', 'cancelled']),
+  attempts: z.number().int(),
+  nextAttemptAt: timestamp(),
+  lastStatus: z.number().int().nullable().describe('HTTP status of the last attempt, when one was answered'),
+  lastErrorCode: z.string().nullable(),
+  createdAt: timestamp(),
+  deliveredAt: timestamp().nullable(),
+  expiresAt: timestamp(),
+});
+
+export const EventTypeView = z.object({
+  type: z.string(),
+  version: z.number().int(),
+  description: z.string(),
+  dataFields: z.array(z.string()),
+});
+
+export const PolicyView = z.object({
+  id: z.string(),
+  level: z.enum(['user', 'connection', 'tool']),
+  target: z.string(),
+  action: z.enum(['discover', 'invoke']),
+  effect: z.enum(['allow', 'deny', 'approve']),
+  createdAt: timestamp(),
+});
+
+export const ProfileView = z.object({
+  id: z.string().nullable().describe('Null for the built-in default profile'),
+  name: z.string(),
+  builtIn: z.boolean().describe('The built-in default, used while the owner stores no default'),
+  isDefault: z.boolean(),
+  mode: z.enum(['on_demand', 'direct', 'hybrid']),
+  hybridLimit: z.number().int(),
+  connections: z.array(z.string()).nullable().describe('Connection ids in scope, or null for every connection'),
+  tools: z.array(z.string()).nullable().describe('`<connectionId>/<toolName>` allow list, or null for every tool'),
+  pinned: z.array(z.string()).describe('`<connectionId>/<toolName>` tools hybrid mode always exposes'),
+  revision: z
+    .number()
+    .int()
+    .describe('Raised by every change (0 for the built-in default); send it back to refuse a change on a stale read'),
+  createdAt: timestamp().nullable(),
+  updatedAt: timestamp().nullable(),
+});
+
+const nextOffset = () => z.number().int().nullable().describe('Offset of the next page, or null on the last page');
+
+export const ConnectionList = z.object({
+  items: z.array(ConnectionView),
+  total: z.number().int(),
+  nextOffset: nextOffset(),
+});
+export const ConnectionEnvelope = z.object({ connection: ConnectionView });
+export const HealthEnvelope = z.object({ health: ConnectionHealth });
+export const OperationFailure = z.object({ code: z.string(), message: z.string() });
+const connectionWarnings = () =>
+  z
+    .array(z.string())
+    .optional()
+    .describe(
+      'Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools',
+    );
+export const ConnectionSetupResult = z
+  .object({
+    connection: ConnectionView,
+    catalog: RefreshSummary.optional().describe('Present when the test and the catalog refresh succeeded'),
+    error: OperationFailure.optional().describe('Present when the test or the refresh failed'),
+    warnings: connectionWarnings(),
+  })
+  .describe('A stored connection with the outcome of its test and catalog refresh');
+export const ConnectionTestResult = z.object({
+  ok: z.boolean(),
+  connection: ConnectionView,
+  health: ConnectionHealth,
+  error: z.string().optional(),
+  message: z.string().optional(),
+});
+export const ConnectionQuarantineResult = z.object({
+  connection: ConnectionView,
+  held: z
+    .object({
+      tools: z
+        .number()
+        .int()
+        .describe('Listed tools this request put on hold (already held and stale ones are not counted)'),
+      items: z
+        .number()
+        .int()
+        .describe(
+          'Listed resources, resource templates and prompts this request put on hold (already held and stale ones are not counted)',
+        ),
+    })
+    .describe('How many catalog rows the quarantine newly holds'),
+});
+export const OAuthRenewResult = z.object({
+  renewed: z
+    .boolean()
+    .describe(
+      'False only when another request renewed the grant at the same moment (a failed renewal answers an error instead); `health` shows the current grant',
+    ),
+  connection: ConnectionView,
+  health: ConnectionHealth,
+});
+export const RefreshResult = z.object({
+  connection: ConnectionView,
+  catalog: RefreshSummary,
+  warnings: connectionWarnings(),
+});
+
+export const ImportItem = z.object({
+  source: z.string().describe("The entry's key in the submitted config"),
+  name: z.string().nullable(),
+  action: z.enum(['create', 'skip', 'refuse']),
+  reason: z.string().optional(),
+  message: z.string().optional(),
+  url: z.string().optional(),
+  credential: z.object({ type: ConnectionView.shape.authType, headerNames: z.array(z.string()) }).optional(),
+  warnings: z.array(z.string()),
+  id: z.string().optional().describe('Set by apply for a created connection'),
+});
+export const ImportSummary = z.object({ create: z.number().int(), skip: z.number().int(), refuse: z.number().int() });
+export const ImportPreview = z.object({ items: z.array(ImportItem), summary: ImportSummary });
+export const ImportApplyResult = z.object({ items: z.array(ImportItem), summary: ImportSummary, next: z.string() });
+export const ImportFailed = z.object({
+  error: z.literal('import_failed'),
+  message: z.string(),
+  items: z.array(ImportItem),
+  summary: ImportSummary,
+});
+
+export const OAuthStartResult = z.object({
+  authorizationUrl: z.string(),
+  expiresAt: timestamp(),
+  issuer: z.string(),
+  resource: z.string(),
+  scope: z.string().nullable(),
+  registration: OAuthGrantSummary.shape.registration,
+  redirectUri: z.string(),
+  next: z.string(),
+});
+export const OAuthCompleteResult = z.object({
+  connection: ConnectionView,
+  catalog: RefreshSummary.optional(),
+  error: z.string().optional(),
+  message: z.string().optional(),
+});
+
+export const ToolList = z.object({ items: z.array(ToolDetail), nextOffset: nextOffset() });
+export const ToolEnvelope = z.object({ tool: ToolDetail });
+export const CatalogItemList = z.object({ items: z.array(CatalogItemView), nextOffset: nextOffset() });
+export const CatalogItemEnvelope = z.object({ item: CatalogItemView });
+export const JobView = z.object({
+  id: z.string().describe('Opaque job handle; the same id is the MCP `taskId` of a job created over MCP'),
+  kind: z
+    .string()
+    .describe(
+      'What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact',
+    ),
+  connectionId: z.string().nullable().describe('The connection a catalog refresh acts on; null for an export'),
+  origin: z.enum(['mcp', 'rest']).describe('Where the job was created: an MCP task or this API'),
+  status: z.enum(JOB_STATUSES),
+  statusMessage: z.string().nullable(),
+  attempts: z.number().int().describe('Attempts started; above one means a stopped runtime interrupted it'),
+  cancelRequested: z.boolean(),
+  pollIntervalMs: z.number().int().nullable().describe('Suggested wait between polls while the job runs'),
+  createdAt: timestamp(),
+  updatedAt: timestamp(),
+  expiresAt: timestamp().describe('After this the job and its result read as expired (410)'),
+  result: objectRecord()
+    .nullable()
+    .optional()
+    .describe(
+      'On a completed job read by id: the `mcp_refresh_catalog` tool result (`isError: true` when the refresh failed), or for an export the `delivery: artifact` answer naming the artifact (`error` when it could not be stored)',
+    ),
+  error: z
+    .object({ code: z.number().int(), message: z.string(), data: objectRecord().optional() })
+    .nullable()
+    .optional()
+    .describe(
+      'On a failed job read by id: why the gateway could not finish it (`data.reason`: expired, timeout, outcome_unknown, attempts_exhausted or internal)',
+    ),
+});
+export const JobList = z.object({ items: z.array(JobView), nextOffset: nextOffset() });
+export const JobEnvelope = z.object({ job: JobView });
+export const ApprovalList = z.object({ items: z.array(ApprovalView), nextOffset: nextOffset() });
+export const ApprovalEnvelope = z.object({ approval: ApprovalView });
+export const ApprovalDetailEnvelope = z.object({
+  approval: ApprovalView.extend({
+    connectionName: z.string().nullable().describe('Name of the connection, or null when it was deleted'),
+    tool: z
+      .object({
+        title: z.string().nullable(),
+        description: z.string().nullable(),
+        risk: z.string(),
+        annotations: objectRecord().nullable(),
+        current: z
+          .boolean()
+          .describe('Whether the tool still has the definition (fingerprint) the approval is bound to'),
+      })
+      .nullable()
+      .describe('The tool as catalogued now, or null when it is gone'),
+    arguments: objectRecord()
+      .nullable()
+      .describe(
+        'The exact arguments with credential values hidden (see argumentsRedacted), only while the approval waits for a decision, only for a person acting directly, and when they fit in 16 KB (canonical JSON); otherwise null and only `argsDigest` identifies them',
+      ),
+    argumentsRedacted: z
+      .boolean()
+      .describe('Whether a credential value was hidden from `arguments` (always false when `arguments` is null)'),
+  }),
+});
+export const EventTypeList = z.object({ items: z.array(EventTypeView) });
+export const EventSubscriptionList = z.object({ items: z.array(EventSubscriptionView), nextOffset: nextOffset() });
+export const EventSubscriptionEnvelope = z.object({ subscription: EventSubscriptionView });
+export const EventSubscriptionCreated = z.object({
+  subscription: EventSubscriptionView.extend({
+    url: z.string().describe('The https endpoint as registered, in full; shown only in this response'),
+  }),
+  secret: z
+    .string()
+    .describe('The `whsec_` signing secret, shown only in this response; it is never readable again or logged'),
+  next: z.string().describe('What to do next: store the secret, then verify the endpoint'),
+});
+export const EventDeliveryList = z.object({ items: z.array(EventDeliveryView), nextOffset: nextOffset() });
+export const PolicyList = z.object({ items: z.array(PolicyView), nextOffset: nextOffset() });
+export const PolicyEnvelope = z.object({ policy: PolicyView });
+export const ProfileList = z.object({
+  items: z.array(ProfileView),
+  nextOffset: nextOffset(),
+  effective: ProfileView.describe('The profile MCP requests use now: the stored default, or the built-in one'),
+});
+export const ProfileEnvelope = z.object({ profile: ProfileView });
+export const ArtifactView = z
+  .object({
+    id: z.string().describe('Opaque artifact id (32 random bytes, base64url)'),
+    filename: z.string().describe('Name the artifact is downloaded under'),
+    mimeType: z.enum(ARTIFACT_MIME_TYPES).describe('Declared type, checked against the bytes on finalize'),
+    size: z.number().int().describe('Size in bytes'),
+    sha256: z.string().nullable().describe('Lowercase hex SHA-256 of the bytes, once known'),
+    status: z
+      .enum(['pending', 'ready', 'quarantined'])
+      .describe('`pending` until finalized; only `ready` artifacts are ever served'),
+    quarantineReason: z
+      .string()
+      .nullable()
+      .describe('Why a quarantined artifact is not served: `archive`, `active_content` or `mime_mismatch`'),
+    origin: z.enum(['upload', 'pull', 'diagnostics']),
+    uploaded: z.boolean().describe('Whether bytes were received'),
+    sourceHost: z.string().nullable().describe('Host a pulled artifact came from; the full URL is never shown'),
+    connectionId: z.string().nullable(),
+    clientId: z.string().describe('OAuth client that created the artifact'),
+    createdAt: z.string().describe('RFC 3339 time'),
+    finalizedAt: z.string().nullable().describe('RFC 3339 time'),
+    expiresAt: z.string().describe('RFC 3339 time after which the artifact is removed'),
+  })
+  .describe('Artifact metadata; never its bytes or storage location');
+export const TransferTarget = z
+  .object({
+    method: z.enum(['PUT', 'GET']),
+    url: z.string().describe('Transfer URL; it carries no secret'),
+    headers: z
+      .record(z.string(), z.string())
+      .describe('Headers to send, `Artifact-Intent` among them: a short-lived intent that authorizes whoever holds it'),
+    expiresAt: z.string().describe('RFC 3339 time the intent expires'),
+  })
+  .describe('Where to send or fetch the bytes, and the header that authorizes it');
+export const ArtifactUsage = z.object({
+  count: z.number().int().describe('Live artifacts of the owner'),
+  bytes: z.number().int().describe('Their total declared size'),
+  maxCount: z.number().int(),
+  maxBytes: z.number().int(),
+});
+export const ArtifactList = z.object({
+  items: z.array(ArtifactView),
+  total: z.number().int(),
+  nextOffset: nextOffset(),
+  usage: ArtifactUsage,
+});
+export const ArtifactEnvelope = z.object({ artifact: ArtifactView });
+
+const SkillPin = z.object({
+  version: z.string(),
+  releaseDigest: z.string().describe('The verified SkillX release digest, `sha256:<hex>`'),
+});
+export const SkillInstallationView = z.object({
+  identity: z.string().describe('The SkillX package, `@publisher/slug`'),
+  version: z.string(),
+  releaseDigest: z.string().describe('The verified release digest the package is pinned to'),
+  enabled: z.boolean().describe("Whether the owner's MCP sessions are served this skill"),
+  previous: z.array(SkillPin).describe('Earlier pins kept for rollback, newest first'),
+  revision: z.number().int().describe('Bumped by every change; send it back to refuse a change on a stale read'),
+  installedAt: timestamp(),
+  updatedAt: timestamp(),
+  uri: z.string().describe("The skill's SKILL.md URI, `skill://<publisher>/<slug>/SKILL.md`"),
+});
+export const SkillInstallationList = z.object({ items: z.array(SkillInstallationView), nextOffset: nextOffset() });
+export const SkillInstallationEnvelope = z.object({ skill: SkillInstallationView });
+export const ArtifactUploadResult = z.object({ artifact: ArtifactView, upload: TransferTarget });
+export const ArtifactFinalizeResult = z.object({
+  artifact: ArtifactView,
+  alreadyFinalized: z.boolean().describe('True when an earlier call had already settled the artifact'),
+});
+export const ArtifactDownloadResult = z.object({ download: TransferTarget });
+export const ClientMetadataDocument = objectRecord().describe(
+  'OAuth client ID metadata document of this gateway (its client_id is this URL)',
+);
+
+// Enterprise-Managed Authorization (EMA_ENABLED).
+
+const emaScopes = () =>
+  z.array(z.string()).describe('Enterprise principal scopes: skills:read, mcp:discover, mcp:invoke');
+
+export const EmaOrgView = z.object({
+  id: z.string(),
+  name: z.string(),
+  audience: z
+    .string()
+    .describe("The exact `aud` every ID-JAG for this organization carries: this gateway's EMA issuer"),
+  disabledAt: timestamp()
+    .nullable()
+    .describe('When an admin disabled the organization; while set it is not entitled and none of its grants work'),
+  createdAt: timestamp(),
+  updatedAt: timestamp(),
+});
+export const EmaIssuerView = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  issuer: z.string().describe('The IdP issuer identifier (`iss`) trusted for this organization'),
+  tenant: z.string().describe('The `tenant` claim a multi-tenant issuer must carry; empty for a single-tenant issuer'),
+  jwksUrl: z.string(),
+  algorithms: z.array(z.enum(['RS256', 'ES256', 'PS256'])),
+  createdAt: timestamp(),
+  updatedAt: timestamp().describe('Last change or key rotation; grants issued before it no longer work'),
+});
+export const EmaClientView = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  clientId: z.string().describe('The client ID the ID-JAG `client_id` claim and the token request must name'),
+  createdAt: timestamp(),
+  updatedAt: timestamp().describe('When the client was registered; a grant issued before it does not work'),
+});
+export const EmaPolicyView = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  role: z.string(),
+  scopes: emaScopes(),
+  servers: z
+    .array(z.string())
+    .describe("HTTPS origins of upstream MCP servers the role may reach through the linked user's connections"),
+  profile: z.string().nullable().describe("The linked user's exposure profile to use, or null for their default"),
+  createdAt: timestamp(),
+  updatedAt: timestamp(),
+});
+export const EmaConsent = z
+  .object({
+    scopes: emaScopes(),
+    servers: z.array(z.string()),
+    profile: z.string().nullable(),
+  })
+  .describe(
+    "What the person consented to: the role's policy when they confirmed or last consented. A grant gets at most the intersection of this and the role's current policy; a role that now names another profile exposes nothing until the person consents again",
+  );
+export const EmaLinkView = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  issuerId: z.string(),
+  enterpriseSubject: z.string().describe('The `sub` the IdP puts in ID-JAGs for this person'),
+  role: z.string(),
+  agentkitSubject: z.string().nullable().describe('The AgentKit user who confirmed the link; null while pending'),
+  status: z.enum(['pending', 'active']),
+  codeExpiresAt: timestamp().nullable(),
+  createdAt: timestamp(),
+  updatedAt: timestamp(),
+  confirmedAt: timestamp().nullable(),
+  consent: EmaConsent.nullable().describe('Null while pending'),
+});
+export const EmaGrantView = z.object({
+  id: z.string(),
+  orgId: z.string(),
+  linkId: z.string(),
+  issuerId: z.string(),
+  agentkitSubject: z.string(),
+  clientId: z.string(),
+  scopes: emaScopes(),
+  issuedAt: timestamp(),
+  expiresAt: timestamp(),
+  revokedAt: timestamp().nullable(),
+  revokedReason: z.string().nullable(),
+});
+const revoked = () => z.number().int().describe('Live grants this change revoked');
+export const EmaOrgList = z.object({ items: z.array(EmaOrgView), nextOffset: nextOffset() });
+export const EmaOrgEnvelope = z.object({ org: EmaOrgView });
+export const EmaOrgDetail = z.object({
+  org: EmaOrgView,
+  issuers: z.array(EmaIssuerView),
+  clients: z.array(EmaClientView),
+  policies: z.array(EmaPolicyView),
+});
+export const EmaOrgUpdated = z.object({ org: EmaOrgView, revoked: revoked() });
+export const EmaOrgDeleted = z.object({ deleted: z.literal(true), revoked: revoked() });
+export const EmaRemoved = z.object({ removed: z.literal(true), revoked: revoked() });
+export const EmaIssuerEnvelope = z.object({ issuer: EmaIssuerView });
+export const EmaIssuerRotation = z.object({ issuer: EmaIssuerView, revoked: revoked() });
+export const EmaClientCreated = z.object({
+  client: EmaClientView,
+  clientSecret: z.string().describe('Shown once; only its hash is stored'),
+});
+export const EmaPolicyEnvelope = z.object({ policy: EmaPolicyView });
+export const EmaPolicyUpdate = z.object({ policy: EmaPolicyView, revoked: revoked() });
+export const EmaLinkList = z.object({ items: z.array(EmaLinkView), nextOffset: nextOffset() });
+/** What a person is asked to consent to for a link. */
+export const EmaConsentOffer = z
+  .object({
+    organization: z.object({ id: z.string(), name: z.string() }),
+    role: z.string(),
+    scopes: emaScopes(),
+    servers: z.array(z.string()).describe('HTTPS origins of upstream MCP servers the role may reach'),
+    profile: z.string().nullable().describe('Your exposure profile the role uses, or null for your default'),
+  })
+  .describe("The organization, the link's role and that role's current policy");
+export const EmaOwnLinks = z.object({
+  items: z.array(
+    EmaLinkView.extend({
+      offered: EmaConsentOffer.nullable().describe(
+        "What the link's role offers now (null when the role has no policy); when it differs from consent, POST /ema/links/{linkId}/consent to accept it",
+      ),
+    }),
+  ),
+});
+export const EmaLinkPreview = z.object({ consent: EmaConsentOffer });
+export const EmaLinkConsented = z.object({ link: EmaLinkView, consent: EmaConsentOffer });
+export const EmaLinkEnvelope = z.object({ link: EmaLinkView });
+export const EmaLinkCreated = z.object({
+  link: EmaLinkView,
+  linkCode: z.string().describe('One-time code for the person to confirm while signed in with AgentKit; shown once'),
+  linkCodeExpiresAt: timestamp(),
+});
+export const EmaLinkUpdate = z.object({ link: EmaLinkView, revoked: revoked() });
+export const EmaGrantList = z.object({ items: z.array(EmaGrantView), nextOffset: nextOffset() });
+export const EmaGrantRevoked = z.object({ revoked: z.literal(true) });
+
+/** The EMA token request, `application/x-www-form-urlencoded` (RFC 7523 section 2.1 with an ID-JAG). */
+export const EmaTokenRequest = z
+  .object({
+    grant_type: z.literal('urn:ietf:params:oauth:grant-type:jwt-bearer'),
+    assertion: z
+      .string()
+      .describe('The ID-JAG (JOSE `typ` `oauth-id-jag+jwt`) the enterprise IdP issued for this gateway'),
+    client_id: z.string().optional().describe('With client_secret_post; with HTTP Basic it must match when sent'),
+    client_secret: z.string().optional().describe('With client_secret_post only'),
+    scope: z.string().optional().describe('Narrows the granted scopes further'),
+    resource: z.string().optional().describe('When sent, exactly MCP_RESOURCE_URL'),
+  })
+  .strict();
+export const EmaTokenResponse = z.object({
+  access_token: z.string().describe('Opaque `akema_` access token for MCP_RESOURCE_URL; never forwarded upstream'),
+  token_type: z.literal('Bearer'),
+  expires_in: z.number().int(),
+  scope: z.string(),
+});
+export const EmaTokenError = z
+  .object({
+    error: z.enum([
+      'invalid_request',
+      'invalid_client',
+      'invalid_grant',
+      'invalid_scope',
+      'invalid_target',
+      'unsupported_grant_type',
+      'temporarily_unavailable',
+    ]),
+    error_description: z.string(),
+  })
+  .describe(
+    'RFC 6749 section 5.2 token error; the description never says which check failed. Rate limiting answers HTTP 429 with Retry-After and invalid_request',
+  );

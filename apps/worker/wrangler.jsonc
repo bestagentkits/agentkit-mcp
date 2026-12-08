@@ -1,0 +1,85 @@
+// Cloudflare Workers deployment for AgentKit MCP.
+// Only the staging environment is defined. Production is intentionally absent from this file
+// until an owner-approved production rollout; scripts/deploy-staging.mjs refuses any other target.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "agentkit-mcp-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  // `enable_request_signal` delivers client disconnects on `request.signal`, so cancelling a JSON-mode
+  // `mcp_call_tool` response aborts the upstream call too (not only a cancelled SSE body). Environments
+  // inherit these flags; none overrides them.
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  "workers_dev": false,
+  "observability": { "enabled": true },
+  // Builds the web console bundle (packages/console/generated/console-assets.js) that src/index.ts
+  // imports when CONSOLE_ENABLED is on; it runs before every `wrangler dev` and `wrangler deploy`.
+  "build": { "command": "node ../../packages/console/build.mjs", "watch_dir": "../../packages/console/src" },
+  // Every 15 minutes: purge expired audit events and rate limit counters, then refresh due upstream
+  // catalogs (the `scheduled` handler in src/index.ts). `triggers` is inheritable, but each
+  // environment repeats it so a deployed schedule is explicit and changes in one reviewed place.
+  // Each run holds a budget sized for Workers Free by default (45 D1 queries, 50 fetches), so it
+  // refreshes at most 2 catalogs; on Workers Paid set `SCHEDULED_RUN_BUDGET` to `paid` and raise
+  // `SCHEDULED_REFRESH_LIMIT` (1 to 100) to refresh more per run (see README).
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "vars": {
+    "MCP_RESOURCE_URL": "http://127.0.0.1:8787/mcp",
+    "OAUTH_ISSUER": "https://staging.agentkit.best",
+    "AUTH_MODE": "disabled",
+    "DEPLOY_ENV": "local"
+  },
+  // `wrangler dev` uses a local SQLite copy of this binding; it never touches the remote database.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "agentkit-mcp-local", "database_id": "00000000-0000-0000-0000-000000000000" }
+  ],
+  "env": {
+    "staging": {
+      "name": "agentkit-mcp-staging",
+      "workers_dev": false,
+      "routes": [{ "pattern": "staging.mcp.agentkit.best", "custom_domain": true }],
+      "triggers": { "crons": ["*/15 * * * *"] },
+      "vars": {
+        "MCP_RESOURCE_URL": "https://staging.mcp.agentkit.best/mcp",
+        "OAUTH_ISSUER": "https://staging.agentkit.best",
+        "AUTH_MODE": "optional",
+        "DEPLOY_ENV": "staging",
+        "MODULES": "gateway,build_with_ak",
+        // Advertises the MCP Tasks extension and serves catalog refreshes as tasks (see README).
+        "MCP_TASKS_ENABLED": "true",
+        // Mounts the MCP Events webhook subscriptions under /api/v1/events and delivers signed
+        // webhooks (ADR 0015); the native Events extension stays unadvertised.
+        "MCP_EVENTS_ENABLED": "true",
+        // Serves the observability tools and /api/v1/observability and advertises observability:read
+        // (ADR 0019); staging only, since the authorization server must issue the scope first.
+        "OBSERVABILITY_ENABLED": "true",
+        // Serves the read-only web console at /console (ADR 0023). A person signs in with their own
+        // access token, which must not hold mcp:invoke; DATA_ENCRYPTION_KEYS seals the session cookie.
+        "CONSOLE_ENABLED": "true",
+        // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
+        // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
+        "ARTIFACTS_ENABLED": "true",
+        // Each person's library of public SkillX releases (ADR 0020); verified bytes are kept in
+        // the ARTIFACTS bucket so installed skills keep serving while SkillX is down.
+        "SKILL_LIBRARY_ENABLED": "true",
+        // The confidential client the authorization server registers for RFC 8693 token exchange.
+        // Its secret is the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET Worker secret.
+        "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
+        // The Build with AK API audience is fixed, so staging and production request the same one.
+        "BUILD_WITH_AK_AUDIENCE": "https://agentkit.best/api/build-with-ak"
+      },
+      // DATA_ENCRYPTION_KEYS (and DATA_ENCRYPTION_KEY_ID once rotated) and
+      // AGENTKIT_MCP_GATEWAY_CLIENT_SECRET are Worker secrets. The client ID and the secret are set
+      // together or not at all. The account and contributor modules also need ACCOUNT_API_AUDIENCE
+      // and CONTRIBUTOR_API_AUDIENCE before they can be enabled.
+      // Artifact bytes; the scheduled GC removes expired objects, so the bucket has no lifecycle rule.
+      "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "agentkit-mcp-artifacts-staging" }],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "agentkit-mcp-staging",
+          "database_id": "f4a6889b-0768-4884-b492-4afedfa09003"
+        }
+      ]
+    }
+  }
+}

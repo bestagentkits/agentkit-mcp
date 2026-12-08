@@ -1,0 +1,98 @@
+import type { Principal } from './principal.js';
+
+/**
+ * OAuth scopes this gateway understands. A scope is advertised in protected resource metadata
+ * only once the module that enforces it is enabled.
+ */
+export const SCOPES = {
+  /** Read skills (native Skills over MCP and the compatibility tools). */
+  skillsRead: 'skills:read',
+  /** Search and inspect the caller's authorized upstream tool catalog. */
+  mcpDiscover: 'mcp:discover',
+  /** Invoke an authorized, enabled upstream tool. */
+  mcpInvoke: 'mcp:invoke',
+  /**
+   * Manage upstream connections, tool enablement and approvals. Never a default scope. A token that
+   * also holds `mcp:invoke` can only read the management API: separation of duties.
+   */
+  mcpManage: 'mcp:manage',
+  /**
+   * Read the caller's own diagnostics: audit records, error groups, connection health and the
+   * telemetry exporter status, through `/api/v1/observability` and the `observability_*` tools.
+   * Read only, never a default scope, and it grants no management or invocation right.
+   */
+  observabilityRead: 'observability:read',
+  /**
+   * Read an enterprise organization's diagnostics: what the organization's grants did for its linked
+   * members (overview and Audit Explorer), through `/api/v1/observability/tenant` and the
+   * `observability_tenant_*` tools. Only for a person signed in directly who registered the
+   * organization and is named in `EMA_ADMIN_SUBJECTS`. Read only, never a default scope, and it
+   * grants nothing of `observability:read`: the admin's own diagnostics stay behind that scope.
+   */
+  observabilityTenant: 'observability:tenant',
+  /**
+   * Read instance-wide diagnostic aggregates (activity counts, error groups, exact per-process
+   * recording and exporter health) through `/api/v1/observability/operator` and the
+   * `observability_operator_*` tools. Only for a person signed in directly who is named in
+   * `OBSERVABILITY_OPERATOR_SUBJECTS`. Read only, never a default scope, and never any one owner's
+   * records.
+   */
+  observabilityOperator: 'observability:operator',
+  /**
+   * Read the caller's Build with AK listings, blocks, media and analytics through the
+   * `build_with_ak` module. Exchanged for a Build with AK API token, never forwarded.
+   */
+  buildWithAkRead: 'build-with-ak:read',
+  /** Create and change Build with AK listings, blocks and media, and submit a listing for review. */
+  buildWithAkWrite: 'build-with-ak:write',
+  /**
+   * Read the caller's own account overview, entitlements, orders, update windows and referral
+   * summary through the `account` module. Like every account and contributor scope, it is
+   * exchanged for an Account or Contributor API token, never forwarded.
+   */
+  accountRead: 'account:read',
+  /** Read the caller's licenses (masked key preview only) and downloadable kit versions. */
+  accountLicensesRead: 'account:licenses:read',
+  /**
+   * Read money: commissions, payouts, loyalty offers and upgrades, and the amount and revenue fields
+   * the Account and Contributor APIs leave out without it.
+   */
+  accountFinancialRead: 'account:financial:read',
+  /** Create a binding product upgrade quote (also needs `account:financial:read`). Never pays it. */
+  accountUpgradesWrite: 'account:upgrades:write',
+  /** Read the teams the caller owns or belongs to, their capacity and seats. */
+  accountTeamsRead: 'account:teams:read',
+  /** Create and rename the caller's teams, invite members and remove seats (owner only, confirmed). */
+  accountTeamsManage: 'account:teams:manage',
+  /** Read the caller's devices, CLI sessions, API key metadata and connected apps. */
+  accountSecurityRead: 'account:security:read',
+  /** Revoke a device, CLI session or connected app of the caller (confirmed). */
+  accountSecurityManage: 'account:security:manage',
+  /** Read the caller's Contributor Program status, policy, contributions, missions and publications. */
+  contributorRead: 'contributor:read',
+  /** Propose a mission, submit a publication for review and withdraw one (confirmed). */
+  contributorWrite: 'contributor:write',
+} as const;
+
+export type Scope = (typeof SCOPES)[keyof typeof SCOPES];
+
+export function hasScope(principal: Principal | undefined, scope: Scope): principal is Principal {
+  return principal?.scopes.includes(scope) === true;
+}
+
+/**
+ * Thrown when an authenticated caller lacks the scope an operation needs. Anonymous callers never
+ * raise it: what they may see is decided by `AUTH_MODE` and by each provider's public content.
+ */
+export class InsufficientScopeError extends Error {
+  override name = 'InsufficientScopeError';
+  readonly code = 'insufficient_scope';
+  constructor(readonly scope: Scope) {
+    super(`This operation requires the ${scope} scope`);
+  }
+
+  /** What the caller should do next. */
+  get remediation(): string {
+    return `Sign in again and approve the ${this.scope} scope.`;
+  }
+}

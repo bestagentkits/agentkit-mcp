@@ -1,0 +1,261 @@
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import type * as z from 'zod/v4';
+import type { ArtifactView, TransferTarget } from '../src/artifacts/artifact-service.js';
+import type { deliveryView, subscriptionView } from '../src/events/subscription-store.js';
+import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
+import { createGatewayModule } from '../src/modules/gateway/index.js';
+import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
+import type {
+  clientView,
+  grantView,
+  issuerView,
+  linkView,
+  orgView,
+  policyView,
+} from '../src/modules/gateway/rest-ema.js';
+import type { jobView } from '../src/modules/gateway/rest-jobs.js';
+import type { approvalView, connectionView, toolDetail } from '../src/modules/gateway/views.js';
+import { buildOpenApiDocument, documentedOperations } from '../src/openapi/document.js';
+import type * as S from '../src/openapi/schemas.js';
+import { API_ERROR_CODES } from '../src/openapi/schemas.js';
+import { toYaml } from '../src/openapi/yaml.js';
+import type { InstallationView } from '../src/skills/skill-library.js';
+import { openNodeSqlite } from '../src/store/node-sqlite.js';
+import { KEYRING } from './gateway/gateway-harness.js';
+import { createTestApp } from './helpers.js';
+
+const DOC_PATH = fileURLToPath(new URL('../../../docs/openapi.yaml', import.meta.url));
+const AUTH_CONTRACT = fileURLToPath(new URL('../../../docs/auth-contract.md', import.meta.url));
+const GATEWAY_SRC = fileURLToPath(new URL('../src/modules/gateway/', import.meta.url));
+
+/** Compile-time drift check: a view and its documented schema have exactly the same fields. */
+type SameKeys<A, B> = [Exclude<keyof A, keyof B>, Exclude<keyof B, keyof A>] extends [never, never] ? true : false;
+type Assignable<A, B> = A extends B ? true : false;
+const viewChecks: [
+  SameKeys<ReturnType<typeof connectionView>, z.infer<typeof S.ConnectionView>>,
+  Assignable<ReturnType<typeof connectionView>, z.infer<typeof S.ConnectionView>>,
+  SameKeys<Awaited<ReturnType<typeof connectionHealth>>, z.infer<typeof S.ConnectionHealth>>,
+  Assignable<Awaited<ReturnType<typeof connectionHealth>>, z.infer<typeof S.ConnectionHealth>>,
+  SameKeys<ReturnType<typeof toolDetail>, z.infer<typeof S.ToolDetail>>,
+  Assignable<ReturnType<typeof toolDetail>, z.infer<typeof S.ToolDetail>>,
+  SameKeys<ReturnType<typeof approvalView>, z.infer<typeof S.ApprovalView>>,
+  Assignable<ReturnType<typeof approvalView>, z.infer<typeof S.ApprovalView>>,
+  SameKeys<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
+  Assignable<ReturnType<typeof catalogItemView>, z.infer<typeof S.CatalogItemView>>,
+  SameKeys<ReturnType<typeof jobView>, z.infer<typeof S.JobView>>,
+  Assignable<ReturnType<typeof jobView>, z.infer<typeof S.JobView>>,
+  SameKeys<ReturnType<typeof orgView>, z.infer<typeof S.EmaOrgView>>,
+  SameKeys<ReturnType<typeof issuerView>, z.infer<typeof S.EmaIssuerView>>,
+  Assignable<ReturnType<typeof issuerView>, z.infer<typeof S.EmaIssuerView>>,
+  SameKeys<ReturnType<typeof clientView>, z.infer<typeof S.EmaClientView>>,
+  SameKeys<ReturnType<typeof policyView>, z.infer<typeof S.EmaPolicyView>>,
+  Assignable<ReturnType<typeof policyView>, z.infer<typeof S.EmaPolicyView>>,
+  SameKeys<ReturnType<typeof linkView>, z.infer<typeof S.EmaLinkView>>,
+  Assignable<ReturnType<typeof linkView>, z.infer<typeof S.EmaLinkView>>,
+  SameKeys<ReturnType<typeof grantView>, z.infer<typeof S.EmaGrantView>>,
+  Assignable<ReturnType<typeof grantView>, z.infer<typeof S.EmaGrantView>>,
+  SameKeys<ReturnType<typeof subscriptionView>, z.infer<typeof S.EventSubscriptionView>>,
+  Assignable<ReturnType<typeof subscriptionView>, z.infer<typeof S.EventSubscriptionView>>,
+  SameKeys<ReturnType<typeof deliveryView>, z.infer<typeof S.EventDeliveryView>>,
+  Assignable<ReturnType<typeof deliveryView>, z.infer<typeof S.EventDeliveryView>>,
+  SameKeys<ArtifactView, z.infer<typeof S.ArtifactView>>,
+  Assignable<ArtifactView, z.infer<typeof S.ArtifactView>>,
+  SameKeys<TransferTarget, z.infer<typeof S.TransferTarget>>,
+  Assignable<TransferTarget, z.infer<typeof S.TransferTarget>>,
+  SameKeys<InstallationView, z.infer<typeof S.SkillInstallationView>>,
+  Assignable<InstallationView, z.infer<typeof S.SkillInstallationView>>,
+] = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+];
+
+describe('OpenAPI contract', () => {
+  const yaml = toYaml(buildOpenApiDocument());
+
+  it('matches the committed docs/openapi.yaml (run `pnpm openapi` after changing the API)', () => {
+    if (process.env.OPENAPI_WRITE === '1') writeFileSync(DOC_PATH, yaml);
+    const committed = readFileSync(DOC_PATH, 'utf8');
+    expect(committed === yaml, 'docs/openapi.yaml is stale: run `pnpm openapi` and commit the result').toBe(true);
+    expect(viewChecks.every(Boolean)).toBe(true);
+  });
+
+  it('is deterministic', () => {
+    expect(toYaml(buildOpenApiDocument())).toBe(yaml);
+  });
+
+  const mountedRoutes = async (env: Record<string, string>) => {
+    const built = await createTestApp(
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...env },
+      { db: openNodeSqlite(), modules: [createGatewayModule()] },
+    );
+    return new Set(
+      built.app.routes
+        .filter((route) => route.method !== 'ALL' && route.path.startsWith('/api/v1/'))
+        .map((route) => `${route.method} ${route.path.slice('/api/v1'.length).replace(/:(\w+)/g, '{$1}')}`),
+    );
+  };
+
+  it('documents exactly the routes the gateway mounts under /api/v1 with every optional mode on', async () => {
+    const mounted = await mountedRoutes({
+      EMA_ENABLED: 'true',
+      EMA_ADMIN_SUBJECTS: 'admin-1',
+      MCP_EVENTS_ENABLED: 'true',
+      OBSERVABILITY_ENABLED: 'true',
+      DECISION_RERANK_ENABLED: 'true',
+    });
+    expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
+  });
+
+  it('mounts no rerank provider route with DECISION_RERANK_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const provider = documentedOperations().filter((op) => op.endsWith(' /decisions/provider'));
+    expect(provider.sort()).toEqual([
+      'DELETE /decisions/provider',
+      'GET /decisions/provider',
+      'PUT /decisions/provider',
+    ]);
+    expect(provider.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no observability route with OBSERVABILITY_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'a' });
+    const observability = documentedOperations().filter((op) => op.includes(' /observability/'));
+    expect(observability.length).toBe(34);
+    expect(observability.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no enterprise route with Enterprise-Managed Authorization off', async () => {
+    // MCP Events and observability stay on, so the enterprise routes are the only difference.
+    const mounted = await mountedRoutes({
+      MCP_EVENTS_ENABLED: 'true',
+      OBSERVABILITY_ENABLED: 'true',
+      DECISION_RERANK_ENABLED: 'true',
+    });
+    const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
+    expect(enterprise.length).toBeGreaterThan(10);
+    expect(enterprise.filter((op) => mounted.has(op))).toEqual([]);
+    expect([...mounted].sort()).toEqual(
+      documentedOperations()
+        .filter((op) => !op.includes(' /ema/'))
+        .sort(),
+    );
+  });
+
+  it('declares bearer auth with mcp:manage (observability:read for diagnostics) on every gated operation and none on public ones', () => {
+    const doc = buildOpenApiDocument();
+    for (const [path, item] of Object.entries(doc.paths)) {
+      for (const [method, op] of Object.entries(item) as [string, Record<string, unknown>][]) {
+        const tags = op.tags as string[];
+        if (
+          tags.includes('oauth-public') ||
+          tags.includes('capabilities') ||
+          tags.includes('ema-public') ||
+          tags.includes('artifact-transfers')
+        ) {
+          expect(op.security, `${method} ${path}`).toEqual([]);
+          continue;
+        }
+        // The diagnostics routes have their own read-only gate and change nothing; exporting and
+        // sharing them is a management change that needs both scopes.
+        // The tenant and operator views each have their own scope, never observability:read.
+        const required = tags.includes('observability')
+          ? ['observability:read']
+          : tags.includes('tenant-diagnostics')
+            ? ['observability:tenant']
+            : tags.includes('operator-diagnostics')
+              ? ['observability:operator']
+              : tags.includes('diagnostics-sharing')
+                ? ['mcp:manage', 'observability:read']
+                : ['mcp:manage'];
+        expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: required }]);
+        expect(op['x-required-scopes'], `${method} ${path}`).toEqual(required);
+        const shared = doc.components.responses as Record<string, { 'x-error-codes'?: string[] }>;
+        const responses = Object.fromEntries(
+          Object.entries(op.responses as Record<string, { $ref?: string; 'x-error-codes'?: string[] }>).map(
+            ([status, response]) => [status, response.$ref ? shared[response.$ref.split('/').at(-1) ?? ''] : response],
+          ),
+        );
+        expect(responses['401']?.['x-error-codes']).toEqual(['invalid_token']);
+        expect(responses['403']?.['x-error-codes']).toContain('insufficient_scope');
+        if (method !== 'get') {
+          expect(op['x-forbidden-scopes']).toEqual(['mcp:invoke']);
+          expect(responses['403']?.['x-error-codes']).toContain('separation_of_duties');
+          expect(responses['429']?.['x-error-codes']).toContain('rate_limited');
+        }
+      }
+    }
+  });
+
+  it('lists every error code of docs/auth-contract.md in the ErrorCode enum', () => {
+    const errors = readFileSync(AUTH_CONTRACT, 'utf8').split('\n## Errors\n')[1]?.split('\n## ')[0] ?? '';
+    const rows = errors.split('\n').filter((line) => /^\|\s*\d{3}\s*\|/.test(line));
+    const codes = rows.flatMap((row) => [...(row.split('|')[2] ?? '').matchAll(/`([a-z_]+)`/g)].map((m) => m[1]));
+    expect(codes.length).toBeGreaterThan(20);
+    expect(codes.filter((code) => !API_ERROR_CODES.includes(code as string))).toEqual([]);
+  });
+
+  it('lists every error code the management routes answer with', () => {
+    const emitted = new Set<string>();
+    for (const file of readdirSync(GATEWAY_SRC).filter((name) => name.startsWith('rest-'))) {
+      const source = readFileSync(`${GATEWAY_SRC}${file}`, 'utf8');
+      for (const match of source.matchAll(/apiError\(\s*c,\s*\d{3},\s*'([a-z_]+)'/g)) emitted.add(match[1] as string);
+      for (const match of source.matchAll(/error: '([a-z_]+)'/g)) emitted.add(match[1] as string);
+    }
+    expect(emitted.size).toBeGreaterThan(10);
+    expect([...emitted].filter((code) => !API_ERROR_CODES.includes(code))).toEqual([]);
+  });
+
+  it('keeps request bodies strict, so the CLI learns about refused unknown fields', () => {
+    const schemas = buildOpenApiDocument().components.schemas as Record<string, { additionalProperties?: boolean }>;
+    for (const name of [
+      'NewConnectionRequest',
+      'ConnectionPatchRequest',
+      'ImportRequest',
+      'PolicyRequest',
+      'ResourceApprovalRequest',
+      'PromptApprovalRequest',
+      'NewEmaOrgRequest',
+      'NewEmaIssuerRequest',
+      'NewEmaPolicyRequest',
+      'NewEmaLinkRequest',
+      'ConfirmEmaLinkRequest',
+      'EmaTokenRequest',
+      'NewArtifactRequest',
+      'PullArtifactRequest',
+    ]) {
+      expect(schemas[name]?.additionalProperties, name).toBe(false);
+    }
+  });
+});

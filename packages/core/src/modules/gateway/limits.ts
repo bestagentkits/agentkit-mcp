@@ -1,0 +1,123 @@
+import type { OwnerScope } from '../../store/owner-scope.js';
+import type { SqlDatabase } from '../../store/sql.js';
+
+/** Most upstream connections one owner may hold. */
+export const MAX_CONNECTIONS_PER_OWNER = 50;
+/** Most policy rules one owner may hold. */
+export const MAX_POLICIES_PER_OWNER = 200;
+/** Most live (pending, unexpired) approval requests one owner may have waiting. */
+export const MAX_PENDING_APPROVALS_PER_OWNER = 100;
+
+/** Connections the owners in `scope` hold (one tenant, or every tenant of one service owner). */
+export async function countConnections(db: SqlDatabase, scope: OwnerScope): Promise<number> {
+  const row = await db
+    .prepare(`SELECT COUNT(*) AS n FROM upstream_connections WHERE ${scope.sql}`)
+    .bind(...scope.params)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/** The owner's approval requests still waiting for a decision. */
+export async function countPendingApprovals(db: SqlDatabase, owner: string, now: number): Promise<number> {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS n FROM approvals WHERE owner = ? AND status = 'pending' AND expires_at > ?")
+    .bind(owner, now)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+export const MINUTE_MS = 60_000;
+export const HOUR_MS = 60 * MINUTE_MS;
+export const DAY_MS = 24 * HOUR_MS;
+
+/** Largest number of `mcp_call_tool` calls one owner may start per minute. */
+export const TOOL_CALLS_PER_MINUTE = 60;
+/** Daily call budget: most `mcp_call_tool` calls one owner may start per UTC day. */
+export const TOOL_CALLS_PER_DAY = 5_000;
+/**
+ * Largest number of federated completions (`completion/complete` proxied to an upstream) one owner
+ * may start per minute. Hosts send one per keystroke, so it is generous and separate from tool calls.
+ */
+export const COMPLETIONS_PER_MINUTE = 300;
+/** Daily budget of federated completions per owner. */
+export const COMPLETIONS_PER_DAY = 20_000;
+/** Largest number of management API changes (any method but GET/HEAD) one owner may make per minute. */
+export const API_MUTATIONS_PER_MINUTE = 30;
+/** Upstream OAuth authorizations one owner may start per hour; each start may contact a third party. */
+export const OAUTH_STARTS_PER_HOUR = 30;
+/**
+ * Requests one client address may send per minute to the unauthenticated OAuth callback routes
+ * (opening the callback, pressing confirm). One authorization needs two.
+ */
+export const OAUTH_CALLBACKS_PER_MINUTE = 20;
+/**
+ * Requests one client address may send per minute to the unauthenticated enterprise token endpoint.
+ * An enterprise client presents one ID-JAG per five-minute access token, so this leaves wide room.
+ */
+export const EMA_TOKEN_REQUESTS_PER_MINUTE = 60;
+/**
+ * `subscriptions/listen` streams one owner may open per hour, counted in the database across every
+ * runtime instance. A stream lasts up to about 20 minutes, so this bounds an owner to about 10 open
+ * streams across instances; one client re-listening on 4 streams uses 12 an hour.
+ */
+export const LISTEN_OPENS_PER_HOUR = 30;
+/**
+ * Requests to the artifact transfer routes (`PUT`/`GET /api/v1/artifact-transfers/{id}`) one owner's
+ * intents may make per minute, counted once the intent is verified. Each request reads storage, so a
+ * leaked download intent cannot be replayed without bound within its five minutes.
+ */
+export const ARTIFACT_TRANSFERS_PER_MINUTE = 60;
+/** Daily budget of artifact transfer requests per owner. */
+export const ARTIFACT_TRANSFERS_PER_DAY = 5_000;
+/** Daily budget of management API changes per owner. */
+export const API_MUTATIONS_PER_DAY = 1_000;
+/**
+ * `mcp_refresh_catalog` calls one owner may start per minute. A bucket of its own, so an agent that
+ * refreshes in a loop spends only its refreshes, never the management budget a person needs to set
+ * a control.
+ */
+export const CATALOG_REFRESHES_PER_MINUTE = 10;
+/** Daily budget of `mcp_refresh_catalog` calls per owner; it also bounds the job rows they create. */
+export const CATALOG_REFRESHES_PER_DAY = 300;
+/**
+ * Observability queries (`/api/v1/observability` routes and `observability_*` tools) one owner may
+ * make per minute. Each aggregates over a window of the owner's audit rows, so an agent polling in a
+ * loop is bounded; a bucket of its own, so it never spends tool calls or management changes.
+ */
+export const OBSERVABILITY_QUERIES_PER_MINUTE = 60;
+/** Daily budget of observability queries per owner. */
+export const OBSERVABILITY_QUERIES_PER_DAY = 5_000;
+/**
+ * Capability searches and routing decisions (`capabilities_search`, `decisions_route`,
+ * `decisions_test` and their REST twins) one owner may make per minute. Each gathers the caller's
+ * whole candidate set (several queries), so a bucket of its own bounds an agent routing in a loop
+ * without spending tool calls or management changes.
+ */
+export const DECISION_QUERIES_PER_MINUTE = 60;
+/** Daily budget of capability searches and routing decisions per owner. */
+export const DECISION_QUERIES_PER_DAY = 5_000;
+
+/** Days an audit event (and any recorded payload) is kept before the purge removes it. */
+export const DEFAULT_AUDIT_RETENTION_DAYS = 90;
+/** Bounds for a configured audit retention. */
+export const MIN_AUDIT_RETENTION_DAYS = 1;
+export const MAX_AUDIT_RETENTION_DAYS = 3_650;
+/**
+ * Days a diagnostic audit row (an operational check that decides nothing, see `DIAGNOSTIC_ACTIONS`)
+ * is kept; purged independently of, and never longer than, the audit retention.
+ */
+export const DEFAULT_DIAGNOSTIC_RETENTION_DAYS = 7;
+
+/**
+ * Window in which repeated refusals of one kind (a full rate limit window, separation of duties for
+ * one client) are audited once, so a flood of refused requests cannot turn into a flood of writes.
+ */
+export const REFUSAL_AUDIT_WINDOW_MS = MINUTE_MS;
+
+/**
+ * Most statements one purge run issues, kept under the 50-queries-per-invocation limit of D1 on the
+ * Workers Free plan, with room for the schema check: 2 per audit round (events of both retentions in
+ * one statement, then payloads), 1 per counter round.
+ */
+export const PURGE_AUDIT_ROUNDS = 15;
+export const PURGE_COUNTER_ROUNDS = 5;

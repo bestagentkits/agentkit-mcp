@@ -1,0 +1,643 @@
+import { describe, expect, it, vi } from 'vitest';
+import { parseConfig } from '../../src/config.js';
+import type { ConsoleAssets } from '../../src/console/assets.js';
+import { isConsoleAssets } from '../../src/console/assets.js';
+import {
+  bodyFieldsAllowed,
+  CONSOLE_CSP,
+  consoleAllow,
+  consoleChange,
+  consoleOrigins,
+} from '../../src/console/routes.js';
+import {
+  CONSOLE_SESSION_MAX_SECONDS,
+  consoleCookieName,
+  createConsoleSessionSealer,
+  timingSafeEqual,
+} from '../../src/console/session.js';
+import { r2Fixture } from '../artifacts/artifact-fixtures.js';
+import { auditRows, createGatewayHarness, KEYRING } from '../gateway/gateway-harness.js';
+import { createTestApp, ISSUER, RESOURCE } from '../helpers.js';
+
+const ORIGIN = 'https://gw.test';
+const COOKIE = consoleCookieName(RESOURCE);
+const ASSETS: ConsoleAssets = {
+  index:
+    '<!doctype html><html lang="en"><head><script type="module" src="/console/assets/app-abc123.js"></script></head><body></body></html>',
+  files: {
+    'app-abc123.js': { contentType: 'text/javascript; charset=utf-8', body: 'console.log(1)' },
+    'app-abc123.css': { contentType: 'text/css; charset=utf-8', body: 'body{}' },
+  },
+};
+const ON = { CONSOLE_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' };
+const MANAGE = 'mcp:manage';
+const READ = 'observability:read';
+
+type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
+
+async function harness(
+  extra: Parameters<typeof createGatewayHarness>[2] = {},
+  moduleOptions: Parameters<typeof createGatewayHarness>[1] = {},
+) {
+  return createGatewayHarness(ON, moduleOptions, { consoleAssets: ASSETS, ...extra });
+}
+
+/** Make inserting an audit row of `action` fail, as a storage outage on that table would. */
+async function breakAudit(h: Harness, action: string) {
+  // Any module route prepares the schema first.
+  expect((await h.api('GET', '/connections', await h.token(MANAGE))).status).toBe(200);
+  await h.db
+    .prepare(
+      `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events
+       WHEN NEW.action = '${action}' BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`,
+    )
+    .run();
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+}
+
+function req(h: Harness, method: string, path: string, init: { headers?: Record<string, string>; body?: string } = {}) {
+  return h.fetchApp(`${ORIGIN}${path}`, {
+    method,
+    headers: { host: 'gw.test', ...init.headers },
+    ...(init.body !== undefined ? { body: init.body } : {}),
+  });
+}
+
+/** Signs in with `token`; returns the response, the cookie pair and the CSRF token. */
+async function signIn(h: Harness, token: string) {
+  const res = await req(h, 'POST', '/console/session', {
+    headers: { origin: ORIGIN, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+    body: JSON.stringify({ token }),
+  });
+  const setCookie = res.headers.get('set-cookie') ?? '';
+  const cookie = setCookie.split(';')[0] ?? '';
+  const json = (await res.json()) as { session?: { csrf: string }; error?: string };
+  return { res, setCookie, cookie, json, csrf: json.session?.csrf ?? '' };
+}
+
+function expectSecurityHeaders(res: Response, cache: string) {
+  expect(res.headers.get('content-security-policy')).toBe(CONSOLE_CSP);
+  expect(res.headers.get('x-frame-options')).toBe('DENY');
+  expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+  expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+  expect(res.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+  expect(res.headers.get('cache-control')).toBe(cache);
+}
+
+describe('console configuration', () => {
+  const base = { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER };
+
+  it('is off by default and every console path answers 404', async () => {
+    const { fetchApp } = await createTestApp();
+    for (const path of ['/console', '/console/overview', '/console/session', '/console/api/v1/connections']) {
+      const res = await fetchApp(`${ORIGIN}${path}`, { headers: { host: 'gw.test' } });
+      expect(res.status).toBe(404);
+    }
+  });
+
+  it('needs the gateway module and the keyring', () => {
+    expect(() => parseConfig({ ...base, CONSOLE_ENABLED: 'true' }, { version: '0' })).toThrow(/gateway module/);
+    expect(() => parseConfig({ ...base, CONSOLE_ENABLED: 'true', MODULES: 'gateway' }, { version: '0' })).toThrow(
+      /DATA_ENCRYPTION_KEYS/,
+    );
+    const config = parseConfig(
+      { ...base, CONSOLE_ENABLED: 'true', MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { version: '0' },
+    );
+    expect(config.consoleEnabled).toBe(true);
+    expect(() => parseConfig({ ...base, CONSOLE_ENABLED: 'yes' }, { version: '0' })).toThrow(/true or false/);
+  });
+
+  it('trusts only its own origin, plus loopback aliases on a loopback resource', () => {
+    expect(consoleOrigins('https://gw.test/mcp')).toEqual(['https://gw.test']);
+    expect(consoleOrigins('http://127.0.0.1:8787/mcp')).toEqual([
+      'http://127.0.0.1:8787',
+      'http://localhost:8787',
+      'http://[::1]:8787',
+    ]);
+  });
+
+  it('recognizes a well-formed bundle only', () => {
+    expect(isConsoleAssets(ASSETS)).toBe(true);
+    expect(isConsoleAssets({ index: '', files: { '../x': { contentType: 'a', body: '' } } })).toBe(false);
+    expect(isConsoleAssets({ index: 1, files: {} })).toBe(false);
+  });
+});
+
+describe('console shell and assets', () => {
+  it('serves the shell for every page path with a strict CSP and no caching', async () => {
+    const h = await harness();
+    for (const path of ['/console', '/console/', '/console/observability/audit']) {
+      const res = await req(h, 'GET', path);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      // no-transform keeps an edge from injecting scripts the CSP would refuse.
+      expectSecurityHeaders(res, 'no-store, no-transform');
+      expect(await res.text()).toBe(ASSETS.index);
+    }
+    expect(CONSOLE_CSP).not.toMatch(/unsafe-inline|unsafe-eval|https?:/);
+    expect(CONSOLE_CSP).toContain("frame-ancestors 'none'");
+    expect(CONSOLE_CSP).toContain("script-src 'self'");
+  });
+
+  it('serves hashed assets as immutable and refuses unknown or escaping names', async () => {
+    const h = await harness();
+    const res = await req(h, 'GET', '/console/assets/app-abc123.js');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    expectSecurityHeaders(res, 'public, max-age=31536000, immutable');
+    for (const path of ['/console/assets/missing.js', '/console/assets/..%2fsecret', '/console/assets/constructor']) {
+      const miss = await req(h, 'GET', path);
+      expect(miss.status).toBe(404);
+      expect(miss.headers.get('cache-control')).toBe('no-store');
+    }
+  });
+
+  it('answers 503 with a build hint when the bundle is missing', async () => {
+    const h = await createGatewayHarness(ON);
+    const res = await req(h, 'GET', '/console');
+    expect(res.status).toBe(503);
+    expect(await res.text()).toMatch(/console build/);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+});
+
+describe('console session', () => {
+  it('signs in a person with a manage token and seals it into a strict cookie', async () => {
+    const h = await harness();
+    const token = await h.token(`${MANAGE} ${READ}`, 'user-1', 'ak-cli');
+    const { res, setCookie, json } = await signIn(h, token);
+    expect(res.status).toBe(201);
+    expectSecurityHeaders(res, 'no-store');
+    expect(setCookie).toMatch(new RegExp(`^${COOKIE}=v1~`));
+    for (const attribute of ['HttpOnly', 'SameSite=Strict', 'Secure', 'Path=/']) expect(setCookie).toContain(attribute);
+    expect(setCookie).toMatch(/Max-Age=\d+/);
+    expect(COOKIE.startsWith('__Host-')).toBe(true);
+    // The token never comes back, neither in the body nor readable in the cookie.
+    expect(JSON.stringify(json)).not.toContain(token);
+    expect(setCookie).not.toContain(token);
+    expect(json.session).toMatchObject({ subject: 'user-1', clientId: 'ak-cli', scopes: [MANAGE, READ] });
+    expect((await auditRows(h, 'console.session.create')).map((row) => row.outcome)).toEqual(['success']);
+  });
+
+  it('names the trusted approval page and the resource, so pending approvals link there', async () => {
+    const h = await harness();
+    const { json } = await signIn(h, await h.token(MANAGE));
+    const session = json.session as unknown as { approvalPageUrl: string; resourceUrl: string };
+    expect(session.resourceUrl).toBe(RESOURCE);
+    expect(session.approvalPageUrl).toBe(`${ISSUER}/account/mcp/approvals`);
+  });
+
+  it('accepts a pasted value with a Bearer prefix', async () => {
+    const h = await harness();
+    const { res } = await signIn(h, `Bearer ${await h.token(READ)}`);
+    expect(res.status).toBe(201);
+  });
+
+  it('refuses cross-site, non-JSON and oversized sign-in requests', async () => {
+    const h = await harness();
+    const token = await h.token(MANAGE);
+    const body = JSON.stringify({ token });
+    const json = { 'content-type': 'application/json' };
+    const cases: [Record<string, string>, string, number][] = [
+      [json, body, 403], // no Origin
+      [{ ...json, origin: 'https://evil.test' }, body, 403],
+      [{ ...json, origin: ORIGIN, 'sec-fetch-site': 'cross-site' }, body, 403],
+      [{ 'content-type': 'application/x-www-form-urlencoded', origin: ORIGIN }, `token=${token}`, 415],
+      [{ ...json, origin: ORIGIN }, 'not json', 400],
+      [{ ...json, origin: ORIGIN }, JSON.stringify({ token, extra: 1 }), 400],
+      [{ ...json, origin: ORIGIN }, JSON.stringify({ token: 'x'.repeat(9000) }), 413],
+      [{ ...json, origin: ORIGIN }, JSON.stringify({ token: 'x'.repeat(3000) }), 400],
+    ];
+    for (const [headers, payload, status] of cases) {
+      const res = await req(h, 'POST', '/console/session', { headers, body: payload });
+      expect(res.status, JSON.stringify(headers)).toBe(status);
+      expect(res.headers.get('set-cookie')).toBeNull();
+    }
+  });
+
+  it('refuses invalid tokens, agent tokens, non-person principals and tokens without a console scope', async () => {
+    const h = await harness();
+    const cases: [string, number, string][] = [
+      ['not-a-jwt', 401, 'invalid_token'],
+      [await h.issuer.sign({ scope: MANAGE, aud: 'https://other.test/mcp' }), 401, 'invalid_token'],
+      [await h.token(`${MANAGE} mcp:invoke`), 403, 'separation_of_duties'],
+      [
+        await h.issuer.sign({ sub: 'user-1', client_id: 'agent', scope: MANAGE, act: { sub: 'bot' } }),
+        403,
+        'principal_not_allowed',
+      ],
+      [await h.token('mcp:discover skills:read'), 403, 'insufficient_scope'],
+    ];
+    for (const [token, status, error] of cases) {
+      const { res, json, setCookie } = await signIn(h, token);
+      expect(res.status, error).toBe(status);
+      expect(json.error).toBe(error);
+      expect(setCookie).toBe('');
+    }
+    const denied = await auditRows(h, 'console.session.create');
+    expect(denied.map((row) => [row.outcome, row.detail.reason])).toEqual([
+      ['denied', 'separation_of_duties'],
+      ['denied', 'principal_not_allowed'],
+      ['denied', 'insufficient_scope'],
+    ]);
+  });
+
+  it('reports the session without the token, and drops a forged or expired cookie', async () => {
+    let now = Math.floor(Date.now() / 1000);
+    const h = await harness({ consoleNow: () => now });
+    const token = await h.token(MANAGE);
+    const { cookie, csrf } = await signIn(h, token);
+    const ok = await req(h, 'GET', '/console/session', { headers: { cookie } });
+    expect(ok.status).toBe(200);
+    const text = await ok.text();
+    expect(text).not.toContain(token);
+    expect(JSON.parse(text).session.csrf).toBe(csrf);
+
+    const forged = await req(h, 'GET', '/console/session', { headers: { cookie: `${cookie.slice(0, -4)}AAA=` } });
+    expect(forged.status).toBe(401);
+    expect(forged.headers.get('set-cookie')).toMatch(/Max-Age=0/);
+
+    now += CONSOLE_SESSION_MAX_SECONDS + 1;
+    const expired = await req(h, 'GET', '/console/session', { headers: { cookie } });
+    expect(expired.status).toBe(401);
+  });
+
+  it('never outlives the token it was opened with', async () => {
+    const h = await harness();
+    const token = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '2m' });
+    const { json } = await signIn(h, token);
+    const session = json.session as unknown as { expiresAt: number };
+    expect(session.expiresAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 120);
+  });
+
+  it('signs out with the CSRF token and clears the cookie', async () => {
+    const h = await harness();
+    const { cookie, csrf } = await signIn(h, await h.token(MANAGE));
+    const headers = { cookie, origin: ORIGIN };
+    expect((await req(h, 'DELETE', '/console/session', { headers })).status).toBe(403);
+    const res = await req(h, 'DELETE', '/console/session', { headers: { ...headers, 'x-console-csrf': csrf } });
+    expect(res.status).toBe(204);
+    expect(res.headers.get('set-cookie')).toMatch(new RegExp(`^${COOKIE}=; .*Max-Age=0`));
+    expect((await auditRows(h, 'console.session.end')).map((row) => row.outcome)).toEqual(['success']);
+  });
+
+  it('opens no session when the sign-in cannot be audited', async () => {
+    const h = await harness();
+    await breakAudit(h, 'console.session.create');
+    const { res, json, setCookie } = await signIn(h, await h.token(MANAGE));
+    expect(res.status).toBe(503);
+    expect(json.error).toBe('audit_unavailable');
+    expect(setCookie).toBe('');
+    expect(await auditRows(h, 'console.session.create')).toEqual([]);
+  });
+
+  it('keeps refused sign-ins best effort: the refusal answers the same when its record is lost', async () => {
+    const h = await harness();
+    await breakAudit(h, 'console.session.create');
+    const { res, json } = await signIn(h, await h.token(`${MANAGE} mcp:invoke`));
+    expect(res.status).toBe(403);
+    expect(json.error).toBe('separation_of_duties');
+  });
+
+  it('signs out even when the sign-out cannot be audited', async () => {
+    const h = await harness();
+    const { cookie, csrf } = await signIn(h, await h.token(MANAGE));
+    await breakAudit(h, 'console.session.end');
+    const res = await req(h, 'DELETE', '/console/session', {
+      headers: { cookie, origin: ORIGIN, 'x-console-csrf': csrf },
+    });
+    expect(res.status).toBe(204);
+    expect(res.headers.get('set-cookie')).toMatch(/Max-Age=0/);
+  });
+
+  it('charges each sign-in of a verified token, refused ones included, to the management limit', async () => {
+    const h = await harness({}, { rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 2 }] } });
+    expect((await signIn(h, await h.token(MANAGE))).res.status).toBe(201);
+    expect((await signIn(h, await h.token(`${MANAGE} mcp:invoke`))).res.status).toBe(403);
+    const limited = await signIn(h, await h.token(MANAGE));
+    expect(limited.res.status).toBe(429);
+    expect(limited.json.error).toBe('rate_limited');
+    expect(Number(limited.res.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(limited.setCookie).toBe('');
+    // An invalid token costs nothing: it names no one to charge and writes nothing.
+    expect((await signIn(h, 'not-a-jwt')).res.status).toBe(401);
+    expect((await auditRows(h, 'console.session.create')).map((row) => [row.outcome, row.detail.reason])).toEqual([
+      ['success', undefined],
+      ['denied', 'separation_of_duties'],
+      ['denied', 'rate_limited'],
+    ]);
+    // Another person has their own limit.
+    expect((await signIn(h, await h.token(MANAGE, 'user-2'))).res.status).toBe(201);
+  });
+
+  it('binds the sealed session to the instance', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const session = {
+      token: 't',
+      csrf: 'c',
+      subject: 'user-1',
+      clientId: 'cli',
+      scopes: [MANAGE],
+      expiresAt: now + 60,
+      issuedAt: now,
+    };
+    const a = createConsoleSessionSealer({ keys: KEYRING }, 'https://a.test/mcp');
+    const b = createConsoleSessionSealer({ keys: KEYRING }, 'https://b.test/mcp');
+    const sealed = await a.seal(session);
+    expect(await a.open(sealed, now)).toEqual(session);
+    expect(await b.open(sealed, now)).toBeNull();
+    expect(await a.open(sealed, now + 61)).toBeNull();
+    expect(await a.open('v2~k1~x~y', now)).toBeNull();
+    expect(timingSafeEqual('abc', 'abc')).toBe(true);
+    expect(timingSafeEqual('abc', 'abd')).toBe(false);
+    expect(timingSafeEqual('abc', 'abcd')).toBe(false);
+  });
+});
+
+describe('console API proxy', () => {
+  it('replays reads with the session token and needs a session', async () => {
+    const h = await harness();
+    const manage = await h.token(MANAGE);
+    expect((await h.addConnection(manage)).status).toBe(201);
+    const { cookie } = await signIn(h, manage);
+    const res = await req(h, 'GET', '/console/api/v1/connections?limit=10', {
+      headers: { cookie, 'sec-fetch-site': 'same-origin' },
+    });
+    expect(res.status).toBe(200);
+    expectSecurityHeaders(res, 'no-store');
+    expect(res.headers.get('set-cookie')).toBeNull();
+    const body = (await res.json()) as { items: { name: string }[] };
+    expect(body.items.map((item) => item.name)).toEqual(['upstream']);
+
+    const none = await req(h, 'GET', '/console/api/v1/connections');
+    expect(none.status).toBe(401);
+    expect(((await none.json()) as { error: string }).error).toBe('no_session');
+    const crossSite = await req(h, 'GET', '/console/api/v1/connections', {
+      headers: { cookie, 'sec-fetch-site': 'cross-site' },
+    });
+    expect(crossSite.status).toBe(403);
+  });
+
+  it('leaves authorization to the API: an observability-only session cannot read management routes', async () => {
+    const h = await harness();
+    const { cookie } = await signIn(h, await h.token(READ));
+    const manage = await req(h, 'GET', '/console/api/v1/connections', { headers: { cookie } });
+    expect(manage.status).toBe(403);
+    expect(((await manage.json()) as { error: string }).error).toBe('insufficient_scope');
+    const telemetry = await req(h, 'GET', '/console/api/v1/observability/telemetry', { headers: { cookie } });
+    expect(telemetry.status).toBe(200);
+  });
+
+  it('needs the CSRF token and the console origin on every change', async () => {
+    const h = await harness();
+    const manage = await h.token(MANAGE, 'user-1', 'ak-cli');
+    expect((await h.addConnection(manage)).status).toBe(201);
+    const list = await h.api('GET', '/connections', manage);
+    const id = list.json.items[0].id as string;
+    const { cookie, csrf } = await signIn(h, manage);
+    const path = `/console/api/v1/connections/${id}/test`;
+    const cases: [Record<string, string>, number, string][] = [
+      [{ cookie, origin: ORIGIN }, 403, 'csrf_failed'],
+      [{ cookie, origin: ORIGIN, 'x-console-csrf': 'wrong' }, 403, 'csrf_failed'],
+      [{ cookie, 'x-console-csrf': csrf }, 403, 'forbidden_origin'],
+      [{ cookie, origin: 'https://evil.test', 'x-console-csrf': csrf }, 403, 'forbidden_origin'],
+    ];
+    for (const [headers, status, error] of cases) {
+      const res = await req(h, 'POST', path, { headers });
+      expect(res.status).toBe(status);
+      expect(((await res.json()) as { error: string }).error).toBe(error);
+    }
+    const ok = await req(h, 'POST', path, { headers: { cookie, origin: ORIGIN, 'x-console-csrf': csrf } });
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { ok: boolean }).ok).toBe(true);
+  });
+
+  it('replays only the changes its pages make; any other change is refused before the API', async () => {
+    const h = await harness();
+    const manage = await h.token(MANAGE, 'user-1', 'ak-cli');
+    expect((await h.addConnection(manage)).status).toBe(201);
+    const id = (await h.api('GET', '/connections', manage)).json.items[0].id as string;
+    const { cookie, csrf } = await signIn(h, manage);
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const refused: [string, string, string][] = [
+      ['DELETE', `/connections/${id}`, 'PATCH'],
+      ['PUT', `/connections/${id}`, 'PATCH'],
+      ['DELETE', '/profiles/p1', 'PATCH'],
+      ['POST', '/policies', 'GET, HEAD'],
+      ['DELETE', '/policies/p1', 'GET, HEAD'],
+      ['POST', '/approvals/a1/decision', 'GET, HEAD'],
+      ['POST', '/skills/library', 'GET, HEAD'],
+      ['POST', '/jobs', 'GET, HEAD'],
+      ['POST', '/events/subscriptions', 'GET, HEAD'],
+      ['PUT', `/connections/${id}/test`, 'POST'],
+      ['DELETE', `/connections/${id}/refresh`, 'POST'],
+      ['PATCH', '/observability/incidents/00000000-0000-4000-8000-000000000000/resolve', 'POST'],
+      ['POST', '/observability/attention/rules/connection_failure', 'PATCH'],
+    ];
+    for (const [method, path, allow] of refused) {
+      const res = await req(h, method, `/console/api/v1${path}`, { headers, body: '{}' });
+      expect(res.status, `${method} ${path}`).toBe(405);
+      expect(res.headers.get('allow'), `${method} ${path}`).toBe(allow);
+      expect(((await res.json()) as { error: string }).error).toBe('method_not_allowed');
+    }
+    // Nothing reached the API: the connection is still there, and no change was audited.
+    expect((await h.api('GET', `/connections/${id}`, manage)).status).toBe(200);
+    expect(await auditRows(h, 'gateway.api.delete')).toEqual([]);
+    const refresh = await req(h, 'POST', `/console/api/v1/connections/${id}/refresh`, { headers, body: '{}' });
+    expect(refresh.status).not.toBe(405);
+  });
+
+  it('allows exactly the routes the console uses, each with its own method', () => {
+    const allowed: [string, string][] = [
+      ['POST', '/api/v1/connections'],
+      ['POST', '/api/v1/connections/import/preview'],
+      ['POST', '/api/v1/connections/import/apply'],
+      ['PATCH', '/api/v1/connections/c1'],
+      ['POST', '/api/v1/connections/c1/test'],
+      ['POST', '/api/v1/connections/c1/refresh'],
+      ['POST', '/api/v1/connections/c1/oauth/start'],
+      ['POST', '/api/v1/connections/c1/oauth/complete'],
+      ['POST', '/api/v1/connections/c1/oauth/renew'],
+      ['POST', '/api/v1/connections/c1/quarantine'],
+      ['PATCH', '/api/v1/connections/c1/tools/search%20docs'],
+      ['POST', '/api/v1/resources/approve'],
+      ['POST', '/api/v1/prompts/approve'],
+      ['POST', '/api/v1/profiles'],
+      ['PATCH', '/api/v1/profiles/p1'],
+      ['POST', '/api/v1/observability/incidents/i1/acknowledge'],
+      ['POST', '/api/v1/observability/incidents/i1/resolve'],
+      ['PATCH', '/api/v1/observability/attention/rules/approval_waiting'],
+      ['POST', '/api/v1/observability/exports'],
+      ['POST', '/api/v1/observability/shares'],
+      ['POST', '/api/v1/observability/shares/s1/revoke'],
+      ['POST', '/api/v1/artifacts/a1/download'],
+    ];
+    for (const [method, path] of allowed) expect(consoleChange(method, path), `${method} ${path}`).toBeDefined();
+    const refused: [string, string][] = [
+      ['DELETE', '/api/v1/connections/c1'],
+      ['PATCH', '/api/v1/connections'],
+      ['POST', '/api/v1/connections/c1'],
+      ['POST', '/api/v1/connections/c1/tools/t1'],
+      ['PATCH', '/api/v1/connections/c1/tools/t1/extra'],
+      ['POST', '/api/v1/connections/c1/oauth/revoke'],
+      ['POST', '/api/v1/approvals/a1/decision'],
+      ['POST', '/api/v1/policies'],
+      ['PATCH', '/api/v1/profiles'],
+      ['DELETE', '/api/v1/profiles/p1'],
+      ['POST', '/api/v1/skills/library/p/s/update'],
+      ['POST', '/api/v1/artifacts'],
+      ['POST', '/api/v1/artifacts/a1/finalize'],
+      ['DELETE', '/api/v1/artifacts/a1'],
+      ['POST', '/api/v1/observability/shares/s1'],
+      ['POST', '/api/v1/connections/c1/release'],
+      ['POST', '/api/v1/ema/orgs'],
+      ['POST', '/api/v1/observability/incidents/i1/reopen'],
+    ];
+    for (const [method, path] of refused) expect(consoleChange(method, path), `${method} ${path}`).toBeUndefined();
+    expect(consoleAllow('/api/v1/connections/c1')).toBe('PATCH');
+    expect(consoleAllow('/api/v1/connections')).toBe('POST');
+    expect(consoleAllow('/api/v1/policies')).toBe('GET, HEAD');
+  });
+
+  it('sends only the body fields a change allows, so a page script cannot widen it', async () => {
+    const h = await harness();
+    const manage = await h.token(MANAGE, 'user-1', 'ak-cli');
+    expect((await h.addConnection(manage)).status).toBe(201);
+    const id = (await h.api('GET', '/connections', manage)).json.items[0].id as string;
+    const { cookie, csrf } = await signIn(h, manage);
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    for (const body of [
+      { enabled: true, trustAnnotations: true },
+      { autoApproveContent: true },
+      { credential: { type: 'none' } },
+    ]) {
+      const res = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, { headers, body: JSON.stringify(body) });
+      expect(res.status, JSON.stringify(body)).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe('field_not_allowed');
+    }
+    const unchanged = await h.api('GET', `/connections/${id}`, manage);
+    expect(unchanged.json.connection).toMatchObject({ trustAnnotations: false, autoApproveContent: false });
+    expect(await auditRows(h, 'gateway.connection.update')).toEqual([]);
+
+    const disable = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, {
+      headers,
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(disable.status).toBe(200);
+    expect(((await disable.json()) as { connection: { enabled: boolean } }).connection.enabled).toBe(false);
+    expect((await auditRows(h, 'gateway.connection.update')).map((row) => row.outcome)).toEqual(['success']);
+
+    const widened = await req(h, 'POST', '/console/api/v1/profiles', {
+      headers,
+      body: JSON.stringify({ name: 'default', tools: [], isDefault: true }),
+    });
+    expect(widened.status).toBe(403);
+    const pinned = await req(h, 'POST', '/console/api/v1/profiles', {
+      headers,
+      body: JSON.stringify({ name: 'default', mode: 'direct', isDefault: true }),
+    });
+    expect(pinned.status).toBe(201);
+  });
+
+  it('lets the route refuse a body that is not a JSON object', () => {
+    expect(bodyFieldsAllowed('not json', ['enabled'])).toBe(true);
+    expect(bodyFieldsAllowed('[1]', ['enabled'])).toBe(true);
+    expect(bodyFieldsAllowed('{"enabled":true}', ['enabled'])).toBe(true);
+    expect(bodyFieldsAllowed('{"__proto__":{}}', ['enabled'])).toBe(false);
+    expect(bodyFieldsAllowed('{"anything":1}', undefined)).toBe(true);
+  });
+
+  it('replays Attention Inbox changes, which the observability gate still checks', async () => {
+    const h = await harness();
+    const manage = await h.token(`${MANAGE} ${READ}`, 'user-1', 'ak-cli');
+    const { cookie, csrf } = await signIn(h, manage);
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const rule = await req(h, 'PATCH', '/console/api/v1/observability/attention/rules/approval_waiting', {
+      headers,
+      body: JSON.stringify({ threshold: 15 }),
+    });
+    expect(rule.status).toBe(200);
+    expect(((await rule.json()) as { rule: { threshold: number } }).rule.threshold).toBe(15);
+    const missing = await req(
+      h,
+      'POST',
+      '/console/api/v1/observability/incidents/00000000-0000-4000-8000-000000000000/acknowledge',
+      { headers, body: '{}' },
+    );
+    expect(missing.status).toBe(404);
+
+    // A read-only session reaches the change, and the gate refuses it for want of mcp:manage.
+    const reader = await signIn(h, await h.token(READ, 'user-1', 'ak-cli'));
+    const denied = await req(h, 'PATCH', '/console/api/v1/observability/attention/rules/approval_waiting', {
+      headers: { ...headers, cookie: reader.cookie, 'x-console-csrf': reader.csrf },
+      body: JSON.stringify({ threshold: 20 }),
+    });
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as { error: string }).error).toBe('insufficient_scope');
+  });
+
+  it('replays an artifact download only for a diagnostics artifact', async () => {
+    const h = await createGatewayHarness(
+      { ...ON, ARTIFACTS_ENABLED: 'true' },
+      {},
+      { consoleAssets: ASSETS, artifactStorage: r2Fixture().storage },
+    );
+    const token = await h.token(`${MANAGE} ${READ}`, 'user-1', 'ak-cli');
+    const created = await h.api('POST', '/artifacts', token, {
+      filename: 'notes.txt',
+      mimeType: 'text/plain',
+      size: 3,
+    });
+    expect(created.status).toBe(201);
+    const id = created.json.artifact.id as string;
+    const { cookie, csrf } = await signIn(h, token);
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const download = (artifact: string) =>
+      req(h, 'POST', `/console/api/v1/artifacts/${artifact}/download`, { headers, body: '{}' });
+
+    const upload = await download(id);
+    expect(upload.status).toBe(403);
+    expectSecurityHeaders(upload, 'no-store');
+    expect(((await upload.json()) as { error: string }).error).toBe('artifact_not_allowed');
+    // The API's own answer to the read comes back for an artifact the session cannot see.
+    const missing = await download('nope');
+    expect(missing.status).toBe(404);
+
+    await h.db.prepare("UPDATE artifacts SET origin = 'diagnostics' WHERE id = ?").bind(id).run();
+    const diagnostics = await download(id);
+    // Replayed: the route itself answers, here because nothing was uploaded yet.
+    expect(diagnostics.status).toBe(409);
+    expect(((await diagnostics.json()) as { error: string }).error).toMatch(/^artifact_not_/);
+  });
+
+  it('never reaches outside /api/v1', async () => {
+    const h = await harness();
+    const { cookie } = await signIn(h, await h.token(MANAGE));
+    // Dot segments, encoded or not, are resolved by the URL parser before routing, so they never
+    // reach the proxy; encoded slashes stay inside the /api/v1 path and match no route.
+    for (const path of ['/console/api/v2/connections', '/console/api/v1/..%2f..%2fmcp', '/console/api/v1/']) {
+      const res = await req(h, 'GET', path, { headers: { cookie } });
+      expect(res.status, path).toBe(404);
+    }
+  });
+
+  it('ends the browser session once the token no longer verifies', async () => {
+    let now = Math.floor(Date.now() / 1000);
+    const h = await harness({ consoleNow: () => now });
+    // The session cap is pinned by the test clock, the token's own expiry by the real one.
+    const token = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '1s' });
+    now -= 60;
+    const { cookie, res } = await signIn(h, token);
+    expect(res.status).toBe(201);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 60_000);
+      const after = await req(h, 'GET', '/console/api/v1/connections', { headers: { cookie } });
+      expect(after.status).toBe(401);
+      expect(after.headers.get('set-cookie')).toMatch(/Max-Age=0/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -1,0 +1,359 @@
+import { loadConsoleAssets } from '@agentkit-mcp/console';
+import {
+  BUILTIN_SKILL_FILES,
+  configWarnings,
+  createGatewayApp,
+  createGatewayModule,
+  createR2ArtifactStorage,
+  createStaticSkillProvider,
+  DEFAULT_MODULES,
+  type GatewayConfig,
+  gatewayModule,
+  type ModuleServices,
+  parseConfig,
+  type R2BucketLike,
+  type SkillProvider,
+  type SqlDatabase,
+  sqlAuditSink,
+  withSkillxSkills,
+} from '@agentkit-mcp/core';
+import { keepAliveInRequest, type WaitUntil, withRequestContext } from './request-context.js';
+
+/** Worker bindings. String vars come from wrangler.jsonc; secrets from `wrangler secret`. */
+export interface Env {
+  MCP_RESOURCE_URL: string;
+  OAUTH_ISSUER: string;
+  OAUTH_JWKS_URL?: string;
+  AUTH_MODE?: string;
+  ALLOWED_HOSTS?: string;
+  ALLOWED_ORIGINS?: string;
+  MODULES?: string;
+  /** D1 database for the gateway module (connections, catalog, approvals, policies, audit). */
+  DB?: SqlDatabase;
+  /**
+   * Optional R2 bucket binding for artifact bytes. Without it the artifact feature is unavailable
+   * whatever `ARTIFACTS_ENABLED` says; with it, the scheduled GC also runs.
+   */
+  ARTIFACTS?: R2BucketLike;
+  /** `true` serves the artifact gateway (needs the ARTIFACTS binding). */
+  ARTIFACTS_ENABLED?: string;
+  /** Largest artifact in bytes (default 10 MiB, at most 32 MiB). */
+  ARTIFACTS_MAX_BYTES?: string;
+  /** Comma-separated hosts artifacts may be pulled from (`files.example.com`, `*.example.com`). */
+  ARTIFACTS_TRANSFER_HOSTS?: string;
+  /** `true` serves the draft MCP File Transfer extension (needs ARTIFACTS_ENABLED). */
+  MCP_FILE_TRANSFER_ENABLED?: string;
+  /** Secret: JSON keyring sealing upstream credentials. Never logged. */
+  DATA_ENCRYPTION_KEYS?: string;
+  DATA_ENCRYPTION_KEY_ID?: string;
+  UPSTREAM_ALLOW_PRIVATE_NETWORKS?: string;
+  UPSTREAM_REQUIRE_TOOL_APPROVAL?: string;
+  UPSTREAM_MAX_RESULT_BYTES?: string;
+  /** `true` advertises the MCP Tasks extension and serves catalog refreshes as tasks. */
+  MCP_TASKS_ENABLED?: string;
+  /**
+   * `true` turns on Enterprise-Managed Authorization (off by default). Without an entitlement hook
+   * wired into the gateway module, the organization registry decides entitlement: an organization an
+   * `EMA_ADMIN_SUBJECTS` admin registered and has not disabled or deleted is entitled.
+   */
+  EMA_ENABLED?: string;
+  /** The gateway's EMA authorization server issuer; defaults to `<resource origin>/ema`. */
+  EMA_ISSUER?: string;
+  /** Comma-separated AgentKit subjects allowed to manage enterprise organizations. */
+  EMA_ADMIN_SUBJECTS?: string;
+  /** Comma-separated exact SkillX pins served next to the built-in skills. */
+  SKILLX_PACKAGES?: string;
+  SKILLX_BASE_URL?: string;
+  /** Refused by the config until per-caller entitlement leases exist; declared so it is detected. */
+  SKILLX_TOKEN?: string;
+  /**
+   * Most upstream catalogs one cron run refreshes (1 to 100). Unset keeps the gateway default,
+   * which fits the Workers Free per-invocation budget. The run budget (`SCHEDULED_RUN_BUDGET`) may
+   * refresh fewer: on `free` at most 2 per run.
+   */
+  SCHEDULED_REFRESH_LIMIT?: string;
+  /** `free` (default: 45 D1 queries, 50 fetches per cron run) or `paid` (900 and 900) on Workers Paid. */
+  SCHEDULED_RUN_BUDGET?: string;
+  /** OTLP/HTTP base URL; set to export traces (off by default). */
+  OTEL_EXPORTER_OTLP_ENDPOINT?: string;
+  /** Secret: `key=value` export headers such as a collector API key. Never logged. */
+  OTEL_EXPORTER_OTLP_HEADERS?: string;
+  /** Fraction, 0 to 1, of unauthenticated requests whose traces are exported; defaults to 0 (none). */
+  OTEL_UNAUTHENTICATED_SAMPLE_RATIO?: string;
+  /** `otlp` to also export request duration metrics to the same endpoint; defaults to `none`. */
+  OTEL_METRICS_EXPORTER?: string;
+  /** `none` to stop exporting traces while metrics or logs still go to the endpoint; defaults to `otlp`. */
+  OTEL_TRACES_EXPORTER?: string;
+  /** `otlp` to also export the scrubbed `log/v1` lines to the same endpoint; defaults to `none`. */
+  OTEL_LOGS_EXPORTER?: string;
+  /** `true` lets the collector be a private or cluster-internal host; never widens upstream access. */
+  OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS?: string;
+  /** The gateway's OAuth client for RFC 8693 token exchange (needed by the build_with_ak, account and contributor modules). */
+  AGENTKIT_MCP_GATEWAY_CLIENT_ID?: string;
+  /** Secret: the token-exchange client secret. Never logged. */
+  AGENTKIT_MCP_GATEWAY_CLIENT_SECRET?: string;
+  /** Build with AK REST API base URL; defaults to `${OAUTH_ISSUER}/api/build-with-ak`. */
+  BUILD_WITH_AK_API_URL?: string;
+  /** Resource indicator the delegated Build with AK token is requested for; the module stays off without it. */
+  BUILD_WITH_AK_AUDIENCE?: string;
+  /** Account API base URL; defaults to `${OAUTH_ISSUER}/api/v1/account`. */
+  ACCOUNT_API_URL?: string;
+  /** Resource indicator the delegated Account API token is requested for; the account module stays off without it. */
+  ACCOUNT_API_AUDIENCE?: string;
+  /** Contributor API base URL; defaults to `${OAUTH_ISSUER}/api/v1/contributor`. */
+  CONTRIBUTOR_API_URL?: string;
+  /** Resource indicator the delegated Contributor API token is requested for; the contributor module stays off without it. */
+  CONTRIBUTOR_API_AUDIENCE?: string;
+  /** Base URL of the page where a person decides a held call; defaults to `${OAUTH_ISSUER}/account/mcp/approvals`. */
+  APPROVAL_PAGE_URL?: string;
+  /** Pins a self-hosted instance to one owner: tokens of any other subject are refused. Unset on the hosted service. */
+  GATEWAY_OWNER_SUBJECT?: string;
+  /** The `akgw_` tokens a self-hosted gateway's registration issued, served at `/.well-known/agentkit-mcp-gateway`. */
+  GATEWAY_VERIFICATION_TOKENS?: string;
+  /** `true` turns on the MCP Events webhook gateway (needs `MODULES=gateway`); off when unset. */
+  MCP_EVENTS_ENABLED?: string;
+  /** `true` serves the observability tools and routes and advertises `observability:read` (needs `MODULES=gateway`); off when unset. */
+  OBSERVABILITY_ENABLED?: string;
+  /** 1 to 20 user ids allowed to read the instance-wide operator diagnostics view (needs `OBSERVABILITY_ENABLED`); off when unset. */
+  OBSERVABILITY_OPERATOR_SUBJECTS?: string;
+  /** `true` lets owners rerank Decision Layer routes with their own model provider key (needs `MODULES=gateway`); off when unset. */
+  DECISION_RERANK_ENABLED?: string;
+  /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
+  CONSOLE_ENABLED?: string;
+  /** Days the scheduled purge keeps security audit records (1 to 3650); defaults to 90. */
+  AUDIT_RETENTION_DAYS?: string;
+  /** Days the purge keeps diagnostic records (1 to the audit retention); defaults to 7. */
+  DIAGNOSTIC_RETENTION_DAYS?: string;
+  /** Days a locally stored trace is kept (1 to 7); defaults to 7. */
+  LOCAL_TRACE_RETENTION_DAYS?: string;
+  /** Most locally stored traces per owner (1 to 250); defaults to 250. */
+  LOCAL_TRACE_MAX_PER_OWNER?: string;
+  /** JSON infrastructure rate card the usage reports estimate cost from; no estimate when unset. */
+  USAGE_RATE_CARD?: string;
+  /** `true` opts this deployment in to the first-party product analytics contribution; off when unset. No receiver exists yet, so nothing is sent. */
+  PRODUCT_ANALYTICS_OPT_IN?: string;
+  DEPLOY_ENV?: string;
+  APP_VERSION?: string;
+  APP_COMMIT?: string;
+}
+
+const VERSION = '0.0.0-development';
+
+/** What Hono expects as an execution context; only `waitUntil` is ever called. */
+type ExecutionContextLike = Parameters<App['fetch']>[2];
+
+/**
+ * The context of the request this isolate started most recently. Concurrent requests may hand a
+ * refresh to another live request's context, which keeps the isolate alive just as well; the
+ * provider ignores a `waitUntil` that throws because that request already ended.
+ */
+let liveContext: WaitUntil | undefined;
+
+/**
+ * The gateway module of requests: an event a request commits is delivered right away under the
+ * `waitUntil` of that same request (its async context), never of another request that happens to
+ * be live, so a concurrent request ending first cannot cut the attempt short. Without a request
+ * context the attempt still runs, and the cron recovers it if the isolate stops first. Cron runs use
+ * the plain module: their own delivery step, after the refresh, sends the events the run commits
+ * within the run's Workers Free budget.
+ */
+const workerGatewayModule = createGatewayModule({ background: keepAliveInRequest });
+const workerModules = DEFAULT_MODULES.map((module) =>
+  module.id === workerGatewayModule.id ? workerGatewayModule : module,
+);
+
+type App = ReturnType<typeof createGatewayApp>;
+let cached: { key: string; app: Promise<App> } | undefined;
+let skillsPromise: Promise<SkillProvider> | undefined;
+
+/** Parse the string variables; the database and bucket bindings are never part of the configuration. */
+function configFor(env: Env): GatewayConfig {
+  const { DB: _db, ARTIFACTS: _artifacts, ...vars } = env;
+  return parseConfig(vars as unknown as Record<string, string | undefined>, { version: VERSION });
+}
+
+/** Build the app once per isolate and per configuration; the MCP server itself is built per request. */
+function appFor(env: Env): Promise<App> {
+  const key = JSON.stringify([
+    env.MCP_RESOURCE_URL,
+    env.OAUTH_ISSUER,
+    env.OAUTH_JWKS_URL,
+    env.AUTH_MODE,
+    env.ALLOWED_HOSTS,
+    env.ALLOWED_ORIGINS,
+    env.MODULES,
+    env.DATA_ENCRYPTION_KEYS,
+    env.DATA_ENCRYPTION_KEY_ID,
+    env.UPSTREAM_ALLOW_PRIVATE_NETWORKS,
+    env.UPSTREAM_REQUIRE_TOOL_APPROVAL,
+    env.UPSTREAM_MAX_RESULT_BYTES,
+    env.MCP_TASKS_ENABLED,
+    env.ARTIFACTS_ENABLED,
+    env.ARTIFACTS_MAX_BYTES,
+    env.ARTIFACTS_TRANSFER_HOSTS,
+    env.MCP_FILE_TRANSFER_ENABLED,
+    Boolean(env.ARTIFACTS),
+    env.EMA_ENABLED,
+    env.EMA_ISSUER,
+    env.EMA_ADMIN_SUBJECTS,
+    env.SKILLX_PACKAGES,
+    env.SKILLX_BASE_URL,
+    Boolean(env.SKILLX_TOKEN),
+    env.OTEL_EXPORTER_OTLP_ENDPOINT,
+    env.OTEL_EXPORTER_OTLP_HEADERS,
+    env.OTEL_UNAUTHENTICATED_SAMPLE_RATIO,
+    env.OTEL_METRICS_EXPORTER,
+    env.OTEL_TRACES_EXPORTER,
+    env.OTEL_LOGS_EXPORTER,
+    env.OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS,
+    // Kept in memory only, like the keyring, so a rotated secret rebuilds the app.
+    env.AGENTKIT_MCP_GATEWAY_CLIENT_ID,
+    env.AGENTKIT_MCP_GATEWAY_CLIENT_SECRET,
+    env.BUILD_WITH_AK_API_URL,
+    env.BUILD_WITH_AK_AUDIENCE,
+    env.ACCOUNT_API_URL,
+    env.ACCOUNT_API_AUDIENCE,
+    env.CONTRIBUTOR_API_URL,
+    env.CONTRIBUTOR_API_AUDIENCE,
+    env.APPROVAL_PAGE_URL,
+    env.GATEWAY_OWNER_SUBJECT,
+    env.GATEWAY_VERIFICATION_TOKENS,
+    env.MCP_EVENTS_ENABLED,
+    env.OBSERVABILITY_ENABLED,
+    env.OBSERVABILITY_OPERATOR_SUBJECTS,
+    env.CONSOLE_ENABLED,
+    env.DECISION_RERANK_ENABLED,
+    env.AUDIT_RETENTION_DAYS,
+    env.DIAGNOSTIC_RETENTION_DAYS,
+    env.LOCAL_TRACE_RETENTION_DAYS,
+    env.LOCAL_TRACE_MAX_PER_OWNER,
+    env.USAGE_RATE_CARD,
+    env.PRODUCT_ANALYTICS_OPT_IN,
+    env.APP_VERSION,
+  ]);
+  if (cached?.key === key) return cached.app;
+  const db = env.DB;
+  const config = configFor(env);
+  // Once per isolate and configuration, like the app itself.
+  for (const message of configWarnings(config)) console.warn(message);
+  skillsPromise ??= createStaticSkillProvider(BUILTIN_SKILL_FILES).catch((error: unknown) => {
+    skillsPromise = undefined; // let the next request retry instead of failing forever
+    throw error;
+  });
+  // The console bundle is part of the Worker upload; it is only loaded when the console is on.
+  const consoleAssets = config.consoleEnabled ? loadConsoleAssets() : Promise.resolve(undefined);
+  const app = Promise.all([skillsPromise, consoleAssets]).then(([builtin, assets]) =>
+    createGatewayApp({
+      config,
+      // SkillX refreshes outlive the request that started them; keep the isolate alive for them.
+      skills: withSkillxSkills(builtin, config.skillx, { onRefresh: (refresh) => liveContext?.waitUntil(refresh) }),
+      db,
+      // Wrapped per app build (never at module load), like every other binding.
+      ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
+      modules: workerModules,
+      // Library builds and re-checks that miss a listing's budget must settle, not be cancelled.
+      skillLibraryBackground: keepAliveInRequest,
+      ...(assets ? { consoleAssets: assets } : {}),
+    }),
+  );
+  const entry = { key, app };
+  // A failed build clears only its own cache entry, never one a later request already rebuilt.
+  app.catch(() => {
+    if (cached === entry) cached = undefined;
+  });
+  cached = entry;
+  return app;
+}
+
+/** The part of a Workers cron trigger event this adapter uses. */
+export interface ScheduledEvent {
+  /** When the trigger was scheduled to fire, in Unix milliseconds. */
+  scheduledTime: number;
+  cron: string;
+}
+
+/** Scheduled runs never authenticate a request; module routes are not mounted on this path. */
+const noRequestAuth: ModuleServices['authenticate'] = async () =>
+  Response.json({ error: { code: 'unauthorized', message: 'Not available to scheduled runs' } }, { status: 401 });
+
+/**
+ * One cron run: purge expired audit events and rate limit counters, then (when the gateway module
+ * is enabled) delete idle service tenants, refresh due upstream catalogs, at most
+ * `SCHEDULED_REFRESH_LIMIT` of them, expire, settle and purge durable jobs and resume one a
+ * stopped isolate abandoned, then (with `MCP_EVENTS_ENABLED`) purge expired events data and
+ * deliver due MCP Events webhooks, then (with the ARTIFACTS binding) remove expired artifacts, last
+ * except in the first 15 minutes of each UTC hour. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by
+ * default) bounds the steps together; work that does not fit waits for the next run, listed under
+ * `deferred`. Safe to overlap with a slow previous run. Throws after every step when one failed, so the invocation shows as failed in Workers Observability; errors are
+ * logged by name only.
+ */
+async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
+  if (!env.DB) {
+    console.warn('scheduled maintenance skipped: no DB binding');
+    return;
+  }
+  let config: GatewayConfig;
+  try {
+    config = configFor(env);
+  } catch (error) {
+    console.error('scheduled maintenance configuration error', error instanceof Error ? error.message : 'unknown');
+    throw new Error('Scheduled maintenance could not parse the configuration');
+  }
+  const services: ModuleServices = {
+    config,
+    db: env.DB,
+    audit: sqlAuditSink(env.DB),
+    authenticate: noRequestAuth,
+    ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
+  };
+  const result = await gatewayModule.runScheduled(services, { now: scheduledTime });
+  console.log(
+    JSON.stringify({
+      type: 'scheduled_maintenance',
+      refresh: result.refresh,
+      purge: result.purge,
+      serviceTenantsPurged: result.serviceTenantsPurged,
+      jobs: result.jobs,
+      events: result.events,
+      artifactsCollected: result.artifactsCollected,
+      deferred: result.deferred,
+      budgetRemaining: result.budgetRemaining,
+      failed: result.failed,
+    }),
+  );
+  if (result.failed.length > 0) throw new Error(`Scheduled maintenance failed: ${result.failed.join(', ')}`);
+}
+
+export default {
+  // Awaited rather than handed to waitUntil, so a failed run rejects the handler itself and the
+  // invocation is unambiguously marked failed.
+  async scheduled(event: ScheduledEvent, env: Env): Promise<void> {
+    await runMaintenance(env, event.scheduledTime);
+  },
+
+  async fetch(request: Request, env: Env, ctx?: WaitUntil): Promise<Response> {
+    liveContext = ctx;
+    let app: App;
+    try {
+      app = await appFor(env);
+    } catch (error) {
+      // Startup covers configuration parsing and loading skills; both retry on the next request.
+      // Configuration errors name the variable and an entry position, never a value or a secret.
+      console.error('gateway startup error', error instanceof Error ? error.message : 'unknown');
+      return Response.json(
+        {
+          error: {
+            code: 'unavailable',
+            message: 'Gateway failed to start (configuration or skills); see the deployment logs.',
+          },
+        },
+        { status: 503, headers: { 'Retry-After': '5' } },
+      );
+    }
+    // The execution context lets the app hand trace exports to waitUntil, after the response; the
+    // request context lets work the request commits find this request's waitUntil.
+    return withRequestContext(ctx, () =>
+      ctx ? app.fetch(request, {}, ctx as ExecutionContextLike) : app.fetch(request),
+    );
+  },
+};

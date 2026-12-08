@@ -1,0 +1,341 @@
+#!/usr/bin/env node
+// Browser smoke test of the web console against a local Node gateway: signs in with a locally minted
+// token, opens every page, and fails on a Content-Security-Policy violation, a page error, or a
+// missing landmark. It needs a built Node adapter (`pnpm --filter @agentkit-mcp/node build`) and the
+// `playwright` package with Chromium already installed; it is not part of `pnpm test`.
+// Usage: node scripts/console-smoke.mjs   (CONSOLE_SMOKE_PORT picks the gateway port, default 8798)
+import { spawn } from 'node:child_process';
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+
+const root = resolve(import.meta.dirname, '..');
+const entry = resolve(root, 'apps/node/dist/main.js');
+if (!existsSync(entry)) {
+  console.error(`No Node build at ${entry}; run pnpm --filter @agentkit-mcp/node build first`);
+  process.exit(2);
+}
+let chromium;
+try {
+  ({ chromium } = createRequire(import.meta.url)('playwright'));
+} catch {
+  console.error('The playwright package is not installed; install it (with Chromium) to run this smoke test');
+  process.exit(2);
+}
+
+const port = Number(process.env.CONSOLE_SMOKE_PORT ?? 8798);
+const origin = `http://127.0.0.1:${port}`;
+const resource = `${origin}/mcp`;
+
+// A throwaway ES256 issuer on loopback; its key never leaves this process.
+const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'smoke', alg: 'ES256', use: 'sig' };
+const issuerServer = createServer((request, response) => {
+  if (request.url === '/jwks') {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ keys: [jwk] }));
+    return;
+  }
+  response.writeHead(404).end();
+});
+await new Promise((done) => issuerServer.listen(0, '127.0.0.1', done));
+const issuer = `http://127.0.0.1:${issuerServer.address().port}`;
+
+const b64 = (value) => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
+function mint(scope, subject = 'smoke-person') {
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64({ alg: 'ES256', typ: 'at+jwt', kid: 'smoke' });
+  const payload = b64({
+    iss: issuer,
+    aud: resource,
+    sub: subject,
+    client_id: 'smoke-client',
+    scope,
+    iat: now,
+    exp: now + 600,
+    jti: randomUUID(),
+  });
+  const signature = sign('sha256', Buffer.from(`${header}.${payload}`), { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  return `${header}.${payload}.${signature.toString('base64url')}`;
+}
+
+const gateway = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', entry], {
+  cwd: root,
+  stdio: ['ignore', 'pipe', 'pipe'],
+  env: {
+    PATH: process.env.PATH,
+    AGENTKIT_MCP_HOST: '127.0.0.1',
+    PORT: String(port),
+    DATABASE_PATH: ':memory:',
+    MCP_RESOURCE_URL: resource,
+    OAUTH_ISSUER: issuer,
+    OAUTH_JWKS_URL: `${issuer}/jwks`,
+    AUTH_MODE: 'required',
+    DEPLOY_ENV: 'smoke',
+    MODULES: 'gateway',
+    DATA_ENCRYPTION_KEYS: JSON.stringify({ smoke: randomBytes(32).toString('base64') }),
+    OBSERVABILITY_ENABLED: 'true',
+    CONSOLE_ENABLED: 'true',
+  },
+});
+let gatewayLog = '';
+gateway.stdout.on('data', (chunk) => {
+  gatewayLog += chunk;
+});
+gateway.stderr.on('data', (chunk) => {
+  gatewayLog += chunk;
+});
+
+const failures = [];
+const check = (condition, message) => {
+  if (!condition) failures.push(message);
+  else console.log(`ok  ${message}`);
+};
+
+let browser;
+try {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    if (gateway.exitCode !== null) throw new Error('The gateway exited during startup');
+    try {
+      if ((await fetch(`${origin}/healthz`)).ok) break;
+    } catch {
+      // Not listening yet.
+    }
+    if (Date.now() > deadline) throw new Error('The gateway did not answer /healthz within 30 s');
+    await new Promise((done) => setTimeout(done, 250));
+  }
+
+  // One failed tool call, so the trace explorer has a stored (error) request to draw.
+  await fetch(resource, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${mint('mcp:invoke', 'smoke-agent')}`,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      'mcp-protocol-version': '2025-11-25',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'no_such_tool' } }),
+  }).catch(() => undefined);
+
+  // Reads the gateway's own state as the signed-in person, so each step checks what it left behind.
+  const gatewayRead = async (path) => {
+    const res = await fetch(`${origin}/api/v1${path}`, {
+      headers: { authorization: `Bearer ${mint('mcp:manage observability:read')}` },
+    });
+    return res.ok ? res.json() : null;
+  };
+
+  browser = await chromium.launch();
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    window.__violations = [];
+    document.addEventListener('securitypolicyviolation', (event) => {
+      window.__violations.push(`${event.violatedDirective} ${event.blockedURI}`);
+    });
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('console', (message) => {
+    // Refused and missing routes (the signed-out check, the refused sign-in, optional probes) are
+    // expected answers the page shows; the browser logs each as a failed resource load.
+    if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) {
+      pageErrors.push(message.text());
+    }
+  });
+
+  const response = await page.goto(`${origin}/console`);
+  check(
+    response?.headers()['content-security-policy']?.includes("script-src 'self'"),
+    'the shell carries the strict CSP',
+  );
+  await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor();
+  check(
+    (await page.getByLabel('Access token').isVisible()) && (await page.getByLabel('Access token').inputValue()) === '',
+    'the sign-in page renders with an empty token field',
+  );
+
+  await page.getByLabel('Access token').fill(mint('mcp:manage mcp:invoke'));
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('alert').waitFor();
+  check((await page.getByRole('alert').textContent())?.includes('mcp:invoke'), 'a token with mcp:invoke is refused');
+  check((await page.getByLabel('Access token').inputValue()) === '', 'the token field is cleared after an answer');
+
+  await page.getByLabel('Access token').fill(mint('mcp:manage observability:read'));
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
+  const cookies = await context.cookies();
+  check(
+    cookies.some((cookie) => cookie.name.endsWith('akmcp_console')) && new URL(page.url()).pathname === '/console',
+    'a person with mcp:manage and observability:read signs in and gets a session',
+  );
+  const sessionCookie = cookies.find((cookie) => cookie.name.endsWith('akmcp_console'));
+  check(
+    sessionCookie?.httpOnly === true && sessionCookie.sameSite === 'Strict',
+    'the session cookie is HttpOnly and Strict',
+  );
+  check(
+    await page.evaluate(() => Object.keys(window.localStorage).every((key) => key === 'akmcp-console-theme')),
+    'nothing but the theme is in localStorage',
+  );
+
+  const nav = page.getByRole('navigation', { name: 'Console' });
+  for (const [link, heading] of [
+    ['Audit Explorer', 'Audit Explorer'],
+    ['Traces', 'Traces'],
+    ['Telemetry', 'Telemetry'],
+    ['Health', 'Health'],
+    ['Export and share', 'Export and share'],
+    ['Connections', 'Connections'],
+    ['Approvals', 'Approvals'],
+    ['Overview', 'Overview'],
+  ]) {
+    await nav.getByRole('link', { name: link }).click();
+    await page.getByRole('heading', { name: heading, level: 1 }).waitFor();
+    check(
+      (await nav.getByRole('link', { name: link }).getAttribute('aria-current')) === 'page',
+      `${link} opens and is marked current`,
+    );
+  }
+
+  // First-run onboarding reads what the gateway reports: with no connection, adding one is next.
+  await page.getByRole('heading', { name: 'Get started' }).waitFor();
+  check(
+    (await page.locator('section[aria-labelledby="get-started-title"]').textContent())?.includes('Add a connection'),
+    'onboarding points at adding a connection',
+  );
+
+  // Management changes go through the proxy with the CSRF header; each answer is shown, never resent.
+  await page.goto(`${origin}/console/connections/new`);
+  await page.getByRole('heading', { name: 'Add a connection', level: 1 }).waitFor();
+  await page
+    .getByLabel('Configuration JSON')
+    .fill(JSON.stringify({ mcpServers: { local: { command: 'npx', args: ['server'] } } }));
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await page
+    .getByText('stdio_unsupported')
+    .or(page.getByText('never runs commands', { exact: false }))
+    .first()
+    .waitFor();
+  check(
+    (await gatewayRead('/connections'))?.total === 0,
+    'an import preview refuses a local command and stores no connection',
+  );
+
+  await page.getByLabel('Name', { exact: true }).fill('smoke');
+  await page.getByLabel('Streamable HTTP URL', { exact: true }).fill('https://127.0.0.1/mcp');
+  await page.getByRole('combobox', { name: /^Credential/ }).selectOption('api_key');
+  await page.getByLabel('Header value', { exact: true }).fill('smoke-secret-value');
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  const review = page.getByRole('region', { name: 'Review the new connection' });
+  await review.waitFor();
+  check(!(await review.textContent())?.includes('smoke-secret-value'), 'the review never shows the credential value');
+  await review.getByRole('button', { name: 'Add connection' }).click();
+  await page.getByText('blocked_destination', { exact: false }).first().waitFor();
+  check(
+    (await page.getByLabel('Header value', { exact: true }).inputValue()) === '',
+    'the credential field is cleared once sent',
+  );
+
+  await page.goto(`${origin}/console/connections`);
+  await page.getByRole('heading', { name: 'Exposure profile' }).waitFor();
+  await page.getByRole('combobox', { name: /^Mode/ }).selectOption('direct');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByText('saved', { exact: true }).waitFor();
+  const profiles = await gatewayRead('/profiles');
+  check(
+    profiles?.effective?.mode === 'direct' &&
+      profiles.items.some((profile) => !profile.builtIn && profile.isDefault && profile.mode === 'direct'),
+    'the exposure mode is saved as a stored default profile',
+  );
+
+  await page.goto(`${origin}/console/observability/health`);
+  await page.getByRole('button', { name: 'Edit approval_waiting' }).click();
+  await page.getByLabel(/^Threshold/).fill('15');
+  await page.getByRole('button', { name: 'Save rule' }).click();
+  await page.getByText('approval_waiting updated', { exact: false }).waitFor();
+  const rules = await gatewayRead('/observability/attention/rules');
+  check(
+    rules?.items.find((item) => item.rule === 'approval_waiting')?.threshold === 15,
+    'an Attention Inbox rule setting is saved',
+  );
+
+  await page.goto(`${origin}/console/approvals`);
+  await page.getByText('No call is waiting for approval.').waitFor();
+  check(
+    (await gatewayRead('/approvals?status=pending'))?.items.length === 0,
+    'the approvals page shows the pending queue the gateway holds (empty)',
+  );
+
+  await page.goto(`${origin}/console/observability/traces`);
+  await page.getByRole('heading', { name: 'Traces', level: 1 }).waitFor();
+  const traceLink = page.locator('a[href^="/console/observability/traces/"]').first();
+  await traceLink
+    .or(page.getByText('No stored request'))
+    .first()
+    .waitFor({ timeout: 10_000 })
+    .catch(() => undefined);
+  if (await traceLink.count()) {
+    await traceLink.click();
+    await page.getByRole('heading', { name: 'Waterfall' }).waitFor();
+    const width = await page
+      .locator('.waterfall .bar')
+      .first()
+      .evaluate((bar) => bar.getBoundingClientRect().width);
+    check(width > 0, 'the trace waterfall draws its bars under the CSP');
+  } else {
+    console.log('skip the trace explorer stored no request to draw');
+  }
+
+  await page.getByLabel('Theme').selectOption('dark');
+  check((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', 'the dark theme applies');
+  await page.getByLabel('Theme').selectOption('system');
+  check((await page.evaluate(() => document.documentElement.dataset.theme)) === undefined, 'the system theme applies');
+
+  await page.goto(`${origin}/console`);
+  await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
+  await page.keyboard.press('Tab');
+  check(
+    (await page.evaluate(() => document.activeElement?.textContent)) === 'Skip to content',
+    'the first Tab reaches the skip link',
+  );
+  await page.keyboard.press('Tab');
+  check(
+    (await page.evaluate(() => document.activeElement?.closest('header')?.className)) === 'topbar',
+    'the next Tab moves into the top bar',
+  );
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  const menu = page.getByRole('button', { name: 'Menu' });
+  check(await menu.isVisible(), 'the menu toggle appears on a narrow screen');
+  await menu.click();
+  check((await menu.getAttribute('aria-expanded')) === 'true', 'the menu toggle reports its state');
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor();
+  check(
+    !(await context.cookies()).some((cookie) => cookie.name.endsWith('akmcp_console')),
+    'signing out returns to the sign-in page and clears the session cookie',
+  );
+
+  const violations = await page.evaluate(() => window.__violations);
+  check(violations.length === 0, `no CSP violation (${violations.join('; ') || 'none'})`);
+  check(pageErrors.length === 0, `no page error (${pageErrors.join('; ') || 'none'})`);
+} catch (error) {
+  failures.push(error instanceof Error ? error.message : String(error));
+} finally {
+  await browser?.close().catch(() => undefined);
+  gateway.kill('SIGTERM');
+  issuerServer.close();
+}
+
+if (failures.length > 0) {
+  console.error(gatewayLog.split('\n').slice(-20).join('\n'));
+  for (const failure of failures) console.error(`FAIL ${failure}`);
+  process.exit(1);
+}
+console.log('The console smoke test passed');

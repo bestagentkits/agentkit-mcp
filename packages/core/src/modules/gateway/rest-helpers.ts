@@ -1,0 +1,215 @@
+import type { Context } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import type * as z from 'zod/v4';
+import { AuditWriteError } from '../../audit/audit.js';
+import { rateLimitKey } from '../../auth/principal.js';
+import { hasScope, SCOPES } from '../../auth/scopes.js';
+import type { Principal } from '../../auth/verifier.js';
+import type { GatewayContext } from './context.js';
+import { REFUSAL_AUDIT_WINDOW_MS } from './limits.js';
+import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
+
+/** Hono environment of the management API: the authenticated principal and the gateway context. */
+export interface ApiEnv {
+  Variables: { principal: Principal; gateway: GatewayContext };
+}
+
+export type ApiContext = Context<ApiEnv>;
+
+/** Largest request body the management API reads. */
+export const MAX_BODY_BYTES = 64 * 1024;
+const MAX_PAGE = 100;
+
+/** Error envelope `{error, message}`. Messages are gateway-written and never carry credentials. */
+export function apiError(c: Context, status: ContentfulStatusCode, error: string, message: string): Response {
+  return c.json({ error, message }, status);
+}
+
+/** A refused request body, before it is turned into a Response. */
+export interface BodyRefusal {
+  status: ContentfulStatusCode;
+  error: string;
+  message: string;
+}
+
+/**
+ * Read the request body as text, refusing (null) a body over `limit` bytes as soon as that is known:
+ * from a larger `Content-Length` before reading anything, else once the streamed bytes pass the cap.
+ */
+export async function readCappedText(request: Request, limit: number): Promise<string | null> {
+  const declared = request.headers.get('content-length');
+  if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) {
+    await request.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/** Parse a bounded JSON body against a zod schema, or describe why it was refused. */
+export async function parseBody<T extends z.ZodType>(
+  c: Context,
+  schema: T,
+): Promise<{ ok: true; data: z.infer<T> } | ({ ok: false } & BodyRefusal)> {
+  const text = await readCappedText(c.req.raw, MAX_BODY_BYTES);
+  if (text === null) {
+    return {
+      ok: false,
+      status: 413,
+      error: 'payload_too_large',
+      message: `Request body exceeds ${MAX_BODY_BYTES} bytes`,
+    };
+  }
+  let raw: unknown;
+  try {
+    raw = text.length === 0 ? {} : JSON.parse(text);
+  } catch {
+    return { ok: false, status: 400, error: 'invalid_request', message: 'Request body must be JSON' };
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    // Paths only: issue messages can echo submitted values, which may be credentials.
+    const fields = [...new Set(parsed.error.issues.map((issue) => issue.path.join('.') || '(body)'))];
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_request',
+      message: `Invalid or missing fields: ${fields.join(', ')}`,
+    };
+  }
+  return { ok: true, data: parsed.data };
+}
+
+/** Parse a bounded JSON body against a zod schema, or return a 400/413 Response. */
+export async function readBody<T extends z.ZodType>(c: Context, schema: T): Promise<z.infer<T> | Response> {
+  const body = await parseBody(c, schema);
+  return body.ok ? body.data : apiError(c, body.status, body.error, body.message);
+}
+
+/**
+ * Separation of duties: a management change is refused when the caller's token can also invoke
+ * tools, so an agent cannot lift or undo the controls on its own calls. The first refusal per
+ * subject, client, HTTP method and minute is audited.
+ * Returns null when the caller may proceed.
+ */
+export async function refuseIfInvoker<E extends ApiEnv>(
+  c: Context<E>,
+  action: string,
+  target?: string,
+): Promise<Response | null> {
+  const { gateway, principal } = c.var;
+  if (!hasScope(principal, SCOPES.mcpInvoke)) return null;
+  // Audited once per client, method and window: a token that keeps retrying cannot flood the audit table.
+  const first = await gateway.rateLimiter.firstInWindow(
+    principal.subject,
+    `refusal:separation_of_duties:${principal.clientId}:${c.req.method}`,
+    REFUSAL_AUDIT_WINDOW_MS,
+  );
+  if (first) {
+    await gateway.audit.record(principal, {
+      action,
+      outcome: 'denied',
+      ...(target !== undefined ? { target } : {}),
+      detail: { reason: 'separation_of_duties' },
+    });
+  }
+  return apiError(
+    c,
+    403,
+    'separation_of_duties',
+    `A token that holds ${SCOPES.mcpInvoke} cannot change gateway settings; use a management client whose token has ${SCOPES.mcpManage} without ${SCOPES.mcpInvoke}`,
+  );
+}
+
+/**
+ * Charge a management change to the owner's `api_mutation` limit. Returns the 429 answer (the first
+ * refusal per window audited) or null when the change may proceed.
+ */
+export async function refuseIfMutationLimited<E extends ApiEnv>(c: Context<E>): Promise<Response | null> {
+  const { gateway, principal } = c.var;
+  const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'api_mutation');
+  if (limited.ok) return null;
+  const action = `gateway.api.${c.req.method.toLowerCase()}`;
+  await auditRateLimited(gateway.audit, principal, action, limited, new URL(c.req.url).pathname);
+  c.header('Retry-After', String(limited.retryAfter));
+  return c.json({ error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter }, 429);
+}
+
+/**
+ * The 503 answer to a change that needed durable audit evidence and could not commit it (already
+ * logged by the audit path), or null for any other error. The batch cannot tell which statement
+ * failed, so the answer blames neither.
+ */
+export function auditUnavailable(c: Context, error: unknown): Response | null {
+  if (!(error instanceof AuditWriteError)) return null;
+  return apiError(
+    c,
+    503,
+    'audit_unavailable',
+    error.applied
+      ? 'The change was applied, but its audit record could not be stored; do not repeat it'
+      : 'The change and its audit record could not be committed together, so nothing was applied; try again later',
+  );
+}
+
+/**
+ * Refuse a human-review gate to a service principal: it owns its whole tenant and can mint a
+ * manage-only token beside its invoke token, so separation of duties cannot stop it vouching for
+ * the upstreams it chose itself. The refusal is audited with the reason only, never submitted values.
+ */
+export async function refuseServicePrincipal<E extends ApiEnv>(
+  c: Context<E>,
+  action: string,
+  message: string,
+  audit: { target?: string; detail?: Record<string, unknown> } = {},
+): Promise<Response> {
+  await c.var.gateway.audit.record(c.var.principal, {
+    action,
+    outcome: 'denied',
+    ...(audit.target !== undefined ? { target: audit.target } : {}),
+    detail: { reason: 'principal_not_allowed', ...audit.detail },
+  });
+  return apiError(c, 403, 'principal_not_allowed', message);
+}
+
+/** `limit` (1..100, default 50) and `offset` (>= 0) query parameters, or a 400 Response. */
+export function pageParams(c: Context): { limit: number; offset: number } | Response {
+  const limit = intParam(c.req.query('limit'), 50);
+  const offset = intParam(c.req.query('offset'), 0);
+  if (limit === null || limit < 1 || limit > MAX_PAGE || offset === null || offset < 0) {
+    return apiError(c, 400, 'invalid_request', `limit must be 1..${MAX_PAGE} and offset a non-negative integer`);
+  }
+  return { limit, offset };
+}
+
+function intParam(value: string | undefined, fallback: number): number | null {
+  if (value === undefined || value === '') return fallback;
+  return /^\d{1,9}$/.test(value) ? Number(value) : null;
+}
+
+/** Slice an in-memory list into a page. */
+export function paginate<T>(items: readonly T[], page: { limit: number; offset: number }) {
+  return {
+    items: items.slice(page.offset, page.offset + page.limit),
+    nextOffset: page.offset + page.limit < items.length ? page.offset + page.limit : null,
+  };
+}

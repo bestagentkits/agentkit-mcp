@@ -1,0 +1,375 @@
+import { classifyToolRisk } from '../policy/risk.js';
+import {
+  type BatchExtension,
+  batchChanges,
+  type ChangeCommit,
+  plainCommit,
+  type SqlDatabase,
+  type SqlStatement,
+} from '../store/sql.js';
+import {
+  type CatalogRow,
+  type CatalogState,
+  type CatalogTool,
+  capText,
+  HOLD_ASSIGNMENT,
+  HOLD_MARKERS,
+  holdOf,
+  isAppOnlyTool,
+  MAX_DESCRIPTION_CHARS,
+  MAX_TITLE_CHARS,
+  TOOL_NAME,
+  toCatalogTool,
+  toolTitle,
+  type UpstreamToolDefinition,
+} from './catalog-model.js';
+import { toolFingerprint, toolNameHash } from './fingerprint.js';
+
+export interface RefreshOptions {
+  /** New tools start quarantined (no approved fingerprint) until a manager approves them. */
+  requireApprovalForNewTools?: boolean;
+  /**
+   * More statements for the same connection run in the same atomic batch (the resource and prompt
+   * catalog, see `catalogItemStatements`).
+   */
+  alsoRun?: readonly SqlStatement[];
+}
+
+export interface RefreshSummary {
+  total: number;
+  added: number;
+  /** Tools whose fingerprint changed. */
+  changed: number;
+  /** Tools that are quarantined after this refresh (drifted or awaiting first approval). */
+  quarantined: number;
+  /**
+   * Tools that left the catalog in this refresh: no longer listed upstream (now `stale`), or now
+   * listed app-only (deleted, or kept `stale` while a manager's hold is on them). A tool that was
+   * already `stale` is not counted again.
+   */
+  removed: number;
+  /**
+   * Definitions skipped for an invalid name (app-only ones included) or a duplicate name. A
+   * model-visible copy of a name that is also listed app-only counts as a duplicate.
+   */
+  skipped: number;
+}
+
+export interface ToolUpdate {
+  enabled?: boolean;
+  /** Approve the current fingerprint, clearing drift quarantine. */
+  approve?: boolean;
+  /** Required when approving: the fingerprint the manager reviewed; a different current one is refused. */
+  expectedFingerprint?: string;
+  /**
+   * Quarantine the tool on a manager's request: its approval is replaced by a hold, so agents can
+   * neither discover nor call it until a manager approves its current fingerprint again.
+   */
+  quarantine?: boolean;
+}
+
+export type ToolUpdateResult =
+  | { ok: true; tool: CatalogTool }
+  | { ok: false; reason: 'not_found' | 'fingerprint_required' | 'fingerprint_mismatch' };
+
+export interface Page {
+  limit: number;
+  offset: number;
+}
+
+/** On a primary-key conflict: take the new definition, keep the stored approval, recompute the state. */
+const UPSERT_ASSIGNMENTS = `title = excluded.title, description = excluded.description,
+  input_schema = excluded.input_schema, output_schema = excluded.output_schema, annotations = excluded.annotations,
+  revision = catalog_tools.revision + (CASE WHEN catalog_tools.fingerprint = excluded.fingerprint THEN 0 ELSE 1 END),
+  fingerprint = excluded.fingerprint, risk = excluded.risk,
+  state = CASE WHEN catalog_tools.approved_fingerprint IS excluded.fingerprint THEN 'active' ELSE 'quarantined' END,
+  discovered_at = excluded.discovered_at, name_hash = excluded.name_hash`;
+
+const json = (value: unknown) => (value === undefined || value === null ? null : JSON.stringify(value));
+
+/** One existing tool a refresh redefined: its fingerprint before and after, and its revision before. */
+export interface SchemaChange {
+  name: string;
+  previousFingerprint: string;
+  fingerprint: string;
+  /** The tool's `revision` before this change; the refresh's batch raises it by one. */
+  previousRevision: number;
+}
+
+/**
+ * Per-owner cache of upstream tool metadata in `catalog_tools`. Every query filters on `owner`. A
+ * refresh replaces one connection's rows atomically: new tools are added, a changed fingerprint
+ * quarantines the tool until its new fingerprint is approved, and tools that disappeared become
+ * `stale` (kept for display, never invocable). A tool the upstream marks app-only (see
+ * {@link isAppOnlyTool}) is never stored, and a stored row of it is deleted, approval included,
+ * because stale rows stay visible to discovery; listed for the model again later, it is a new tool.
+ * A row a manager's quarantine holds is never deleted: it turns `stale` and keeps its hold marker,
+ * so the tool is still held when the upstream lists it for the model again, and discovery never
+ * shows a held row (see `visibleTools`). A name listed both app-only and for the model counts as
+ * app-only, so a duplicate can never make an app-only tool visible.
+ * Titles and descriptions are stored capped
+ * ({@link MAX_TITLE_CHARS}, {@link MAX_DESCRIPTION_CHARS}); fingerprints cover the full text.
+ *
+ * Concurrent refreshes of one connection are safe: inserts upsert on the primary key, and the state
+ * is computed in SQL from the stored approved fingerprint, so a racing refresh or approval is never
+ * overwritten with a stale read.
+ */
+export interface CatalogOptions {
+  /**
+   * Statements appended to a refresh's batch when it redefines existing tools (the MCP Events
+   * outbox). Not called when no existing tool's fingerprint changed; `afterCommit` runs once the
+   * batch committed.
+   */
+  onSchemaChanged?: (
+    owner: string,
+    connectionId: string,
+    changes: SchemaChange[],
+    at: number,
+  ) => Promise<BatchExtension | null>;
+}
+
+export function createCatalog(db: SqlDatabase, now: () => number = Date.now, catalogOptions: CatalogOptions = {}) {
+  async function get(owner: string, connectionId: string, name: string): Promise<CatalogTool | null> {
+    const row = await db
+      .prepare('SELECT * FROM catalog_tools WHERE owner = ? AND connection_id = ? AND name = ?')
+      .bind(owner, connectionId, name)
+      .first<CatalogRow>();
+    return row ? toCatalogTool(row) : null;
+  }
+
+  return {
+    get,
+
+    async refresh(
+      owner: string,
+      connectionId: string,
+      tools: readonly UpstreamToolDefinition[],
+      options: RefreshOptions = {},
+    ): Promise<RefreshSummary> {
+      if (!owner || !connectionId) throw new Error('owner and connection id are required');
+      const at = now();
+      const { results } = await db
+        .prepare('SELECT * FROM catalog_tools WHERE owner = ? AND connection_id = ?')
+        .bind(owner, connectionId)
+        .all<CatalogRow>();
+      const existing = new Map(results.map((row) => [row.name, row]));
+      // While a connection quarantine still holds any of its tools, a tool it lists for the first
+      // time is held too: quarantining the connection holds what it adds later, until every held
+      // tool was reviewed. Read from the rows above, so the refresh runs no extra query.
+      const connectionHeld = results.some((row) => row.approved_fingerprint === HOLD_MARKERS.connection);
+      const seen = new Set<string>();
+      const statements: SqlStatement[] = [];
+      const summary: RefreshSummary = { total: 0, added: 0, changed: 0, quarantined: 0, removed: 0, skipped: 0 };
+      const changes: SchemaChange[] = [];
+      // Names the upstream lists app-only in any copy; their stored rows leave the catalog (or stay
+      // `stale` while held), and a model-visible copy of the same name is skipped as a duplicate.
+      const appOnly = new Set<string>();
+      for (const tool of tools) {
+        if (!isAppOnlyTool(tool)) continue;
+        if (typeof tool?.name === 'string' && TOOL_NAME.test(tool.name)) appOnly.add(tool.name);
+        else summary.skipped += 1;
+      }
+
+      for (const tool of tools) {
+        if (isAppOnlyTool(tool)) continue;
+        if (
+          typeof tool?.name !== 'string' ||
+          !TOOL_NAME.test(tool.name) ||
+          seen.has(tool.name) ||
+          appOnly.has(tool.name)
+        ) {
+          summary.skipped += 1;
+          continue;
+        }
+        seen.add(tool.name);
+        const fingerprint = await toolFingerprint(tool);
+        const nameHash = await toolNameHash(tool.name);
+        const metadata = [
+          capText(toolTitle(tool), MAX_TITLE_CHARS),
+          typeof tool.description === 'string' ? capText(tool.description, MAX_DESCRIPTION_CHARS) : null,
+          json(tool.inputSchema) ?? '{}',
+          json(tool.outputSchema),
+          json(tool.annotations),
+          fingerprint,
+          classifyToolRisk(tool.annotations ?? null).risk,
+        ] as const;
+        const previous = existing.get(tool.name);
+        const approved = previous
+          ? previous.approved_fingerprint
+          : connectionHeld
+            ? HOLD_MARKERS.connection
+            : options.requireApprovalForNewTools
+              ? null
+              : fingerprint;
+        const state: CatalogState = approved === fingerprint ? 'active' : 'quarantined';
+        if (state === 'quarantined') summary.quarantined += 1;
+        if (!previous) {
+          summary.added += 1;
+          // A concurrent refresh may have inserted the row since the read above: keep its approval.
+          statements.push(
+            db
+              .prepare(
+                `INSERT INTO catalog_tools (connection_id, owner, name, revision, title, description, input_schema,
+                   output_schema, annotations, fingerprint, risk, approved_fingerprint, state, enabled, pinned, discovered_at,
+                   name_hash)
+                 VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
+                 ON CONFLICT (connection_id, name) DO UPDATE SET ${UPSERT_ASSIGNMENTS}
+                 WHERE catalog_tools.owner = excluded.owner`,
+              )
+              .bind(connectionId, owner, tool.name, ...metadata, approved, state, at, nameHash),
+          );
+          continue;
+        }
+        if (previous.fingerprint !== fingerprint) {
+          summary.changed += 1;
+          changes.push({
+            name: tool.name,
+            previousFingerprint: previous.fingerprint,
+            fingerprint,
+            previousRevision: previous.revision,
+          });
+        }
+        statements.push(
+          db
+            .prepare(
+              `UPDATE catalog_tools SET title = ?, description = ?, input_schema = ?, output_schema = ?, annotations = ?,
+                 fingerprint = ?, risk = ?, revision = revision + (CASE WHEN fingerprint = ? THEN 0 ELSE 1 END),
+                 state = CASE WHEN approved_fingerprint IS ? THEN 'active' ELSE 'quarantined' END, discovered_at = ?,
+                 name_hash = ?
+               WHERE owner = ? AND connection_id = ? AND name = ?`,
+            )
+            .bind(...metadata, fingerprint, fingerprint, at, nameHash, owner, connectionId, tool.name),
+        );
+      }
+      for (const row of results) {
+        if (seen.has(row.name)) continue;
+        if (appOnly.has(row.name) && holdOf(row.approved_fingerprint) === null) {
+          // A stale row stays visible to discovery, so an app-only tool's row leaves the catalog.
+          if (row.state !== 'stale') summary.removed += 1;
+          statements.push(
+            db
+              .prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ? AND name = ?')
+              .bind(owner, connectionId, row.name),
+          );
+          continue;
+        }
+        // A held row, app-only now or not, turns stale and keeps its hold marker: deleting it would
+        // let the tool return as a new, auto-approved one. Discovery never shows a held row.
+        if (row.state === 'stale') continue;
+        summary.removed += 1;
+        statements.push(
+          db
+            .prepare("UPDATE catalog_tools SET state = 'stale' WHERE owner = ? AND connection_id = ? AND name = ?")
+            .bind(owner, connectionId, row.name),
+        );
+      }
+      summary.total = seen.size;
+      statements.push(...(options.alsoRun ?? []));
+      const also =
+        changes.length > 0 && catalogOptions.onSchemaChanged
+          ? await catalogOptions.onSchemaChanged(owner, connectionId, changes, at)
+          : null;
+      if (also) statements.push(...also.statements);
+      const committed = statements.length > 0 ? await db.batch(statements) : [];
+      // The extension's statements are the batch's last ones.
+      if (also?.afterCommit) also.afterCommit(committed.slice(committed.length - also.statements.length));
+      return summary;
+    },
+
+    /** Every tool of one connection, any state, ordered by name. */
+    async list(
+      owner: string,
+      connectionId: string,
+      page: Page,
+    ): Promise<{ items: CatalogTool[]; nextOffset: number | null }> {
+      const { results } = await db
+        .prepare('SELECT * FROM catalog_tools WHERE owner = ? AND connection_id = ? ORDER BY name LIMIT ? OFFSET ?')
+        .bind(owner, connectionId, page.limit + 1, page.offset)
+        .all<CatalogRow>();
+      return {
+        items: results.slice(0, page.limit).map(toCatalogTool),
+        nextOffset: results.length > page.limit ? page.offset + page.limit : null,
+      };
+    },
+
+    /** Count one call that reached the upstream (one statement); ranks the tool for hybrid exposure. */
+    async recordUse(owner: string, connectionId: string, name: string): Promise<void> {
+      await db
+        .prepare(
+          `UPDATE catalog_tools SET use_count = use_count + 1, last_used_at = ?
+           WHERE owner = ? AND connection_id = ? AND name = ?`,
+        )
+        .bind(now(), owner, connectionId, name)
+        .run();
+    },
+
+    /**
+     * Enable, disable or approve one tool. `commit` lets the caller commit audit evidence with the
+     * change (guarded on the tool still existing, at the reviewed fingerprint when approving); a patch
+     * that changes nothing commits nothing.
+     */
+    async update(
+      owner: string,
+      connectionId: string,
+      name: string,
+      patch: ToolUpdate,
+      commit: ChangeCommit = plainCommit(db),
+    ): Promise<ToolUpdateResult> {
+      // Approving and quarantining at once is contradictory; the REST layer refuses it, the store too.
+      if (patch.approve && patch.quarantine) throw new Error('approve and quarantine cannot be combined');
+      const current = await get(owner, connectionId, name);
+      if (!current) return { ok: false, reason: 'not_found' };
+      if (patch.approve) {
+        // Approving needs the reviewed fingerprint, so a definition nobody saw is never approved.
+        if (patch.expectedFingerprint === undefined) return { ok: false, reason: 'fingerprint_required' };
+        if (patch.expectedFingerprint !== current.fingerprint) return { ok: false, reason: 'fingerprint_mismatch' };
+      }
+      // Every statement and the evidence row share one condition: the tool still exists and, when
+      // approving, still has the reviewed fingerprint. A refresh that changed the tool between the
+      // read and the batch therefore leaves both the flag and the approval unchanged and records
+      // nothing, never an access change without its row.
+      const where = `owner = ? AND connection_id = ? AND name = ?${patch.approve ? ' AND fingerprint = ?' : ''}`;
+      const params = [owner, connectionId, name, ...(patch.approve ? [current.fingerprint] : [])];
+      const statements: SqlStatement[] = [];
+      if (patch.enabled !== undefined) {
+        statements.push(
+          db.prepare(`UPDATE catalog_tools SET enabled = ? WHERE ${where}`).bind(patch.enabled ? 1 : 0, ...params),
+        );
+      }
+      if (patch.approve) {
+        statements.push(
+          db
+            .prepare(
+              `UPDATE catalog_tools SET approved_fingerprint = fingerprint,
+                 state = CASE WHEN state = 'quarantined' THEN 'active' ELSE state END
+               WHERE ${where}`,
+            )
+            .bind(...params),
+        );
+      }
+      if (patch.quarantine) {
+        statements.push(
+          db.prepare(`UPDATE catalog_tools SET ${HOLD_ASSIGNMENT} WHERE ${where}`).bind(HOLD_MARKERS.tool, ...params),
+        );
+      }
+      if (statements.length > 0) {
+        const last = statements.length - 1;
+        const results = await commit(statements, {
+          guard: { sql: `EXISTS (SELECT 1 FROM catalog_tools WHERE ${where})`, params },
+          applied: (written) => batchChanges(written[last]) > 0,
+          detail: { enabled: patch.enabled ?? current.enabled, fingerprint: current.fingerprint },
+        });
+        if (batchChanges(results[last]) === 0) {
+          const now = await get(owner, connectionId, name);
+          return now && patch.approve
+            ? { ok: false, reason: 'fingerprint_mismatch' }
+            : { ok: false, reason: 'not_found' };
+        }
+      }
+      const tool = await get(owner, connectionId, name);
+      return tool ? { ok: true, tool } : { ok: false, reason: 'not_found' };
+    },
+  };
+}
+
+export type Catalog = ReturnType<typeof createCatalog>;

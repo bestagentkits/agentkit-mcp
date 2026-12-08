@@ -1,0 +1,1214 @@
+/**
+ * Minimal SQL surface shared by every runtime. It is the subset of Cloudflare D1's API the gateway
+ * uses, so a Worker passes its D1 binding directly and the Node adapter wraps `node:sqlite`.
+ */
+export type SqlValue = string | number | null;
+
+export interface SqlRunResult {
+  meta: { changes: number };
+}
+
+export interface SqlStatement {
+  bind(...values: SqlValue[]): SqlStatement;
+  first<T = Record<string, SqlValue>>(): Promise<T | null>;
+  all<T = Record<string, SqlValue>>(): Promise<{ results: T[] }>;
+  run(): Promise<SqlRunResult>;
+}
+
+export interface SqlDatabase {
+  prepare(sql: string): SqlStatement;
+  /** Executes statements atomically, in order. */
+  batch(statements: SqlStatement[]): Promise<unknown[]>;
+}
+
+/**
+ * Statements another module adds to a batch (for example the MCP Events outbox), and work to start
+ * once that batch committed. `afterCommit` receives the batch results of these statements, in their
+ * order, so it can tell what they wrote ({@link batchChanges}); it must not throw: it only schedules
+ * background work.
+ */
+export interface BatchExtension {
+  statements: SqlStatement[];
+  afterCommit?: (results: readonly unknown[]) => void;
+}
+
+/**
+ * What a store says about one change it commits, so the caller can commit audit evidence with it:
+ * a `guard` true exactly when the change applied (evaluated in the same transaction, after the
+ * change unless `before`), `applied` for the same test on the batch results, and the facts the
+ * store knows that the audit detail records (ids, counts, fingerprints; never secrets).
+ */
+export interface ChangeFacts {
+  guard?: { sql: string; params: SqlValue[] };
+  before?: boolean;
+  applied?: (results: readonly unknown[]) => boolean;
+  detail?: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * Commits one change's statements as one batch. A store takes one so a route can commit durable
+ * audit evidence in the same batch (`durableCommit` in the audit module); the default is
+ * {@link plainCommit}.
+ */
+export type ChangeCommit = (statements: SqlStatement[], facts?: ChangeFacts) => Promise<unknown[]>;
+
+/** Commits a change's statements as one batch, with nothing else. */
+export function plainCommit(db: SqlDatabase): ChangeCommit {
+  return (statements) => db.batch(statements);
+}
+
+/** Rows a batched `RETURNING` statement returned: D1 and the `node:sqlite` adapter both report `results`. */
+export function batchRows<T>(result: unknown): T[] {
+  if (result === null || typeof result !== 'object') return [];
+  const { results } = result as { results?: unknown };
+  return Array.isArray(results) ? (results as T[]) : [];
+}
+
+/** Rows changed by one batched statement: D1 reports `meta.changes`, `node:sqlite` `changes`. */
+export function batchChanges(result: unknown): number {
+  if (result === null || typeof result !== 'object') return 0;
+  const { meta, changes } = result as { meta?: { changes?: unknown }; changes?: unknown };
+  const value = meta?.changes ?? changes;
+  return typeof value === 'number' || typeof value === 'bigint' ? Number(value) : 0;
+}
+
+/** A column a migration adds only when the table exists without it. */
+export interface ColumnAddition {
+  table: string;
+  column: string;
+  /** Type and constraints, as in `ALTER TABLE ... ADD COLUMN <column> <definition>`. */
+  definition: string;
+}
+
+export interface Migration {
+  id: string;
+  /**
+   * Ids an earlier shape of this migration was recorded under before it was renumbered. Such a
+   * database already has part of its schema, so a migration listing them must apply over every one
+   * of those shapes: its statements are idempotent and its new columns go in `columns`.
+   */
+  formerIds?: string[];
+  /** Applied first, in order. */
+  statements: string[];
+  /**
+   * Added after `statements`, each only when its table exists and lacks it. A table the statements
+   * create already has these columns, so a fresh database and an earlier shape end up the same.
+   */
+  columns?: ColumnAddition[];
+  /** Applied last, after the column additions (for example indexes on added columns). Idempotent. */
+  after?: string[];
+}
+
+/**
+ * True for a catalog row whose annotations do not declare `readOnlyHint: true`, the only way a
+ * stored `read` risk can rest on the upstream's own claim (see `toolRisk`). Malformed annotations
+ * count as no claim, as `parseAnnotations` reads them. Shared by the `catalog_tools_used_verified`
+ * index and the hybrid query over untrusted connections, which must repeat the predicate verbatim
+ * for SQLite to use that partial index.
+ */
+export const NOT_READ_ONLY_HINTED =
+  "(CASE WHEN json_valid(annotations) THEN json_type(annotations, '$.readOnlyHint') END) IS NOT 'true'";
+
+/**
+ * Schema migrations, applied in order and recorded in `schema_migrations`. Never edit an applied
+ * migration; append a new one. Every row that belongs to a person carries `owner` (the token
+ * subject) and every query filters on it, so two users connecting the same URL never share rows.
+ */
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    id: '0001_gateway_foundation',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS audit_events (
+        id TEXT PRIMARY KEY,
+        at INTEGER NOT NULL,
+        subject TEXT,
+        client_id TEXT,
+        action TEXT NOT NULL,
+        target TEXT,
+        outcome TEXT NOT NULL,
+        detail TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS audit_events_subject_at ON audit_events (subject, at)',
+      `CREATE TABLE IF NOT EXISTS upstream_connections (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        auth_type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        negotiated_version TEXT,
+        server_info TEXT,
+        last_error TEXT,
+        last_refreshed_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner, name)
+      )`,
+      `CREATE TABLE IF NOT EXISTS upstream_credentials (
+        connection_id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS catalog_tools (
+        connection_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        title TEXT,
+        description TEXT,
+        input_schema TEXT NOT NULL,
+        output_schema TEXT,
+        annotations TEXT,
+        fingerprint TEXT NOT NULL,
+        approved_fingerprint TEXT,
+        risk TEXT NOT NULL,
+        state TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        discovered_at INTEGER NOT NULL,
+        PRIMARY KEY (connection_id, name)
+      )`,
+      'CREATE INDEX IF NOT EXISTS catalog_tools_owner ON catalog_tools (owner)',
+      `CREATE TABLE IF NOT EXISTS approvals (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        requester_client_id TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        args_digest TEXT NOT NULL,
+        status TEXT NOT NULL,
+        decided_by_client_id TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        consumed_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS approvals_owner_status ON approvals (owner, status)',
+      `CREATE TABLE IF NOT EXISTS policies (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        level TEXT NOT NULL,
+        target TEXT NOT NULL,
+        action TEXT NOT NULL,
+        effect TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS policies_owner ON policies (owner)',
+    ],
+  },
+  {
+    // Fixed-window counters for per-owner rate limits and budgets, the audit retention purge index,
+    // and opt-in redacted call payloads kept apart from the metadata-only audit rows. Every
+    // statement is idempotent, so two isolates migrating at once cannot fail each other.
+    id: '0002_rate_limits_audit_retention',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS rate_limit_counters (
+        owner TEXT NOT NULL,
+        bucket TEXT NOT NULL,
+        window_ms INTEGER NOT NULL,
+        window_start INTEGER NOT NULL,
+        count INTEGER NOT NULL,
+        refused INTEGER NOT NULL DEFAULT 0,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, bucket, window_ms, window_start)
+      )`,
+      'CREATE INDEX IF NOT EXISTS rate_limit_counters_expires_at ON rate_limit_counters (expires_at)',
+      'CREATE INDEX IF NOT EXISTS audit_events_at ON audit_events (at)',
+      `CREATE TABLE IF NOT EXISTS audit_payloads (
+        event_id TEXT PRIMARY KEY,
+        at INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS audit_payloads_at ON audit_payloads (at)',
+    ],
+  },
+  {
+    // Scheduled catalog refresh bookkeeping: a stored stale mark, a claim lease so overlapping runs
+    // never refresh one connection twice, the last attempt for fair ordering and the consecutive
+    // failure count for backoff. A separate table (not new connection columns) keeps every
+    // statement idempotent for concurrent migrations. No index on `upstream_connections`: the due
+    // selection orders by an expression over both tables, so SQLite scans the (per-owner capped)
+    // connections either way, and an index would only add write cost.
+    id: '0003_catalog_refresh_schedule',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS catalog_refresh_state (
+        connection_id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        stale_since INTEGER,
+        lease_until INTEGER,
+        attempted_at INTEGER,
+        failures INTEGER NOT NULL DEFAULT 0
+      )`,
+    ],
+  },
+  {
+    // Upstream connection health columns, the OAuth refresh bookkeeping, pending OAuth flows and
+    // per-owner OAuth clients. Ordered after the catalog refresh table, which deployed databases
+    // already have. Earlier development shapes of this migration were recorded as
+    // `0002_upstream_oauth_and_health` (some without the flow confirmation columns or the client
+    // table) and `0003_upstream_oauth_and_health`, so every statement is idempotent and every new
+    // column is added only when missing: any of those databases, and a fresh one, end up the same.
+    id: '0004_upstream_oauth_and_health',
+    formerIds: ['0002_upstream_oauth_and_health', '0003_upstream_oauth_and_health'],
+    statements: [
+      // Pending upstream OAuth authorizations: only hashes of the state, the browser nonce and the
+      // owner's confirmation code are stored; the payload (verifier, client, parked code) is sealed.
+      `CREATE TABLE IF NOT EXISTS oauth_flows (
+        state_hash TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        stage TEXT NOT NULL DEFAULT 'authorizing',
+        browser_hash TEXT,
+        confirm_hash TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      // An earlier shape indexed the owner alone under the same name.
+      'DROP INDEX IF EXISTS oauth_flows_owner',
+      'CREATE INDEX IF NOT EXISTS oauth_flows_owner ON oauth_flows (owner, connection_id)',
+      'CREATE INDEX IF NOT EXISTS oauth_flows_expires ON oauth_flows (expires_at)',
+      // OAuth clients per owner and authorization server (sealed), reused across authorizations.
+      `CREATE TABLE IF NOT EXISTS oauth_clients (
+        owner TEXT NOT NULL,
+        issuer TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, issuer)
+      )`,
+    ],
+    columns: [
+      { table: 'upstream_connections', column: 'last_success_at', definition: 'INTEGER' },
+      { table: 'upstream_connections', column: 'last_error_code', definition: 'TEXT' },
+      { table: 'upstream_connections', column: 'last_error_at', definition: 'INTEGER' },
+      // `obtainedAt` of the OAuth grant whose access token the upstream last rejected.
+      { table: 'upstream_connections', column: 'rejected_grant_at', definition: 'INTEGER' },
+      // End of the lease held by the one runtime renewing the connection's OAuth grant.
+      { table: 'upstream_credentials', column: 'refresh_lease_until', definition: 'INTEGER' },
+      { table: 'oauth_flows', column: 'stage', definition: "TEXT NOT NULL DEFAULT 'authorizing'" },
+      { table: 'oauth_flows', column: 'browser_hash', definition: 'TEXT' },
+      { table: 'oauth_flows', column: 'confirm_hash', definition: 'TEXT' },
+      { table: 'oauth_flows', column: 'attempts', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
+  {
+    // Exposure profiles (which connections and tools a host sees, and how) and per-tool usage that
+    // ranks the most-used tools for hybrid exposure. The partial unique index keeps at most one
+    // default profile per owner even when two changes race. The catalog indexes keep a direct
+    // listing and a direct call bounded whatever the catalog size: `catalog_tools_exposable` serves
+    // a direct listing in (connection, name) order, `catalog_tools_used_read` the hybrid listing by
+    // use over connections whose annotations the owner trusts, `catalog_tools_used_verified` the
+    // same over the others (only reads without the upstream's read-only hint), each with a
+    // per-connection twin for a profile that covers only some connections,
+    // and `catalog_tools_name_hash` resolves a hashed alias. Every statement is idempotent and the
+    // columns are added only when missing, so concurrent migrations cannot fail each other.
+    id: '0005_exposure_profiles',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS exposure_profiles (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        mode TEXT NOT NULL,
+        hybrid_limit INTEGER NOT NULL,
+        connections TEXT,
+        tools TEXT,
+        pinned TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner, name)
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS exposure_profiles_default ON exposure_profiles (owner) WHERE is_default = 1',
+    ],
+    columns: [
+      // Calls that reached the upstream through the gateway, and when the last one did.
+      { table: 'catalog_tools', column: 'use_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'catalog_tools', column: 'last_used_at', definition: 'INTEGER' },
+      // The hash that ends the tool's hashed direct alias; written by every catalog refresh.
+      { table: 'catalog_tools', column: 'name_hash', definition: 'TEXT' },
+      // The owner vouches for the upstream's annotations, so its hinted reads may fill hybrid.
+      { table: 'upstream_connections', column: 'trust_annotations', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+    after: [
+      `CREATE INDEX IF NOT EXISTS catalog_tools_exposable ON catalog_tools (owner, connection_id, name)
+       WHERE enabled = 1 AND state = 'active'`,
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_read
+       ON catalog_tools (owner, use_count DESC, last_used_at DESC, name, connection_id)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read'`,
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_verified
+       ON catalog_tools (owner, use_count DESC, last_used_at DESC, name, connection_id)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read' AND ${NOT_READ_ONLY_HINTED}`,
+      // The same, per connection, for a hybrid profile that covers only some connections.
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_read_by_connection
+       ON catalog_tools (connection_id, use_count DESC, last_used_at DESC, name)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read'`,
+      `CREATE INDEX IF NOT EXISTS catalog_tools_used_verified_by_connection
+       ON catalog_tools (connection_id, use_count DESC, last_used_at DESC, name)
+       WHERE enabled = 1 AND state = 'active' AND use_count > 0 AND risk = 'read' AND ${NOT_READ_ONLY_HINTED}`,
+      'CREATE INDEX IF NOT EXISTS catalog_tools_name_hash ON catalog_tools (connection_id, name_hash)',
+      // Rows written before this migration have no name hash: mark their catalogs stale so the next
+      // scheduled refresh writes it (direct calls fall back to the tool name until then).
+      `INSERT INTO catalog_refresh_state (connection_id, owner, stale_since)
+       SELECT DISTINCT connection_id, owner, CAST(strftime('%s', 'now') AS INTEGER) * 1000
+       FROM catalog_tools WHERE name_hash IS NULL
+       ON CONFLICT (connection_id) DO UPDATE
+         SET stale_since = COALESCE(catalog_refresh_state.stale_since, excluded.stale_since)
+       WHERE catalog_refresh_state.owner = excluded.owner`,
+    ],
+  },
+  {
+    // Upstream resources, resource templates and prompts, cached by the catalog refresh next to the
+    // tools so listing them costs reads only. `item_key` is the resource URI, the URI template or the
+    // prompt name; `definition` is the capped, scrubbed JSON the gateway lists. Like tools, each row
+    // keeps its fingerprint, the approved one and its state (active, quarantined or stale). Every
+    // statement is idempotent, so concurrent migrations cannot fail each other.
+    id: '0006_catalog_items',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS catalog_items (
+        connection_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        approved_fingerprint TEXT,
+        state TEXT NOT NULL DEFAULT 'active',
+        discovered_at INTEGER NOT NULL,
+        PRIMARY KEY (connection_id, kind, item_key)
+      )`,
+      'CREATE INDEX IF NOT EXISTS catalog_items_owner ON catalog_items (owner, kind)',
+    ],
+  },
+  {
+    // Bounded content listing and per-connection approval of new content. `catalog_items_listing`
+    // serves one keyset page of active items in (connection, key) order without reading the rest of
+    // the owner's catalog; `name_hash` (prompts) lets a page check that a hashed prompt alias is
+    // unique by index instead of reading every prompt; `auto_approve_content` is the owner's opt-in to
+    // serve new resources, templates and prompts of a connection without approving each one (off: a
+    // new item waits for approval). Prompt rows written before this migration have no name hash, so
+    // their catalogs are marked stale for the next scheduled refresh to write it (until then such
+    // rows are matched by connection, a bounded read). Every statement is idempotent.
+    id: '0007_content_listing_and_approval',
+    statements: [],
+    columns: [
+      { table: 'catalog_items', column: 'name_hash', definition: 'TEXT' },
+      { table: 'upstream_connections', column: 'auto_approve_content', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+    after: [
+      `CREATE INDEX IF NOT EXISTS catalog_items_listing ON catalog_items (owner, kind, connection_id, item_key)
+       WHERE state = 'active'`,
+      `INSERT INTO catalog_refresh_state (connection_id, owner, stale_since)
+       SELECT DISTINCT connection_id, owner, CAST(strftime('%s', 'now') AS INTEGER) * 1000
+       FROM catalog_items WHERE kind = 'prompt' AND name_hash IS NULL
+       ON CONFLICT (connection_id) DO UPDATE
+         SET stale_since = COALESCE(catalog_refresh_state.stale_since, excluded.stale_since)
+       WHERE catalog_refresh_state.owner = excluded.owner`,
+    ],
+  },
+  {
+    // Explicit actor identity on every audit event: the principal kind (user, delegated, service or
+    // system), the RFC 8693 delegation chain of a delegated principal (JSON array, nearest actor
+    // first) and the owner a service principal's token names (`user:<id>` or `team:<id>`). Rows
+    // written before this migration keep NULL. Column additions are skipped when present, so
+    // concurrent migrations cannot fail each other.
+    id: '0008_audit_actor_identity',
+    statements: [],
+    columns: [
+      { table: 'audit_events', column: 'principal_kind', definition: 'TEXT' },
+      { table: 'audit_events', column: 'actor_chain', definition: 'TEXT' },
+      { table: 'audit_events', column: 'service_owner', definition: 'TEXT' },
+    ],
+  },
+  {
+    // Service principal tenants: the owner a client's token names (`user:<id>` or `team:<id>`, NULL
+    // when it names none) and when the client was last seen. The owner groups its clients under one
+    // shared budget; the last-seen time lets the scheduler skip, then delete, the tenants of clients
+    // that stopped calling (a revoked client never calls again). User tenants never get a row.
+    id: '0009_service_tenants',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS service_tenants (
+        subject TEXT PRIMARY KEY,
+        service_owner TEXT,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS service_tenants_owner ON service_tenants (service_owner)',
+      'CREATE INDEX IF NOT EXISTS service_tenants_last_seen ON service_tenants (last_seen_at)',
+    ],
+  },
+  {
+    // Durable jobs (MCP Tasks and the management API's long operations). Each row is bound to the
+    // principal that created it (owner, client and grant) and carries the scope its reads need.
+    // `idempotency_key` is unique per principal, so a retried or duplicated creation finds the
+    // first job; `lease_id`/`lease_until` fence the one runner executing it, so a restarted runtime
+    // resumes or settles an abandoned job instead of running it twice. Every statement is
+    // idempotent, so concurrent migrations cannot fail each other.
+    id: '0010_durable_jobs',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        grant_id TEXT,
+        required_scope TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        target TEXT,
+        params TEXT NOT NULL,
+        request_digest TEXT NOT NULL,
+        idempotency_key TEXT,
+        origin TEXT NOT NULL,
+        status TEXT NOT NULL,
+        status_message TEXT,
+        result TEXT,
+        error TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        lease_id TEXT,
+        lease_until INTEGER,
+        cancel_requested_at INTEGER,
+        poll_interval_ms INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS jobs_idempotency
+       ON jobs (owner, client_id, COALESCE(grant_id, ''), idempotency_key) WHERE idempotency_key IS NOT NULL`,
+      'CREATE INDEX IF NOT EXISTS jobs_owner_status ON jobs (owner, status, created_at)',
+      "CREATE INDEX IF NOT EXISTS jobs_active ON jobs (status, lease_until) WHERE status IN ('working', 'input_required')",
+      'CREATE INDEX IF NOT EXISTS jobs_expires_at ON jobs (expires_at)',
+    ],
+  },
+  // Migrations apply in array order, and a database that already recorded 0011 applies 0010 after
+  // it, so 0010 (durable jobs) and 0011 (catalog revisions) must not depend on each other's order:
+  // the jobs table carries no revision trigger, and no revision trigger reads or writes jobs.
+  {
+    // Per-owner change counters for `subscriptions/listen`: triggers bump `tools`, `prompts` or
+    // `resources` whenever a write can change what that owner's lists return, so a listen stream
+    // learns of a change with one indexed read instead of re-listing. The counters carry no data;
+    // they only say that a list may differ. Every statement is idempotent.
+    //
+    // A trigger dies with its table: a later migration that rebuilds `catalog_tools`,
+    // `catalog_items`, `policies`, `exposure_profiles` or `upstream_connections` (create, copy,
+    // drop, rename) must recreate that table's `*_revision_*` triggers, or listen streams go quiet.
+    // The schema tests check every trigger exists after all migrations.
+    id: '0011_catalog_revisions',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS catalog_revisions (
+        owner TEXT PRIMARY KEY,
+        tools INTEGER NOT NULL DEFAULT 0,
+        prompts INTEGER NOT NULL DEFAULT 0,
+        resources INTEGER NOT NULL DEFAULT 0
+      )`,
+      ...revisionTriggers(),
+    ],
+  },
+  {
+    // MCP Events webhook delivery (off unless MCP_EVENTS_ENABLED). `event_outbox` holds facts
+    // written in the same batch as the transition they describe; `event_deliveries` is one row per
+    // (event, subscription), so a re-emitted event id never delivers twice, and drives retries,
+    // dead letters and the redacted diagnostics. A subscription's signing secret is sealed like an
+    // upstream credential. Every row carries `owner`. Every statement is idempotent.
+    id: '0012_events_outbox',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS event_outbox (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        type TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        subject TEXT NOT NULL,
+        data TEXT NOT NULL,
+        occurred_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS event_outbox_occurred_at ON event_outbox (occurred_at)',
+      `CREATE TABLE IF NOT EXISTS event_subscriptions (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        created_by_client_id TEXT NOT NULL,
+        url TEXT NOT NULL,
+        types TEXT NOT NULL,
+        status TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        verified_at INTEGER,
+        last_delivery_at INTEGER,
+        last_error_code TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS event_subscriptions_owner ON event_subscriptions (owner, status)',
+      `CREATE TABLE IF NOT EXISTS event_deliveries (
+        id TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL,
+        subscription_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL,
+        lease_until INTEGER,
+        last_status INTEGER,
+        last_error_code TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        delivered_at INTEGER,
+        expires_at INTEGER NOT NULL,
+        UNIQUE (event_id, subscription_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS event_deliveries_due ON event_deliveries (status, next_attempt_at)',
+      'CREATE INDEX IF NOT EXISTS event_deliveries_subscription ON event_deliveries (subscription_id, status)',
+      'CREATE INDEX IF NOT EXISTS event_deliveries_updated_at ON event_deliveries (updated_at)',
+    ],
+  },
+  // 0013 (artifacts) does not depend on 0012 (events outbox): it reads only `service_tenants` (0009)
+  // and touches no table that 0010, 0011 or 0012 owns, so a database that recorded 0013 first can
+  // apply 0012 after it.
+  {
+    // Artifacts: files the gateway stores for a principal (uploaded, or pulled from an allowlisted
+    // transfer host). The bytes live in object storage under `storage_key`, a random key the gateway
+    // generated, never the id or the digest; this row is their only index. An upload claims a fresh
+    // key before writing, so concurrent uploads under one intent never write the same object. `owner`, `client_id` and
+    // `grant_id` bind the artifact to the principal that created it. The filename and a pulled
+    // artifact's source URL are sealed with the keyring (`sealed_meta`), so a database read alone
+    // does not reveal them. A deleted row stays until the scheduled GC has removed its bytes.
+    // Every statement is idempotent.
+    id: '0013_artifacts',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        grant_id TEXT,
+        connection_id TEXT,
+        storage_key TEXT UNIQUE,
+        mime_type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        sha256 TEXT,
+        origin TEXT NOT NULL,
+        status TEXT NOT NULL,
+        quarantine_reason TEXT,
+        sealed_meta TEXT NOT NULL,
+        ttl_ms INTEGER NOT NULL,
+        uploaded_at INTEGER,
+        finalized_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS artifacts_owner_created ON artifacts (owner, created_at)',
+      'CREATE INDEX IF NOT EXISTS artifacts_expires_at ON artifacts (expires_at)',
+      // Purging an idle service tenant deletes its row last in one batch. Its artifact rows point
+      // at stored bytes, so they are marked deleted and expired instead of removed: the scheduled
+      // artifact GC deletes the bytes, then the rows. As a trigger it costs the purge no query.
+      `CREATE TRIGGER IF NOT EXISTS artifacts_service_tenant_purge AFTER DELETE ON service_tenants
+        BEGIN
+          UPDATE artifacts SET status = 'deleted', expires_at = 0
+            WHERE owner = OLD.subject AND status <> 'deleted';
+        END`,
+    ],
+  },
+  // Migrations apply in array order, and a database that recorded a later id applies an earlier
+  // missing one after it, so 0012 (events outbox), 0013 (artifacts) and 0014 (enterprise
+  // authorization) must not depend on each other's order: the EMA tables reference no events or
+  // artifacts table, neither references an EMA table, and the only column 0014 adds is on
+  // `audit_events`, which every one of them predates.
+  {
+    // Enterprise-Managed Authorization (off unless EMA_ENABLED): organizations an EMA admin owns,
+    // the IdP issuers each trusts (one issuer and tenant belong to exactly one organization, so an
+    // ID-JAG can never be read against another organization's trust), confidential clients, role
+    // policies, explicit links of an enterprise subject to an AgentKit user (with what the person
+    // consented to when confirming), and the grants issued for accepted ID-JAGs. Access tokens and
+    // secrets are stored only as SHA-256 hashes; an ID-JAG's (issuer, tenant, jti) is recorded in
+    // `ema_jti_replay`, so it is accepted once. Created even with the mode off, like
+    // every gateway table, so turning it on later needs no migration. Idempotent statements.
+    id: '0014_enterprise_authorization',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS ema_orgs (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        audience TEXT NOT NULL,
+        disabled_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner, name)
+      )`,
+      `CREATE TABLE IF NOT EXISTS ema_issuers (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        issuer TEXT NOT NULL,
+        tenant TEXT NOT NULL DEFAULT '',
+        jwks_url TEXT NOT NULL,
+        algorithms TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (issuer, tenant)
+      )`,
+      'CREATE INDEX IF NOT EXISTS ema_issuers_org ON ema_issuers (org_id)',
+      `CREATE TABLE IF NOT EXISTS ema_clients (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        secret_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (org_id, client_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS ema_clients_client ON ema_clients (client_id)',
+      `CREATE TABLE IF NOT EXISTS ema_policies (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        scopes TEXT NOT NULL,
+        servers TEXT NOT NULL,
+        profile TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (org_id, role)
+      )`,
+      `CREATE TABLE IF NOT EXISTS ema_links (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        issuer_id TEXT NOT NULL,
+        enterprise_subject TEXT NOT NULL,
+        role TEXT NOT NULL,
+        agentkit_subject TEXT,
+        status TEXT NOT NULL,
+        code_hash TEXT,
+        code_expires_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        confirmed_at INTEGER,
+        consented_scopes TEXT,
+        consented_servers TEXT,
+        consented_profile TEXT,
+        UNIQUE (issuer_id, enterprise_subject)
+      )`,
+      'CREATE INDEX IF NOT EXISTS ema_links_org ON ema_links (org_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS ema_links_agentkit ON ema_links (agentkit_subject)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS ema_links_code ON ema_links (code_hash) WHERE code_hash IS NOT NULL',
+      `CREATE TABLE IF NOT EXISTS ema_grants (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        link_id TEXT NOT NULL,
+        issuer_id TEXT NOT NULL,
+        agentkit_subject TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        scopes TEXT NOT NULL,
+        jti TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        issued_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        revoked_reason TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS ema_grants_org ON ema_grants (org_id, issued_at)',
+      'CREATE INDEX IF NOT EXISTS ema_grants_link ON ema_grants (link_id)',
+      'CREATE INDEX IF NOT EXISTS ema_grants_expires ON ema_grants (expires_at)',
+      // Accepted ID-JAG identifiers, keyed on the issuer identifier string and tenant rather than on
+      // an issuer or organization row, and never deleted with one: removing and re-adding an issuer
+      // (or its organization) within an assertion's lifetime does not make a used assertion new.
+      // Rows outlive the assertion they record and are pruned as later ones are accepted.
+      `CREATE TABLE IF NOT EXISTS ema_jti_replay (
+        issuer TEXT NOT NULL,
+        tenant TEXT NOT NULL,
+        jti TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (issuer, tenant, jti)
+      )`,
+      'CREATE INDEX IF NOT EXISTS ema_jti_replay_expires ON ema_jti_replay (expires_at)',
+    ],
+    // Which enterprise grant an audited request used: `org:<id>/link:<id>/grant:<id>`.
+    columns: [{ table: 'audit_events', column: 'enterprise', definition: 'TEXT' }],
+  },
+  {
+    id: '0015_approval_arguments',
+    statements: [],
+    // The held call's arguments, sealed with the data key, so the approval page can show the person
+    // what they decide. Cleared once the approval is denied or consumed.
+    columns: [{ table: 'approvals', column: 'args_sealed', definition: 'TEXT' }],
+  },
+  {
+    id: '0016_approval_sealed_expiry',
+    // Each approval request clears the arguments of approvals that expired undecided; this partial
+    // index keeps that lookup to the few rows that still hold arguments instead of the whole table.
+    statements: [
+      'CREATE INDEX IF NOT EXISTS approvals_sealed_expiry ON approvals (expires_at) WHERE args_sealed IS NOT NULL',
+    ],
+  },
+  {
+    id: '0017_observability',
+    // The server-issued id shared by every audit row of one tool invocation, in a column of its own
+    // (written by the audit sink from the event's `invocationId`), so the observability lookup is a
+    // plain indexed read and no insert depends on parsing `detail`. The partial index holds only the
+    // rows that carry one. Idempotent.
+    statements: [],
+    columns: [{ table: 'audit_events', column: 'invocation_id', definition: 'TEXT' }],
+    after: [
+      `CREATE INDEX IF NOT EXISTS audit_events_invocation
+       ON audit_events (subject, invocation_id) WHERE invocation_id IS NOT NULL`,
+    ],
+  },
+  {
+    id: '0018_skill_library',
+    // Each owner's skill library: one pinned SkillX release per package, with up to three earlier
+    // pins for rollback. Verified manifests are shared, immutable and keyed by release digest, so
+    // the library keeps serving installed skills while the registry is unreachable.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS skill_installations (
+        owner TEXT NOT NULL,
+        identity TEXT NOT NULL,
+        version TEXT NOT NULL,
+        release_digest TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        previous TEXT NOT NULL DEFAULT '[]',
+        revision INTEGER NOT NULL DEFAULT 1,
+        installed_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, identity)
+      )`,
+      `CREATE TABLE IF NOT EXISTS skill_manifests (
+        identity TEXT NOT NULL,
+        version TEXT NOT NULL,
+        release_digest TEXT NOT NULL,
+        document TEXT NOT NULL,
+        stored_at INTEGER NOT NULL,
+        PRIMARY KEY (identity, version, release_digest)
+      )`,
+    ],
+  },
+  {
+    id: '0019_audit_retention_class',
+    // Diagnostic audit rows (operational checks that decide nothing) are purged on a shorter
+    // retention than security rows. The sink marks them `diagnostic`; security rows, and every row
+    // written before this column existed, leave it null and keep the audit retention. The partial
+    // index holds only diagnostic rows, so their purge never reads the security rows older than the
+    // diagnostics cutoff. Idempotent.
+    statements: [],
+    columns: [{ table: 'audit_events', column: 'retention_class', definition: 'TEXT' }],
+    after: [
+      `CREATE INDEX IF NOT EXISTS audit_events_diagnostic_at
+       ON audit_events (at) WHERE retention_class = 'diagnostic'`,
+    ],
+  },
+  {
+    id: '0020_trace_store',
+    // Local trace investigation: one row per stored request trace (its root span id), owner-bound,
+    // with the scrubbed, capped span list as JSON in the last column. Rows are sampled and capped per
+    // owner and pruned on write, never on the scheduled path. `(owner, started_at)` serves windows and
+    // the per-owner cap, `(owner, trace_id)` a trace lookup, and `(started_at)` the bounded sweep of
+    // expired rows any write makes. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS trace_summaries (
+        owner TEXT NOT NULL,
+        span_id TEXT NOT NULL,
+        trace_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        outcome TEXT,
+        error INTEGER NOT NULL,
+        kept TEXT NOT NULL,
+        priority INTEGER NOT NULL,
+        invocation_id TEXT,
+        connection_ids TEXT NOT NULL,
+        span_count INTEGER NOT NULL,
+        dropped_spans INTEGER NOT NULL,
+        partial INTEGER NOT NULL,
+        upstream_ms INTEGER NOT NULL,
+        wait_ms INTEGER NOT NULL,
+        overhead_ms INTEGER NOT NULL,
+        stored_at INTEGER NOT NULL,
+        spans TEXT NOT NULL,
+        PRIMARY KEY (owner, span_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS trace_summaries_owner_at ON trace_summaries (owner, started_at)',
+      'CREATE INDEX IF NOT EXISTS trace_summaries_owner_trace ON trace_summaries (owner, trace_id)',
+      'CREATE INDEX IF NOT EXISTS trace_summaries_at ON trace_summaries (started_at)',
+    ],
+  },
+  {
+    id: '0021_attention_incidents',
+    // The Attention Inbox: one row per condition the owner should look at, keyed by its fingerprint
+    // (rule and resource), so a condition that persists or recurs updates its one row instead of
+    // adding another. Rows are written only when an owner reads the inbox or the health snapshot
+    // (never on the scheduled path), bounded per owner, and resolved rows are pruned on that write.
+    // `detail` holds gateway-written evidence and the next step as JSON, never upstream text or a
+    // credential. `(owner, last_seen_at)` serves the inbox pages. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS attention_incidents (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        acknowledged_at INTEGER,
+        resolved_at INTEGER,
+        resolution TEXT,
+        reopen_count INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner, fingerprint)
+      )`,
+      'CREATE INDEX IF NOT EXISTS attention_incidents_owner_seen ON attention_incidents (owner, last_seen_at)',
+    ],
+  },
+  {
+    id: '0023_attention_rule_settings',
+    // Per-owner Attention Inbox rule settings (thresholds, sustained windows, minimum samples,
+    // severity overrides, cooldown, snooze, notification), at most one row per owner and rule and
+    // changed only through an audited management request. `attention_pending` remembers since when
+    // a condition of a rule with a sustained window has held, at most one row per owner and
+    // fingerprint, deleted when the condition clears or its incident opens. Both are read and
+    // written only when an owner reads the inbox or the health snapshot, never on the scheduled
+    // path. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS attention_rule_settings (
+        owner TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        threshold REAL,
+        sustain_ms INTEGER,
+        min_samples INTEGER,
+        severity TEXT,
+        cooldown_ms INTEGER,
+        snoozed_until INTEGER,
+        notify INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, rule)
+      )`,
+      `CREATE TABLE IF NOT EXISTS attention_pending (
+        owner TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        since INTEGER NOT NULL,
+        PRIMARY KEY (owner, fingerprint)
+      )`,
+    ],
+  },
+  {
+    id: '0024_observability_indexes',
+    // Owner-first indexes for observability reads over a time range. The hourly cap on
+    // `attention.incident.opened` notices counts one owner's events of one type since a time:
+    // `(owner, type, occurred_at)` serves it from the owner's own rows instead of the last hour of
+    // every owner's events. The usage report counts one owner's jobs by `created_at` and deliveries
+    // by `updated_at` over up to 31 days: `(owner, created_at)` and `(owner, updated_at)` range-scan
+    // them, where the existing `(owner, status, created_at)` and `(subscription_id, status)` indexes
+    // would walk every job or delivery the owner keeps. The jobs index also carries `status`, which
+    // the count groups by, so it covers that read and the planner prefers it. Idempotent.
+    statements: [
+      'CREATE INDEX IF NOT EXISTS event_outbox_owner_type_at ON event_outbox (owner, type, occurred_at)',
+      'CREATE INDEX IF NOT EXISTS jobs_owner_created_at ON jobs (owner, created_at, status)',
+      'CREATE INDEX IF NOT EXISTS event_deliveries_owner_updated_at ON event_deliveries (owner, updated_at)',
+    ],
+  },
+  {
+    id: '0025_diagnostic_shares',
+    // Read-only diagnostics shares: one row per share, owned by the person who created it, pointing
+    // at the frozen, sanitized snapshot it grants (an artifact of that owner), with the window,
+    // filters and record count it holds, an expiry and a revocation time. One row per named
+    // recipient carries how often that recipient read it. Rows are written only by the owner's
+    // create and revoke requests and a recipient's read (never on the scheduled path); ended shares
+    // are pruned by the owner's next creation. `(owner, created_at)` serves the owner's list and the
+    // active-share cap; `(recipient, created_at)` serves the list of shares named for a recipient.
+    // Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS diagnostic_shares (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        window_since INTEGER NOT NULL,
+        window_until INTEGER NOT NULL,
+        filters TEXT NOT NULL,
+        record_count INTEGER NOT NULL,
+        partial_reasons TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS diagnostic_shares_owner_created ON diagnostic_shares (owner, created_at)',
+      `CREATE TABLE IF NOT EXISTS diagnostic_share_recipients (
+        share_id TEXT NOT NULL,
+        recipient TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        access_count INTEGER NOT NULL DEFAULT 0,
+        last_accessed_at INTEGER,
+        PRIMARY KEY (share_id, recipient)
+      )`,
+      'CREATE INDEX IF NOT EXISTS diagnostic_share_recipients_recipient ON diagnostic_share_recipients (recipient, created_at)',
+    ],
+  },
+  {
+    id: '0026_decision_configs',
+    // Per-owner Decision Layer preferences: one row per owner, absent while the defaults apply. The
+    // config is validated JSON (preferences only, never security policy); `revision` serves the
+    // optimistic concurrency check of a write and `change_id` names the write that produced the
+    // row, so its durable audit record commits only when that write applied. Written only by the
+    // owner's management change, read by routing, never on the scheduled path. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS decision_configs (
+        owner TEXT PRIMARY KEY,
+        config TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        change_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
+  {
+    id: '0027_operator_view_indexes',
+    // The operator overview counts pending approvals and failed jobs across every owner; without
+    // these each read would scan both tables. Read only by named operators, never on the scheduled
+    // path. Idempotent.
+    statements: [
+      'CREATE INDEX IF NOT EXISTS approvals_status_expires_at ON approvals (status, expires_at)',
+      'CREATE INDEX IF NOT EXISTS jobs_status_updated_at ON jobs (status, updated_at)',
+    ],
+  },
+  {
+    id: '0028_decision_providers',
+    // Per-owner bring-your-own-key rerank providers for the Decision Layer: one row per owner,
+    // absent until the owner configures one. `config` holds the non-secret targets and limits;
+    // the provider keys are sealed with the data keyring (`key_id`, `iv`, `ciphertext`) and bound
+    // to the owner. `revision` and `change_id` serve the optimistic concurrency check and the
+    // durable audit guard, as for `decision_configs`. `last_failure` and `last_failure_at` keep the
+    // coarse reason code and minute of the last failed rerank for the status view (never provider
+    // error text), cleared by each management change. Written by the owner's management change
+    // and, for the key re-seal after a keyring rotation and the failure status, by routing; never
+    // on the scheduled path. Idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS decision_providers (
+        owner TEXT PRIMARY KEY,
+        config TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        change_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_failure TEXT,
+        last_failure_at INTEGER
+      )`,
+    ],
+  },
+];
+
+/** The statements of a trigger body that bump `columns` of the owner's revision row. */
+function bump(owner: string, columns: readonly string[]): string {
+  const set = columns.map((column) => `${column} = ${column} + 1`).join(', ');
+  // Not `INSERT OR IGNORE`: inside a trigger the outer statement's conflict policy overrides the
+  // trigger's own, so an outer upsert would turn an ignored duplicate into a constraint failure.
+  return `INSERT INTO catalog_revisions (owner)
+          SELECT ${owner} WHERE NOT EXISTS (SELECT 1 FROM catalog_revisions WHERE owner = ${owner});
+        UPDATE catalog_revisions SET ${set} WHERE owner = ${owner};`;
+}
+
+/** `OLD.c IS NOT NEW.c OR ...` for the columns whose change can change a list. */
+function changed(columns: readonly string[]): string {
+  return columns.map((column) => `OLD.${column} IS NOT NEW.${column}`).join(' OR ');
+}
+
+/**
+ * Triggers behind `catalog_revisions`. A tool row changes `tools/list` (direct and hybrid exposure)
+ * when it appears, disappears or changes a listed or gating column; `use_count` matters only when it
+ * first becomes positive (a hybrid profile fills with used tools; re-ranking by later use is not
+ * signalled). Content rows bump `prompts` or `resources` by kind, and both when a row changes kind.
+ * Policies, exposure profiles and a
+ * connection's name, enablement or approval settings can change every list, so they bump all three.
+ */
+function revisionTriggers(): string[] {
+  const all = ['tools', 'prompts', 'resources'];
+  const toolColumns = [
+    'state',
+    'enabled',
+    'pinned',
+    'fingerprint',
+    'approved_fingerprint',
+    'risk',
+    'title',
+    'description',
+    'input_schema',
+    'output_schema',
+    'annotations',
+    'name_hash',
+  ];
+  const itemColumns = ['definition', 'fingerprint', 'approved_fingerprint', 'state', 'name_hash'];
+  const connectionColumns = ['name', 'enabled', 'trust_annotations', 'auto_approve_content'];
+  const itemKind = (row: 'NEW' | 'OLD') => [
+    { suffix: 'prompt', when: `${row}.kind = 'prompt'`, columns: ['prompts'] },
+    { suffix: 'resource', when: `${row}.kind <> 'prompt'`, columns: ['resources'] },
+  ];
+  const trigger = (name: string, event: string, table: string, when: string | undefined, body: string) =>
+    `CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${event} ON ${table}${when ? ` WHEN ${when}` : ''}
+      BEGIN
+        ${body}
+      END`;
+  return [
+    trigger('catalog_tools_revision_insert', 'INSERT', 'catalog_tools', undefined, bump('NEW.owner', ['tools'])),
+    trigger('catalog_tools_revision_delete', 'DELETE', 'catalog_tools', undefined, bump('OLD.owner', ['tools'])),
+    trigger(
+      'catalog_tools_revision_update',
+      'UPDATE',
+      'catalog_tools',
+      `${changed(toolColumns)} OR (OLD.use_count = 0 AND NEW.use_count > 0)`,
+      bump('NEW.owner', ['tools']),
+    ),
+    ...itemKind('NEW').map(({ suffix, when, columns }) =>
+      trigger(`catalog_items_${suffix}_revision_insert`, 'INSERT', 'catalog_items', when, bump('NEW.owner', columns)),
+    ),
+    ...itemKind('OLD').map(({ suffix, when, columns }) =>
+      trigger(`catalog_items_${suffix}_revision_delete`, 'DELETE', 'catalog_items', when, bump('OLD.owner', columns)),
+    ),
+    ...itemKind('NEW').map(({ suffix, when, columns }) =>
+      trigger(
+        `catalog_items_${suffix}_revision_update`,
+        'UPDATE',
+        'catalog_items',
+        `${when} AND (${changed(itemColumns)})`,
+        bump('NEW.owner', columns),
+      ),
+    ),
+    // A row moving between prompts and resources leaves one list and joins the other.
+    trigger(
+      'catalog_items_kind_revision_update',
+      'UPDATE',
+      'catalog_items',
+      'OLD.kind IS NOT NEW.kind',
+      bump('NEW.owner', ['prompts', 'resources']),
+    ),
+    ...(['policies', 'exposure_profiles'] as const).flatMap((table) => [
+      trigger(`${table}_revision_insert`, 'INSERT', table, undefined, bump('NEW.owner', all)),
+      trigger(`${table}_revision_update`, 'UPDATE', table, undefined, bump('NEW.owner', all)),
+      trigger(`${table}_revision_delete`, 'DELETE', table, undefined, bump('OLD.owner', all)),
+    ]),
+    trigger(
+      'upstream_connections_revision_insert',
+      'INSERT',
+      'upstream_connections',
+      undefined,
+      bump('NEW.owner', all),
+    ),
+    trigger(
+      'upstream_connections_revision_delete',
+      'DELETE',
+      'upstream_connections',
+      undefined,
+      bump('OLD.owner', all),
+    ),
+    trigger(
+      'upstream_connections_revision_update',
+      'UPDATE',
+      'upstream_connections',
+      changed(connectionColumns),
+      bump('NEW.owner', all),
+    ),
+  ];
+}
+
+const applied = new WeakMap<SqlDatabase, Promise<void>>();
+
+/** Apply pending migrations once per database handle. Safe to call on every request. */
+export async function ensureSchema(db: SqlDatabase): Promise<void> {
+  await ensureSchemaCounted(db);
+}
+
+/**
+ * {@link ensureSchema}, reporting the storage queries this call made itself, each statement of a
+ * batch counted as one: 0 when the schema was already ready or another call is applying it, 2 on
+ * a migrated database, and more when this call applies migrations. A caller with a per-invocation
+ * query budget (a listen stream) subtracts it.
+ */
+export async function ensureSchemaCounted(db: SqlDatabase): Promise<number> {
+  const existing = applied.get(db);
+  if (existing) {
+    await existing;
+    return 0;
+  }
+  const counter = { queries: 0 };
+  const pending = migrate(db, counter).catch((error: unknown) => {
+    applied.delete(db);
+    throw error;
+  });
+  applied.set(db, pending);
+  await pending;
+  return counter.queries;
+}
+
+/** Applies pending migrations, counting each statement it runs (a batch's statements one by one). */
+async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<void> {
+  await db
+    .prepare('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
+    .run();
+  const { results } = await db.prepare('SELECT id FROM schema_migrations').all<{ id: string }>();
+  counter.queries += 2;
+  const done = new Set(results.map((row) => row.id));
+  for (const migration of MIGRATIONS) {
+    if (done.has(migration.id)) continue;
+    const additions = await missingColumns(db, migration.columns ?? [], counter);
+    const statements = [
+      ...migration.statements.map((sql) => db.prepare(sql)),
+      ...additions.map(({ table, column, definition }) =>
+        db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
+      ),
+      ...(migration.after ?? []).map((sql) => db.prepare(sql)),
+      db
+        .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
+        .bind(migration.id, Date.now()),
+    ];
+    counter.queries += statements.length;
+    try {
+      await db.batch(statements);
+    } catch (error) {
+      // Another runtime that cold-started at the same time applied it first; its batch committed and
+      // ours (for example a duplicate ALTER TABLE ... ADD COLUMN) rolled back. Anything else is real.
+      counter.queries += 1;
+      if (!(await isApplied(db, migration.id))) throw error;
+    }
+  }
+}
+
+const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+
+/** The columns of `wanted` whose table exists without them. Names are code constants, checked anyway. */
+async function missingColumns(
+  db: SqlDatabase,
+  wanted: readonly ColumnAddition[],
+  counter: { queries: number },
+): Promise<ColumnAddition[]> {
+  const existing = new Map<string, Set<string>>();
+  const missing: ColumnAddition[] = [];
+  for (const addition of wanted) {
+    if (!IDENTIFIER.test(addition.table) || !IDENTIFIER.test(addition.column)) {
+      throw new Error(`invalid migration column ${addition.table}.${addition.column}`);
+    }
+    let columns = existing.get(addition.table);
+    if (!columns) {
+      const { results } = await db.prepare(`PRAGMA table_info(${addition.table})`).all<{ name: string }>();
+      counter.queries += 1;
+      columns = new Set(results.map((row) => row.name));
+      existing.set(addition.table, columns);
+    }
+    // An absent table is created by the migration's statements with every column already.
+    if (columns.size > 0 && !columns.has(addition.column)) missing.push(addition);
+  }
+  return missing;
+}
+
+async function isApplied(db: SqlDatabase, id: string): Promise<boolean> {
+  return (await db.prepare('SELECT 1 AS applied FROM schema_migrations WHERE id = ?').bind(id).first()) !== null;
+}

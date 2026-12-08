@@ -1,0 +1,114 @@
+import { useEffect, useState } from 'preact/hooks';
+
+/** The console's pages; each has one path under `/console`, so every view is a deep link. */
+export type Route =
+  | { page: 'overview' }
+  | { page: 'audit' }
+  | { page: 'traces' }
+  | { page: 'trace'; traceId: string }
+  | { page: 'telemetry' }
+  | { page: 'health' }
+  | { page: 'diagnostics' }
+  | { page: 'connections' }
+  | { page: 'connection_new' }
+  | { page: 'connection'; id: string }
+  | { page: 'approvals' }
+  | { page: 'not_found' };
+
+export const BASE = '/console';
+
+/** Parse a console pathname. Unknown paths are `not_found`, never another page. */
+export function parseRoute(pathname: string): Route {
+  const path = pathname.replace(/\/+$/, '');
+  if (path === BASE) return { page: 'overview' };
+  if (!path.startsWith(`${BASE}/`)) return { page: 'not_found' };
+  const parts = path
+    .slice(BASE.length + 1)
+    .split('/')
+    .map((part) => {
+      try {
+        return decodeURIComponent(part);
+      } catch {
+        return '';
+      }
+    });
+  // A `.` or `..` parameter would be normalized away by the browser once it is put back in a URL.
+  if (parts.some((part) => part === '.' || part === '..')) return { page: 'not_found' };
+  const [first, second, third] = parts;
+  if (first === 'observability') {
+    if (second === 'audit' && parts.length === 2) return { page: 'audit' };
+    if (second === 'traces' && parts.length === 2) return { page: 'traces' };
+    if (second === 'traces' && third && parts.length === 3) return { page: 'trace', traceId: third };
+    if (second === 'telemetry' && parts.length === 2) return { page: 'telemetry' };
+    if (second === 'health' && parts.length === 2) return { page: 'health' };
+    if (second === 'diagnostics' && parts.length === 2) return { page: 'diagnostics' };
+  }
+  if (first === 'connections') {
+    if (parts.length === 1) return { page: 'connections' };
+    // Connection ids are random UUIDs, so `new` never names one.
+    if (second === 'new' && parts.length === 2) return { page: 'connection_new' };
+    if (second && parts.length === 2) return { page: 'connection', id: second };
+  }
+  if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };
+  return { page: 'not_found' };
+}
+
+/** Build a console href; parameters become encoded segments or query values. */
+export function href(path: string, query: Readonly<Record<string, string | undefined>> = {}): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) if (value) search.set(key, value);
+  const text = search.toString();
+  return `${BASE}${path}${text ? `?${text}` : ''}`;
+}
+
+export const segment = (value: string) => encodeURIComponent(value);
+
+const listeners = new Set<() => void>();
+
+/** Move to a console URL without reloading; `replace` keeps history clean for filter edits. */
+export function navigate(to: string, replace = false): void {
+  const url = new URL(to, window.location.origin);
+  if (url.origin !== window.location.origin || !url.pathname.startsWith(BASE)) {
+    window.location.assign(to);
+    return;
+  }
+  if (replace) window.history.replaceState(null, '', url);
+  else window.history.pushState(null, '', url);
+  for (const listener of listeners) listener();
+}
+
+/** Current pathname and query, re-rendering on navigation and Back/Forward. */
+export function useLocation(): { route: Route; query: URLSearchParams; key: string } {
+  const read = () => `${window.location.pathname}${window.location.search}`;
+  const [key, setKey] = useState(read);
+  useEffect(() => {
+    const update = () => setKey(read());
+    listeners.add(update);
+    window.addEventListener('popstate', update);
+    return () => {
+      listeners.delete(update);
+      window.removeEventListener('popstate', update);
+    };
+  }, []);
+  return { route: parseRoute(window.location.pathname), query: new URLSearchParams(window.location.search), key };
+}
+
+/** Click handler for in-app links: plain left clicks navigate in place; others keep browser behavior. */
+export function onLinkClick(event: MouseEvent): void {
+  if (
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  ) {
+    return;
+  }
+  const anchor = (event.target as Element | null)?.closest?.('a');
+  if (!anchor || anchor.target || anchor.hasAttribute('download')) return;
+  const to = anchor.getAttribute('href');
+  if (!to?.startsWith(`${BASE}`)) return;
+  event.preventDefault();
+  navigate(to);
+}

@@ -1,0 +1,21 @@
+{
+  "name": "@agentkit-mcp/worker",
+  "version": "0.0.0-development",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "dev": "wrangler dev",
+    "deploy:staging": "node ../../scripts/deploy-staging.mjs"
+  },
+  "dependencies": {
+    "@agentkit-mcp/console": "workspace:*",
+    "@agentkit-mcp/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "wrangler": "4.170.0"
+  }
+}

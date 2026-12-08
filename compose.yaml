@@ -1,0 +1,80 @@
+# Self-host the gateway with Docker Compose: `docker compose up -d --build`.
+# The port is published on loopback only. For remote clients, put a TLS reverse proxy in front and
+# set MCP_RESOURCE_URL to the public https URL it serves. Put variables in a `.env` file next to
+# this one and never commit it. Empty values count as unset. Needs Docker Compose 2.24+ (optional
+# env_file). AUTH_MODE=disabled is refused here: the container binds a non-loopback address.
+services:
+  agentkit-mcp:
+    build: .
+    image: agentkit-mcp:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${AGENTKIT_MCP_PORT:-8787}:8787"
+    # Every variable in .env reaches the container; the list below adds defaults and documents the
+    # supported settings. SKILLX_TOKEN is deliberately absent: the gateway refuses it.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Process settings are pinned: they must match the published port, the healthcheck and the
+      # /data volume, so a value in .env cannot override them. AGENTKIT_MCP_PORT moves the port.
+      PORT: "8787"
+      AGENTKIT_MCP_HOST: 0.0.0.0
+      DATABASE_PATH: /data/agentkit-mcp.db
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-http://127.0.0.1:${AGENTKIT_MCP_PORT:-8787}/mcp}
+      OAUTH_ISSUER: ${OAUTH_ISSUER:-https://agentkit.best}
+      OAUTH_JWKS_URL: ${OAUTH_JWKS_URL:-}
+      AUTH_MODE: ${AUTH_MODE:-required}
+      # Set to your own AgentKit user id (the `sub` of your access token, shown by server_info as
+      # principal.subject) so this instance accepts only your tokens. It applies only to presented
+      # tokens: keep AUTH_MODE=required, since with optional a refused caller still reaches the
+      # anonymous capabilities, and with disabled the pin has no effect.
+      GATEWAY_OWNER_SUBJECT: ${GATEWAY_OWNER_SUBJECT:-}
+      GATEWAY_VERIFICATION_TOKENS: ${GATEWAY_VERIFICATION_TOKENS:-}
+      # Where a person decides a held call; defaults to the AgentKit page for the hosted gateway.
+      APPROVAL_PAGE_URL: ${APPROVAL_PAGE_URL:-}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      DEPLOY_ENV: ${DEPLOY_ENV:-self-hosted}
+      MODULES: ${MODULES:-}
+      # true serves the observability tools and /api/v1/observability (needs gateway in MODULES and
+      # an authorization server that issues observability:read).
+      OBSERVABILITY_ENABLED: ${OBSERVABILITY_ENABLED:-}
+      # Days the purge keeps security audit (default 90) and diagnostic (default 7) records.
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-}
+      DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-}
+      # Product analytics stays off unless you set true; no receiver exists, so nothing is sent.
+      PRODUCT_ANALYTICS_OPT_IN: ${PRODUCT_ANALYTICS_OPT_IN:-}
+      # Prefer DATA_ENCRYPTION_KEYS_FILE with a Docker secret: the plain variable shows in `docker inspect`.
+      DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:-}
+      DATA_ENCRYPTION_KEYS_FILE: ${DATA_ENCRYPTION_KEYS_FILE:-}
+      DATA_ENCRYPTION_KEY_ID: ${DATA_ENCRYPTION_KEY_ID:-}
+      UPSTREAM_REQUIRE_TOOL_APPROVAL: ${UPSTREAM_REQUIRE_TOOL_APPROVAL:-}
+      UPSTREAM_ALLOW_PRIVATE_NETWORKS: ${UPSTREAM_ALLOW_PRIVATE_NETWORKS:-}
+      SKILLX_PACKAGES: ${SKILLX_PACKAGES:-}
+      SKILLX_BASE_URL: ${SKILLX_BASE_URL:-}
+      SKILL_LIBRARY_ENABLED: ${SKILL_LIBRARY_ENABLED:-}
+      APP_VERSION: ${APP_VERSION:-}
+      APP_COMMIT: ${APP_COMMIT:-}
+    # To read the keyring from a Docker secret, uncomment and set
+    # DATA_ENCRYPTION_KEYS_FILE=/run/secrets/agentkit_mcp_keys (and the top-level `secrets:` below).
+    # secrets:
+    #   - agentkit_mcp_keys
+    volumes:
+      - agentkit-mcp-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Longer than the server's own drain window, so SIGTERM finishes before SIGKILL.
+    stop_grace_period: 15s
+
+volumes:
+  agentkit-mcp-data:
+
+# secrets:
+#   agentkit_mcp_keys:
+#     file: ./agentkit-mcp-keys.json  # readable by UID 1000 (chown 1000, chmod 0400); never commit it

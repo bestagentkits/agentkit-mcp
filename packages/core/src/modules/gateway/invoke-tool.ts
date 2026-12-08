@@ -1,0 +1,598 @@
+import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server';
+import type { AuditEvent } from '../../audit/audit.js';
+import type { Principal } from '../../auth/verifier.js';
+import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
+import { logFailure } from '../../observability/log-line.js';
+import { argsDigest } from '../../policy/approvals.js';
+import { evaluatePolicy } from '../../policy/evaluate.js';
+import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
+import { parseTraceparent, traceOf } from '../../telemetry/tracer.js';
+import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { credentialSecrets } from '../../upstream/credential.js';
+import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
+import { isOutcomeUnknown } from '../../upstream/upstream-error.js';
+import {
+  approvalAnswer,
+  approvalInputRequired,
+  approvalPageUrl,
+  awaitDecision,
+  callerDigest,
+  clientSupportsUrlElicitation,
+  openApprovalState,
+  sealApprovalArguments,
+} from './approval-continuation.js';
+import type { GatewayContext } from './context.js';
+import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
+import { enabledServer, isToolResult } from './meta-shared.js';
+import { type ExposureProfile, profileAllowsTool } from './profile-store.js';
+import { consumeToolCall } from './rate-limit.js';
+import { validateArguments } from './schema-validate.js';
+import {
+  CALL_BUDGET_EXCEEDED,
+  CALL_MAX_REDIRECTS,
+  CALL_MAX_REQUESTS,
+  describeFailure,
+  eraTracking,
+  isRenewalBusy,
+  RENEWAL_BUSY_RETRY_AFTER_S,
+  recordFailure,
+  requestBudget,
+  targetFor,
+} from './upstream-ops.js';
+
+/** One upstream tool call, as `mcp_call_tool` takes it and a direct tool call is mapped to it. */
+export interface InvokeInput {
+  server: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  fingerprint?: string | undefined;
+  approvalId?: string | undefined;
+}
+
+/** How the call reached the gateway; a direct call names the alias the host used. */
+export interface InvokeVia {
+  /** The effective exposure profile when the caller already loaded it (saves one query). */
+  profile?: ExposureProfile;
+  /** Set for a call through a directly listed tool. */
+  alias?: string;
+  /** The caller already consumed the per-owner call limit for this call (before resolving it). */
+  limitConsumed?: boolean;
+  /** The server-issued invocation id the caller already used (for its own rate limit refusal). */
+  invocationId?: string;
+}
+
+/**
+ * Why a tool is hidden from the caller, or null when it is discoverable: excluded by the exposure
+ * profile, disabled, held by a manager's quarantine (stale or not), quarantined, or denied by a `discover` policy (a disabled connection is already
+ * `server_not_found`).
+ */
+async function hiddenReason(
+  ctx: GatewayContext,
+  owner: string,
+  profile: ExposureProfile,
+  tool: CatalogTool,
+): Promise<string | null> {
+  if (!profileAllowsTool(profile, tool.connectionId, tool.name)) return 'profile_excluded';
+  if (!tool.enabled) return 'tool_disabled';
+  if (tool.hold !== null) return 'tool_held';
+  if (tool.state === 'quarantined') return 'schema_drift';
+  const discover = await evaluatePolicy(ctx.db, { subject: owner, action: 'discover', tool: policyRow(tool) });
+  return discover.effect === 'allow' ? null : `discover_${discover.reason}`;
+}
+
+/**
+ * The one governed path every upstream tool call takes, whether through `mcp_call_tool` or a
+ * directly listed tool; the caller already holds `mcp:invoke`. Order: consume the per-owner call
+ * limit (a direct call consumes it before resolving its alias), resolve the owner's enabled tool and refuse one the caller could not discover (or that the
+ * effective profile excludes), check a supplied fingerprint, evaluate `invoke` policy (deny wins,
+ * state gates), validate the arguments against the catalogued input schema (bounded; see
+ * `schema-validate.ts`), consume a supplied approval for the exact call, request one when policy
+ * requires it (up to the owner's pending cap), and only then call upstream with the stored
+ * credential. Invalid arguments never reach an approver or the upstream, and never use up an
+ * approval. An approval is consumed before the upstream call, so it is single use even when that
+ * call fails. Every outcome, including each refusal, is audited with ids, fingerprint, digest and
+ * timing; argument values are recorded only when the deployment opts into audit payloads, and are
+ * redacted there.
+ *
+ * The upstream call inherits the caller's request signal, so a cancelled or disconnected caller
+ * aborts the upstream request. When the caller sent a progress token, upstream progress is relayed
+ * as `notifications/progress` on the caller's response stream. Stateless serving bounds both: a
+ * `notifications/cancelled` sent as a separate HTTP request reaches a different server instance and
+ * cannot cancel this call (closing the request does, in streamed and JSON mode alike), and a caller
+ * that forces JSON responses gets no mid-call notifications. The result is capped at
+ * `UPSTREAM_MAX_RESULT_BYTES` and an oversized one is refused with `too_large`. The upstream may
+ * make at most `CALL_MAX_REQUESTS` HTTP requests, each following at most `CALL_MAX_REDIRECTS`
+ * redirects (`budget_exceeded` otherwise), so a call fits the Workers Free subrequest limit; the
+ * audit detail records how many it sent (`upstreamRequests`). An
+ * upstream `notifications/tools/list_changed` seen during the call marks the catalog stale for the
+ * next scheduled refresh.
+ */
+export async function invokeTool(
+  ctx: GatewayContext,
+  principal: Principal,
+  input: InvokeInput,
+  request: ServerContext,
+  via: InvokeVia = {},
+): Promise<CallToolResult> {
+  const owner = principal.subject;
+  // Every record of this invocation carries one server-issued id (and the request's trace and root
+  // span when telemetry is on), so the observability lookup can gather them; ids only, never values.
+  // Issued first, so even a rate limit refusal is recorded under it.
+  const invocationId = via.invocationId ?? crypto.randomUUID();
+  const trace = traceOf(request.http?.authInfo);
+  trace?.correlate('invocation', invocationId);
+  if (!via.limitConsumed) {
+    const rateLimited = await consumeToolCall(ctx, principal, invocationId);
+    if (rateLimited) {
+      trace?.setOutcome('rate_limited');
+      return rateLimited;
+    }
+  }
+  const traceIds = trace ? parseTraceparent(trace.root.traceparent() ?? '') : undefined;
+  const channel: Record<string, string> = {
+    invocationId,
+    ...(traceIds ? { traceId: traceIds.traceId, spanId: traceIds.spanId } : {}),
+    ...(via.alias === undefined ? {} : { via: 'direct', alias: via.alias }),
+  };
+  // `payload` is recorded only when the deployment opts in (GatewayModuleOptions.recordAuditPayloads).
+  // The request outcome for the local trace: a step that knows the exact code sets it first, and
+  // any other refusal this path audits is a plain `refused`.
+  const audit = (event: Omit<AuditEvent, 'action'>) => {
+    if (event.outcome === 'denied') trace?.setOutcome('refused', 'default');
+    return ctx.audit.record(principal, {
+      action: 'gateway.tool.invoke',
+      payload: { arguments: input.arguments },
+      ...event,
+      detail: { ...channel, ...event.detail },
+    });
+  };
+  // One span for resolving the call against the stored catalog: profile, connection, tool and the
+  // discover filter, labelled with the fixed reason a tool is hidden or `found`.
+  const lookup = await traceStep(
+    trace,
+    'catalog lookup',
+    async () => {
+      const profile = via.profile ?? (await ctx.profiles.effective(owner));
+      const connection = await enabledServer(ctx, owner, input.server, profile);
+      if (isToolResult(connection)) return { connection, tool: null, hidden: 'server_not_found' };
+      const tool = await ctx.catalog.get(owner, connection.id, input.tool);
+      // Only a tool the caller could discover can be called: the same filter as search and listing.
+      const hidden = tool ? await hiddenReason(ctx, owner, profile, tool) : 'tool_not_found';
+      return { connection, tool, hidden };
+    },
+    { label: (found) => ({ outcome: found.hidden ?? 'found' }) },
+  );
+  const { connection } = lookup;
+  if (isToolResult(connection)) {
+    await audit({ outcome: 'denied', target: input.server, detail: { reason: 'server_not_found' } });
+    return connection;
+  }
+  const target = `${connection.id}/${input.tool}`;
+  const { tool, hidden } = lookup;
+  if (!tool || hidden) {
+    await audit({
+      outcome: 'denied',
+      target,
+      detail: { connectionId: connection.id, reason: hidden ?? 'tool_not_found' },
+    });
+    return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
+  }
+  const detail = { connectionId: connection.id, tool: tool.name, fingerprint: tool.fingerprint };
+  if (input.fingerprint !== undefined && input.fingerprint !== tool.fingerprint) {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'stale_reference' } });
+    return toolError(
+      'stale_reference',
+      'The tool definition changed since you inspected it',
+      via.alias === undefined
+        ? 'Inspect it again with mcp_get_tool.'
+        : 'List tools again, or inspect it with mcp_get_tool.',
+    );
+  }
+  const decision = await tracePolicyDecision(trace, 'invoke', () =>
+    evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) }),
+  );
+  if (decision.effect === 'deny') {
+    trace?.setOutcome('policy_denied');
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
+    return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
+  }
+  const check = validateArguments(tool.inputSchema, input.arguments);
+  if (!check.ok) {
+    if (check.code === 'invalid_arguments') {
+      await audit({
+        outcome: 'denied',
+        target,
+        detail: { ...detail, reason: check.code, keyword: check.keyword },
+      });
+      return toolError(
+        'invalid_arguments',
+        `Argument ${check.path === '' ? '(root)' : `"${check.path}"`} is invalid: ${check.message}`,
+        'Inspect the input schema with mcp_get_tool and repeat the call with matching arguments.',
+      );
+    }
+    await audit({
+      outcome: 'denied',
+      target,
+      detail: { ...detail, reason: check.code, schemaReason: check.reason },
+    });
+    return toolError(
+      'schema_unsupported',
+      `The tool's input schema cannot be checked safely (${check.reason}): ${check.message}`,
+      check.reason === 'too_complex'
+        ? 'The gateway refuses calls it cannot validate within its work budget. Send smaller arguments ' +
+            '(for example split a long list across calls), or ask the upstream server owner to simplify the schema.'
+        : 'The gateway refuses calls it cannot validate. Ask the upstream server owner to simplify the schema.',
+    );
+  }
+  let digest: string;
+  try {
+    digest = await argsDigest(input.arguments);
+  } catch {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'invalid_arguments' } });
+    return toolError('invalid_arguments', 'Arguments must be plain JSON values');
+  }
+  const tuple = {
+    connectionId: connection.id,
+    toolName: tool.name,
+    fingerprint: tool.fingerprint,
+    argsDigest: digest,
+  };
+  // `resolved`: the id names one of the owner's approvals (sealed by the gateway, or found by the
+  // consume), so the record may correlate it; a caller-sent id that matched nothing stays the target
+  // only, and the observability lookup never follows it.
+  const auditConsume = (approvalId: string, reason: string | undefined, resolved: boolean) => {
+    if (reason !== undefined) trace?.setOutcome('refused', 'default');
+    return ctx.audit.record(principal, {
+      action: 'gateway.approval.consume',
+      outcome: reason === undefined ? 'success' : 'denied',
+      target: approvalId,
+      detail: {
+        ...channel,
+        ...detail,
+        argsDigest: digest,
+        ...(resolved ? { approvalId } : {}),
+        ...(reason === undefined ? {} : { reason }),
+      },
+    });
+  };
+  // An in-band retry names its approval through the sealed requestState instead of approvalId.
+  let approvalId = input.approvalId;
+  const rawState = request.mcpReq.requestState();
+  if (typeof rawState === 'string') {
+    const state = await openApprovalState(ctx, owner, rawState);
+    const bound =
+      state !== null &&
+      state.exp > ctx.now() &&
+      state.principal === (await callerDigest(principal)) &&
+      state.connectionId === tuple.connectionId &&
+      state.toolName === tuple.toolName &&
+      state.argsDigest === digest &&
+      (input.approvalId === undefined || input.approvalId === state.approvalId);
+    if (!state || !bound) {
+      await auditConsume(state?.approvalId ?? target, 'invalid_state', false);
+      return toolError(
+        'approval_invalid',
+        'The approval state is invalid, expired, or for a different call or caller',
+        'Repeat the exact call without requestState to request a new approval.',
+      );
+    }
+    // The approval binds the tool definition it was requested for; once that changed it can never
+    // be consumed, so asking the person again would loop.
+    if (state.fingerprint !== tuple.fingerprint) {
+      await auditConsume(state.approvalId, 'tool_changed', true);
+      return toolError(
+        'approval_invalid',
+        'The tool changed after this approval was requested, so the approval cannot be used',
+        'Repeat the exact call without requestState to request a new approval for the current tool.',
+      );
+    }
+    if (approvalAnswer(request) === 'decline') {
+      await auditConsume(state.approvalId, 'declined', true);
+      return toolError(
+        'approval_declined',
+        `The approval request was declined or cancelled in the client, so approval ${state.approvalId} was not used`,
+        `If nobody has decided it yet, a person can still decide it at ${approvalPageUrl(ctx, state.approvalId)}; ` +
+          'after an approval, repeat the exact call with that approvalId.',
+      );
+    }
+    approvalId = state.approvalId;
+    // The person may still be on the page: wait a little for the decision before asking again.
+    const waitedFor = approvalId;
+    const status = await traceStep(
+      trace,
+      'approval wait',
+      () => awaitDecision(ctx, owner, waitedFor, request.mcpReq.signal),
+      { wait: true, label: (decided) => ({ outcome: String(decided) }) },
+    );
+    // A caller that cancelled while waiting is gone: no audit row and no fresh state for it.
+    if (request.mcpReq.signal.aborted) {
+      return toolError('cancelled', 'The request was cancelled while waiting for the decision');
+    }
+    if (status === 'pending') {
+      trace?.setOutcome('approval_required');
+      await audit({
+        outcome: 'approval_required',
+        target,
+        detail: { ...detail, reason: 'awaiting_decision', approvalId, argsDigest: digest, inBand: true },
+      });
+      return approvalInputRequired(ctx, owner, state, true);
+    }
+    if (status === 'denied') {
+      await auditConsume(approvalId, 'denied', true);
+      return toolError(
+        'approval_denied',
+        'A person denied this call',
+        'Do not repeat it unless the person asks you to; a new attempt requests a new approval.',
+      );
+    }
+  }
+  if (approvalId !== undefined) {
+    const consumedId = approvalId;
+    const consumed = await traceStep(
+      trace,
+      'approval consume',
+      () => ctx.approvals.consumeApproval(consumedId, owner, { ...tuple, requesterClientId: principal.clientId }),
+      { label: (result) => ({ outcome: result.ok ? 'consumed' : result.reason }) },
+    );
+    await auditConsume(
+      approvalId,
+      consumed.ok ? undefined : consumed.reason,
+      consumed.ok || consumed.reason !== 'not_found',
+    );
+    if (!consumed.ok) {
+      return toolError(
+        'approval_invalid',
+        `The approval cannot be used (${consumed.reason})`,
+        'Repeat the exact approved call, or call without approvalId to request a new approval. ' +
+          'An approval is used up when the call starts, even if the upstream then fails.',
+      );
+    }
+  } else if (decision.effect === 'approval_required') {
+    // A service principal's tenant is its own client ID, which no person signs in as, so nobody
+    // could decide its approval. Refuse at once instead of leaving a request no one can answer.
+    if (principal.kind === 'service') {
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'approval_unavailable' } });
+      return toolError(
+        'approval_unavailable',
+        `This call needs human approval (${decision.reason}), which a service principal cannot obtain`,
+        'Call read-only tools only, or have a person make this call with their own token.',
+      );
+    }
+    if ((await countPendingApprovals(ctx.db, owner, ctx.now())) >= MAX_PENDING_APPROVALS_PER_OWNER) {
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'limit_reached' } });
+      return toolError(
+        'limit_reached',
+        `${MAX_PENDING_APPROVALS_PER_OWNER} approval requests are already waiting for a decision`,
+        'Ask a human to decide or let pending approvals expire, then repeat the call.',
+      );
+    }
+    // The connection's own stored credential values are hidden from the page too, as from recorded
+    // audit payloads; when the credential cannot be read the page shows only the digest.
+    let argsSealed: string | undefined;
+    try {
+      const credential = await ctx.connections.peekCredential(owner, connection.id);
+      const secrets = credential ? credentialSecrets(credential) : [];
+      argsSealed = await sealApprovalArguments(ctx, owner, input.arguments, digest, secrets);
+    } catch {
+      argsSealed = undefined;
+    }
+    const sealedArgs = argsSealed;
+    const requested = await traceStep(trace, 'approval request', () =>
+      ctx.approvals.requestApproval({
+        ...tuple,
+        owner,
+        requesterClientId: principal.clientId,
+        ...(sealedArgs === undefined ? {} : { argsSealed: sealedArgs }),
+      }),
+    );
+    trace?.setOutcome('approval_required');
+    const inBand = clientSupportsUrlElicitation(request);
+    await audit({
+      outcome: 'approval_required',
+      target,
+      detail: {
+        ...detail,
+        reason: decision.reason,
+        approvalId: requested,
+        argsDigest: digest,
+        ...(inBand ? { inBand: true } : {}),
+      },
+    });
+    if (inBand) {
+      const stored = await ctx.approvals.get(owner, requested);
+      return approvalInputRequired(
+        ctx,
+        owner,
+        {
+          v: 1,
+          approvalId: requested,
+          ...tuple,
+          principal: await callerDigest(principal),
+          exp: stored?.expiresAt ?? ctx.now(),
+        },
+        false,
+      );
+    }
+    return jsonResult({
+      status: 'approval_required',
+      approvalId: requested,
+      approvalUrl: approvalPageUrl(ctx, requested),
+      reason: decision.reason,
+      ...(via.alias === undefined
+        ? { message: 'A human must approve this exact call at approvalUrl; then repeat it with approvalId.' }
+        : {
+            // A host cannot add approvalId to a direct tool's own arguments, so the retry goes
+            // through mcp_call_tool, which consumes the same approval for the same exact call.
+            server: connection.name,
+            tool: tool.name,
+            message:
+              'A human must approve this exact call at approvalUrl; then repeat it with mcp_call_tool using ' +
+              'this server, tool, the same arguments and approvalId.',
+          }),
+    });
+  }
+  const startedAt = Date.now();
+  // Set once the upstream answered the `tools/call` request itself (a redirect is not an answer):
+  // from then on it may have run the tool, whatever ends the call (a refused resume included). A
+  // call that broke in transit is covered by `isOutcomeUnknown` instead.
+  let callAnswered = false;
+  const budget = requestBudget(CALL_MAX_REQUESTS, {
+    maxRedirects: CALL_MAX_REDIRECTS,
+    reseal: true,
+    onAnswer: (init) => {
+      if (isToolCallRequest(init?.body)) callAnswered = true;
+    },
+  });
+  const era = eraTracking(budget);
+  let upstream: UpstreamTarget | undefined;
+  let listChanged = false;
+  const span = startUpstreamSpan(trace, {
+    operation: 'call_tool',
+    connectionId: connection.id,
+    toolName: tool.name,
+  });
+  try {
+    const progressToken = request.mcpReq._meta?.progressToken;
+    upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span });
+    const result = await callTool(
+      { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
+      { name: tool.name, arguments: input.arguments },
+      {
+        signal: request.mcpReq.signal,
+        maxResultBytes: ctx.config.upstreamMaxResultBytes,
+        // The allowance never refills, so a refused resume would leave the call waiting out its deadline.
+        resumeFailureIsFinal: (error) => budget.caused(error),
+        ...era.options,
+        // Also an unsure one: a call ended early fails closed (a read can be retried), while a call
+        // left waiting holds the agent for the whole deadline. Only a refused resume that certainly
+        // reconnects the standalone stream, which the call never reads, lets the call go on.
+        resumeFailureScope: 'possible-own',
+        onToolListChanged: () => {
+          listChanged = true;
+        },
+        ...(progressToken === undefined
+          ? {}
+          : {
+              onProgress: (progress) => {
+                // Best effort: a caller that can no longer receive notifications still gets the result.
+                request.mcpReq
+                  .notify({ method: 'notifications/progress', params: { progressToken, ...progress } })
+                  .catch(() => undefined);
+              },
+            }),
+      },
+    );
+    span.end(result.isError ? 'tool_error' : 'success');
+    trace?.setOutcome(result.isError ? 'tool_error' : 'success');
+    // The upstream accepted the credential (a tool-level error is still an authenticated
+    // answer), so a connection marked rejected earlier works again, if it still holds it.
+    if (connection.status === 'auth_required') {
+      await ctx.connections.restoreConnected(owner, connection.id, upstream.credential);
+    }
+    await noteUse(ctx, owner, connection.id, tool.name, listChanged, invocationId);
+    await audit({
+      outcome: result.isError ? 'error' : 'success',
+      target,
+      detail: {
+        ...detail,
+        reason: decision.reason,
+        durationMs: Date.now() - startedAt,
+        upstreamRequests: budget.used(),
+        upstreamError: !!result.isError,
+      },
+    });
+    return result;
+  } catch (error) {
+    // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
+    const refused = budget.caused(error);
+    const budgetFailure = callAnswered ? CALL_BUDGET_EXCEEDED_AFTER_ANSWER : CALL_BUDGET_EXCEEDED;
+    const failure = refused ? budgetFailure : describeFailure(error);
+    span.end(failure.code);
+    if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
+    if (listChanged) await noteUse(ctx, owner, connection.id, null, true, invocationId);
+    // Once the upstream answered the call, a refusal of a later request (the client resuming a
+    // broken response stream) leaves the outcome as open as a broken connection does. A call
+    // refused while it was still being redirected never reached a handler, so nothing ran.
+    const unknown = refused ? callAnswered : isOutcomeUnknown(error);
+    trace?.setOutcome(unknown ? 'outcome_unknown' : 'error');
+    await audit({
+      outcome: 'error',
+      target,
+      detail: {
+        ...detail,
+        code: failure.code,
+        durationMs: Date.now() - startedAt,
+        upstreamRequests: budget.used(),
+        ...(unknown ? { outcomeUnknown: true } : {}),
+      },
+    });
+    if (isRenewalBusy(failure)) {
+      return toolError(failure.code, failure.message, 'Repeat the call in a few seconds; nothing was sent upstream.', {
+        retryable: true,
+        retryAfterSeconds: RENEWAL_BUSY_RETRY_AFTER_S,
+      });
+    }
+    if (unknown) return unknownOutcome(failure, tool.risk === 'read');
+    return toolError(failure.code, failure.message);
+  } finally {
+    await era.store(ctx, connection);
+  }
+}
+
+/** The failure of a call the upstream answered before the budget refused a later request. */
+const CALL_BUDGET_EXCEEDED_AFTER_ANSWER = {
+  code: CALL_BUDGET_EXCEEDED.code,
+  message: `The upstream needed more HTTP requests than one call allows (${CALL_MAX_REQUESTS} requests, each following at most ${CALL_MAX_REDIRECTS} redirects) after it answered the tool call, so its result was not received`,
+};
+
+/** Whether a request body is a JSON-RPC `tools/call` request (alone or in a batch). */
+function isToolCallRequest(body: BodyInit | null | undefined): boolean {
+  if (typeof body !== 'string' || !body.includes('tools/call')) return false;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const messages = Array.isArray(parsed) ? parsed : [parsed];
+    return messages.some(
+      (message) => typeof message === 'object' && message !== null && Reflect.get(message, 'method') === 'tools/call',
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The answer to a call the upstream may have run although no result came back. The gateway never
+ * repeats a tool call itself. Only a call to a `read` tool is marked retryable: repeating a write
+ * could apply it twice, so the caller is told to check its effect first (and an approved call needs
+ * a new approval, since approvals are single use).
+ */
+function unknownOutcome(failure: { code: string; message: string }, safeToRepeat: boolean): CallToolResult {
+  return toolError(
+    failure.code,
+    failure.message,
+    safeToRepeat
+      ? 'The upstream may or may not have run this read-only tool; repeating the call is safe.'
+      : 'The upstream may have run this call. Check whether its effect happened before repeating it.',
+    { outcome: 'unknown', retryable: safeToRepeat },
+  );
+}
+
+/**
+ * Bookkeeping after the upstream answered: count the use (`toolName`) that ranks hybrid exposure,
+ * and mark the catalog stale when the upstream said its tool list changed. Best effort: a failed
+ * write is logged as a `log/v1` line with the invocation id and never changes the call's result.
+ */
+async function noteUse(
+  ctx: GatewayContext,
+  owner: string,
+  connectionId: string,
+  toolName: string | null,
+  listChanged: boolean,
+  invocationId: string,
+): Promise<void> {
+  try {
+    if (toolName !== null) await ctx.catalog.recordUse(owner, connectionId, toolName);
+    if (listChanged) await markCatalogStale(ctx.db, owner, connectionId, ctx.now());
+  } catch (error) {
+    logFailure('gateway.tool', 'call_bookkeeping_failed', error, { invocationId, connectionId });
+  }
+}
