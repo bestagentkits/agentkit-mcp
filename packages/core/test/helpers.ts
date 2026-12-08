@@ -1,4 +1,5 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import type { AuthInfo } from '@modelcontextprotocol/server';
 import { createLocalJWKSet, exportJWK, generateKeyPair, type JWTPayload, SignJWT } from 'jose';
 import { createTokenVerifier } from '../src/auth/verifier.js';
 import { type GatewayConfig, parseConfig } from '../src/config.js';
@@ -45,7 +46,10 @@ export async function createTestApp(
     | 'consoleAssets'
     | 'consoleNow'
     | 'consoleFetch'
-  > = {},
+  > & {
+    /** Wraps the test issuer's verifier, for example to simulate a key-set outage. */
+    wrapVerifier?: (verify: (token: string) => Promise<AuthInfo>) => (token: string) => Promise<AuthInfo>;
+  } = {},
 ) {
   const config: GatewayConfig = parseConfig(
     { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, AUTH_MODE: 'required', DEPLOY_ENV: 'test', ...overrides },
@@ -54,7 +58,9 @@ export async function createTestApp(
   const issuer = await createTestIssuer();
   const verifier = createTokenVerifier(config, issuer.keySet);
   const skills = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
-  const app = createGatewayApp({ config, skills, verifyAccessToken: verifier.verifyAccessToken, ...deps });
+  const { wrapVerifier, ...appDeps } = deps;
+  const verifyAccessToken = wrapVerifier ? wrapVerifier(verifier.verifyAccessToken) : verifier.verifyAccessToken;
+  const app = createGatewayApp({ config, skills, verifyAccessToken, ...appDeps });
   const fetchApp = async (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
     app.fetch(new Request(input, init));
   return { app, config, issuer, fetchApp };

@@ -159,6 +159,11 @@ export async function createGatewayHarness(
       wrapDb?: (db: SqlDatabase) => SqlDatabase;
       intercept?: (request: Request) => Response | undefined | Promise<Response | undefined>;
       extraModules?: GatewayModule[];
+      wrapVerifier?: Parameters<typeof createTestApp>[1] extends infer D
+        ? D extends { wrapVerifier?: infer W }
+          ? W
+          : never
+        : never;
     } = {},
 ) {
   const {
@@ -172,6 +177,7 @@ export async function createGatewayHarness(
     consoleAssets,
     consoleNow,
     consoleFetch,
+    wrapVerifier,
     extraModules = [],
     ...upstreamOptions
   } = extra;
@@ -207,7 +213,12 @@ export async function createGatewayHarness(
   const module = createGatewayModule({ fetch: outbound, resolver: stubResolver, ...moduleOptions });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
-    { db: wrapDb ? wrapDb(db) : db, modules: [module, ...extraModules], ...appDeps },
+    {
+      db: wrapDb ? wrapDb(db) : db,
+      modules: [module, ...extraModules],
+      ...appDeps,
+      ...(wrapVerifier ? { wrapVerifier } : {}),
+    },
   );
   const token = (scope: string, sub = 'user-1', clientId = 'client-1', claims: Record<string, string> = {}) =>
     issuer.sign({ scope, sub, client_id: clientId, ...claims });

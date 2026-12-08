@@ -276,7 +276,9 @@ server issues access tokens with a 60-second lifetime, so a session made from on
    does not verify, names another subject or client, holds `mcp:invoke`, lacks both console scopes,
    expires within the 15-second margin, or would not fit the cookie) ends the session, the reason
    is logged, and the newly issued grant is revoked at once. A sign-in token that would itself need
-   renewing at once is refused the same way.
+   renewing at once is refused the same way. Token verification being unavailable at that moment
+   also ends the session (logged separately, not as a rejection): keeping the cookie would only
+   present the spent refresh token again.
 5. **The refresh token lives only in the sealed cookie.** It is sealed with the access token, never
    stored on the server, logged or returned to the page. Access and refresh tokens together must fit
    one 4,096-byte cookie; a sign-in that would not answers `token_too_large`.

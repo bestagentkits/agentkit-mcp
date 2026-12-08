@@ -87,6 +87,12 @@ export const CONSOLE_REFRESH_MARGIN_SECONDS = 15;
 const REFRESH_SHARE_MS = 30_000;
 /** Refresh outcomes one isolate keeps for sharing; past it the oldest go first. */
 const MAX_SHARED_REFRESHES = 1_000;
+/**
+ * Sign-out markers one isolate keeps. Larger than {@link MAX_SHARED_REFRESHES}, and only expired
+ * markers are dropped before the oldest, so a burst of sign-outs does not evict a marker while a
+ * shared outcome it guards can still be handed out.
+ */
+const MAX_REVOKED_REFRESHES = 10_000;
 /** Longest `code` and `state` the callback reads. */
 const MAX_CALLBACK_PARAM_LENGTH = 2048;
 
@@ -387,9 +393,9 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
   }
 
   /** Drops expired entries of a bounded map keyed by digest, then the oldest past the bound. */
-  function prune<V extends { until: number }>(map: Map<string, V>, clock: number): void {
+  function prune<V extends { until: number }>(map: Map<string, V>, clock: number, limit: number): void {
     for (const [k, entry] of map) if (entry.until <= clock) map.delete(k);
-    while (map.size >= MAX_SHARED_REFRESHES) {
+    while (map.size >= limit) {
       const oldest = map.keys().next().value;
       if (oldest === undefined) break;
       map.delete(oldest);
@@ -397,15 +403,28 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
   }
 
   /**
-   * Marks a refresh token as given back (sign-out, a replaced session), so no shared refresh outcome
-   * holding it is handed to a copied, older cookie, and forgets the outcome keyed by it.
+   * Marks a refresh token as given back (sign-out, a replaced session, a rejected renewal), so a
+   * shared refresh outcome whose renewed session holds it is no longer handed to a copied, older
+   * cookie presenting the refresh token that outcome is keyed by.
    */
   async function forget(refreshToken: string): Promise<void> {
     const key = await digestOf(refreshToken);
     const clock = Date.now();
-    prune(revokedRefreshes, clock);
+    prune(revokedRefreshes, clock, MAX_REVOKED_REFRESHES);
     revokedRefreshes.set(key, { until: clock + REFRESH_SHARE_MS });
-    refreshes.delete(key);
+  }
+
+  /**
+   * Gives a refresh token back: revokes it at the authorization server (best effort) and marks it
+   * revoked in this isolate. The marker is set even when the revocation fails.
+   */
+  async function giveBack(refreshToken: string): Promise<void> {
+    try {
+      await authorization?.revoke(refreshToken);
+    } catch (error) {
+      logFailure('console', 'refresh_token_revoke_failed', error);
+    }
+    await forget(refreshToken);
   }
 
   /** One refresh per refresh token, shared by every request presenting it for a short while. */
@@ -422,7 +441,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       }
       return outcome;
     }
-    prune(refreshes, clock);
+    prune(refreshes, clock, MAX_SHARED_REFRESHES);
     const outcome = refresh(session);
     refreshes.set(key, { outcome, until: clock + REFRESH_SHARE_MS });
     // An unavailable server is asked again by the next request rather than remembered.
@@ -453,13 +472,22 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     const live = tokens.refreshToken ?? session.refreshToken;
     const end = async (reason: string): Promise<RefreshOutcome> => {
       logFailure('console', 'session_refresh_rejected', new Error(reason));
-      await authorization.revoke(live);
-      await forget(live);
+      await giveBack(live);
       return 'ended';
     };
     if (tokens.accessToken.length > CONSOLE_MAX_TOKEN_LENGTH) return end('token_too_large');
     const principal = await verify(tokens.accessToken);
-    if ('error' in principal) return end(principal.error);
+    if ('error' in principal) {
+      // Verification being down is not a rejection, but the session still ends: the server has
+      // already rotated (spent) the old refresh token, so keeping the cookie would only present it
+      // again, and reuse detection would revoke the grant anyway. The new grant is given back.
+      if (principal.status === 503) {
+        logFailure('console', 'session_refresh_verify_unavailable', new Error(principal.error));
+        await giveBack(live);
+        return 'ended';
+      }
+      return end(principal.error);
+    }
     if (principal.subject !== session.subject) return end('subject_changed');
     if (principal.clientId !== session.clientId) return end('client_changed');
     const refusal = ruleRefusal(principal);
@@ -745,8 +773,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       // A session this browser already holds is replaced: its grant is given back first.
       const previous = await currentSession(c);
       if (previous?.refreshToken) {
-        await authorization.revoke(previous.refreshToken);
-        await forget(previous.refreshToken);
+        await giveBack(previous.refreshToken);
       }
       secure(c, NO_STORE);
       c.header('Set-Cookie', consoleLoginCookie(config.resourceUrl, null));
@@ -821,8 +848,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       if (csrf) return csrf;
       await deps.audit(sessionPrincipal(session), { action: 'console.session.end', outcome: 'success' });
       if (session.refreshToken && authorization) {
-        await authorization.revoke(session.refreshToken);
-        await forget(session.refreshToken);
+        await giveBack(session.refreshToken);
       }
     }
     secure(c, NO_STORE);

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TokenVerificationUnavailableError } from '../../src/auth/verifier.js';
 import { parseConfig } from '../../src/config.js';
 import { CONSOLE_OAUTH_SCOPES } from '../../src/console/authorization-server.js';
 import { consoleCookieName, consoleLoginCookieName } from '../../src/console/session.js';
@@ -62,12 +63,21 @@ async function harness(extraEnv: Record<string, string> = { CONSOLE_OAUTH_CLIENT
   const as = fakeAuthorizationServer();
   // The console's clock; tests move it ahead to age a session's access token.
   const clock = { shift: 0 };
+  // Set, the verifier fails as if the issuer's key set were unreachable (the gateway answers 503).
+  const verifierDown = { value: false };
   const h = await createGatewayHarness(
     { CONSOLE_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true', ...extraEnv },
     {},
-    { consoleFetch: as.fetch, consoleNow: () => Math.floor(Date.now() / 1000) + clock.shift },
+    {
+      consoleFetch: as.fetch,
+      consoleNow: () => Math.floor(Date.now() / 1000) + clock.shift,
+      wrapVerifier: (verify) => (token) => {
+        if (verifierDown.value) return Promise.reject(new TokenVerificationUnavailableError('key set unreachable'));
+        return verify(token);
+      },
+    },
   );
-  return { h, as, clock };
+  return { h, as, clock, verifierDown };
 }
 
 type Harness = Awaited<ReturnType<typeof harness>>['h'];
@@ -422,6 +432,21 @@ describe('console sign-in through the authorization server', () => {
     // 60 s from now is 10 s from the console's clock, inside the renewal margin.
     expect((await refreshReq(t.h, cookie, csrf)).status).toBe(401);
     expect(t.as.revoked()).toHaveLength(1);
+  });
+
+  it('ends the session and gives the new grant back when verification is down during a refresh', async () => {
+    const t = await harness();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { cookie, csrf } = await expiringSession(t);
+    const rotated = opaque('refresh');
+    // The key set becomes unreachable after the server already rotated the refresh token.
+    await renewWith(t, {}, rotated);
+    t.verifierDown.value = true;
+    const res = await refreshReq(t.h, cookie, csrf);
+    expect(res.status).toBe(401);
+    expect(cookieOf(res, COOKIE)?.attributes).toContain('Max-Age=0');
+    expect(t.as.revoked()).toEqual([rotated]);
+    expect(errors.mock.calls.flat().join(' ')).toContain('session_refresh_verify_unavailable');
   });
 
   it('refuses a refresh without the CSRF token or from another origin', async () => {
