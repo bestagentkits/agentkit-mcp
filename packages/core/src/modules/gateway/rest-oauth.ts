@@ -273,7 +273,8 @@ function pageHeaders(formAction: "'none'" | "'self'") {
     'Content-Security-Policy': `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action ${formAction}`,
     // The callback URL carries the authorization code; never leak it in a Referer.
     'Referrer-Policy': 'no-referrer',
-    'Cache-Control': 'no-store',
+    // `no-transform`: an edge must not inject scripts (such as an analytics beacon) into this page.
+    'Cache-Control': 'no-store, no-transform',
     'X-Content-Type-Options': 'nosniff',
   } as const;
 }
