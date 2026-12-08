@@ -494,12 +494,13 @@
     },
     {
       "host": "Claude Desktop",
-      "version": null,
+      "version": "18.35363.2",
       "direction": "client",
       "cells": {
         "modern": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "verified",
+          "evidence": [],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545"]
         },
         "legacy": {
           "status": "not verified here",
@@ -514,8 +515,9 @@
           "evidence": []
         },
         "oauth": {
-          "status": "not verified here",
-          "evidence": []
+          "status": "verified",
+          "evidence": [],
+          "runs": ["https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545"]
         }
       },
       "connect": [
