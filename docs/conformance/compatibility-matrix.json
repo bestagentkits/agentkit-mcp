@@ -162,7 +162,8 @@
         "upstreamEras": ["modern", "legacy"],
         "evidence": [
           "packages/core/test/gateway/direct-tools.test.ts",
-          "packages/core/test/gateway/gateway-mixed-era.test.ts"
+          "packages/core/test/gateway/gateway-mixed-era.test.ts",
+          "packages/core/test/gateway/gateway-app-only.test.ts"
         ]
       },
       {
@@ -239,7 +240,8 @@
         "upstreamEras": ["modern", "legacy"],
         "evidence": [
           "packages/core/test/gateway/resource-uris.test.ts",
-          "packages/core/test/gateway/gateway-content.test.ts"
+          "packages/core/test/gateway/gateway-content.test.ts",
+          "packages/core/test/gateway/gateway-app-only.test.ts"
         ]
       },
       {

@@ -223,7 +223,12 @@ export const RefreshSummary = z.object({
   added: z.number().int(),
   changed: z.number().int().describe('Tools whose fingerprint changed'),
   quarantined: z.number().int().describe('Tools quarantined after this refresh'),
-  removed: z.number().int().describe('Tools no longer listed upstream, now stale'),
+  removed: z
+    .number()
+    .int()
+    .describe(
+      'Tools no longer listed upstream, now stale, or now marked app-only by MCP Apps and deleted from the catalog',
+    ),
   skipped: z.number().int().describe('Definitions skipped for an invalid or duplicate name'),
 });
 

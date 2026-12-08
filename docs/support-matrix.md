@@ -111,7 +111,9 @@ and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/cl
   uses `ui/open-link`, and only to hand the person to the existing approval page.
 - **Not served.**
   - The 2025-11-25 era: stateless serving keeps no `initialize` capabilities.
-  - Upstream views: upstream tool `_meta` is still dropped.
+  - Upstream views: upstream tool `_meta` is still dropped, a tool its upstream marks app-only
+    (`_meta.ui.visibility` without `"model"`) is not catalogued, and upstream `ui://` resources and
+    templates are not federated.
   - App-only tools (`visibility: ["app"]`), `ui/message` and approval decisions from a view.
   - Views for jobs and MCP Events deliveries, which have no read tool to link.
 - **Hosts.** No shipping host product has rendered the views, so every host stays Unverified

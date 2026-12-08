@@ -10491,7 +10491,7 @@ components:
           description: "Tools quarantined after this refresh"
         removed:
           type: integer
-          description: "Tools no longer listed upstream, now stale"
+          description: "Tools no longer listed upstream, now stale, or now marked app-only by MCP Apps and deleted from the catalog"
         skipped:
           type: integer
           description: "Definitions skipped for an invalid or duplicate name"

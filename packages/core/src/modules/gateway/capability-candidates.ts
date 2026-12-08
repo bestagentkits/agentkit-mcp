@@ -271,11 +271,12 @@ async function resourceCandidates(
       page.rows.map(async (row) => {
         const connection = names.get(row.connectionId) ?? '';
         const entry = await resourceEntry(itemOf(row, connection));
+        if (!entry) return null;
         const { name, title, description } = row.definition;
         return contentCapability({ kind: 'resource', ref: entry.uri, name, title, description, connection });
       }),
     );
-    return { items, last: page.last, more: page.more };
+    return { items: items.filter((item) => item !== null), last: page.last, more: page.more };
   });
   return { items: [...own, ...federated.items], truncated: federated.truncated };
 }

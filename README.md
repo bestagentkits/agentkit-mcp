@@ -219,6 +219,9 @@ only what the code in this repository does today.
       has an object input schema, is not hidden by a `discover` deny and is not denied for
       `invoke`. The profile also scopes `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`,
       `mcp_get_tool` and `mcp_call_tool`; a left-out tool answers like a missing one.
+    - A tool its upstream marks app-only for MCP Apps (`_meta.ui.visibility` without `"model"`) is
+      never catalogued: the gateway forwards no upstream view, so the tool is not listed, searched
+      or callable through it, and a stored one is removed at the connection's next refresh.
     - Listed tools need both `mcp:discover` and `mcp:invoke`. Each is named
       `<connection>__<tool>`, for example `github__search_issues`. A name with characters outside
       `[A-Za-z0-9_-]`, longer than 64 characters, ambiguous at the `__` split or whose alias would
@@ -291,7 +294,8 @@ only what the code in this repository does today.
       catalog. Only enabled connections that the effective profile covers (it exposes the
       connection and, when it names tools, at least one of its tools, the reach it gives
       `mcp_call_tool`) and that a `discover` and an `invoke` rule both allow are listed, read or
-      completed.
+      completed. Upstream MCP Apps views (resources and templates with a `ui:` URI) are not
+      federated.
     - Like tools, each item is fingerprinted over its full upstream definition. A changed resource,
       template or prompt is quarantined (not listed, read, fetched or completed) until the owner
       approves the new fingerprint, one no longer listed upstream becomes stale and keeps its
