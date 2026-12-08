@@ -84,7 +84,8 @@ versioned way to read them.
 8. **Scope `observability:read`**, separate from `mcp:manage` and `mcp:discover`: reading the audit
    trail is neither managing connections nor discovering tools, and a dashboard or support agent
    should get it without either. The tools are registered only when the scope is held, and the
-   REST routes check it themselves. There is no `observability:export` scope.
+   REST routes check it themselves. There is no `observability:export` scope; exporting and sharing
+   need `mcp:manage` and `observability:read` together (see the export and sharing addendum).
 9. **Two surfaces, one contract.** Seven MCP tools and eight REST routes (with the Audit Explorer
    below) under
    `/api/v1/observability` share the zod input and output schemas in
@@ -120,14 +121,15 @@ versioned way to read them.
 
 ## Permission matrix
 
-| Caller                                             | Tools  | REST routes                               | What it sees                |
-| -------------------------------------------------- | ------ | ----------------------------------------- | --------------------------- |
-| Instance with `OBSERVABILITY_ENABLED` off          | none   | `404 observability_disabled`              | nothing                     |
-| No token                                           | none   | `401 invalid_token`                       | nothing                     |
-| Person (`user`) with `observability:read`          | all 14 | all 15                                    | own rows only, every client |
-| Person without the scope (even with `mcp:manage`)  | none   | `403 insufficient_scope`                  | nothing                     |
-| Delegated actor, service client, enterprise client | none   | `403 insufficient_scope` (scope narrowed) | nothing                     |
-| Expired token (also after its grant was revoked)   | none   | `401 invalid_token`                       | nothing                     |
+| Caller                                                                  | Tools  | REST routes                               | What it sees                    |
+| ----------------------------------------------------------------------- | ------ | ----------------------------------------- | ------------------------------- |
+| Instance with `OBSERVABILITY_ENABLED` off                               | none   | `404 observability_disabled`              | nothing                         |
+| No token                                                                | none   | `401 invalid_token`                       | nothing                         |
+| Person (`user`) with `observability:read`                               | all 20 | all 22 reads                              | own rows only, every client     |
+| Person without the scope (even with `mcp:manage`)                       | none   | `403 insufficient_scope`                  | nothing                         |
+| Person with `mcp:manage` and `observability:read`, without `mcp:invoke` | all 20 | reads, plus export, share and revoke      | own rows; shares named for them |
+| Delegated actor, service client, enterprise client                      | none   | `403 insufficient_scope` (scope narrowed) | nothing                         |
+| Expired token (also after its grant was revoked)                        | none   | `401 invalid_token`                       | nothing                         |
 
 ## Data dictionary
 
@@ -236,9 +238,9 @@ measured; the Worker test runs every query over the schema the Worker migrates, 
 - **CLI parity.** The `ak` CLI (bestagentkits/agentkit) gets `ak mcp gateway observability ...`
   commands that call the REST routes with the person's own token and print the same
   `diagnostics/v1` JSON under `--json`; no gateway change is needed.
-- **Export and sharing.** An export or share surface (for example a time-limited diagnostics bundle
-  stored as an artifact, [ADR 0017](0017-artifact-gateway.md)) gets its own scope
-  (`observability:export`) and decision; v1 serves reads only.
+- **Export and sharing.** Delivered in the export and sharing addendum below. A dedicated
+  `observability:export` scope remains later work: it needs the authorization server to advertise
+  it first.
 - **Tenant and operator views, metrics, incidents and usage tools** need their own design.
 
 ## Addendum: Audit Explorer, structured logs and durable evidence
@@ -563,7 +565,7 @@ no existing tool or route changed shape. This increment is backend only.
 `observability_export_usage` and `GET /usage/export?format=csv|json` answer the report as text in a
 JSON envelope (`format`, `mediaType`, `filename`, `content`), the same on both surfaces. It holds the
 owner's aggregates only, never records, so it is served under `observability:read`; the
-diagnostics bundle export in Later work keeps its own scope. Names and codes are scrubbed, cut to
+record export of the export and sharing addendum needs `mcp:manage` as well. Names and codes are scrubbed, cut to
 128 characters and neutralized, and CSV cells that could start a formula get a leading apostrophe.
 
 ### Telemetry controls
@@ -772,6 +774,75 @@ shape; three routes, one tool and one event type were added.
 
 - **Per-incident snooze.** Snooze and cooldown are set per rule, not per incident or resource.
 - **Resolution notices.** Only openings are notified; a recovery is visible in the inbox only.
+
+## Addendum: diagnostics export and sharing
+
+A person can take their own diagnostics out of the gateway, as a file or as a read-only share with
+named people on the same gateway. Records come from the explorers' own queries, already scrubbed
+and neutralized, so an export or share holds exactly what the person could read: never recorded
+payloads, tool arguments, results, prompts or credentials. That is stricter than "excluded by
+default": no option includes them.
+
+### Decisions
+
+- **Export rights are separate from view rights.** The staging authorization server advertises
+  `mcp:manage` and `observability:read` but no `observability:export`, so a new scope would leave
+  every instance unable to export. Exporting, sharing and revoking therefore need **both**
+  `mcp:manage` and `observability:read` (the gate checks both on `POST /exports` and `/shares*`
+  and names both in its `insufficient_scope` challenge), are refused with `separation_of_duties`
+  for a token that also holds `mcp:invoke`, charged to `api_mutation`, and allowed only to a
+  person signed in directly (`principal_not_allowed`, audited, otherwise). A read-only dashboard
+  token can view but not export; an agent token can do neither. A dedicated
+  `observability:export` scope is later work.
+- **No human approval step.** Only the person themselves, signed in directly, can export or share,
+  never an agent acting for them, so the trusted approval service (which exists for agent-initiated
+  actions) adds nothing here.
+- **Cost-proportional rate limits.** On top of `api_mutation`, an export or share is charged to the
+  owner's `observability_query` bucket: 2 units per started day of an audit window (a 7-day window
+  costs 14) and 2 for traces, whose per-owner cap bounds every read.
+- **Bounded output.** Windows are at most 7 days. Up to 500 records are answered inline as JSON or
+  CSV text. A larger audit window, with artifacts enabled, becomes an `observability_export` job
+  that reads at most 5,000 records in 1,000-record pages and writes one artifact (24 hours,
+  owner's quota, size limit, content inspection and download intents unchanged,
+  [ADR 0017](0017-artifact-gateway.md)); the job's result names the artifact. Without artifacts the
+  first 500 records are answered, marked `record_limit`. Records that do not fit the artifact size
+  limit are dropped from the oldest end and marked `size_limit`; `retention` marks a window that
+  starts before the retention horizon.
+- **CSV safety.** The usage export's spreadsheet-safe writer moved to
+  [`csv.ts`](../../packages/core/src/observability/csv.ts) and is shared: RFC 4180 quoting and a
+  leading apostrophe on any cell that could start a formula.
+- **Every export is audited** (`gateway.observability.export`, durable: no record, no answer).
+- **Sharing model.** Recipients are 1 to 10 token subjects already known to this gateway (they have
+  an audit record or a connection), never the owner. A share freezes a snapshot of at most 200
+  records as a JSON artifact of the owner, expiring with the share (5 minutes to 7 days, default
+  24 hours); recipients read that snapshot, never a live query, so a share cannot widen with time.
+  At most 20 shares are active per owner. Creating (`.share.create`, naming the recipients),
+  revoking (`.share.revoke`) and every recipient read (`.share.access`, naming the recipient, in
+  the owner's trail) commit with their durable audit record or not at all. A revoked or expired
+  share reads as `404` for a recipient; its owner still lists it for 7 days. Revoking removes the
+  snapshot artifact.
+- **Storage.** Migration `0025_diagnostic_shares` adds `diagnostic_shares` and
+  `diagnostic_share_recipients`, owner-first indexed; ended shares are pruned 25 at a time on the
+  next share creation, never on the scheduled path.
+- **Surface.** REST: `POST /api/v1/observability/exports`, `POST /shares`, `GET /shares`,
+  `GET /shares/{id}`, `POST /shares/{id}/revoke`. MCP: only reads, `observability_list_shares` and
+  `observability_get_share`; no MCP tool exports, creates or revokes.
+- **No cron query.** Export jobs take a single attempt, so the scheduled run's bounded job recovery
+  (which only takes jobs before their last attempt) never selects one; an interrupted export is not
+  retried and the owner exports again. The scheduled budget constants are unchanged.
+
+### Gaps
+
+- **Console UI.** The web console has no export or share screen yet; the REST routes are ready for
+  it.
+- **Dedicated scope.** `observability:export` waits for the authorization server to advertise it.
+- **Shares are small.** A share holds at most 200 records and is not built from a large export
+  job; share a narrower window instead.
+- **Recipient existence.** The `unknown_recipient` answer tells a person with export rights whether
+  a subject has used the gateway. It is limited to such a person, rate limited and audited
+  (threat model B2a).
+- **Snapshot removal by the owner.** Deleting the snapshot artifact through the artifact API ends
+  recipients' access (`410 share_unavailable`) without revoking the share.
 
 ## Consequences
 

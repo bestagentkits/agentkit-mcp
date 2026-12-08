@@ -83,6 +83,30 @@ import {
 } from '../observability/attention-views.js';
 import { AUDIT_OUTCOMES, DIAGNOSTIC_SEVERITIES, DiagnosticRecordSchema } from '../observability/envelope.js';
 import {
+  DEFAULT_SHARE_PAGE_SIZE,
+  DEFAULT_SHARE_TTL_S,
+  DiagnosticsExport,
+  DiagnosticsExportArtifact,
+  DiagnosticsExportJob,
+  DiagnosticsExportRequest,
+  DiagnosticsShareRequest,
+  DiagnosticsSnapshot,
+  ENDED_SHARE_RETENTION_DAYS,
+  EXPORT_ARTIFACT_TTL_S,
+  EXPORT_INLINE_MAX_RECORDS,
+  EXPORT_MAX_RECORDS,
+  EXPORT_UNITS_PER_DAY,
+  MAX_ACTIVE_SHARES_PER_OWNER,
+  MAX_SHARE_PAGE_SIZE,
+  MAX_SHARE_RECIPIENTS,
+  MAX_SHARE_TTL_S,
+  MIN_SHARE_TTL_S,
+  SHARE_MAX_RECORDS,
+  ShareEnvelope,
+  SharePage,
+  ShareView,
+} from '../observability/sharing-views.js';
+import {
   MAX_DURATION_FILTER_MS,
   MAX_TRACES_PER_OWNER,
   SLOW_TRACE_MS,
@@ -162,6 +186,8 @@ interface Operation {
   errors?: Record<number, readonly string[]>;
   /** Rate limit buckets the operation is charged against, besides `api_mutation` for changes. */
   buckets?: readonly string[];
+  /** Scopes the token must hold, when more than the access gate's one. */
+  scopes?: readonly string[];
 }
 
 const COMPONENT_PREFIX = '#/components/schemas/';
@@ -212,6 +238,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
     ttlSeconds: PullArtifactBody.shape.ttlSeconds.unwrap().min(MIN_ARTIFACT_TTL_S).max(MAX_ARTIFACT_TTL_S).optional(),
   }),
   AttentionRuleUpdate,
+  DiagnosticsExportRequest,
+  DiagnosticsShareRequest,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -335,6 +363,13 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   AttentionRuleSettings,
   AttentionRulesPage,
   AttentionRuleEnvelope,
+  DiagnosticsExport,
+  DiagnosticsExportJob,
+  DiagnosticsExportArtifact,
+  DiagnosticsSnapshot,
+  ShareView,
+  ShareEnvelope,
+  SharePage,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -1741,11 +1776,102 @@ const ATTENTION_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const EXPORT_SCOPES = [SCOPES.mcpManage, SCOPES.observabilityRead] as const;
+const EXPORT_CONTENT =
+  'An export or share holds only your own audit records or stored request summaries exactly as the explorers serve them (scrubbed, neutralized, `diagnostics/v1`): never recorded payloads, tool arguments, results, prompts or credentials.';
+const EXPORT_CHANGE = `Needs \`${SCOPES.mcpManage}\` and \`${SCOPES.observabilityRead}\` together, without \`${SCOPES.mcpInvoke}\`, and only a person signed in directly (a service principal or delegated actor is refused with \`principal_not_allowed\`). Charged to \`api_mutation\` and to \`observability_query\` in proportion to the window: ${EXPORT_UNITS_PER_DAY} units per started day of an audit window (a 7-day window costs ${7 * EXPORT_UNITS_PER_DAY}), ${EXPORT_UNITS_PER_DAY} for traces. Recorded in your audit trail; when that record cannot be stored nothing is answered (503 \`audit_unavailable\`). Answers 404 \`observability_disabled\` when observability is off.`;
+const SHARE_READ = `A share is a frozen, read-only snapshot stored as one of the owner's artifacts (quota and expiry apply); a recipient reads it while it is active, and each read is counted and recorded in the owner's audit trail before the snapshot is answered (503 \`audit_unavailable\` when that record cannot be stored). A share you neither own nor are named on answers 404 like a missing one, as does an ended one for a recipient. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY}`;
+
+/** Diagnostics export and sharing: changes behind both scopes, reads behind observability:read. */
+const SHARING_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'post',
+    path: '/observability/exports',
+    operationId: 'exportDiagnostics',
+    tag: 'diagnostics-sharing',
+    summary: 'Export a filtered window of your audit records or request summaries as JSON or CSV',
+    description: `The filters are the Audit or Trace Explorer's (paging aside); the window spans at most ${MAX_WINDOW_DAYS} days. Up to ${EXPORT_INLINE_MAX_RECORDS} records are answered inline (200 \`DiagnosticsExport\`). A larger audit window, with artifacts enabled, becomes a job (202 \`DiagnosticsExportJob\`): poll \`GET /api/v1/jobs/{id}\`; the completed job's \`result\` is a \`DiagnosticsExportArtifact\` naming an artifact of up to ${EXPORT_MAX_RECORDS} records, kept ${EXPORT_ARTIFACT_TTL_S / 3600} hours, whose expiring download \`POST /api/v1/artifacts/{id}/download\` issues. Without artifacts the first ${EXPORT_INLINE_MAX_RECORDS} records are answered with \`record_limit\`. \`partialReasons\` names every reason records were left out. CSV cells that could start a formula are prefixed with an apostrophe. ${EXPORT_CONTENT} ${EXPORT_CHANGE} No MCP tool exports.`,
+    access: 'manage',
+    scopes: EXPORT_SCOPES,
+    body: 'DiagnosticsExportRequest',
+    ok: { 200: 'DiagnosticsExport', 202: 'DiagnosticsExportJob' },
+    errors: {
+      403: ['principal_not_allowed'],
+      404: ['observability_disabled'],
+      409: ['limit_reached'],
+      ...AUDIT_503,
+    },
+    buckets: ['observability_query'],
+  },
+  {
+    method: 'post',
+    path: '/observability/shares',
+    operationId: 'createDiagnosticShare',
+    tag: 'diagnostics-sharing',
+    summary: 'Share a frozen snapshot of a filtered window with named people on this gateway',
+    description: `Recipients are 1 to ${MAX_SHARE_RECIPIENTS} token subjects of people who have used this gateway, never yourself (400 \`unknown_recipient\` names the ones not found). The snapshot holds up to ${SHARE_MAX_RECORDS} records, is stored as your artifact and expires with the share (\`expiresInSeconds\` ${MIN_SHARE_TTL_S} to ${MAX_SHARE_TTL_S}, default ${DEFAULT_SHARE_TTL_S}); needs artifacts enabled (409 \`artifacts_unavailable\` otherwise). At most ${MAX_ACTIVE_SHARES_PER_OWNER} shares are active per owner (409 \`limit_reached\`). ${EXPORT_CONTENT} ${EXPORT_CHANGE} No MCP tool creates a share.`,
+    access: 'manage',
+    scopes: EXPORT_SCOPES,
+    body: 'DiagnosticsShareRequest',
+    ok: { 201: 'ShareEnvelope' },
+    errors: {
+      400: ['unknown_recipient'],
+      403: ['principal_not_allowed'],
+      404: ['observability_disabled'],
+      409: ['limit_reached', 'artifacts_unavailable', 'artifact_quota_exceeded'],
+      413: ['artifact_too_large'],
+      422: ['artifact_refused'],
+      ...AUDIT_503,
+    },
+    buckets: ['observability_query'],
+  },
+  {
+    method: 'get',
+    path: '/observability/shares',
+    operationId: 'listDiagnosticShares',
+    tag: 'observability',
+    summary: 'List the shares you created, or the active ones shared with you, newest first',
+    description: `\`role=owned\` (default) lists your shares, revoked and expired ones included for ${ENDED_SHARE_RETENTION_DAYS} days, with each recipient's read count and last read (to the minute); \`role=received\` lists active shares naming you, without other recipients. Page with \`nextCursor\` (sealed, bound to you and the role). ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_list_shares\`.`,
+    access: 'observability',
+    query: ['shareRole', 'sharePageLimit', 'cursor'],
+    ok: { 200: 'SharePage' },
+  },
+  {
+    method: 'get',
+    path: '/observability/shares/{id}',
+    operationId: 'getDiagnosticShare',
+    tag: 'observability',
+    summary: 'Read one share with its frozen snapshot',
+    description: `${SHARE_READ} Its owner reads it whatever its status, with the snapshot while it is stored (null after). 410 \`share_unavailable\` when a recipient's snapshot is no longer stored. MCP twin: \`observability_get_share\`.`,
+    access: 'observability',
+    ok: { 200: 'ShareEnvelope' },
+    errors: { 404: ['not_found'], 410: ['share_unavailable'], ...AUDIT_503 },
+  },
+  {
+    method: 'post',
+    path: '/observability/shares/{id}/revoke',
+    operationId: 'revokeDiagnosticShare',
+    tag: 'diagnostics-sharing',
+    summary: 'Revoke one of your active shares; its snapshot artifact is removed',
+    description: `Recipients lose access at once. The change commits in one transaction with its audit record (503 \`audit_unavailable\` and nothing applied when it fails). Needs \`${SCOPES.mcpManage}\` and \`${SCOPES.observabilityRead}\` together, without \`${SCOPES.mcpInvoke}\`, and only a person signed in directly. No MCP tool revokes a share.`,
+    access: 'manage',
+    scopes: EXPORT_SCOPES,
+    ok: { 200: 'ShareEnvelope' },
+    errors: {
+      403: ['principal_not_allowed'],
+      404: ['not_found', 'observability_disabled'],
+      409: ['share_ended'],
+      ...AUDIT_503,
+    },
+  },
+];
+
 const ALL_OPERATIONS: readonly Operation[] = [
   ...OPERATIONS,
   ...EMA_OPERATIONS,
   ...OBSERVABILITY_OPERATIONS,
   ...ATTENTION_OPERATIONS,
+  ...SHARING_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
@@ -1966,6 +2092,19 @@ const QUERY_PARAMETERS: Record<string, object> = {
     description: 'Only calls through mcp_call_tool (`meta`) or a direct tool (`direct`)',
     schema: { type: 'string', enum: [...USAGE_VIA] },
   },
+  shareRole: {
+    name: 'role',
+    in: 'query',
+    required: false,
+    description: '`owned` (default): shares you created; `received`: active shares named for you',
+    schema: { type: 'string', enum: ['owned', 'received'], default: 'owned' },
+  },
+  sharePageLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: MAX_SHARE_PAGE_SIZE, default: DEFAULT_SHARE_PAGE_SIZE },
+  },
   exportFormat: {
     name: 'format',
     in: 'query',
@@ -2161,13 +2300,14 @@ function operationObject(op: Operation) {
   ];
   const manage = op.access === 'manage';
   const observability = op.access === 'observability';
-  const required = manage ? SCOPES.mcpManage : observability ? SCOPES.observabilityRead : null;
+  const gate = manage ? SCOPES.mcpManage : observability ? SCOPES.observabilityRead : null;
+  const required = op.scopes ?? (gate ? [gate] : null);
   return {
     operationId: op.operationId,
     tags: [op.tag],
     summary: op.summary,
     ...(op.description ? { description: op.description } : {}),
-    security: required ? [{ bearerAuth: [required] }] : [],
+    security: required ? [{ bearerAuth: [...required] }] : [],
     ...(parameters.length > 0 ? { parameters } : {}),
     ...(op.body ? { requestBody: requestBody(op.body) } : {}),
     ...(op.formBody
@@ -2179,7 +2319,7 @@ function operationObject(op: Operation) {
         }
       : {}),
     responses,
-    ...(required ? { 'x-required-scopes': [required] } : {}),
+    ...(required ? { 'x-required-scopes': [...required] } : {}),
     ...(observability ? { 'x-rate-limit-buckets': ['observability_query'] } : {}),
     ...(manage && isMutation(op) ? { 'x-forbidden-scopes': [SCOPES.mcpInvoke] } : {}),
     ...(manage && isMutation(op) ? { 'x-rate-limit-buckets': ['api_mutation', ...(op.buckets ?? [])] } : {}),
@@ -2261,6 +2401,11 @@ export function buildOpenApiDocument() {
         name: 'incidents',
         description:
           'Acknowledge or resolve Attention Inbox incidents (management changes, only with OBSERVABILITY_ENABLED)',
+      },
+      {
+        name: 'diagnostics-sharing',
+        description:
+          'Export or share your own sanitized diagnostics (mcp:manage and observability:read, only with OBSERVABILITY_ENABLED)',
       },
       {
         name: 'events',

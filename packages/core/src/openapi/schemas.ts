@@ -120,6 +120,10 @@ export const API_ERROR_CODES = [
     // Attention Inbox.
     'invalid_transition',
     'invalid_setting',
+    // Diagnostics sharing.
+    'unknown_recipient',
+    'share_ended',
+    'share_unavailable',
     // Limits.
     'limit_reached',
     'rate_limited',
@@ -480,8 +484,12 @@ export const CatalogItemList = z.object({ items: z.array(CatalogItemView), nextO
 export const CatalogItemEnvelope = z.object({ item: CatalogItemView });
 export const JobView = z.object({
   id: z.string().describe('Opaque job handle; the same id is the MCP `taskId` of a job created over MCP'),
-  kind: z.string().describe('What the job runs: `catalog_refresh` re-reads one connection catalog'),
-  connectionId: z.string().nullable(),
+  kind: z
+    .string()
+    .describe(
+      'What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact',
+    ),
+  connectionId: z.string().nullable().describe('The connection a catalog refresh acts on; null for an export'),
   origin: z.enum(['mcp', 'rest']).describe('Where the job was created: an MCP task or this API'),
   status: z.enum(JOB_STATUSES),
   statusMessage: z.string().nullable(),
@@ -495,7 +503,7 @@ export const JobView = z.object({
     .nullable()
     .optional()
     .describe(
-      'On a completed job read by id: the `mcp_refresh_catalog` tool result (`isError: true` when the refresh failed)',
+      'On a completed job read by id: the `mcp_refresh_catalog` tool result (`isError: true` when the refresh failed), or for an export the `delivery: artifact` answer naming the artifact (`error` when it could not be stored)',
     ),
   error: z
     .object({ code: z.number().int(), message: z.string(), data: objectRecord().optional() })
