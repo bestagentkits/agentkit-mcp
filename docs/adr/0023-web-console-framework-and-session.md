@@ -98,8 +98,8 @@ with pnpm. It must also keep browser authority apart from agent authority
 - Signing out deletes the cookie, but a copied cookie stays usable until it expires, because
   nothing is stored on the server. This is the same exposure as the bearer token itself, which is
   why the cookie never lives longer than the token.
-- Pasting a token is a bootstrap. Signing in with the authorization server needs a registered
-  browser client there and is follow-up work.
+- Pasting a token is a bootstrap. Signing in with the authorization server is added by the
+  [sign-in addendum](#addendum-sign-in-with-agentkit); pasting stays as a fallback.
 - The first increment is read-only, apart from the connection test and catalog refresh that the
   management API already offers. Approval decisions stay on the authorization server's page. The
   [addendum](#addendum-management-workflows) adds the management workflows.
@@ -221,3 +221,59 @@ keeps only the current definition, so a review still cannot show a diff with the
 connection with no catalogued tool has nothing to carry its hold, so tools it lists later follow the
 instance's approval rule; the add, import, profile and OAuth routes still record their
 success audit best effort.
+
+## Addendum: sign in with AgentKit
+
+Status: accepted. It adds a second way to open the session of decision 4; the rest stands.
+
+**Context.** People had no ordinary way to get a token the console accepts, and the authorization
+server issues access tokens with a 60-second lifetime, so a session made from one lasted a minute.
+
+**Decisions.**
+
+1. **The console is a public client of the authorization server.** `CONSOLE_OAUTH_CLIENT_ID` names
+   a client registered there with `token_endpoint_auth_method: none` and the redirect URI
+   `{resource origin}/console/callback`; there is no client secret. Unset, the console offers only
+   the pasted token. Staging sets it in `apps/worker/wrangler.jsonc`. Endpoints come from the
+   issuer's RFC 8414 metadata, which must name exactly `OAUTH_ISSUER`; the token and revocation
+   endpoints must be on the issuer's origin, and requests never follow redirects
+   ([`console/authorization-server.ts`](../../packages/core/src/console/authorization-server.ts)).
+2. **Authorization code with PKCE, bound by a sealed login cookie.** `GET /console/login` makes a
+   256-bit PKCE verifier (S256) and `state`, seals both with a 10-minute expiry under the keyring
+   with the separate purpose `console.login`, and redirects to the authorization endpoint with
+   `scope=mcp:manage observability:read` (never `mcp:invoke`) and `resource={MCP_RESOURCE_URL}`.
+   The login cookie, `__Host-akmcp_console_login`, is `SameSite=Lax`: the authorization server
+   returns the browser with a cross-site top-level redirect, on which browsers send Lax cookies but
+   not Strict ones. It holds no token and is cleared by the callback. The session cookie stays
+   `SameSite=Strict`.
+3. **The callback admits a token exactly as a pasted one.** `GET /console/callback` compares
+   `state` with the sealed one in constant time, checks `iss` when present (RFC 9207), exchanges the
+   code with the verifier, then verifies the access token, charges the attempt and applies the same
+   principal and scope rules as `POST /console/session`, with the same audit. Any failure redirects
+   to `/console?signin_error={code}` with a code from the fixed list `CONSOLE_SIGNIN_ERRORS` in
+   [`console/routes.ts`](../../packages/core/src/console/routes.ts), never with token material. A
+   refused token's refresh token is revoked at once.
+4. **The session outlives the access token, not the cap.** A session with a refresh token lasts
+   until `CONSOLE_SESSION_MAX_SECONDS` (8 hours) after sign-in, whatever the access token's expiry.
+   When a session or API request finds the access token expired or within 15 seconds of it, the
+   gateway renews it with the refresh token, verifies the new token with the same rules and requires
+   the same subject, reseals the session (keeping its CSRF token, its sign-in time and its cap,
+   taking a rotated refresh token) and sets the new cookie on that response. A renewal is neither
+   charged nor audited as a sign-in: it continues the same grant. A refused renewal ends the session
+   (`401 no_session`, cookie cleared); an authorization server that cannot be reached answers
+   `503 temporarily_unavailable` and keeps the session for a retry. One isolate makes one renewal
+   per refresh token and shares its outcome for 30 seconds with the page's concurrent requests, so a
+   server that rotates refresh tokens does not see the old one twice from the same isolate.
+5. **The refresh token lives only in the sealed cookie.** It is sealed with the access token, never
+   stored on the server, logged or returned to the page. Access and refresh tokens together must fit
+   one 4,096-byte cookie; a sign-in that would not answers `token_too_large`.
+6. **Signing out revokes the refresh token.** `DELETE /console/session` sends the refresh token to
+   the revocation endpoint (best effort, at most 3 seconds) before clearing the cookie, so a copied
+   cookie cannot renew itself; its current access token stays valid until it expires (at most the
+   server's access token lifetime).
+
+**Consequences and gaps.** A copied session cookie is now worth up to 8 hours of renewals until
+sign-out revokes the grant, rather than one access token's lifetime; the keyring, HttpOnly,
+`__Host-` and Strict properties of decision 4 are what protect it. Renewal sharing is per isolate:
+concurrent requests landing on different Worker isolates may each renew, and a server with strict
+refresh-token reuse detection may then end the session, which the person sees as a sign-out.
