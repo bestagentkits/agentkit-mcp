@@ -1142,6 +1142,27 @@ describe('upstream OAuth: renewal on request', () => {
     await h.expectNoTokenLeak();
   });
 
+  it('reports a failed renewal as a failure while the current token is still usable, and keeps using it', async () => {
+    const h = await setup();
+    const id = await h.authorized();
+    h.as.state.failRefresh = true;
+    const failed = await h.api('POST', `/connections/${id}/oauth/renew`);
+    expect([failed.status, failed.json.error]).toEqual([502, 'renewal_failed']);
+    expect(failed.json.message).toContain('the current access token stays in use until it expires');
+    expect(refreshes(h)).toBe(1);
+    const health = (await h.api('GET', `/connections/${id}/health`)).json.health;
+    expect(health.lastErrorCode).toBe('transport_error');
+    expect(health.lastError).toContain('Could not renew the upstream access token');
+    expect((await h.auditRows('gateway.connection.oauth.renew')).map((row) => [row.outcome, row.detail])).toEqual([
+      ['error', { code: 'renewal_failed' }],
+    ]);
+    // Calls keep running on the still-valid token.
+    h.as.state.failRefresh = false;
+    expect((await h.api('POST', `/connections/${id}/test`)).json.ok).toBe(true);
+    expect(h.as.upstreamAuth.at(-1)).toMatch(/^Bearer at-1-/);
+    await h.expectNoTokenLeak();
+  });
+
   it('refuses a connection without OAuth, an unknown one and a token that can invoke tools', async () => {
     const h = await setup();
     const id = (await h.addConnection()).json.connection.id as string;

@@ -57,10 +57,22 @@ export class AddBatchError extends Error {
   }
 }
 
+/**
+ * What one renewal attempt left: the credential to use and, when the authorization server failed
+ * but the current access token is still usable, that failure (the credential is then unchanged).
+ */
+interface RenewOutcome {
+  credential: UpstreamCredential;
+  failure?: UpstreamError;
+}
+
 /** Most connections one {@link ConnectionStore.addMany} call adds (D1 binds at most 100 values per query). */
 export const MAX_ADD_BATCH = 49;
 
-/** The result of renewing a grant on demand; `failure` says why a renewal was refused. */
+/**
+ * The result of renewing a grant on demand; `failure` says why a renewal was refused or failed,
+ * including a failure the gateway rides out because the current access token is still usable.
+ */
 export interface OAuthRenewal {
   renewed: boolean;
   failure?: UpstreamError;
@@ -149,7 +161,7 @@ export function createConnectionStore(
   options: ConnectionStoreOptions = {},
 ) {
   /** In-flight refreshes per connection, so concurrent calls in one runtime share one refresh. */
-  const refreshing = new Map<string, Promise<UpstreamCredential>>();
+  const refreshing = new Map<string, Promise<RenewOutcome>>();
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   async function get(owner: string, id: string): Promise<UpstreamConnection | null> {
@@ -350,7 +362,7 @@ export function createConnectionStore(
     row: CredentialRow,
     credential: UpstreamCredential,
     by: Principal | undefined,
-  ): Promise<UpstreamCredential> {
+  ): Promise<RenewOutcome> {
     const key = `${owner}\n${id}`;
     let pending = refreshing.get(key);
     if (!pending) {
@@ -434,7 +446,7 @@ export function createConnectionStore(
     row: CredentialRow,
     credential: UpstreamCredential,
     by: Principal | undefined,
-  ): Promise<UpstreamCredential> {
+  ): Promise<RenewOutcome> {
     let expected = row;
     let current = credential;
     for (let pauses = 0; ; ) {
@@ -456,7 +468,7 @@ export function createConnectionStore(
       if (!sameRow(latest, expected)) {
         // Another writer stored a credential, usually the lease holder's renewed grant.
         const stored = await openRow(owner, id, latest);
-        if (!stored.oauth || !needsRefresh(stored.oauth, latest)) return stored;
+        if (!stored.oauth || !needsRefresh(stored.oauth, latest)) return { credential: stored };
         // It still needs renewing (re-sealed for key rotation, say): try for the lease on it at once.
         expected = latest;
         current = stored;
@@ -465,7 +477,7 @@ export function createConnectionStore(
           continue;
         }
       } else if (current.oauth && usable(current.oauth, latest)) {
-        return current;
+        return { credential: current };
       }
       if (pauses >= OAUTH_LEASE_WAITS) {
         throw new UpstreamError(
@@ -492,7 +504,7 @@ export function createConnectionStore(
     credential: UpstreamCredential,
     lease: number,
     by: Principal | undefined,
-  ): Promise<UpstreamCredential> {
+  ): Promise<RenewOutcome> {
     const grant = credential.oauth as OAuthGrant;
     const refresh = options.refreshOAuth as OAuthRefresher;
     let renewed: OAuthGrant;
@@ -500,7 +512,7 @@ export function createConnectionStore(
       renewed = await refresh(grant, owner);
     } catch (error) {
       const replaced = await replacedSince(owner, id, row);
-      if (replaced) return replaced;
+      if (replaced) return { credential: replaced };
       const permanent = permanentRefreshFailure(error);
       if (permanent) {
         const { refreshToken: _dropped, ...rest } = grant;
@@ -508,11 +520,29 @@ export function createConnectionStore(
         throw new UpstreamError('auth_required', permanent);
       }
       await releaseLease(owner, id, lease);
-      if (grant.expiresAt === undefined || grant.expiresAt > now()) return credential;
       const reason = error instanceof OAuthFlowError ? error.message : 'the authorization server failed';
-      throw new UpstreamError('transport_error', `Could not renew the upstream access token: ${reason}`);
+      const message = `Could not renew the upstream access token: ${reason}`;
+      // A token that is still usable keeps serving calls; an on-demand renewal still reports the failure.
+      if (grant.expiresAt === undefined || grant.expiresAt > now()) {
+        return {
+          credential,
+          failure: new UpstreamError(
+            'transport_error',
+            `${message}; the current access token stays in use until it expires`,
+          ),
+        };
+      }
+      throw new UpstreamError('transport_error', message);
     }
-    return storeRenewed(owner, id, row, grant, parseStoredCredential({ type: 'oauth', oauth: renewed }), by);
+    const stored = await storeRenewed(
+      owner,
+      id,
+      row,
+      grant,
+      parseStoredCredential({ type: 'oauth', oauth: renewed }),
+      by,
+    );
+    return { credential: stored };
   }
 
   /**
@@ -740,7 +770,7 @@ export function createConnectionStore(
       const envelope = envelopeOf(row);
       const credential = await openRow(owner, id, row);
       if (credential.oauth && options.refreshOAuth && needsRefresh(credential.oauth, row)) {
-        const renew = () => refreshOnce(owner, id, row, credential, read.by);
+        const renew = () => refreshOnce(owner, id, row, credential, read.by).then((outcome) => outcome.credential);
         return read.aroundRenewal ? read.aroundRenewal(renew) : renew();
       }
       if (read.reseal !== false && vault.needsRotation(envelope)) {
@@ -789,9 +819,10 @@ export function createConnectionStore(
     },
 
     /**
-     * Renew the connection's OAuth grant now, after the upstream rejected its access token. Returns
-     * false when the connection has no refreshable grant or the renewal failed; the failure is left
-     * for the next upstream call to report.
+     * Renew the connection's OAuth grant now: after the upstream rejected its access token, or on a
+     * manager's request. `renewed` is false when the connection has no refreshable grant, when the
+     * renewal failed (with `failure`, also when the current access token is still usable and stays in
+     * use), or when another request renewed the grant at the same moment (no `failure`).
      */
     async refreshOAuth(owner: string, id: string, by?: Principal): Promise<OAuthRenewal> {
       requireOwner(owner);
@@ -801,8 +832,9 @@ export function createConnectionStore(
       const credential = await openRow(owner, id, row);
       if (!credential.oauth?.refreshToken) return { renewed: false };
       try {
-        const renewed = await refreshOnce(owner, id, row, credential, by);
-        return { renewed: renewed.oauth?.accessToken !== credential.oauth.accessToken };
+        const outcome = await refreshOnce(owner, id, row, credential, by);
+        if (outcome.failure) return { renewed: false, failure: outcome.failure };
+        return { renewed: outcome.credential.oauth?.accessToken !== credential.oauth.accessToken };
       } catch (error) {
         if (error instanceof UpstreamError) return { renewed: false, failure: error };
         throw error;

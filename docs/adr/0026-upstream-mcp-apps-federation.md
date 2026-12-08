@@ -2,7 +2,7 @@
 
 Status: proposed. A planning record for #84 (step G0), written before any code. Nothing in it is
 implemented, and no flag, tool, resource or setting it names exists yet. It is the gateway half of a
-joint decision with the AgentKit client host (bestagentkits/agentkit#4271). The owner decides
+joint decision with the AgentKit client host work. The owner decides
 whether the work goes ahead, and accepts, revises or rejects this record.
 
 ## Context
@@ -302,7 +302,7 @@ commands run and the versions used, with fixture and live evidence kept apart:
 - The pinned specification and SDK versions, and a compatibility table of supported and unsupported
   paths for both eras.
 - The AgentKit host's qualification of its sandbox and of per-connection call scoping, accepted
-  jointly with bestagentkits/agentkit#4271. If either is unproven on a platform, that platform gets
+  jointly with the AgentKit client host work. If either is unproven on a platform, that platform gets
   no upstream views.
 - A fixture run with two upstreams whose tool names and `ui://` URIs collide, and two principals,
   showing no wrong-connection and no cross-owner read or call.

@@ -1016,7 +1016,7 @@ paths:
       tags:
         - oauth
       summary: "Renew the connection's OAuth grant now with its refresh token"
-      description: "A grant that cannot be renewed (none stored, no refresh token, or refused for good by its authorization server, which drops the refresh token) answers 409 `authorization_required`: reconnect with `POST /connections/{id}/oauth/start`. A stored renewal is recorded as `gateway.connection.renew` with security retention, best effort like every renewal, since the authorization server has already issued the new token; a refusal or failure is recorded as `gateway.connection.oauth.renew`."
+      description: "A grant that cannot be renewed (none stored, no refresh token, or refused for good by its authorization server, which drops the refresh token) answers 409 `authorization_required`: reconnect with `POST /connections/{id}/oauth/start`. A renewal the authorization server fails answers 502 `renewal_failed` and sets the connection's `lastError`, also when the current access token is still usable (it stays in use until it expires). A stored renewal is recorded as `gateway.connection.renew` with security retention, best effort like every renewal, since the authorization server has already issued the new token; a refusal or failure is recorded durably as `gateway.connection.oauth.renew`, and answers 503 `audit_unavailable` when that record cannot be stored."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1083,7 +1083,7 @@ paths:
           x-error-codes:
             - renewal_failed
         "503":
-          description: "Temporarily unavailable: `gateway_unavailable`, `renewal_busy`, `storage_unavailable`, `temporarily_unavailable`"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `renewal_busy`, `storage_unavailable`, `temporarily_unavailable`"
           headers:
             Retry-After:
               description: "Seconds to wait before retrying"
@@ -1097,6 +1097,7 @@ paths:
                   - "$ref": "#/components/schemas/OAuthErrorBody"
                   - "$ref": "#/components/schemas/GatewayErrorBody"
           x-error-codes:
+            - audit_unavailable
             - gateway_unavailable
             - renewal_busy
             - storage_unavailable
@@ -1283,7 +1284,7 @@ paths:
       tags:
         - tools
       summary: "Enable or disable a tool, approve the fingerprint you reviewed, or quarantine it"
-      description: "`quarantine: true` replaces the tool's approval with a hold (`hold: tool`): agents can neither discover nor call it, through every refresh, until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). `approve` and `quarantine` cannot be combined. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "`quarantine: true` replaces the tool's approval with a hold (`hold: tool`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). `approve` and `quarantine` cannot be combined. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -10947,10 +10948,10 @@ components:
           properties:
             tools:
               type: integer
-              description: "Tools this request put on hold (already held ones are not counted)"
+              description: "Listed tools this request put on hold (already held and stale ones are not counted)"
             items:
               type: integer
-              description: "Resources, resource templates and prompts this request put on hold"
+              description: "Listed resources, resource templates and prompts this request put on hold (already held and stale ones are not counted)"
           required:
             - tools
             - items
@@ -10965,7 +10966,7 @@ components:
       properties:
         renewed:
           type: boolean
-          description: "False when another request renewed the grant at the same moment; `health` shows the current grant"
+          description: "False only when another request renewed the grant at the same moment (a failed renewal answers an error instead); `health` shows the current grant"
         connection:
           "$ref": "#/components/schemas/ConnectionView"
         health:
@@ -11214,10 +11215,9 @@ components:
           anyOf:
             - type: string
               enum:
-                - tool
                 - connection
             - type: "null"
-          description: "Set while a manager quarantined it (`tool`: this tool alone, `connection`: its whole connection); approving the reviewed current fingerprint releases it"
+          description: "Set while a quarantine of its whole connection holds it; approving the reviewed current fingerprint releases it"
         definition:
           anyOf:
             - type: object

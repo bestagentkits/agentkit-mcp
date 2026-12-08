@@ -339,10 +339,10 @@ export const CatalogItemView = z.object({
   fingerprint: z.string(),
   approved: z.boolean().describe('Whether the current fingerprint is the approved one'),
   hold: z
-    .enum(['tool', 'connection'])
+    .enum(['connection'])
     .nullable()
     .describe(
-      'Set while a manager quarantined it (`tool`: this tool alone, `connection`: its whole connection); approving the reviewed current fingerprint releases it',
+      'Set while a quarantine of its whole connection holds it; approving the reviewed current fingerprint releases it',
     ),
   definition: z
     .union([ResourceDefinition, ResourceTemplateDefinition, PromptDefinition])
@@ -466,15 +466,25 @@ export const ConnectionQuarantineResult = z.object({
   connection: ConnectionView,
   held: z
     .object({
-      tools: z.number().int().describe('Tools this request put on hold (already held ones are not counted)'),
-      items: z.number().int().describe('Resources, resource templates and prompts this request put on hold'),
+      tools: z
+        .number()
+        .int()
+        .describe('Listed tools this request put on hold (already held and stale ones are not counted)'),
+      items: z
+        .number()
+        .int()
+        .describe(
+          'Listed resources, resource templates and prompts this request put on hold (already held and stale ones are not counted)',
+        ),
     })
     .describe('How many catalog rows the quarantine newly holds'),
 });
 export const OAuthRenewResult = z.object({
   renewed: z
     .boolean()
-    .describe('False when another request renewed the grant at the same moment; `health` shows the current grant'),
+    .describe(
+      'False only when another request renewed the grant at the same moment (a failed renewal answers an error instead); `health` shows the current grant',
+    ),
   connection: ConnectionView,
   health: ConnectionHealth,
 });

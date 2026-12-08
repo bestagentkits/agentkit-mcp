@@ -248,7 +248,7 @@ try {
 } finally {
   await client?.close().catch(() => undefined);
   await browser?.close().catch(() => undefined);
-  gateway?.stop();
+  await gateway?.stop();
   closeIssuer();
   hostServer.close();
 }

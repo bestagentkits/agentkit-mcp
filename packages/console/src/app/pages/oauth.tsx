@@ -101,8 +101,9 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
                   </>
                 ) : (
                   <>
-                    <Status tone="ok">current</Status> Another request renewed the grant at the same moment; it is
-                    current.
+                    <Status tone="ok">current</Status> Another request renewed the grant at the same moment, so this one
+                    sent no second renewal. The grant is valid until{' '}
+                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} />.
                   </>
                 )
               }

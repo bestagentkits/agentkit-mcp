@@ -157,14 +157,21 @@ export function registerDiscoveryTools(
         const connection = await enabledServer(ctx, owner, name, profile);
         if (isToolResult(connection)) return connection;
         const tool = await ctx.catalog.get(owner, connection.id, toolName);
-        if (!tool?.enabled || !profileAllowsTool(profile, connection.id, tool.name)) {
+        // A held row that turned stale is not discoverable at all (see `visibleTools`).
+        const heldStale = tool?.hold != null && tool.state === 'stale';
+        if (!tool?.enabled || heldStale || !profileAllowsTool(profile, connection.id, tool.name)) {
           return toolError('tool_not_found', `No enabled tool "${toolName}" on "${name}"`, 'Use mcp_search_tools.');
         }
         const decision = await evaluatePolicy(ctx.db, { subject: owner, action: 'discover', tool: policyRow(tool) });
         if (decision.effect !== 'allow')
           return toolError('policy_denied', 'Policy does not allow inspecting this tool');
         if (tool.state === 'quarantined') {
-          return toolError('tool_quarantined', 'This tool changed upstream and awaits re-approval by a manager');
+          return toolError(
+            'tool_quarantined',
+            tool.hold === null
+              ? 'This tool is new or changed upstream and awaits approval by a manager'
+              : 'A manager quarantined this tool; it stays hidden until a manager approves its current definition',
+          );
         }
         return jsonResult({
           server: connection.name,

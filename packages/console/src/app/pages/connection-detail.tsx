@@ -235,10 +235,12 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
             <OAuthPanel connection={data.connection} onChanged={reloadConnection} />
             <Panel title="Quarantine" id="quarantine">
               <p class="meta">
-                Quarantining holds every tool, resource and prompt of this connection back from agents, turns off
-                auto-approval of new content, and holds tools the server adds later until you review them. Nothing is
-                deleted and the connection stays enabled. Approve each reviewed definition to release it; the gateway
-                never releases a definition nobody reviewed. To stop a single tool, quarantine it from its detail.
+                Quarantining holds every tool, resource and prompt of this connection back from agents and turns off
+                auto-approval of new content. While any of its tools stays held, tools the server lists for the first
+                time are held too; once you released every held tool, or when the connection had no tools yet, new tools
+                follow the instance's approval rule again. Nothing is deleted and the connection stays enabled. Approve
+                each reviewed definition to release it; the gateway never releases a definition nobody reviewed. To stop
+                a single tool, quarantine it from its detail.
               </p>
               <details>
                 <summary>Quarantine this connection</summary>

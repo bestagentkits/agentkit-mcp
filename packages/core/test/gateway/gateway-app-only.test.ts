@@ -176,6 +176,43 @@ describe('app-only upstream tools', () => {
   });
 });
 
+describe('app-only names on refresh', () => {
+  it('fail closed when one name is listed both app-only and for the model, in either order', async () => {
+    for (const order of ['app-first', 'model-first'] as const) {
+      const h = await setup();
+      const echo = h.tools.current.find((tool) => tool.name === 'echo');
+      if (!echo) throw new Error('the harness lists echo');
+      const hidden = { ...echo, _meta: { ui: { visibility: ['app'] } } };
+      const rest = h.tools.current.filter((tool) => tool.name !== 'echo');
+      h.tools.current = order === 'app-first' ? [hidden, echo, ...rest] : [echo, hidden, ...rest];
+      const refreshed = await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+      expect(refreshed.json.catalog, order).toMatchObject({ total: 4, removed: 1, skipped: 1 });
+      expect(await countRows(h, "SELECT COUNT(*) AS n FROM catalog_tools WHERE name = 'echo'"), order).toBe(0);
+      expect(payload(await h.metaCall('echo')).error.code, order).toBe('tool_not_found');
+    }
+  });
+
+  it('count an app-only definition with an invalid name as skipped', async () => {
+    const h = await setup();
+    h.tools.current = [...h.tools.current, { ...appOnly, name: 'not a valid name!' }];
+    const refreshed = await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    expect(refreshed.json.catalog).toMatchObject({ total: 5, skipped: 1 });
+  });
+
+  it('do not count a tool that already left the catalog as removed again', async () => {
+    const h = await setup();
+    const echo = h.tools.current.find((tool) => tool.name === 'echo');
+    if (!echo) throw new Error('the harness lists echo');
+    h.tools.current = h.tools.current.filter((tool) => tool.name !== 'echo');
+    const gone = await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    expect(gone.json.catalog).toMatchObject({ removed: 1 });
+    h.tools.current = [...h.tools.current, { ...echo, _meta: { ui: { visibility: ['app'] } } }];
+    const appOnlyNow = await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    expect(appOnlyNow.json.catalog).toMatchObject({ removed: 0 });
+    expect(await countRows(h, "SELECT COUNT(*) AS n FROM catalog_tools WHERE name = 'echo'")).toBe(0);
+  });
+});
+
 describe('upstream ui:// resources and templates', () => {
   it('are neither stored nor listed', async () => {
     const h = await setup();

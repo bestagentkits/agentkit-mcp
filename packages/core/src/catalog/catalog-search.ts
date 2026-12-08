@@ -1,6 +1,6 @@
 import type { SqlDatabase } from '../store/sql.js';
 import { rankBm25 } from './bm25.js';
-import { type CatalogRow, type CatalogTool, toCatalogTool } from './catalog-model.js';
+import { type CatalogRow, type CatalogTool, HOLD_MARKERS, toCatalogTool } from './catalog-model.js';
 
 /** A catalog tool together with the owner's name for its connection. */
 export interface VisibleTool {
@@ -23,8 +23,9 @@ export interface SearchHit extends VisibleTool {
 export const MAX_SEARCH_RESULTS = 25;
 
 /**
- * The owner's discoverable tools: tool enabled, not quarantined, on an enabled connection the owner
- * holds. Stale tools stay visible (marked by state) but can never be invoked.
+ * The owner's discoverable tools: tool enabled, not quarantined, not held by a manager's quarantine
+ * (a held row that turned stale included), on an enabled connection the owner holds. Other stale
+ * tools stay visible (marked by state) but can never be invoked.
  */
 export async function visibleTools(db: SqlDatabase, owner: string, connectionId?: string): Promise<VisibleTool[]> {
   const byConnection = connectionId === undefined ? '' : ' AND t.connection_id = ?';
@@ -32,10 +33,11 @@ export async function visibleTools(db: SqlDatabase, owner: string, connectionId?
     .prepare(
       `SELECT t.*, c.name AS connection_name FROM catalog_tools t
        JOIN upstream_connections c ON c.id = t.connection_id AND c.owner = t.owner
-       WHERE t.owner = ? AND t.enabled = 1 AND t.state <> 'quarantined' AND c.enabled = 1${byConnection}
+       WHERE t.owner = ? AND t.enabled = 1 AND t.state <> 'quarantined'
+         AND (t.approved_fingerprint IS NULL OR t.approved_fingerprint NOT IN (?, ?)) AND c.enabled = 1${byConnection}
        ORDER BY c.name, t.name`,
     )
-    .bind(owner, ...(connectionId === undefined ? [] : [connectionId]))
+    .bind(owner, HOLD_MARKERS.tool, HOLD_MARKERS.connection, ...(connectionId === undefined ? [] : [connectionId]))
     .all<CatalogRow & { connection_name: string }>();
   return results.map((row) => ({ tool: toCatalogTool(row), connectionName: row.connection_name }));
 }

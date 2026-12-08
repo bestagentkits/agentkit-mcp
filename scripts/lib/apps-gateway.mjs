@@ -73,6 +73,9 @@ export async function startIssuer() {
   return { issuer, mint, close: () => server.close() };
 }
 
+/** How long a stopping gateway may take to exit after SIGTERM before it is killed. */
+const STOP_GRACE_MS = 5_000;
+
 /**
  * Starts the built Node gateway on loopback with the gateway module, observability, artifacts and MCP
  * Apps on, an in-memory database and the given issuer; `env` adds or overrides variables. Resolves once
@@ -104,6 +107,8 @@ export async function startGateway({ port, issuer, env = {} }) {
       ...env,
     },
   });
+  // Registered at spawn, so an exit before `stop()` is never missed.
+  const exited = new Promise((done) => child.once('exit', done));
   let log = '';
   child.stdout.on('data', (chunk) => {
     log += chunk;
@@ -111,9 +116,31 @@ export async function startGateway({ port, issuer, env = {} }) {
   child.stderr.on('data', (chunk) => {
     log += chunk;
   });
+  /**
+   * Stops the gateway and waits for it to exit (SIGTERM, then SIGKILL after `STOP_GRACE_MS`), and only
+   * then removes its artifacts directory. Safe to call more than once; every call resolves together.
+   */
+  let stopping;
   const stop = () => {
-    child.kill('SIGTERM');
-    rmSync(artifactsDir, { recursive: true, force: true });
+    stopping ??= (async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM');
+        let timer;
+        const graceful = await Promise.race([
+          exited.then(() => true),
+          new Promise((done) => {
+            timer = setTimeout(() => done(false), STOP_GRACE_MS);
+          }),
+        ]);
+        clearTimeout(timer);
+        if (!graceful) {
+          child.kill('SIGKILL');
+          await exited;
+        }
+      }
+      rmSync(artifactsDir, { recursive: true, force: true });
+    })();
+    return stopping;
   };
   try {
     const deadline = Date.now() + 30_000;
@@ -128,7 +155,7 @@ export async function startGateway({ port, issuer, env = {} }) {
       await new Promise((done) => setTimeout(done, 250));
     }
   } catch (error) {
-    stop();
+    await stop();
     throw new Error(`${error.message}\n${log.split('\n').slice(-20).join('\n')}`);
   }
   return { origin, resource, stop, tail: () => log.split('\n').slice(-20).join('\n') };

@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { recordDurably } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
@@ -142,9 +143,12 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
    * Renew the connection's OAuth grant now with its refresh token, without waiting for the next call
    * to need it. A grant that cannot be renewed (none stored, no refresh token, or refused for good by
    * its authorization server) answers 409 `authorization_required`: reconnect through `oauth/start`.
+   * A renewal the authorization server fails answers 502 `renewal_failed` and is noted on the
+   * connection, also when the current access token is still usable and stays in use.
    * The stored renewal is recorded as `gateway.connection.renew` (security retention), best effort as
    * every renewal is, since the authorization server already issued the new token; a refusal or
-   * failure is recorded as `gateway.connection.oauth.renew`.
+   * failure is recorded durably as `gateway.connection.oauth.renew` (503 `audit_unavailable` when
+   * that record cannot be stored).
    */
   api.post('/connections/:id/oauth/renew', async (c) => {
     const { gateway, principal } = c.var;
@@ -157,7 +161,12 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
       message: string,
       outcome: 'denied' | 'error' = 'denied',
     ) => {
-      await gateway.audit.record(principal, { action, outcome, target: id, detail: { code: error } });
+      await recordDurably(gateway.db, gateway.audit, principal, {
+        action,
+        outcome,
+        target: id,
+        detail: { code: error },
+      });
       return apiError(c, status, error, message);
     };
     const connection = await gateway.connections.get(owner, id);

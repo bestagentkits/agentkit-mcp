@@ -58,6 +58,60 @@ describe('tool quarantine on demand', () => {
     ]);
   });
 
+  it('stays held when the upstream lists the tool app-only and later for the model again', async () => {
+    const h = await setup();
+    await h.api('PATCH', `/connections/${h.connectionId}/tools/echo`, h.manager, { quarantine: true });
+    const echo = h.tools.current.find((entry) => entry.name === 'echo');
+    if (!echo) throw new Error('the harness lists echo');
+    h.tools.current = h.tools.current.map((entry) =>
+      entry.name === 'echo' ? { ...entry, _meta: { ui: { visibility: ['app'] } } } : entry,
+    );
+    const appOnly = await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    expect(appOnly.json.catalog).toMatchObject({ total: 2, removed: 1 });
+    // The row and its hold stay; the tool is neither listed, searched, inspected nor called.
+    expect(await tool(h, 'echo')).toMatchObject({ state: 'stale', hold: 'tool' });
+    const agent = await h.mcp(await h.token(AGENT));
+    const listed = payload(await agent.callTool({ name: 'mcp_list_tools', arguments: { server: 'upstream' } }));
+    expect(listed.tools.map((entry: { tool: string }) => entry.tool)).not.toContain('echo');
+    expect(payload(await agent.callTool({ name: 'mcp_search_tools', arguments: { query: 'echo' } })).results).toEqual(
+      [],
+    );
+    const inspected = payload(
+      await agent.callTool({ name: 'mcp_get_tool', arguments: { server: 'upstream', tool: 'echo' } }),
+    );
+    expect(inspected.error.code).toBe('tool_not_found');
+    expect(payload(await callEcho(h)).error.code).toBe('tool_not_found');
+
+    // Listed for the model again with another definition, it is still held, never auto-approved.
+    h.tools.current = h.tools.current.map((entry) =>
+      entry.name === 'echo' ? { ...echo, description: 'Something else entirely' } : entry,
+    );
+    const back = await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    expect(back.json.catalog).toMatchObject({ total: 3, added: 0 });
+    expect(await tool(h, 'echo')).toMatchObject({ state: 'quarantined', hold: 'tool' });
+    expect(payload(await callEcho(h)).error.code).toBe('tool_not_found');
+    const manager = payload(
+      await agent.callTool({ name: 'mcp_get_tool', arguments: { server: 'upstream', tool: 'echo' } }),
+    );
+    expect(manager.error).toMatchObject({ code: 'tool_quarantined', message: expect.stringContaining('A manager') });
+  });
+
+  it('keeps a held tool the upstream stopped listing out of discovery', async () => {
+    const h = await setup();
+    await h.api('PATCH', `/connections/${h.connectionId}/tools/echo`, h.manager, { quarantine: true });
+    h.tools.current = h.tools.current.filter((entry) => entry.name !== 'echo');
+    await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    expect(await tool(h, 'echo')).toMatchObject({ state: 'stale', hold: 'tool' });
+    const agent = await h.mcp(await h.token(AGENT));
+    expect(payload(await agent.callTool({ name: 'mcp_search_tools', arguments: { query: 'echo' } })).results).toEqual(
+      [],
+    );
+    const inspected = payload(
+      await agent.callTool({ name: 'mcp_get_tool', arguments: { server: 'upstream', tool: 'echo' } }),
+    );
+    expect(inspected.error.code).toBe('tool_not_found');
+  });
+
   it('refuses approve and quarantine together, and an unknown tool', async () => {
     const h = await setup();
     const both = await h.api('PATCH', `/connections/${h.connectionId}/tools/echo`, h.manager, {
@@ -134,6 +188,34 @@ describe('connection quarantine', () => {
       ['success', h.connectionId, { heldTools: 3, heldItems: itemCount }],
       ['success', h.connectionId, { heldTools: 1, heldItems: 1 }],
     ]);
+  });
+
+  it('keeps holding new tools after the upstream lists every held tool app-only and back', async () => {
+    const h = await setup();
+    await h.api('POST', `/connections/${h.connectionId}/quarantine`, h.manager);
+    const original = h.tools.current;
+    h.tools.current = original.map((entry) => ({ ...entry, _meta: { ui: { visibility: ['app'] } } }));
+    await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    const rows = (await h.api('GET', `/connections/${h.connectionId}/tools`, h.manager)).json.items;
+    expect(rows.map((row: { state: string; hold: string }) => [row.state, row.hold])).toEqual([
+      ['stale', 'connection'],
+      ['stale', 'connection'],
+      ['stale', 'connection'],
+    ]);
+    h.tools.current = [...original, { name: 'added_later', description: 'New tool', inputSchema: OBJECT }];
+    await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    expect(await tool(h, 'added_later')).toMatchObject({ state: 'quarantined', hold: 'connection' });
+    expect(await tool(h, 'echo')).toMatchObject({ state: 'quarantined', hold: 'connection' });
+  });
+
+  it('counts only listed tools it newly holds, not stale ones or ones already held', async () => {
+    const h = await setup();
+    await h.api('PATCH', `/connections/${h.connectionId}/tools/echo`, h.manager, { quarantine: true });
+    h.tools.current = h.tools.current.filter((entry) => entry.name !== 'fails');
+    await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    const quarantined = await h.api('POST', `/connections/${h.connectionId}/quarantine`, h.manager);
+    expect(quarantined.json.held.tools).toBe(1);
+    expect(await tool(h, 'fails')).toMatchObject({ state: 'stale', hold: 'connection' });
   });
 
   it("refuses another owner's connection and audits the refusal", async () => {

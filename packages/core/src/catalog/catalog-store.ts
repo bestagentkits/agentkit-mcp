@@ -14,6 +14,7 @@ import {
   capText,
   HOLD_ASSIGNMENT,
   HOLD_MARKERS,
+  holdOf,
   isAppOnlyTool,
   MAX_DESCRIPTION_CHARS,
   MAX_TITLE_CHARS,
@@ -41,9 +42,16 @@ export interface RefreshSummary {
   changed: number;
   /** Tools that are quarantined after this refresh (drifted or awaiting first approval). */
   quarantined: number;
-  /** Tools no longer listed upstream, now `stale`, or now listed app-only and deleted. */
+  /**
+   * Tools that left the catalog in this refresh: no longer listed upstream (now `stale`), or now
+   * listed app-only (deleted, or kept `stale` while a manager's hold is on them). A tool that was
+   * already `stale` is not counted again.
+   */
   removed: number;
-  /** Definitions skipped for an invalid or duplicate name. */
+  /**
+   * Definitions skipped for an invalid name (app-only ones included) or a duplicate name. A
+   * model-visible copy of a name that is also listed app-only counts as a duplicate.
+   */
   skipped: number;
 }
 
@@ -95,6 +103,10 @@ export interface SchemaChange {
  * `stale` (kept for display, never invocable). A tool the upstream marks app-only (see
  * {@link isAppOnlyTool}) is never stored, and a stored row of it is deleted, approval included,
  * because stale rows stay visible to discovery; listed for the model again later, it is a new tool.
+ * A row a manager's quarantine holds is never deleted: it turns `stale` and keeps its hold marker,
+ * so the tool is still held when the upstream lists it for the model again, and discovery never
+ * shows a held row (see `visibleTools`). A name listed both app-only and for the model counts as
+ * app-only, so a duplicate can never make an app-only tool visible.
  * Titles and descriptions are stored capped
  * ({@link MAX_TITLE_CHARS}, {@link MAX_DESCRIPTION_CHARS}); fingerprints cover the full text.
  *
@@ -146,18 +158,26 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       // tool was reviewed. Read from the rows above, so the refresh runs no extra query.
       const connectionHeld = results.some((row) => row.approved_fingerprint === HOLD_MARKERS.connection);
       const seen = new Set<string>();
-      // Names the upstream now lists app-only; their stored rows are deleted, not kept as stale.
-      const appOnly = new Set<string>();
       const statements: SqlStatement[] = [];
       const summary: RefreshSummary = { total: 0, added: 0, changed: 0, quarantined: 0, removed: 0, skipped: 0 };
       const changes: SchemaChange[] = [];
+      // Names the upstream lists app-only in any copy; their stored rows leave the catalog (or stay
+      // `stale` while held), and a model-visible copy of the same name is skipped as a duplicate.
+      const appOnly = new Set<string>();
+      for (const tool of tools) {
+        if (!isAppOnlyTool(tool)) continue;
+        if (typeof tool?.name === 'string' && TOOL_NAME.test(tool.name)) appOnly.add(tool.name);
+        else summary.skipped += 1;
+      }
 
       for (const tool of tools) {
-        if (isAppOnlyTool(tool)) {
-          if (typeof tool?.name === 'string') appOnly.add(tool.name);
-          continue;
-        }
-        if (typeof tool?.name !== 'string' || !TOOL_NAME.test(tool.name) || seen.has(tool.name)) {
+        if (isAppOnlyTool(tool)) continue;
+        if (
+          typeof tool?.name !== 'string' ||
+          !TOOL_NAME.test(tool.name) ||
+          seen.has(tool.name) ||
+          appOnly.has(tool.name)
+        ) {
           summary.skipped += 1;
           continue;
         }
@@ -223,9 +243,9 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       }
       for (const row of results) {
         if (seen.has(row.name)) continue;
-        if (appOnly.has(row.name)) {
+        if (appOnly.has(row.name) && holdOf(row.approved_fingerprint) === null) {
           // A stale row stays visible to discovery, so an app-only tool's row leaves the catalog.
-          summary.removed += 1;
+          if (row.state !== 'stale') summary.removed += 1;
           statements.push(
             db
               .prepare('DELETE FROM catalog_tools WHERE owner = ? AND connection_id = ? AND name = ?')
@@ -233,6 +253,8 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
           );
           continue;
         }
+        // A held row, app-only now or not, turns stale and keeps its hold marker: deleting it would
+        // let the tool return as a new, auto-approved one. Discovery never shows a held row.
         if (row.state === 'stale') continue;
         summary.removed += 1;
         statements.push(

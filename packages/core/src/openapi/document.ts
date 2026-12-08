@@ -616,14 +616,14 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'oauth',
     summary: "Renew the connection's OAuth grant now with its refresh token",
     description:
-      'A grant that cannot be renewed (none stored, no refresh token, or refused for good by its authorization server, which drops the refresh token) answers 409 `authorization_required`: reconnect with `POST /connections/{id}/oauth/start`. A stored renewal is recorded as `gateway.connection.renew` with security retention, best effort like every renewal, since the authorization server has already issued the new token; a refusal or failure is recorded as `gateway.connection.oauth.renew`.',
+      "A grant that cannot be renewed (none stored, no refresh token, or refused for good by its authorization server, which drops the refresh token) answers 409 `authorization_required`: reconnect with `POST /connections/{id}/oauth/start`. A renewal the authorization server fails answers 502 `renewal_failed` and sets the connection's `lastError`, also when the current access token is still usable (it stays in use until it expires). A stored renewal is recorded as `gateway.connection.renew` with security retention, best effort like every renewal, since the authorization server has already issued the new token; a refusal or failure is recorded durably as `gateway.connection.oauth.renew`, and answers 503 `audit_unavailable` when that record cannot be stored.",
     access: 'manage',
     ok: { 200: 'OAuthRenewResult' },
     errors: {
       404: ['not_found'],
       409: ['not_oauth', 'authorization_required'],
       502: ['renewal_failed'],
-      503: ['renewal_busy'],
+      503: ['renewal_busy', 'audit_unavailable'],
     },
   },
   {
@@ -665,7 +665,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'updateConnectionTool',
     tag: 'tools',
     summary: 'Enable or disable a tool, approve the fingerprint you reviewed, or quarantine it',
-    description: `\`quarantine: true\` replaces the tool's approval with a hold (\`hold: tool\`): agents can neither discover nor call it, through every refresh, until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). \`approve\` and \`quarantine\` cannot be combined. ${DURABLE_AUDIT}`,
+    description: `\`quarantine: true\` replaces the tool's approval with a hold (\`hold: tool\`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). \`approve\` and \`quarantine\` cannot be combined. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'ToolPatchRequest',
     ok: { 200: 'ToolEnvelope' },

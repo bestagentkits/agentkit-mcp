@@ -1,15 +1,7 @@
 import { canonicalJson } from '../policy/canonical-json.js';
 import { batchChanges, type ChangeCommit, plainCommit, type SqlDatabase, type SqlStatement } from '../store/sql.js';
 import { scrubUpstreamContent } from '../upstream/upstream-error.js';
-import {
-  type CatalogHold,
-  capText,
-  HOLD_ASSIGNMENT,
-  HOLD_MARKERS,
-  holdOf,
-  MAX_TITLE_CHARS,
-  TOOL_NAME,
-} from './catalog-model.js';
+import { capText, HOLD_ASSIGNMENT, HOLD_MARKERS, holdOf, MAX_TITLE_CHARS, TOOL_NAME } from './catalog-model.js';
 import { toolNameHash } from './fingerprint.js';
 
 /**
@@ -530,7 +522,7 @@ export interface ManagedCatalogItem {
   /** Whether the current fingerprint is the approved one. */
   approved: boolean;
   /** Set while a manager's connection quarantine holds the item; approving it releases it. */
-  hold: CatalogHold | null;
+  hold: 'connection' | null;
   definition: ResourceDefinition | ResourceTemplateDefinition | PromptDefinition;
   discoveredAt: number;
 }
@@ -557,7 +549,8 @@ function toManaged(row: ManagedRow): ManagedCatalogItem | null {
       state: row.state,
       fingerprint: row.fingerprint,
       approved: row.approved_fingerprint === row.fingerprint,
-      hold: holdOf(row.approved_fingerprint),
+      // Only a connection quarantine holds an item; there is no per-item quarantine.
+      hold: holdOf(row.approved_fingerprint) === 'connection' ? 'connection' : null,
       definition: JSON.parse(row.definition) as ManagedCatalogItem['definition'],
       discoveredAt: row.discovered_at,
     };
@@ -705,20 +698,25 @@ export async function approveCatalogItem(
   return { ok: true, item };
 }
 
-/** How many of one connection's tools and items a connection quarantine would newly hold (one query). */
+/**
+ * How many of one connection's listed tools and items a connection quarantine would newly hold (one
+ * query): rows not held already (by either marker) and not `stale`. Stale rows get the marker too,
+ * but the upstream no longer lists them, so they are not counted.
+ */
 export async function countUnheldCatalogRows(
   db: SqlDatabase,
   owner: string,
   connectionId: string,
 ): Promise<{ tools: number; items: number }> {
-  const marker = HOLD_MARKERS.connection;
+  const unheld = "(approved_fingerprint IS NULL OR approved_fingerprint NOT IN (?, ?)) AND state <> 'stale'";
+  const markers = [HOLD_MARKERS.tool, HOLD_MARKERS.connection];
   const row = await db
     .prepare(
       `SELECT
-         (SELECT COUNT(*) FROM catalog_tools WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NOT ?) AS tools,
-         (SELECT COUNT(*) FROM catalog_items WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NOT ?) AS items`,
+         (SELECT COUNT(*) FROM catalog_tools WHERE owner = ? AND connection_id = ? AND ${unheld}) AS tools,
+         (SELECT COUNT(*) FROM catalog_items WHERE owner = ? AND connection_id = ? AND ${unheld}) AS items`,
     )
-    .bind(owner, connectionId, marker, owner, connectionId, marker)
+    .bind(owner, connectionId, ...markers, owner, connectionId, ...markers)
     .first<{ tools: number; items: number }>();
   return { tools: row?.tools ?? 0, items: row?.items ?? 0 };
 }

@@ -178,6 +178,30 @@ let browser;
 let agent;
 let gateway;
 const { issuer, mint, close: closeIssuer } = await startIssuer();
+/** Stops everything this run started, once, whether it ends normally, fails or is interrupted. */
+let cleaning;
+const cleanup = () => {
+  cleaning ??= (async () => {
+    await agent?.close().catch(() => undefined);
+    await browser?.close().catch(() => undefined);
+    await gateway?.stop().catch(() => undefined);
+    closeIssuer();
+    upstreamServer.close();
+    hostServer.close();
+    sandboxServer.close();
+  })();
+  return cleaning;
+};
+// An interrupt skips the `finally` below, so it runs the same cleanup before exiting.
+for (const [signal, code] of [
+  ['SIGINT', 130],
+  ['SIGTERM', 143],
+]) {
+  process.once(signal, () => {
+    console.error(`${signal}: stopping the gateway and the loopback servers`);
+    cleanup().finally(() => process.exit(code));
+  });
+}
 try {
   const upstreamUrl = `${await listen(upstreamServer)}/mcp`;
   const hostUrl = `${await listen(hostServer)}/host`;
@@ -464,13 +488,7 @@ try {
 } catch (error) {
   failures.push(error instanceof Error ? error.message : String(error));
 } finally {
-  await agent?.close().catch(() => undefined);
-  await browser?.close().catch(() => undefined);
-  gateway?.stop();
-  closeIssuer();
-  upstreamServer.close();
-  hostServer.close();
-  sandboxServer.close();
+  await cleanup();
 }
 
 if (failures.length > 0) {

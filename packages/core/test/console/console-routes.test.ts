@@ -15,6 +15,7 @@ import {
   createConsoleSessionSealer,
   timingSafeEqual,
 } from '../../src/console/session.js';
+import { r2Fixture } from '../artifacts/artifact-fixtures.js';
 import { auditRows, createGatewayHarness, KEYRING } from '../gateway/gateway-harness.js';
 import { createTestApp, ISSUER, RESOURCE } from '../helpers.js';
 
@@ -573,6 +574,40 @@ describe('console API proxy', () => {
     });
     expect(denied.status).toBe(403);
     expect(((await denied.json()) as { error: string }).error).toBe('insufficient_scope');
+  });
+
+  it('replays an artifact download only for a diagnostics artifact', async () => {
+    const h = await createGatewayHarness(
+      { ...ON, ARTIFACTS_ENABLED: 'true' },
+      {},
+      { consoleAssets: ASSETS, artifactStorage: r2Fixture().storage },
+    );
+    const token = await h.token(`${MANAGE} ${READ}`, 'user-1', 'ak-cli');
+    const created = await h.api('POST', '/artifacts', token, {
+      filename: 'notes.txt',
+      mimeType: 'text/plain',
+      size: 3,
+    });
+    expect(created.status).toBe(201);
+    const id = created.json.artifact.id as string;
+    const { cookie, csrf } = await signIn(h, token);
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const download = (artifact: string) =>
+      req(h, 'POST', `/console/api/v1/artifacts/${artifact}/download`, { headers, body: '{}' });
+
+    const upload = await download(id);
+    expect(upload.status).toBe(403);
+    expectSecurityHeaders(upload, 'no-store');
+    expect(((await upload.json()) as { error: string }).error).toBe('artifact_not_allowed');
+    // The API's own answer to the read comes back for an artifact the session cannot see.
+    const missing = await download('nope');
+    expect(missing.status).toBe(404);
+
+    await h.db.prepare("UPDATE artifacts SET origin = 'diagnostics' WHERE id = ?").bind(id).run();
+    const diagnostics = await download(id);
+    // Replayed: the route itself answers, here because nothing was uploaded yet.
+    expect(diagnostics.status).toBe(409);
+    expect(((await diagnostics.json()) as { error: string }).error).toMatch(/^artifact_not_/);
   });
 
   it('never reaches outside /api/v1', async () => {
