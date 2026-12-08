@@ -182,6 +182,10 @@ describe('worker observability', () => {
       telemetryStatus: () => {
         throw new Error('not read');
       },
+      productAnalytics: () => {
+        throw new Error('not read');
+      },
+      diagnosticSettings: [],
     });
     const report = await usage.report('user-1', { compare: 'previous' });
     const value = (measure: string) => report.figures.find((entry) => entry.measure === measure)?.value;

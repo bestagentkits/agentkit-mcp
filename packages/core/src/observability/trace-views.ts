@@ -202,3 +202,18 @@ export const DEFAULT_TRACE_SAMPLING: TraceSampling = {
   maxSpansPerTrace: MAX_SPANS_PER_TRACE,
   maxStoredBytesPerTrace: MAX_STORED_TRACE_BYTES,
 };
+
+/**
+ * The sampling and retention in force: the defaults, with the operator's `LOCAL_TRACE_RETENTION_DAYS`
+ * and `LOCAL_TRACE_MAX_PER_OWNER` (each at most its default) in place of theirs.
+ */
+export function traceSamplingOf(settings: {
+  localTraceRetentionDays?: number | undefined;
+  localTraceMaxPerOwner?: number | undefined;
+}): TraceSampling {
+  return {
+    ...DEFAULT_TRACE_SAMPLING,
+    retentionDays: settings.localTraceRetentionDays ?? TRACE_RETENTION_DAYS,
+    maxTracesPerOwner: settings.localTraceMaxPerOwner ?? MAX_TRACES_PER_OWNER,
+  };
+}

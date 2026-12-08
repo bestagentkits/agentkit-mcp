@@ -112,10 +112,27 @@ export function toCsv(report: UsageReport): string {
       rows.push(['delta', change.measure, null, change.delta, 'count', null, 'audit_events', null, null]);
     }
   }
+  // Every cost row is an estimate from the rate card (its version in `key`), never a bill.
+  const { cost } = report;
+  meta('cost.status', cost.status);
+  if (cost.currency !== null) meta('cost.currency', cost.currency);
+  for (const entry of cost.lines) {
+    rows.push([
+      'cost',
+      entry.measure,
+      cost.rateVersion,
+      entry.amount,
+      'currency',
+      entry.amount === null ? 'unavailable' : 'estimated',
+      'rate_card',
+      null,
+      `quantity=${entry.quantity ?? ''} unitRate=${entry.unitRate}`,
+    ]);
+  }
   rows.push([
     'cost',
-    'cost.attributed',
-    report.cost.status,
+    'cost.provider',
+    cost.providerUsage.status,
     null,
     'currency',
     'unavailable',

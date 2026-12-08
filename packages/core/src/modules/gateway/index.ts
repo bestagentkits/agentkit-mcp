@@ -2,6 +2,7 @@ import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
+import type { GatewayConfig } from '../../config.js';
 import { enterpriseScopedContext } from '../../enterprise/ema-scope.js';
 import {
   DEFAULT_DELIVERIES_PER_RUN,
@@ -41,7 +42,7 @@ import {
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
-import { registerObservabilityTools } from './observability-tools.js';
+import { type RetentionWindows, registerObservabilityTools } from './observability-tools.js';
 import {
   auditRateLimited,
   createRateLimiter,
@@ -316,7 +317,11 @@ export const SCHEDULED_JOB_RECOVERY_LIMIT = 1;
 
 /** The gateway module plus the purge and the scheduled run bound to its configured retention and clock. */
 export interface GatewayModuleWithMaintenance extends GatewayModule {
-  purgeExpired(db: SqlDatabase): Promise<GatewayPurgeResult>;
+  /**
+   * Purge expired data with the retention of `config` (its `AUDIT_RETENTION_DAYS` and
+   * `DIAGNOSTIC_RETENTION_DAYS`, under any module option), or the module options alone without it.
+   */
+  purgeExpired(db: SqlDatabase, config?: GatewayConfig): Promise<GatewayPurgeResult>;
   /**
    * One scheduled maintenance run for a runtime timer (the Workers cron trigger, or a Node
    * interval): purge expired audit events and rate limit counters whenever a database is bound,
@@ -534,9 +539,33 @@ async function runEventSteps(
  * database and the `DATA_ENCRYPTION_KEYS` keyring.
  */
 export function createGatewayModule(options: GatewayModuleOptions = {}): GatewayModuleWithMaintenance {
+  // Module options are checked here, at construction; the environment settings were checked by parseConfig.
   const auditRetentionDays = resolveAuditRetentionDays(options.auditRetentionDays);
   const diagnosticRetentionDays = resolveDiagnosticRetentionDays(options.diagnosticRetentionDays, auditRetentionDays);
-  const retention = { auditRetentionDays, diagnosticRetentionDays };
+  const retentionByConfig = new WeakMap<GatewayConfig, RetentionWindows>();
+  /**
+   * The retention windows in force: a module option, else the environment setting
+   * (`AUDIT_RETENTION_DAYS`, `DIAGNOSTIC_RETENTION_DAYS`), else the default; the diagnostics window
+   * never outlasts the audit one. The purge, the scheduled run and every answer read the same windows.
+   */
+  const retentionOf = (config: GatewayConfig): RetentionWindows => {
+    const known = retentionByConfig.get(config);
+    if (known) return known;
+    const audit =
+      options.auditRetentionDays !== undefined
+        ? auditRetentionDays
+        : resolveAuditRetentionDays(config.auditRetentionDays);
+    const diagnostic = options.diagnosticRetentionDays ?? config.diagnosticRetentionDays;
+    const windows = {
+      auditRetentionDays: audit,
+      diagnosticRetentionDays: resolveDiagnosticRetentionDays(
+        diagnostic === undefined ? undefined : Math.min(diagnostic, audit),
+        audit,
+      ),
+    };
+    retentionByConfig.set(config, windows);
+    return windows;
+  };
   const load = contextLoader(options);
   const rateLimitRules = resolveRateLimitRules(options.rateLimits);
   /**
@@ -580,7 +609,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {
-        registerObservabilityTools(server, principal, context, retention);
+        registerObservabilityTools(server, principal, context, retentionOf(services.config));
       }
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
@@ -630,7 +659,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     },
     scopeChallenge: gatewayScopeChallenge,
     registerRoutes(app, services) {
-      registerGatewayRoutes(app, services, load, retention);
+      registerGatewayRoutes(app, services, load, retentionOf(services.config));
     },
     async chargeManagementChange(services, principal, action) {
       const { db } = services;
@@ -641,7 +670,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       await auditRateLimited(services.audit, principal, action, limited);
       return { ok: false, retryAfter: limited.retryAfter, message: rateLimitMessage(limited) };
     },
-    purgeExpired(db) {
+    purgeExpired(db, config) {
+      const retention = config ? retentionOf(config) : { auditRetentionDays, diagnosticRetentionDays };
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), ...retention });
     },
     async runScheduled(services, maintenance = {}) {
@@ -697,7 +727,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         try {
           result.purge = await purgeExpiredGatewayData(db, {
             now,
-            ...retention,
+            ...retentionOf(services.config),
             auditRounds,
             counterRounds,
           });

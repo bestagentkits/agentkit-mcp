@@ -22,7 +22,8 @@ export type UsageUnit = (typeof USAGE_UNITS)[number];
 
 /**
  * Where a figure is read from. Every source is an operational record the gateway already writes
- * and binds to the owner; none is a metric label.
+ * and binds to the owner, none is a metric label; `rate_card` is an estimate computed from measured
+ * figures and the operator's infrastructure rate card (`USAGE_RATE_CARD`), never a bill.
  */
 export const USAGE_PROVENANCE = [
   'audit_events',
@@ -30,6 +31,7 @@ export const USAGE_PROVENANCE = [
   'jobs',
   'event_deliveries',
   'artifacts',
+  'rate_card',
   'none',
 ] as const;
 export type UsageProvenance = (typeof USAGE_PROVENANCE)[number];
@@ -37,9 +39,10 @@ export type UsageProvenance = (typeof USAGE_PROVENANCE)[number];
 /**
  * `measured`: counted from a complete record of the owner's activity in the window;
  * `sampled`: counted from sampled records, so it is a lower bound, never a total;
+ * `estimated`: computed from measured figures and operator-configured rates, never billed;
  * `unavailable`: the gateway does not record it (or the feature is off): the value is null, never 0.
  */
-export const USAGE_AVAILABILITY = ['measured', 'sampled', 'unavailable'] as const;
+export const USAGE_AVAILABILITY = ['measured', 'sampled', 'estimated', 'unavailable'] as const;
 export type UsageAvailability = (typeof USAGE_AVAILABILITY)[number];
 
 /**
@@ -57,7 +60,8 @@ export type UsageFreshness = (typeof USAGE_FRESHNESS)[number];
  * - `capped`: a breakdown kept its largest entries and folded the rest into `other`;
  * - `feature_off`: the feature that writes the record is off on this instance;
  * - `not_recorded`: the gateway does not record this;
- * - `insufficient_sample`: too few observations for this percentile, so none is given.
+ * - `insufficient_sample`: too few observations for this percentile, so none is given;
+ * - `not_configured`: the operator has not configured what the figure needs (a rate card).
  */
 export const USAGE_COVERAGE_REASONS = [
   'sampled',
@@ -67,8 +71,21 @@ export const USAGE_COVERAGE_REASONS = [
   'feature_off',
   'not_recorded',
   'insufficient_sample',
+  'not_configured',
 ] as const;
 export type UsageCoverageReason = (typeof USAGE_COVERAGE_REASONS)[number];
+
+/**
+ * What a measure's value can be trusted to mean, and what 0 means:
+ * - `complete`: every matching record kept within retention is counted; 0 means none happened;
+ * - `lower_bound`: records can be dropped (best effort) or removed (expiry), so the value can be
+ *   lower than the activity; 0 means none was recorded;
+ * - `sample`: read from sampled records, never a total; 0 means none was sampled;
+ * - `estimate`: computed from other measures and configured rates; null until rates exist;
+ * - `none`: not recorded at all; always null, never 0.
+ */
+export const USAGE_COVERAGE_KINDS = ['complete', 'lower_bound', 'sample', 'estimate', 'none'] as const;
+export type UsageCoverageKind = (typeof USAGE_COVERAGE_KINDS)[number];
 
 export interface UsageMeasure {
   id: string;
@@ -81,7 +98,11 @@ export interface UsageMeasure {
   provenance: UsageProvenance;
   /** How the measure is available on an instance with every feature on. */
   availability: UsageAvailability;
-  /** What the figure can miss even when it is measured. */
+  /** When its source record is written, so how recent activity it can show. */
+  freshness: UsageFreshness;
+  /** What its value means, and what 0 means; see {@link USAGE_COVERAGE_KINDS}. */
+  coverage: UsageCoverageKind;
+  /** What the figure can miss even when it is measured; for an unavailable one, why it is. */
   caveats: readonly string[];
 }
 
@@ -113,11 +134,19 @@ const invoke = (id: string, description: string, extra: Partial<UsageMeasure> = 
   denominator: null,
   provenance: 'audit_events',
   availability: 'measured',
+  freshness: 'live',
+  coverage: 'lower_bound',
   caveats: [AUDIT_BEST_EFFORT],
   ...extra,
 });
 
-const unavailable = (id: string, unit: UsageUnit, counts: string | null, description: string): UsageMeasure => ({
+const unavailable = (
+  id: string,
+  unit: UsageUnit,
+  counts: string | null,
+  description: string,
+  caveats: readonly string[] = [],
+): UsageMeasure => ({
   id,
   unit,
   counts,
@@ -125,7 +154,9 @@ const unavailable = (id: string, unit: UsageUnit, counts: string | null, descrip
   denominator: null,
   provenance: 'none',
   availability: 'unavailable',
-  caveats: [],
+  freshness: 'not_applicable',
+  coverage: 'none',
+  caveats,
 });
 
 /** The measures of `usage/v1`, in the order answers list them. */
@@ -145,6 +176,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'trace_summaries',
     availability: 'sampled',
+    freshness: 'after_response',
+    coverage: 'sample',
     caveats: [LOCAL_TRACES],
   },
   {
@@ -156,6 +189,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'trace_summaries',
     availability: 'sampled',
+    freshness: 'after_response',
+    coverage: 'sample',
     caveats: [LOCAL_TRACES],
   },
   {
@@ -167,6 +202,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'trace_summaries',
     availability: 'sampled',
+    freshness: 'after_response',
+    coverage: 'sample',
     caveats: [LOCAL_TRACES],
   },
   invoke(
@@ -209,6 +246,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: 'tools.invoke.executed',
     provenance: 'audit_events',
     availability: 'measured',
+    freshness: 'live',
+    coverage: 'lower_bound',
     caveats: [AUDIT_BEST_EFFORT],
   },
   ...USAGE_PERCENTILES.map(
@@ -220,6 +259,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
       denominator: null,
       provenance: 'audit_events',
       availability: 'measured',
+      freshness: 'live',
+      coverage: 'lower_bound',
       caveats: [
         AUDIT_BEST_EFFORT,
         'Gateway overhead and provider latency are separated per request only in sampled traces',
@@ -234,6 +275,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'audit_events',
     availability: 'measured',
+    freshness: 'live',
+    coverage: 'complete',
     caveats: [],
   },
   {
@@ -244,6 +287,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'audit_events',
     availability: 'measured',
+    freshness: 'live',
+    coverage: 'complete',
     caveats: [],
   },
   {
@@ -255,6 +300,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'audit_events',
     availability: 'measured',
+    freshness: 'live',
+    coverage: 'lower_bound',
     caveats: [AUDIT_BEST_EFFORT],
   },
   unavailable(
@@ -271,6 +318,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'audit_events',
     availability: 'measured',
+    freshness: 'live',
+    coverage: 'lower_bound',
     caveats: [AUDIT_BEST_EFFORT],
   },
   {
@@ -281,6 +330,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'audit_events',
     availability: 'measured',
+    freshness: 'live',
+    coverage: 'lower_bound',
     caveats: [AUDIT_BEST_EFFORT, RATE_LIMIT_ONCE],
   },
   {
@@ -291,6 +342,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'audit_events',
     availability: 'measured',
+    freshness: 'live',
+    coverage: 'complete',
     caveats: [],
   },
   unavailable(
@@ -311,6 +364,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
       denominator: null,
       provenance: 'jobs',
       availability: 'measured',
+      freshness: 'live',
+      coverage: 'lower_bound',
       caveats: ['Jobs are deleted when they expire, so only jobs still kept are counted'],
     }),
   ),
@@ -323,6 +378,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
       denominator: null,
       provenance: 'event_deliveries',
       availability: 'measured',
+      freshness: 'live',
+      coverage: 'lower_bound',
       caveats: ['Unavailable while MCP Events are off; deliveries are pruned after they finish'],
     }),
   ),
@@ -334,6 +391,8 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'artifacts',
     availability: 'measured',
+    freshness: 'live',
+    coverage: 'lower_bound',
     caveats: ['Artifacts are removed after they expire, so only artifacts still kept are counted'],
   },
   {
@@ -344,13 +403,98 @@ export const USAGE_MEASURES: readonly UsageMeasure[] = [
     denominator: null,
     provenance: 'artifacts',
     availability: 'measured',
+    freshness: 'live',
+    coverage: 'lower_bound',
     caveats: ['Artifacts are removed after they expire, so only artifacts still kept are counted'],
   },
+  {
+    id: 'overhead.audit_records',
+    unit: 'count',
+    counts: 'audit record',
+    description:
+      'Audit and diagnostic records written for the owner in the window: the storage the security audit and local diagnostics add',
+    denominator: null,
+    provenance: 'audit_events',
+    availability: 'measured',
+    freshness: 'live',
+    coverage: 'lower_bound',
+    caveats: [AUDIT_BEST_EFFORT, 'Diagnostic records are kept only for the diagnostic retention'],
+  },
+  {
+    id: 'overhead.stored_trace_bytes',
+    unit: 'bytes',
+    counts: 'byte',
+    description:
+      "Bytes of the span lists of the owner's locally stored traces started in the window: the storage local trace recording adds",
+    denominator: null,
+    provenance: 'trace_summaries',
+    availability: 'measured',
+    freshness: 'after_response',
+    coverage: 'lower_bound',
+    caveats: [
+      'Only traces still kept are counted: the per-owner cap and the trace retention remove older ones',
+      'Unavailable while local traces are off',
+    ],
+  },
+  unavailable(
+    'overhead.instrumentation_ms',
+    'ms',
+    null,
+    'Time spent recording spans and audit records. Not recorded: the gateway does not time its own instrumentation',
+  ),
+  unavailable(
+    'overhead.otlp_export',
+    'count',
+    'OTLP export request',
+    'OTLP export requests and bytes sent to the collector. Not attributable: the exporter counts per process across every owner and keeps nothing durable, so no owner share exists; the collector bills the operator directly',
+  ),
+  ...(['input', 'output', 'cache', 'reasoning'] as const).map((kind) =>
+    unavailable(
+      `tokens.${kind}`,
+      'count',
+      `${kind} token`,
+      `Provider ${kind} tokens. Not recorded: no upstream tool result and no gateway record carries authoritative token counts, and the gateway makes no model call, so tokens are never inferred`,
+    ),
+  ),
+  unavailable(
+    'routing.decisions',
+    'count',
+    'routing decision',
+    'Decision Layer model routing decisions. Unavailable: this gateway has no Decision Layer and receives no routing records',
+  ),
+  unavailable(
+    'routing.fallbacks',
+    'count',
+    'model fallback',
+    'Decision Layer model fallbacks. Unavailable: this gateway has no Decision Layer and receives no routing records',
+  ),
   unavailable(
     'cost.attributed',
     'currency',
     null,
-    'Cost of the window. Unknown: the gateway receives no provider usage (tokens, model, billed amount) and documents no infrastructure rate, so no cost is attributed, estimated or reported as zero',
+    'Measured or billed cost of the window, provider and model usage included. Unknown: the gateway receives no provider usage (tokens, model, billed amount) and no bill, so no cost is attributed or reported as zero. See cost.infrastructure_estimate for the estimate from operator rates',
+  ),
+  {
+    id: 'cost.infrastructure_estimate',
+    unit: 'currency',
+    counts: null,
+    description:
+      "Estimate of the owner's infrastructure cost in the window: each rate of the operator's rate card (USAGE_RATE_CARD) times the measured figure it prices, summed. An estimate with the rate card's currency and version, never a bill; null when no rate card is configured or nothing it prices was measured",
+    denominator: null,
+    provenance: 'rate_card',
+    availability: 'estimated',
+    freshness: 'live',
+    coverage: 'estimate',
+    caveats: [
+      'Inherits the coverage of every figure it prices, so it is a lower bound whenever one of them is',
+      'Provider and model cost are never part of it',
+    ],
+  },
+  unavailable(
+    'cost.per_accepted_task',
+    'currency',
+    null,
+    'Cost per accepted task. Unavailable: it needs authoritative task acceptance (Project Tasks) and measured cost, and the gateway has neither',
   ),
 ];
 
@@ -416,13 +560,18 @@ export const USAGE_EVENTS: readonly UsageEvent[] = [
     name: '*',
     source: 'audit_events',
     fields: ['at', 'outcome', 'detail.code', 'detail.reason'],
-    measures: ['audit.errors', 'audit.denials'],
+    measures: ['audit.errors', 'audit.denials', 'overhead.audit_records'],
   },
   {
     name: 'trace_summaries',
     source: 'trace_summaries',
-    fields: ['started_at', 'root span mcp.method.name', 'root span gen_ai.tool.name'],
-    measures: ['requests.stored_traces', 'tools.search.stored_traces', 'tools.inspect.stored_traces'],
+    fields: ['started_at', 'root span mcp.method.name', 'root span gen_ai.tool.name', 'byte length of spans'],
+    measures: [
+      'requests.stored_traces',
+      'tools.search.stored_traces',
+      'tools.inspect.stored_traces',
+      'overhead.stored_trace_bytes',
+    ],
   },
   {
     name: 'jobs',
@@ -441,6 +590,12 @@ export const USAGE_EVENTS: readonly UsageEvent[] = [
     source: 'artifacts',
     fields: ['created_at', 'size'],
     measures: ['artifacts.created', 'artifacts.bytes'],
+  },
+  {
+    name: 'USAGE_RATE_CARD',
+    source: 'rate_card',
+    fields: ['currency', 'version', 'rates'],
+    measures: ['cost.infrastructure_estimate'],
   },
 ];
 

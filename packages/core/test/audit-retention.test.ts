@@ -10,6 +10,7 @@ import {
   withoutPayloads,
 } from '../src/audit/audit.js';
 import type { Principal } from '../src/auth/verifier.js';
+import { parseConfig } from '../src/config.js';
 import { createGatewayModule, purgeExpiredGatewayData } from '../src/modules/gateway/index.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase } from '../src/store/sql.js';
@@ -139,6 +140,43 @@ describe('audit purge', () => {
     const module = createGatewayModule({ auditRetentionDays: 7, now: () => NOW });
     expect(await module.purgeExpired(db)).toMatchObject({ deleted: 1, complete: true });
     expect(await remaining(db, 'audit_events')).toEqual([NOW - 6 * DAY]);
+  });
+
+  it('uses AUDIT_RETENTION_DAYS and DIAGNOSTIC_RETENTION_DAYS from the environment, under any module option', async () => {
+    const env = {
+      MCP_RESOURCE_URL: 'https://mcp.example.com/mcp',
+      OAUTH_ISSUER: 'https://auth.example.com',
+      MODULES: 'gateway',
+      AUDIT_RETENTION_DAYS: '7',
+      DIAGNOSTIC_RETENTION_DAYS: '2',
+    };
+    const config = parseConfig(env, { version: '1' });
+    const db = await freshDb();
+    await seed(db, [NOW - 8 * DAY, NOW - 6 * DAY]);
+    // A diagnostic row three days old: kept by the audit retention, removed by the diagnostic one.
+    await db
+      .prepare(
+        `INSERT INTO audit_events (id, at, subject, client_id, principal_kind, action, target, outcome, detail, retention_class)
+         VALUES ('diag', ?, 'u', 'c', 'user', 'gateway.connection.test', NULL, 'error', NULL, 'diagnostic')`,
+      )
+      .bind(NOW - 3 * DAY)
+      .run();
+    // The scheduled run reads the same windows, with the same statements as before.
+    const result = await createGatewayModule({ now: () => NOW }).runScheduled({
+      config,
+      db,
+      audit: sqlAuditSink(db),
+      authenticate: async () => new Response(null, { status: 401 }),
+    });
+    expect(result.purge).toMatchObject({ deleted: 2, complete: true });
+    expect(await remaining(db, 'audit_events')).toEqual([NOW - 6 * DAY]);
+
+    // A module option still wins over the environment.
+    const kept = await freshDb();
+    await seed(kept, [NOW - 8 * DAY, NOW - 6 * DAY]);
+    const module = createGatewayModule({ auditRetentionDays: 30, now: () => NOW });
+    expect(await module.purgeExpired(kept, config)).toMatchObject({ deleted: 0, complete: true });
+    expect(await createGatewayModule({ now: () => NOW }).purgeExpired(kept, config)).toMatchObject({ deleted: 1 });
   });
 
   it('prepares the schema itself, so a cron run on a new database succeeds', async () => {

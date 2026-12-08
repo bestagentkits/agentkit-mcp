@@ -18,13 +18,23 @@ import {
   sealedUsageCursorCodec,
 } from '../../observability/cursor.js';
 import { DIAGNOSTICS_SCHEMA } from '../../observability/envelope.js';
+import { productAnalyticsPreview, productAnalyticsState } from '../../observability/product-analytics.js';
 import {
   createObservabilityService,
   ObservabilityQueryError,
   type ObservabilityService,
 } from '../../observability/query-service.js';
 import { createTraceQueryService, type TraceQueryService } from '../../observability/trace-query.js';
-import { TraceId, TracePage, TraceSearchQuery, TraceView } from '../../observability/trace-views.js';
+import {
+  MAX_TRACES_PER_OWNER,
+  TRACE_RETENTION_DAYS,
+  TraceId,
+  TracePage,
+  type TraceSampling,
+  TraceSearchQuery,
+  TraceView,
+  traceSamplingOf,
+} from '../../observability/trace-views.js';
 import { createUsageService, type UsageService, usageReportUnits } from '../../observability/usage-query.js';
 import {
   TelemetryControls,
@@ -54,6 +64,12 @@ import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { type AttentionInbox, createAttentionInbox } from './attention-inbox.js';
 import { listRuleSettings } from './attention-settings.js';
 import type { GatewayContext } from './context.js';
+import {
+  DEFAULT_AUDIT_RETENTION_DAYS,
+  DEFAULT_DIAGNOSTIC_RETENTION_DAYS,
+  MAX_AUDIT_RETENTION_DAYS,
+  MIN_AUDIT_RETENTION_DAYS,
+} from './limits.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { auditRateLimited, type RateLimitRefusal, rateLimitedToolResult } from './rate-limit.js';
 
@@ -101,17 +117,61 @@ export function observabilityFor(ctx: GatewayContext, retention: RetentionWindow
     eventsEnabled: ctx.config.mcpEventsEnabled,
     ...(ctx.traceStore ? { localTraces: ctx.traceStore } : {}),
     ...(ctx.telemetry ? { exporter: ctx.telemetry } : {}),
+    traceSampling: traceSamplingOf(ctx.config),
   });
 }
 
 /** The Trace Explorer over this gateway's stored traces, with cursors sealed by its keyring. */
 export function tracesFor(ctx: GatewayContext): TraceQueryService {
-  return createTraceQueryService({ db: ctx.db, now: ctx.now, cursors: sealedTraceCursorCodec(ctx.vault) });
+  return createTraceQueryService({
+    db: ctx.db,
+    now: ctx.now,
+    cursors: sealedTraceCursorCodec(ctx.vault),
+    sampling: traceSamplingOf(ctx.config),
+  });
+}
+
+/** Each local diagnostics retention and quota setting, with the value in force and its bounds. */
+function diagnosticSettings(
+  retention: RetentionWindows,
+  sampling: TraceSampling,
+): TelemetryControls['localDiagnostics']['settings'] {
+  return [
+    {
+      name: 'AUDIT_RETENTION_DAYS',
+      value: retention.auditRetentionDays,
+      default: DEFAULT_AUDIT_RETENTION_DAYS,
+      min: MIN_AUDIT_RETENTION_DAYS,
+      max: MAX_AUDIT_RETENTION_DAYS,
+    },
+    {
+      name: 'DIAGNOSTIC_RETENTION_DAYS',
+      value: retention.diagnosticRetentionDays,
+      default: Math.min(DEFAULT_DIAGNOSTIC_RETENTION_DAYS, retention.auditRetentionDays),
+      min: MIN_AUDIT_RETENTION_DAYS,
+      max: retention.auditRetentionDays,
+    },
+    {
+      name: 'LOCAL_TRACE_RETENTION_DAYS',
+      value: sampling.retentionDays,
+      default: TRACE_RETENTION_DAYS,
+      min: 1,
+      max: TRACE_RETENTION_DAYS,
+    },
+    {
+      name: 'LOCAL_TRACE_MAX_PER_OWNER',
+      value: sampling.maxTracesPerOwner,
+      default: MAX_TRACES_PER_OWNER,
+      min: 1,
+      max: MAX_TRACES_PER_OWNER,
+    },
+  ];
 }
 
 /** Usage analytics of the caller, computed on read from this gateway's own records of that owner. */
 export function usageFor(ctx: GatewayContext, retention: RetentionWindows): UsageService {
   const status = observabilityFor(ctx, retention);
+  const sampling = traceSamplingOf(ctx.config);
   return createUsageService({
     db: ctx.db,
     now: ctx.now,
@@ -120,6 +180,13 @@ export function usageFor(ctx: GatewayContext, retention: RetentionWindows): Usag
     diagnosticRetentionDays: retention.diagnosticRetentionDays,
     eventsEnabled: ctx.config.mcpEventsEnabled,
     localTraces: ctx.traceStore !== undefined,
+    traceRetentionDays: sampling.retentionDays,
+    diagnosticSettings: diagnosticSettings(retention, sampling),
+    rateCard: ctx.config.usageRateCard,
+    productAnalytics: () => ({
+      ...productAnalyticsState(ctx.config),
+      preview: productAnalyticsPreview(ctx.config, ctx.now()),
+    }),
     telemetryStatus: () => status.telemetryStatus(),
   });
 }
@@ -368,7 +435,9 @@ export function registerObservabilityTools(
         'executions, successes, tool errors, failures, refusals and approvals (meta and direct), upstream time ' +
         'percentiles when enough calls support them, error codes, top tools with an other bucket, daily counts, jobs, ' +
         'MCP Events deliveries, artifact bytes and sampled request counts. Every figure states its unit, source, ' +
-        'freshness and coverage; a figure the gateway does not record is null, never 0, and cost stays unknown. Pass ' +
+        'freshness and coverage; a figure the gateway does not record is null, never 0. Cost is an estimate from the ' +
+        "operator's infrastructure rate card when one is configured (never a bill), else unknown; provider token cost " +
+        'is always unknown. Pass ' +
         'compare: previous to compare with the window before. Measures are defined by observability_get_usage_dictionary. ' +
         'Costs 3 observability query units per started week of the window, plus 1 per week compared.',
       inputSchema: UsageQuery,
@@ -437,8 +506,9 @@ export function registerObservabilityTools(
       title: 'Telemetry controls',
       description:
         'Show the three telemetry controls in one view: local diagnostics and audit (always on) with their retention ' +
-        'and quotas, the operator-configured OTLP export per signal, and product analytics, which is off and absent. ' +
-        'Settings are operator environment only; nothing here changes them.',
+        'and quotas, the operator-configured OTLP export per signal, and the optional product analytics contribution, ' +
+        'off unless the operator opted in and never sent (no receiver exists), with a preview of its aggregate-only ' +
+        'payload; plus the infrastructure rate card. Settings are operator environment only; nothing here changes them.',
       inputSchema: z.object({}).strict(),
       outputSchema: TelemetryControls,
       annotations: DISCOVERY_ANNOTATIONS,

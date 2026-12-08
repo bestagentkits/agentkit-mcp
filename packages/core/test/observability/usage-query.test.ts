@@ -1,8 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { parseConfig } from '../../src/config.js';
 import { sealedUsageCursorCodec } from '../../src/observability/cursor.js';
+import { productAnalyticsPreview, productAnalyticsState } from '../../src/observability/product-analytics.js';
 import { ObservabilityQueryError } from '../../src/observability/query-service.js';
+import type { UsageRateCard } from '../../src/observability/usage-cost.js';
+import { RATEABLE_MEASURES } from '../../src/observability/usage-cost.js';
 import {
   minSampleFor,
   USAGE_EVENTS,
@@ -48,6 +52,21 @@ const TELEMETRY: TelemetryStatus = {
     retentionDays: 7,
   },
 };
+
+const CONFIG = parseConfig(
+  { MCP_RESOURCE_URL: 'https://mcp.example.com/mcp', OAUTH_ISSUER: 'https://auth.example.com', MODULES: 'gateway' },
+  { version: '1.4.0' },
+);
+
+const RATE_CARD = {
+  currency: 'USD',
+  version: '2026-12',
+  rates: [
+    { measure: 'tools.invoke.executed', unitRate: 0.001 },
+    { measure: 'artifacts.bytes', unitRate: 0.000001 },
+    { measure: 'events.deliveries.delivered', unitRate: 0.5 },
+  ],
+} as const satisfies UsageRateCard;
 
 interface Row {
   subject?: string;
@@ -135,6 +154,11 @@ async function setup(overrides: Partial<UsageServiceOptions> = {}) {
     eventsEnabled: false,
     localTraces: false,
     telemetryStatus: () => TELEMETRY,
+    productAnalytics: () => ({
+      ...productAnalyticsState(CONFIG),
+      preview: productAnalyticsPreview(CONFIG, NOW),
+    }),
+    diagnosticSettings: [{ name: 'AUDIT_RETENTION_DAYS', value: 90, default: 90, min: 1, max: 3650 }],
     ...overrides,
   });
   return {
@@ -187,6 +211,42 @@ describe('usage data dictionary', () => {
     }
   });
 
+  it('states the provenance, freshness and coverage of every measure consistently', () => {
+    for (const measure of USAGE_MEASURES) {
+      const expected = {
+        unavailable: { coverage: ['none'], freshness: ['not_applicable'] },
+        sampled: { coverage: ['sample'], freshness: ['after_response'] },
+        estimated: { coverage: ['estimate'], freshness: ['live'] },
+        measured: { coverage: ['complete', 'lower_bound'], freshness: ['live', 'after_response'] },
+      }[measure.availability];
+      expect(expected.coverage, measure.id).toContain(measure.coverage);
+      expect(expected.freshness, measure.id).toContain(measure.freshness);
+      // A figure that can miss activity says why.
+      if (measure.coverage === 'lower_bound') expect(measure.caveats.length, measure.id).toBeGreaterThan(0);
+      if (measure.availability === 'estimated') expect(measure.provenance).toBe('rate_card');
+    }
+    // Decision Layer routing and provider tokens are listed, and unavailable rather than zero.
+    for (const id of [
+      'routing.decisions',
+      'routing.fallbacks',
+      'tokens.input',
+      'tokens.output',
+      'tokens.cache',
+      'tokens.reasoning',
+    ]) {
+      expect(USAGE_MEASURES.find((measure) => measure.id === id)).toMatchObject({
+        availability: 'unavailable',
+        coverage: 'none',
+      });
+    }
+    // Every rateable measure is a measured count or byte figure.
+    for (const id of RATEABLE_MEASURES) {
+      const measure = USAGE_MEASURES.find((entry) => entry.id === id);
+      expect(measure?.availability, id).toBe('measured');
+      expect(['count', 'bytes'], id).toContain(measure?.unit);
+    }
+  });
+
   it('is documented measure by measure in docs/usage-data-dictionary.md', () => {
     const doc = readFileSync(
       fileURLToPath(new URL('../../../../docs/usage-data-dictionary.md', import.meta.url)),
@@ -200,6 +260,8 @@ describe('usage data dictionary', () => {
       expect(cells[4], measure.id).toBe(measure.denominator === null ? '' : `\`${measure.denominator}\``);
       expect(cells[5], measure.id).toBe(measure.provenance);
       expect(cells[6], measure.id).toBe(measure.availability);
+      expect(cells[7], measure.id).toBe(measure.freshness);
+      expect(cells[8], measure.id).toBe(measure.coverage);
     }
   });
 
@@ -288,7 +350,19 @@ describe('usage rollups', () => {
   it('keeps unavailable apart from zero and never reports a cost', async () => {
     const { service } = await setup();
     const report = await service.report('user-1', { since: SINCE, until: UNTIL });
-    for (const measure of ['requests.total', 'tasks.accepted', 'cache.hits', 'cost.attributed']) {
+    for (const measure of [
+      'requests.total',
+      'tasks.accepted',
+      'cache.hits',
+      'cost.attributed',
+      'cost.per_accepted_task',
+      'overhead.instrumentation_ms',
+      'overhead.otlp_export',
+      'tokens.input',
+      'tokens.reasoning',
+      'routing.decisions',
+      'routing.fallbacks',
+    ]) {
       expect(fig(report, measure)).toMatchObject({
         value: null,
         availability: 'unavailable',
@@ -310,8 +384,19 @@ describe('usage rollups', () => {
     expect(value(report, 'tools.invoke.success_rate')).toBeNull();
     expect(fig(report, 'tools.invoke.attempted')).toMatchObject({ value: 0, availability: 'measured' });
     expect(report.cost).toEqual(
-      expect.objectContaining({ status: 'unknown', amount: null, currency: null, basis: null }),
+      expect.objectContaining({ status: 'unknown', amount: null, currency: null, basis: null, lines: [] }),
     );
+    expect(report.cost.providerUsage.status).toBe('unknown');
+    // No rate card: no estimate, and it says so.
+    expect(fig(report, 'cost.infrastructure_estimate')).toMatchObject({
+      value: null,
+      availability: 'unavailable',
+      coverage: { complete: false, reasons: ['not_configured'] },
+    });
+    expect(fig(report, 'overhead.stored_trace_bytes')).toMatchObject({
+      value: null,
+      coverage: { reasons: ['feature_off'] },
+    });
     expect(report.partialReasons).toContain('feature_off');
 
     const { service: on } = await setup({ eventsEnabled: true, localTraces: true });
@@ -413,6 +498,99 @@ describe('usage rollups', () => {
     expect(value(report, 'requests.stored_traces')).toBe(4);
     expect(value(report, 'tools.search.stored_traces')).toBe(1);
     expect(value(report, 'tools.inspect.stored_traces')).toBe(1);
+    // Storage overhead: the byte length of the owner's stored span lists, never another owner's.
+    const ownBytes = traces
+      .filter(([, owner]) => owner === 'user-1')
+      .reduce((sum, [, , spans]) => sum + new TextEncoder().encode(spans).length, 0);
+    expect(fig(report, 'overhead.stored_trace_bytes')).toMatchObject({
+      value: ownBytes,
+      unit: 'bytes',
+      availability: 'measured',
+      freshness: 'after_response',
+      coverage: { complete: false, reasons: ['expires'] },
+    });
+  });
+
+  it('counts every audit record of the owner as audit overhead', async () => {
+    const { db, service } = await setup();
+    await insert(db, [
+      call('echo', 'success'),
+      { action: 'gateway.connection.test', outcome: 'error', detail: { code: 'unreachable' } },
+      { action: 'gateway.policy.create', outcome: 'success' },
+      { subject: 'user-2', outcome: 'success' },
+      call('echo', 'success', {}, { at: NOW - 5 * DAY }),
+    ]);
+    const report = await service.report('user-1', { since: SINCE, until: UNTIL });
+    expect(fig(report, 'overhead.audit_records')).toMatchObject({ value: 3, availability: 'measured' });
+  });
+});
+
+describe('usage cost attribution', () => {
+  it('estimates infrastructure cost from the rate card and the measured figures, labelled with its version', async () => {
+    const { db, service } = await setup({ rateCard: RATE_CARD, eventsEnabled: true });
+    await insert(db, [
+      call('echo', 'success', { durationMs: 10 }),
+      call('echo', 'error', { upstreamError: true, durationMs: 10 }),
+      call('echo', 'denied', { reason: 'policy_denied' }),
+    ]);
+    await db
+      .prepare(
+        `INSERT INTO artifacts (id, owner, client_id, mime_type, size, origin, status, sealed_meta, ttl_ms, created_at, updated_at, expires_at)
+         VALUES ('f1', 'user-1', 'c', 'text/plain', 2000, 'upload', 'ready', 'x', 1000, ?, ?, ?)`,
+      )
+      .bind(NOW - HOUR, NOW - HOUR, NOW + DAY)
+      .run();
+    const report = UsageReport.parse(await service.report('user-1', { since: SINCE, until: UNTIL }));
+    expect(report.cost).toMatchObject({
+      status: 'estimate',
+      currency: 'USD',
+      basis: 'estimate',
+      rateVersion: '2026-12',
+      // Artifacts expire, so the estimate is a lower bound.
+      complete: false,
+      providerUsage: { status: 'unknown' },
+    });
+    // Two executed calls (the denied one never ran), 2000 bytes, no delivery.
+    expect(report.cost.lines).toEqual([
+      { measure: 'tools.invoke.executed', quantity: 2, unitRate: 0.001, amount: 0.002 },
+      { measure: 'artifacts.bytes', quantity: 2000, unitRate: 0.000001, amount: 0.002 },
+      { measure: 'events.deliveries.delivered', quantity: 0, unitRate: 0.5, amount: 0 },
+    ]);
+    expect(report.cost.amount).toBe(0.004);
+    expect(fig(report, 'cost.infrastructure_estimate')).toMatchObject({
+      value: 0.004,
+      unit: 'currency',
+      availability: 'estimated',
+      provenance: 'rate_card',
+      coverage: { complete: false, reasons: ['expires'] },
+    });
+    // Provider cost is never part of it, and the attributed (billed) cost stays unknown.
+    expect(value(report, 'cost.attributed')).toBeNull();
+  });
+
+  it('keeps cost unknown, not zero, when nothing the rate card prices is measured', async () => {
+    const card: UsageRateCard = {
+      currency: 'EUR',
+      version: 'v1',
+      rates: [{ measure: 'events.deliveries.delivered', unitRate: 1 }],
+    };
+    const { service } = await setup({ rateCard: card, eventsEnabled: false });
+    const report = await service.report('user-1', { since: SINCE, until: UNTIL });
+    expect(report.cost).toMatchObject({
+      status: 'unknown',
+      amount: null,
+      currency: null,
+      basis: null,
+      rateVersion: null,
+    });
+    expect(report.cost.lines).toEqual([
+      { measure: 'events.deliveries.delivered', quantity: null, unitRate: 1, amount: null },
+    ]);
+    expect(fig(report, 'cost.infrastructure_estimate')).toMatchObject({
+      value: null,
+      availability: 'unavailable',
+      coverage: { reasons: ['feature_off'] },
+    });
   });
 });
 
@@ -674,13 +852,67 @@ describe('telemetry controls', () => {
     });
     expect(controls.productAnalytics).toMatchObject({
       enabled: false,
+      optedIn: false,
       receiver: null,
       outboundCalls: false,
-      configurable: false,
+      configurable: true,
+      setting: 'PRODUCT_ANALYTICS_OPT_IN',
+      reason: 'not_opted_in',
     });
+    expect(controls.localDiagnostics.settings).toEqual([
+      { name: 'AUDIT_RETENTION_DAYS', value: 90, default: 90, min: 1, max: 3650 },
+    ]);
+    expect(controls.costAttribution).toEqual({ setting: 'USAGE_RATE_CARD', rateCard: null, providerUsage: 'unknown' });
+    expect(controls.otlpExport).toMatchObject({ enabled: false });
     expect(controls.otlpExport.traces.exporting).toBe(false);
     expect(controls.changes.api).toBeNull();
     const text = JSON.stringify(controls);
     for (const key of ['stored', 'sampledOut', 'skipped', 'sent', 'queued']) expect(text).not.toContain(`"${key}"`);
+  });
+
+  it('reports an opted-in deployment as sending nothing, with an aggregate-only preview and the rate card', async () => {
+    const config = parseConfig(
+      {
+        MCP_RESOURCE_URL: 'https://mcp.example.com/mcp',
+        OAUTH_ISSUER: 'https://auth.example.com',
+        MODULES: 'gateway',
+        PRODUCT_ANALYTICS_OPT_IN: 'true',
+        OBSERVABILITY_ENABLED: 'true',
+      },
+      { version: '1.4.0' },
+    );
+    const { service } = await setup({
+      rateCard: RATE_CARD,
+      productAnalytics: () => ({ ...productAnalyticsState(config), preview: productAnalyticsPreview(config, NOW) }),
+    });
+    const controls = TelemetryControls.parse(service.controls());
+    expect(controls.productAnalytics).toMatchObject({
+      enabled: false,
+      optedIn: true,
+      receiver: null,
+      outboundCalls: false,
+      reason: 'no_receiver',
+    });
+    expect(controls.productAnalytics.preview).toEqual({
+      schema: 'product-analytics/v1',
+      week: '2026-11-30',
+      gatewayVersion: '1.4.0',
+      features: {
+        observability: true,
+        console: false,
+        mcpApps: false,
+        mcpEvents: false,
+        mcpTasks: false,
+        artifacts: false,
+        skillLibrary: false,
+        otlpExport: false,
+      },
+      volume: { toolCalls: null, connections: null, activeOwners: null },
+    });
+    expect(controls.costAttribution.rateCard).toEqual({
+      currency: 'USD',
+      version: '2026-12',
+      rates: RATE_CARD.rates.map((rate) => ({ ...rate })),
+    });
   });
 });

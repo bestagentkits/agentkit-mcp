@@ -1,5 +1,12 @@
 /** Runtime-agnostic gateway configuration. Adapters (Workers, Node) build it from their environment. */
+import {
+  DEFAULT_AUDIT_RETENTION_DAYS,
+  MAX_AUDIT_RETENTION_DAYS,
+  MIN_AUDIT_RETENTION_DAYS,
+} from './modules/gateway/limits.js';
 import { assertPublicUrl, DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from './net/destination-policy.js';
+import { MAX_TRACES_PER_OWNER, TRACE_RETENTION_DAYS } from './observability/trace-views.js';
+import { parseUsageRateCard, type UsageRateCard } from './observability/usage-cost.js';
 import { normalizeBaseUrl, SKILLX_DEFAULT_BASE_URL } from './skillx/client.js';
 import { SkillxError } from './skillx/errors.js';
 import { checkPublisher, checkReservedAlias } from './skillx/identity.js';
@@ -135,6 +142,37 @@ export interface GatewayConfig {
    * `OTEL_METRICS_EXPORTER` and `OTEL_LOGS_EXPORTER`). Absent means telemetry is off, the default.
    */
   otlp?: OtlpConfig;
+  /**
+   * `AUDIT_RETENTION_DAYS`: days the scheduled purge keeps security audit records (and recorded
+   * payloads), from {@link MIN_AUDIT_RETENTION_DAYS} to {@link MAX_AUDIT_RETENTION_DAYS}. Absent
+   * means the gateway default (90). A `createGatewayModule` option overrides it.
+   */
+  auditRetentionDays?: number;
+  /**
+   * `DIAGNOSTIC_RETENTION_DAYS`: days the purge keeps diagnostic records, from 1 to the audit
+   * retention. Absent means the gateway default (7, never more than the audit retention).
+   */
+  diagnosticRetentionDays?: number;
+  /**
+   * `LOCAL_TRACE_RETENTION_DAYS`: days a locally stored trace is kept, from 1 to
+   * {@link TRACE_RETENTION_DAYS}; absent means that default. Enforced by each trace write.
+   */
+  localTraceRetentionDays?: number;
+  /**
+   * `LOCAL_TRACE_MAX_PER_OWNER`: most traces stored per owner, from 1 to
+   * {@link MAX_TRACES_PER_OWNER}; absent means that default. Enforced by each trace write.
+   */
+  localTraceMaxPerOwner?: number;
+  /**
+   * `USAGE_RATE_CARD`: the operator's infrastructure rate card the usage reports estimate cost
+   * from. Absent means no estimate: cost stays unknown.
+   */
+  usageRateCard?: UsageRateCard;
+  /**
+   * `PRODUCT_ANALYTICS_OPT_IN`: the explicit operator opt-in to the first-party product analytics
+   * contribution. Off by default. No receiver exists yet, so nothing is sent either way.
+   */
+  productAnalyticsOptIn: boolean;
   /**
    * OpenTelemetry settings ignored while parsing (an unsupported `OTEL_*_EXPORTER` value, or `otlp`
    * without an endpoint), as the OpenTelemetry environment specification asks; reported by
@@ -336,6 +374,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     artifactTransferHosts: parseTransferHosts(env.ARTIFACTS_TRANSFER_HOSTS),
     fileTransferEnabled: parseBoolean(env, 'MCP_FILE_TRANSFER_ENABLED'),
     mcpAppsEnabled: parseBoolean(env, 'MCP_APPS_ENABLED'),
+    productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
     contributorApiUrl: '',
@@ -402,6 +441,9 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (refreshLimit !== undefined) config.scheduledRefreshLimit = refreshLimit;
   const runBudget = parseScheduledRunBudget(env.SCHEDULED_RUN_BUDGET);
   if (runBudget !== undefined) config.scheduledRunBudget = runBudget;
+  parseLocalDiagnostics(env, config);
+  const rateCard = parseUsageRateCard(env.USAGE_RATE_CARD);
+  if (rateCard) config.usageRateCard = rateCard;
   const telemetryNotices: string[] = [];
   const otlp = parseOtlp(env, telemetryNotices);
   if (otlp) config.otlp = otlp;
@@ -845,6 +887,52 @@ function parseScheduledRefreshLimit(raw: string | undefined): number | undefined
     throw new Error(`SCHEDULED_REFRESH_LIMIT must be a whole number from 1 to ${MAX_SCHEDULED_REFRESH_LIMIT}`);
   }
   return limit;
+}
+
+/** A whole number of days or items from `min` to `max`, or undefined when unset. */
+function parseBoundedInteger(
+  env: Record<string, string | undefined>,
+  key: string,
+  min: number,
+  max: number,
+  what: string,
+): number | undefined {
+  const value = env[key]?.trim();
+  if (value === undefined || value === '') return undefined;
+  const n = /^\d{1,6}$/.test(value) ? Number(value) : Number.NaN;
+  if (!(n >= min && n <= max)) throw new Error(`${key} must be a whole number of ${what} from ${min} to ${max}`);
+  return n;
+}
+
+/**
+ * Retention and quotas of the security audit and local diagnostics. Each bound keeps storage within
+ * what the purge and the trace writes already remove: the scheduled purge deletes by the retention
+ * horizons it is given (the same statements, never more), and every trace write enforces the trace
+ * retention and per-owner quota. Trace settings may only shorten or shrink the defaults.
+ */
+function parseLocalDiagnostics(env: Record<string, string | undefined>, config: GatewayConfig): void {
+  const audit = parseBoundedInteger(
+    env,
+    'AUDIT_RETENTION_DAYS',
+    MIN_AUDIT_RETENTION_DAYS,
+    MAX_AUDIT_RETENTION_DAYS,
+    'days',
+  );
+  if (audit !== undefined) config.auditRetentionDays = audit;
+  const auditDays = audit ?? DEFAULT_AUDIT_RETENTION_DAYS;
+  const diagnostic = parseBoundedInteger(env, 'DIAGNOSTIC_RETENTION_DAYS', 1, MAX_AUDIT_RETENTION_DAYS, 'days');
+  if (diagnostic !== undefined) {
+    if (diagnostic > auditDays) {
+      throw new Error(
+        `DIAGNOSTIC_RETENTION_DAYS must not exceed the audit retention (AUDIT_RETENTION_DAYS, ${auditDays} days)`,
+      );
+    }
+    config.diagnosticRetentionDays = diagnostic;
+  }
+  const traceDays = parseBoundedInteger(env, 'LOCAL_TRACE_RETENTION_DAYS', 1, TRACE_RETENTION_DAYS, 'days');
+  if (traceDays !== undefined) config.localTraceRetentionDays = traceDays;
+  const traceQuota = parseBoundedInteger(env, 'LOCAL_TRACE_MAX_PER_OWNER', 1, MAX_TRACES_PER_OWNER, 'traces');
+  if (traceQuota !== undefined) config.localTraceMaxPerOwner = traceQuota;
 }
 
 function parsePositiveInteger(
