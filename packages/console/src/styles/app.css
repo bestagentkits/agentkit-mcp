@@ -213,7 +213,7 @@ input,
 textarea {
   min-height: var(--ak-control-height);
   padding: 0 var(--ak-space-3);
-  border: 1px solid var(--ak-color-border-strong);
+  border: 1px solid var(--ak-color-border-input);
   border-radius: var(--ak-radius-md);
   background-color: var(--ak-color-surface);
   font-size: var(--ak-text-sm);
@@ -263,7 +263,8 @@ textarea:hover {
 select:focus-visible,
 input:focus-visible,
 textarea:focus-visible {
-  outline: none;
+  outline: var(--ak-focus-width) solid transparent;
+  outline-offset: 0;
   border-color: var(--ak-color-focus);
   box-shadow: 0 0 0 3px var(--ak-color-accent-soft);
 }
@@ -311,12 +312,6 @@ textarea::placeholder {
   align-items: center;
   gap: var(--ak-space-2);
   min-height: var(--ak-control-height);
-}
-
-.field-inline {
-  flex-direction: row;
-  align-items: center;
-  gap: var(--ak-space-2);
 }
 
 .field-wide {
@@ -470,7 +465,7 @@ summary:hover {
   width: 1.75rem;
   height: 1.75rem;
   border-radius: var(--ak-radius-md);
-  background: var(--ak-gradient-brand);
+  background: var(--ak-gradient-cta);
   color: var(--ak-color-on-cta);
   font-size: var(--ak-text-xs);
   font-weight: var(--ak-weight-bold);

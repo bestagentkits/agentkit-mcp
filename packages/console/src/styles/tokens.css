@@ -20,7 +20,6 @@
   --ak-text-md: 1rem;
   --ak-text-lg: 1.125rem;
   --ak-text-xl: 1.5rem;
-  --ak-text-2xl: 1.75rem;
   --ak-leading: 1.5;
   --ak-leading-tight: 1.25;
   --ak-weight-medium: 500;
@@ -46,9 +45,7 @@
   --ak-control-height-lg: 2.75rem;
   --ak-sidebar-width: 15rem;
   --ak-topbar-height: 3.5rem;
-  --ak-content-max: 80rem;
   --ak-duration-fast: 150ms;
-  --ak-duration-normal: 250ms;
   --ak-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ak-gradient-brand: linear-gradient(135deg, #437ba4 0%, #7cb9ea 100%);
   --ak-gradient-cta: linear-gradient(135deg, #356a93 0%, #437ba4 100%);
@@ -60,6 +57,7 @@
   --ak-color-surface-muted: #f4f4f5;
   --ak-color-border: #e4e4e7;
   --ak-color-border-strong: #d4d4d8;
+  --ak-color-border-input: #8a8a93;
   --ak-color-text: #111113;
   --ak-color-text-muted: #52525b;
   --ak-color-accent: #356a93;
@@ -95,6 +93,7 @@
     --ak-color-surface-muted: #1c1c1f;
     --ak-color-border: #2a2a2e;
     --ak-color-border-strong: #3f3f46;
+    --ak-color-border-input: #71717a;
     --ak-color-text: #fafafa;
     --ak-color-text-muted: #a1a1aa;
     --ak-color-accent: #7cb9ea;
@@ -129,6 +128,7 @@
   --ak-color-surface-muted: #1c1c1f;
   --ak-color-border: #2a2a2e;
   --ak-color-border-strong: #3f3f46;
+  --ak-color-border-input: #71717a;
   --ak-color-text: #fafafa;
   --ak-color-text-muted: #a1a1aa;
   --ak-color-accent: #7cb9ea;

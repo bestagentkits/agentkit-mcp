@@ -22,7 +22,7 @@ import { applyTheme, readTheme, THEME_CHOICES, type ThemeChoice } from './theme.
 
 const MANAGE = 'mcp:manage';
 
-const THEME_LABELS: Record<ThemeChoice, string> = { system: 'System theme', light: 'Light', dark: 'Dark' };
+const THEME_LABELS: Record<ThemeChoice, string> = { system: 'System', light: 'Light', dark: 'Dark' };
 const READ = 'observability:read';
 
 /** One navigation entry and the authority it needs. */
