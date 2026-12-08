@@ -328,6 +328,8 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     : undefined;
   /** Refreshes in flight or just settled, keyed by a digest of the refresh token they used. */
   const refreshes = new Map<string, { outcome: Promise<RefreshOutcome>; until: number }>();
+  /** Digests of refresh tokens given back in the last {@link REFRESH_SHARE_MS}. */
+  const revokedRefreshes = new Map<string, { until: number }>();
 
   const secure = (c: Context, cache: string) => {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) c.header(name, value);
@@ -378,21 +380,49 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
   const refreshRequired = (c: Context) =>
     fail(c, 401, 'session_refresh_required', 'Renew the console session, then retry');
 
+  /** Hex SHA-256 of a refresh token: how the isolate's refresh bookkeeping names it. */
+  async function digestOf(refreshToken: string): Promise<string> {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(refreshToken)));
+    return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  /** Drops expired entries of a bounded map keyed by digest, then the oldest past the bound. */
+  function prune<V extends { until: number }>(map: Map<string, V>, clock: number): void {
+    for (const [k, entry] of map) if (entry.until <= clock) map.delete(k);
+    while (map.size >= MAX_SHARED_REFRESHES) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  /**
+   * Marks a refresh token as given back (sign-out, a replaced session), so no shared refresh outcome
+   * holding it is handed to a copied, older cookie, and forgets the outcome keyed by it.
+   */
+  async function forget(refreshToken: string): Promise<void> {
+    const key = await digestOf(refreshToken);
+    const clock = Date.now();
+    prune(revokedRefreshes, clock);
+    revokedRefreshes.set(key, { until: clock + REFRESH_SHARE_MS });
+    refreshes.delete(key);
+  }
+
   /** One refresh per refresh token, shared by every request presenting it for a short while. */
   async function sharedRefresh(session: ConsoleSession): Promise<RefreshOutcome> {
-    const digest = new Uint8Array(
-      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(session.refreshToken ?? '')),
-    );
-    const key = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const key = await digestOf(session.refreshToken ?? '');
     const clock = Date.now();
     const shared = refreshes.get(key);
-    if (shared && shared.until > clock) return shared.outcome;
-    for (const [k, entry] of refreshes) if (entry.until <= clock) refreshes.delete(k);
-    while (refreshes.size >= MAX_SHARED_REFRESHES) {
-      const oldest = refreshes.keys().next().value;
-      if (oldest === undefined) break;
-      refreshes.delete(oldest);
+    if (shared && shared.until > clock) {
+      const outcome = await shared.outcome;
+      // The renewed session was signed out (or replaced) since: a copied older cookie gets nothing.
+      if (typeof outcome === 'object' && outcome.session.refreshToken) {
+        const renewedKey = await digestOf(outcome.session.refreshToken);
+        if ((revokedRefreshes.get(renewedKey)?.until ?? 0) > Date.now()) return 'ended';
+      }
+      return outcome;
     }
+    prune(refreshes, clock);
     const outcome = refresh(session);
     refreshes.set(key, { outcome, until: clock + REFRESH_SHARE_MS });
     // An unavailable server is asked again by the next request rather than remembered.
@@ -418,20 +448,32 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       if (error instanceof ConsoleAuthorizationError && error.kind === 'unavailable') return 'unavailable';
       return 'ended';
     }
-    if (tokens.accessToken.length > CONSOLE_MAX_TOKEN_LENGTH) return 'ended';
+    // From here the old refresh token is spent: any refusal gives the new grant back, since the
+    // cookie that would hold it is cleared.
+    const live = tokens.refreshToken ?? session.refreshToken;
+    const end = async (reason: string): Promise<RefreshOutcome> => {
+      logFailure('console', 'session_refresh_rejected', new Error(reason));
+      await authorization.revoke(live);
+      await forget(live);
+      return 'ended';
+    };
+    if (tokens.accessToken.length > CONSOLE_MAX_TOKEN_LENGTH) return end('token_too_large');
     const principal = await verify(tokens.accessToken);
-    if ('error' in principal) return principal.status === 503 ? 'unavailable' : 'ended';
-    if (principal.subject !== session.subject || ruleRefusal(principal)) return 'ended';
+    if ('error' in principal) return end(principal.error);
+    if (principal.subject !== session.subject) return end('subject_changed');
+    if (principal.clientId !== session.clientId) return end('client_changed');
+    const refusal = ruleRefusal(principal);
+    if (refusal) return end(refusal.error);
+    if (principal.expiresAt - now() <= CONSOLE_REFRESH_MARGIN_SECONDS) return end('access_token_lifetime_too_short');
     const renewed: ConsoleSession = {
       ...session,
       token: tokens.accessToken,
-      refreshToken: tokens.refreshToken ?? session.refreshToken,
+      refreshToken: live,
       accessExpiresAt: principal.expiresAt,
-      clientId: principal.clientId,
       scopes: principal.scopes,
     };
     const sealed = await sealer.seal(renewed);
-    if (!consoleCookieFits(config.resourceUrl, sealed)) return 'ended';
+    if (!consoleCookieFits(config.resourceUrl, sealed)) return end('cookie_too_large');
     return { session: renewed, sealed };
   }
 
@@ -568,6 +610,11 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       ...(refreshToken ? { refreshToken, accessExpiresAt: principal.expiresAt } : {}),
     };
     if (session.expiresAt <= issuedAt) return { status: 401, error: 'invalid_token', message: 'The token has expired' };
+    // A token that would need renewing at once would make the page renew on every request.
+    if (refreshToken && principal.expiresAt - issuedAt <= CONSOLE_REFRESH_MARGIN_SECONDS) {
+      logFailure('console', 'sign_in_rejected', new Error('access_token_lifetime_too_short'));
+      return { status: 401, error: 'invalid_token', message: 'The access token expires too soon to use' };
+    }
     const sealed = await sealer.seal(session);
     if (!consoleCookieFits(config.resourceUrl, sealed)) return tooLarge();
     // The session is the grant: it is issued only once its audit record is stored.
@@ -640,6 +687,11 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
 
   // Sign in with AgentKit: authorization code with PKCE. The verifier and state are sealed into a
   // short-lived login cookie; nothing is stored on the server.
+  //
+  // It needs no origin check or rate limit: it grants nothing, verifies nothing and writes nothing
+  // but this browser's own login cookie, so a cross-site link to it is no worse than a link to the
+  // authorization server itself, and a forged callback is stopped by the sealed state. A new login
+  // replaces any earlier one in the same browser, which only cancels that unfinished sign-in.
   app.get(`${CONSOLE_PATH}/login`, async (c) => {
     if (!authorization) return fail(c, 404, 'not_found', 'No such route');
     const { verifier, challenge } = await pkcePair();
@@ -670,7 +722,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     }
     // RFC 9207: when the server names itself, it must be the configured issuer.
     const iss = c.req.query('iss');
-    if (iss !== undefined && iss !== config.issuer) return signinFailed(c, 'authorization_failed');
+    if (iss !== undefined && iss.replace(/\/$/, '') !== config.issuer) return signinFailed(c, 'authorization_failed');
     const denied = c.req.query('error');
     if (denied !== undefined) {
       return signinFailed(c, denied === 'access_denied' ? 'authorization_denied' : 'authorization_failed');
@@ -684,17 +736,30 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       if (!(error instanceof ConsoleAuthorizationError)) throw error;
       return signinFailed(c, error.kind === 'refused' ? 'exchange_failed' : 'temporarily_unavailable');
     }
-    const opened = await openSession(tokens.accessToken, tokens.refreshToken);
-    if ('error' in opened) {
-      // Nothing was granted, so the refresh token the server just issued is given back.
-      if (tokens.refreshToken) await authorization.revoke(tokens.refreshToken);
-      return signinFailed(c, opened.error);
+    // Until the session cookie is set, the refresh token just issued is given back on any failure,
+    // an unexpected one included.
+    let granted = false;
+    try {
+      const opened = await openSession(tokens.accessToken, tokens.refreshToken);
+      if ('error' in opened) return signinFailed(c, opened.error);
+      // A session this browser already holds is replaced: its grant is given back first.
+      const previous = await currentSession(c);
+      if (previous?.refreshToken) {
+        await authorization.revoke(previous.refreshToken);
+        await forget(previous.refreshToken);
+      }
+      secure(c, NO_STORE);
+      c.header('Set-Cookie', consoleLoginCookie(config.resourceUrl, null));
+      c.header('Set-Cookie', consoleCookie(config.resourceUrl, opened.sealed, opened.session.expiresAt - now()), {
+        append: true,
+      });
+      granted = true;
+    } catch (error) {
+      logFailure('console', 'sign_in_failed', error);
+      return signinFailed(c, 'temporarily_unavailable');
+    } finally {
+      if (!granted && tokens.refreshToken) await authorization.revoke(tokens.refreshToken);
     }
-    secure(c, NO_STORE);
-    c.header('Set-Cookie', consoleLoginCookie(config.resourceUrl, null));
-    c.header('Set-Cookie', consoleCookie(config.resourceUrl, opened.sealed, opened.session.expiresAt - now()), {
-      append: true,
-    });
     return c.redirect(CONSOLE_PATH, 303);
   });
 
@@ -755,7 +820,10 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       const csrf = checkCsrf(c, session);
       if (csrf) return csrf;
       await deps.audit(sessionPrincipal(session), { action: 'console.session.end', outcome: 'success' });
-      if (session.refreshToken && authorization) await authorization.revoke(session.refreshToken);
+      if (session.refreshToken && authorization) {
+        await authorization.revoke(session.refreshToken);
+        await forget(session.refreshToken);
+      }
     }
     secure(c, NO_STORE);
     c.header('Set-Cookie', consoleCookie(config.resourceUrl, null));

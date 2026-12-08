@@ -160,8 +160,11 @@ export function createConsoleAuthorizationClient(
       return new ConsoleAuthorizationError('unavailable', 'The authorization server metadata is unusable');
     };
     if (status !== 200 || !isObject(body)) throw unusable('metadata_unavailable');
-    // RFC 8414 section 3.3: the metadata must name exactly the configured issuer.
-    if (body.issuer !== options.issuer) throw unusable('metadata_issuer_mismatch');
+    // RFC 8414 section 3.3: the metadata must name the configured issuer (which config stores
+    // without a trailing slash, so one on either side is not a mismatch).
+    if (typeof body.issuer !== 'string' || body.issuer.replace(/\/$/, '') !== options.issuer.replace(/\/$/, '')) {
+      throw unusable('metadata_issuer_mismatch');
+    }
     const authorization = endpointUrl(body.authorization_endpoint);
     const token = endpointUrl(body.token_endpoint);
     if (!authorization || !token) throw unusable('metadata_endpoint_invalid');

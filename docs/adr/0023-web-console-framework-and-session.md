@@ -271,18 +271,33 @@ server issues access tokens with a 60-second lifetime, so a session made from on
    and sets the cookie. It also joins renewals of the same refresh token within one isolate. A
    renewal is neither charged nor audited as a sign-in: it continues the same grant. A refused
    renewal ends the session (`401 no_session`, cookie cleared); an authorization server that cannot
-   be reached answers `503 temporarily_unavailable` and keeps the session for a retry.
+   be reached answers `503 temporarily_unavailable` and keeps the session for a retry. Once the
+   server has answered, the old refresh token is spent, so a renewed token the gateway rejects (it
+   does not verify, names another subject or client, holds `mcp:invoke`, lacks both console scopes,
+   expires within the 15-second margin, or would not fit the cookie) ends the session, the reason
+   is logged, and the newly issued grant is revoked at once. A sign-in token that would itself need
+   renewing at once is refused the same way.
 5. **The refresh token lives only in the sealed cookie.** It is sealed with the access token, never
    stored on the server, logged or returned to the page. Access and refresh tokens together must fit
    one 4,096-byte cookie; a sign-in that would not answers `token_too_large`.
-6. **Signing out revokes the refresh token.** `DELETE /console/session` sends the refresh token to
+6. **Signing out revokes the refresh token, and the isolate forgets it.** `DELETE /console/session` sends the refresh token to
    the revocation endpoint (best effort, at most 3 seconds) before clearing the cookie, so a copied
    cookie cannot renew itself; its current access token stays valid until it expires (at most the
-   server's access token lifetime).
+   server's access token lifetime). The isolate also marks the token as given back for the sharing
+   window, so a copy of an older cookie whose renewal produced the signed-out session gets
+   `401 no_session` instead of that shared outcome. Signing in again in the same browser revokes
+   the grant of the session it replaces. A callback that fails after the code exchange, for any
+   reason, revokes the refresh token it was issued and clears the login cookie.
+7. **`/console/login` needs no origin check or rate limit.** It verifies nothing, grants nothing
+   and writes only the browser's own login cookie, so a cross-site link to it is no worse than a
+   link to the authorization server; a forged callback is stopped by the sealed `state`.
 
 **Consequences and gaps.** A copied session cookie is now worth up to 8 hours of renewals until
 sign-out revokes the grant, rather than one access token's lifetime; the keyring, HttpOnly,
 `__Host-` and Strict properties of decision 4 are what protect it. Renewal is single-flight per
 browser, not per session: two browsers holding copies of the same cookie can still race, and the
 server's reuse detection then revokes the grant, which ends both sessions (a safe failure). A
-browser without Web Locks coordinates renewals within each tab only.
+browser without Web Locks coordinates renewals within each tab only. If the refresh response is
+lost (the connection drops after the server rotated the token), the cookie still holds the spent
+token; the next renewal presents it, reuse detection revokes the grant, and the person signs in
+again. That too fails safe.
