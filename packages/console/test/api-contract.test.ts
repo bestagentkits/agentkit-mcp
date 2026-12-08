@@ -1,3 +1,4 @@
+import { CONSOLE_CHANGES, consoleChange } from '@agentkit-mcp/core';
 import { documentedOperations } from '@agentkit-mcp/core/openapi';
 import { describe, expect, it } from 'vitest';
 import { ENDPOINT_KEYS } from '../src/app/api.js';
@@ -11,6 +12,19 @@ describe('console API contract', () => {
 
   it('lists each route once', () => {
     expect(new Set(ENDPOINT_KEYS).size).toBe(ENDPOINT_KEYS.length);
+  });
+
+  it('names every change the console makes, and the gateway replays exactly those', () => {
+    const changes = ENDPOINT_KEYS.filter((key) => !key.startsWith('GET '));
+    const sample = (key: string) => {
+      const [method = '', path = ''] = key.split(' ');
+      return [method, `/api/v1${path.replace(/\{[A-Za-z]+\}/g, 'x1')}`] as const;
+    };
+    // Every change the client can send is one the proxy replays...
+    for (const key of changes) expect(consoleChange(...sample(key)), key).toBeDefined();
+    // ...and every change the proxy replays is one the client sends.
+    const covered = new Set(changes.map((key) => consoleChange(...sample(key))));
+    expect(CONSOLE_CHANGES.filter((change) => !covered.has(change))).toEqual([]);
   });
 
   it('reads the health snapshot and Attention Inbox through the typed contract', () => {

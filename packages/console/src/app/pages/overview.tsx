@@ -4,6 +4,7 @@ import { connectionTone, holds, outcomeTone } from '../format.js';
 import { href, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
 import { IncidentList } from './health.js';
+import { GettingStarted } from './onboarding.js';
 
 const MANAGE = 'mcp:manage';
 const READ = 'observability:read';
@@ -44,6 +45,7 @@ export function OverviewPage() {
         <h1>Overview</h1>
         <RefreshButton onClick={refreshAll} busy={busy} />
       </div>
+      <GettingStarted />
       <div class="grid">
         <Panel title="Gateway" id="gateway">
           <Resource state={healthz} now={now} label="gateway status">
@@ -202,7 +204,11 @@ export function OverviewPage() {
           )}
         </Panel>
 
-        <Panel title="Pending approvals" id="approvals">
+        <Panel
+          title="Pending approvals"
+          id="approvals"
+          actions={manage ? <a href={href('/approvals')}>Review approvals</a> : undefined}
+        >
           {!manage ? (
             <Locked scope={MANAGE} what="The approval queue" />
           ) : (

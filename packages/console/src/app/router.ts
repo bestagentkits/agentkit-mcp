@@ -9,7 +9,9 @@ export type Route =
   | { page: 'telemetry' }
   | { page: 'health' }
   | { page: 'connections' }
+  | { page: 'connection_new' }
   | { page: 'connection'; id: string }
+  | { page: 'approvals' }
   | { page: 'not_found' };
 
 export const BASE = '/console';
@@ -41,8 +43,11 @@ export function parseRoute(pathname: string): Route {
   }
   if (first === 'connections') {
     if (parts.length === 1) return { page: 'connections' };
+    // Connection ids are random UUIDs, so `new` never names one.
+    if (second === 'new' && parts.length === 2) return { page: 'connection_new' };
     if (second && parts.length === 2) return { page: 'connection', id: second };
   }
+  if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };
   return { page: 'not_found' };
 }
 

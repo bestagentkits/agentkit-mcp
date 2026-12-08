@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { API_BASE, buildPath, classifyFailure, createClient, type FetchLike } from '../src/app/api.js';
+import { API_BASE, buildPath, classifyFailure, createClient, type FetchLike, outcomeUnknown } from '../src/app/api.js';
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
@@ -54,6 +54,21 @@ describe('classifyFailure', () => {
   });
 });
 
+describe('outcomeUnknown', () => {
+  it('treats a lost answer, or an error page from between the browser and the gateway, as unknown', () => {
+    expect(outcomeUnknown({ ...classifyFailure(500, null, 1), kind: 'offline', status: null })).toBe(true);
+    expect(outcomeUnknown(classifyFailure(502, '<html>', 1))).toBe(true);
+    expect(outcomeUnknown(classifyFailure(504, null, 1))).toBe(true);
+  });
+
+  it('trusts the gateway’s own refusals: they changed nothing', () => {
+    expect(outcomeUnknown(classifyFailure(503, { error: 'audit_unavailable', message: 'x' }, 1))).toBe(false);
+    expect(outcomeUnknown(classifyFailure(409, { error: { code: 'fingerprint_mismatch' } }, 1))).toBe(false);
+    expect(outcomeUnknown(classifyFailure(500, { error: 'internal_error', message: 'Internal error' }, 1))).toBe(false);
+    expect(outcomeUnknown(classifyFailure(403, { error: 'csrf_failed', message: 'x' }, 1))).toBe(false);
+  });
+});
+
 describe('createClient', () => {
   it('reads documented routes through the console proxy, same-origin and uncached', async () => {
     const { calls, fetch } = recorder(() => json(200, { items: [] }));
@@ -87,6 +102,17 @@ describe('createClient', () => {
     expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBeNull();
     expect(calls[1]?.init?.method).toBe('DELETE');
     expect(new Headers(calls[1]?.init?.headers).get('x-console-csrf')).toBe('csrf-2');
+  });
+
+  it('sends a partial update as PATCH with the CSRF token and the body, once', async () => {
+    const { calls, fetch } = recorder(() => json(200, { tool: {} }));
+    const client = createClient({ fetch, csrf: () => 'csrf-3' });
+    await client.patch('PATCH /connections/{id}/tools/{name}', { id: 'c1', name: 'search docs' }, { enabled: false });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${API_BASE}/connections/c1/tools/search%20docs`);
+    expect(calls[0]?.init?.method).toBe('PATCH');
+    expect(calls[0]?.init?.body).toBe(JSON.stringify({ enabled: false }));
+    expect(new Headers(calls[0]?.init?.headers).get('x-console-csrf')).toBe('csrf-3');
   });
 
   it('reports an unparseable answer without inventing data', async () => {
