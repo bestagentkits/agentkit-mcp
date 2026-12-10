@@ -1114,7 +1114,10 @@ OAuth audience) and keep the proxy's `Host` header. Back up the volume together 
   staging from CI when the `staging` GitHub Environment holds Cloudflare credentials.
 - `pnpm deploy:production` and `pnpm smoke:production` do the same for `mcp.agentkit.best`; pushes
   to `main` run them from CI. See [Production deploy](#production-deploy).
-  `node scripts/deploy.mjs --env <staging|production> --dry-run` prints the plan and runs nothing.
+  `node scripts/deploy.mjs --env <staging|production> --dry-run` prints the plan and runs nothing;
+  it warns (instead of refusing) about a placeholder D1 id. Before any run the script checks that
+  the environment's route, `DEPLOY_ENV`, `MCP_RESOURCE_URL`, `OAUTH_ISSUER`, D1 and R2 names match
+  the target.
 - `LIVE_FIXTURE_URL=<fixture>/mcp LIVE_FIXTURE_KEY="$(cat <key file>)" pnpm --filter @agentkit-mcp/core exec vitest run test/live`
   runs the gateway end to end against the deployed fixture upstream over the real network.
 - Rolling back: migrations only add tables and columns, so an older build runs on a newer database.
@@ -1137,15 +1140,22 @@ deploy production, so do not add the GitHub secrets first or every push to `main
    before the first deploy, since the console and the gateway client refuse to start without them:
    `DATA_ENCRYPTION_KEYS` (and `DATA_ENCRYPTION_KEY_ID` once rotated) and
    `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET` (the `agentkit-mcp-gateway` client's secret at
-   `https://agentkit.best`). Use a production keyring, never the staging one.
+   `https://agentkit.best`). Use a production keyring, never the staging one. A production deploy
+   runs `wrangler secret list --env production` first and refuses when `DATA_ENCRYPTION_KEYS` or
+   `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET` is missing (it prints names only).
+   `AGENTKIT_MCP_GATEWAY_CLIENT_ID` is shared with staging (`agentkit-mcp-gateway`), so the
+   production authorization server must register a confidential client with that same id.
 3. Register the console's public client (no secret, `token_endpoint_auth_method: none`) at
    `https://agentkit.best` with redirect URI `https://mcp.agentkit.best/console/callback`, then set
    its id as `CONSOLE_OAUTH_CLIENT_ID` in `env.production.vars`. Until then the console works with
    pasted access tokens only ("Sign in with AgentKit" stays off).
-4. Create the `production` GitHub Environment (restrict it to `main`, add required reviewers if
-   wanted) with secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. The token needs
-   Workers Scripts Edit and D1 Edit on the account, and Workers Routes / custom domain edit on the
+4. Create the `production` GitHub Environment with secrets `CLOUDFLARE_ACCOUNT_ID` and
+   `CLOUDFLARE_API_TOKEN`. Two protection rules are required, not optional: a deployment branch
+   rule that allows only `main`, and at least one required reviewer. The token needs Workers
+   Scripts Edit and D1 Edit on the account, and Workers Routes / custom domain edit on the
    `agentkit.best` zone. The `staging` environment holds its own pair for `deploy-staging`.
+5. `OBSERVABILITY_ENABLED` is on in production, as on staging; it only works once the production
+   authorization server issues the `observability:read` scope.
 
 The `deploy-production` job then runs on every push to `main` after the release: it logs the D1
 Time Travel bookmark (`wrangler d1 time-travel info`), applies wrangler D1 migrations if a
