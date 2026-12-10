@@ -83,10 +83,19 @@ export function GettingStarted() {
       )}
       <ol class="steps" aria-busy={loading}>
         {steps.map((step) => (
-          <li key={step.id}>
-            <Status tone={STATE_TONES[step.state]}>{STATE_LABELS[step.state]}</Status> <strong>{step.title}</strong>
-            <div class="meta">{step.detail}</div>
-            {step.action && step.state !== 'done' ? <a href={href(step.action.path)}>{step.action.label}</a> : null}
+          <li key={step.id} class={`step step-${STATE_TONES[step.state]}`}>
+            <span class="step-marker" aria-hidden="true" />
+            <div class="step-body">
+              <div class="step-head">
+                <strong>{step.title}</strong> <Status tone={STATE_TONES[step.state]}>{STATE_LABELS[step.state]}</Status>
+              </div>
+              <div class="meta">{step.detail}</div>
+              {step.action && step.state !== 'done' ? (
+                <a class="step-action" href={href(step.action.path)}>
+                  {step.action.label} <span aria-hidden="true">→</span>
+                </a>
+              ) : null}
+            </div>
           </li>
         ))}
       </ol>

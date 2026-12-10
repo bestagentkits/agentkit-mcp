@@ -121,6 +121,11 @@ export interface GatewayAppDeps extends ServerDeps {
   consoleAssets?: ConsoleAssets;
   /** Unix seconds for console sessions (tests). */
   consoleNow?: () => number;
+  /**
+   * Fetch the console uses for the authorization server (metadata, token and revocation endpoints)
+   * when `CONSOLE_OAUTH_CLIENT_ID` is set; defaults to the global fetch. Tests inject a fake server.
+   */
+  consoleFetch?: typeof fetch;
 }
 
 /** Resolve module state once per app. Unknown ids in `MODULES` are a configuration error. */
@@ -727,6 +732,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         return { ok: true };
       },
       ...(deps.consoleNow ? { now: deps.consoleNow } : {}),
+      ...(deps.consoleFetch ? { fetch: deps.consoleFetch } : {}),
     });
   }
 

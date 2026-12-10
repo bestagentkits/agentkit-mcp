@@ -10,6 +10,7 @@ import {
   relativeTime,
   signalTone,
   sinceFor,
+  versionLabel,
 } from '../src/app/format.js';
 
 describe('format', () => {
@@ -63,5 +64,14 @@ describe('format', () => {
     expect(holds(['mcp:manage'], 'mcp:manage')).toBe(true);
     expect(holds(['mcp:manager'], 'mcp:manage')).toBe(false);
     expect(holds(undefined, 'mcp:manage')).toBe(false);
+  });
+
+  it('labels a version with exactly one leading v', () => {
+    expect(versionLabel('0.1.0')).toBe('v0.1.0');
+    expect(versionLabel('v0.1.0')).toBe('v0.1.0');
+    expect(versionLabel('V2.0.0-rc.1')).toBe('v2.0.0-rc.1');
+    expect(versionLabel(' 0.0.0-development ')).toBe('v0.0.0-development');
+    expect(versionLabel('')).toBe('unknown');
+    expect(versionLabel(undefined)).toBe('unknown');
   });
 });

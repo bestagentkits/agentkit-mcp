@@ -1,10 +1,18 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { ConsoleClient, Failure, SessionView } from './api.js';
-import { FailureNotice, type InputEvent } from './components.js';
+import { AuthFrame, FailureNotice, type InputEvent } from './components.js';
 
 /** Why the gateway refused a sign-in, in words a person can act on. */
 export function signInMessage(failure: Failure): string {
-  switch (failure.code) {
+  return signInErrorMessage(failure.code) ?? failure.message;
+}
+
+/**
+ * The words for a sign-in refusal code, from a pasted token or from `/console/callback`
+ * (`?signin_error=`), or undefined for a code the console does not know.
+ */
+export function signInErrorMessage(code: string): string | undefined {
+  switch (code) {
     case 'invalid_token':
       return 'The gateway did not accept this token: it is malformed, expired, for another audience, or signed by another issuer.';
     case 'principal_not_allowed':
@@ -17,15 +25,54 @@ export function signInMessage(failure: Failure): string {
       return 'This token is longer than the console accepts.';
     case 'forbidden_origin':
       return 'The sign-in came from another site and was refused.';
+    case 'authorization_denied':
+      return 'Sign-in was cancelled or not approved at AgentKit.';
+    case 'authorization_failed':
+      return 'AgentKit did not complete the sign-in. Try again.';
+    case 'login_expired':
+      return 'The sign-in took too long or was started in another browser. Try again.';
+    case 'state_mismatch':
+      return 'The sign-in answer did not match the sign-in this browser started, so it was refused. Try again.';
+    case 'exchange_failed':
+      return 'AgentKit did not issue a token for this sign-in. Try again.';
+    case 'temporarily_unavailable':
+      return 'AgentKit or the gateway is unavailable right now. Try again shortly.';
+    case 'rate_limited':
+      return 'Too many sign-ins in a short time. Wait a minute and try again.';
+    case 'audit_unavailable':
+      return 'The sign-in could not be recorded in the audit log, so no session was opened. Try again later.';
     default:
-      return failure.message;
+      return undefined;
   }
+}
+
+/** The `signin_error` the callback sent the page back with, removed from the address bar once read. */
+function takeCallbackError(): string | null {
+  if (typeof location === 'undefined') return null;
+  const url = new URL(location.href);
+  const code = url.searchParams.get('signin_error');
+  if (code === null) return null;
+  url.searchParams.delete('signin_error');
+  history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  return code;
 }
 
 export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSignedIn: (session: SessionView) => void }) {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [callbackError] = useState(takeCallbackError);
+  const [sso, setSso] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    client.signInOptions().then((answer) => {
+      if (live && answer.ok) setSso(answer.data.authorizationServer === true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [client]);
 
   const submit = async (event: Event) => {
     event.preventDefault();
@@ -41,9 +88,8 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
     else setFailure(answer);
   };
 
-  return (
-    <main id="main" class="sign-in panel" tabIndex={-1}>
-      <h1>Sign in to the console</h1>
+  const tokenForm = (
+    <>
       <p>
         Paste an access token issued to you for this gateway. It must be a user token for this gateway's audience, hold{' '}
         <code>mcp:manage</code> or <code>observability:read</code>, and must not hold <code>mcp:invoke</code>.
@@ -52,8 +98,8 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
         The gateway checks the token, then keeps it sealed in an HttpOnly cookie for at most eight hours or until the
         token expires. This page never stores it.
       </p>
-      <form onSubmit={submit} aria-label="Sign in">
-        <label class="field" for="console-token">
+      <form onSubmit={submit} aria-label="Sign in with an access token">
+        <label class="field-label" for="console-token">
           Access token
         </label>
         <input
@@ -66,10 +112,48 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
           value={token}
           onInput={(event: InputEvent) => setToken(event.currentTarget.value)}
         />
-        <button type="submit" class="primary" disabled={busy || token.trim() === ''} aria-busy={busy}>
+        <button
+          type="submit"
+          class={sso ? 'button-block' : 'primary button-block'}
+          disabled={busy || token.trim() === ''}
+          aria-busy={busy}
+        >
           {busy ? 'Checking…' : 'Sign in'}
         </button>
       </form>
+    </>
+  );
+
+  return (
+    <AuthFrame>
+      <h1>Sign in to the console</h1>
+      {callbackError !== null ? (
+        <div class="notice notice-error" role="alert">
+          {signInErrorMessage(callbackError) ?? 'The sign-in did not complete. Try again.'}
+        </div>
+      ) : null}
+      {sso ? (
+        <>
+          <p>
+            Sign in with your AgentKit account. The console asks only for <code>mcp:manage</code> and{' '}
+            <code>observability:read</code>, never <code>mcp:invoke</code>.
+          </p>
+          <p class="meta">
+            The gateway keeps your tokens sealed in an HttpOnly cookie and renews the access token as it expires, for at
+            most eight hours. Signing out revokes the renewal at AgentKit.
+          </p>
+          {/* A full navigation: the gateway redirects to AgentKit, so the in-app router must not take it. */}
+          <a class="button-primary button-block" href="/console/login" data-native="true">
+            Sign in with AgentKit
+          </a>
+          <details class="sign-in-fallback">
+            <summary>Sign in with an access token instead</summary>
+            {tokenForm}
+          </details>
+        </>
+      ) : (
+        tokenForm
+      )}
       {failure ? (
         failure.kind === 'offline' || failure.kind === 'rate_limited' || failure.kind === 'unavailable' ? (
           <FailureNotice failure={failure} />
@@ -79,6 +163,6 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
           </div>
         )
       ) : null}
-    </main>
+    </AuthFrame>
   );
 }

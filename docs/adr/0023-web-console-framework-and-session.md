@@ -98,8 +98,8 @@ with pnpm. It must also keep browser authority apart from agent authority
 - Signing out deletes the cookie, but a copied cookie stays usable until it expires, because
   nothing is stored on the server. This is the same exposure as the bearer token itself, which is
   why the cookie never lives longer than the token.
-- Pasting a token is a bootstrap. Signing in with the authorization server needs a registered
-  browser client there and is follow-up work.
+- Pasting a token is a bootstrap. Signing in with the authorization server is added by the
+  [sign-in addendum](#addendum-sign-in-with-agentkit); pasting stays as a fallback.
 - The first increment is read-only, apart from the connection test and catalog refresh that the
   management API already offers. Approval decisions stay on the authorization server's page. The
   [addendum](#addendum-management-workflows) adds the management workflows.
@@ -221,3 +221,85 @@ keeps only the current definition, so a review still cannot show a diff with the
 connection with no catalogued tool has nothing to carry its hold, so tools it lists later follow the
 instance's approval rule; the add, import, profile and OAuth routes still record their
 success audit best effort.
+
+## Addendum: sign in with AgentKit
+
+Status: accepted. It adds a second way to open the session of decision 4; the rest stands.
+
+**Context.** People had no ordinary way to get a token the console accepts, and the authorization
+server issues access tokens with a 60-second lifetime, so a session made from one lasted a minute.
+
+**Decisions.**
+
+1. **The console is a public client of the authorization server.** `CONSOLE_OAUTH_CLIENT_ID` names
+   a client registered there with `token_endpoint_auth_method: none` and the redirect URI
+   `{resource origin}/console/callback`; there is no client secret. Unset, the console offers only
+   the pasted token. Staging sets it in `apps/worker/wrangler.jsonc`. Endpoints come from the
+   issuer's RFC 8414 metadata, which must name exactly `OAUTH_ISSUER`; the token and revocation
+   endpoints must be on the issuer's origin, and requests never follow redirects
+   ([`console/authorization-server.ts`](../../packages/core/src/console/authorization-server.ts)).
+2. **Authorization code with PKCE, bound by a sealed login cookie.** `GET /console/login` makes a
+   256-bit PKCE verifier (S256) and `state`, seals both with a 10-minute expiry under the keyring
+   with the separate purpose `console.login`, and redirects to the authorization endpoint with
+   `scope=mcp:manage observability:read` (never `mcp:invoke`) and `resource={MCP_RESOURCE_URL}`.
+   The login cookie, `__Host-akmcp_console_login`, is `SameSite=Lax`: the authorization server
+   returns the browser with a cross-site top-level redirect, on which browsers send Lax cookies but
+   not Strict ones. It holds no token and is cleared by the callback. The session cookie stays
+   `SameSite=Strict`.
+3. **The callback admits a token exactly as a pasted one.** `GET /console/callback` compares
+   `state` with the sealed one in constant time, checks `iss` when present (RFC 9207), exchanges the
+   code with the verifier, then verifies the access token, charges the attempt and applies the same
+   principal and scope rules as `POST /console/session`, with the same audit. Any failure redirects
+   to `/console?signin_error={code}` with a code from the fixed list `CONSOLE_SIGNIN_ERRORS` in
+   [`console/routes.ts`](../../packages/core/src/console/routes.ts), never with token material. A
+   refused token's refresh token is revoked at once.
+4. **The session outlives the access token, not the cap; the browser renews it, once.** A session
+   with a refresh token lasts until `CONSOLE_SESSION_MAX_SECONDS` (8 hours) after sign-in, whatever
+   the access token's expiry. The authorization server rotates refresh tokens and detects reuse:
+   presenting an old one answers `invalid_grant` and revokes the whole grant. Concurrent renewals,
+   for example two console requests landing on different Worker isolates, would therefore end the
+   session, so the gateway never renews on its own. An API request whose access token is expired or
+   within 15 seconds of it answers `401 session_refresh_required` and keeps the cookie, and
+   `GET /console/session` reports `refreshRequired`. The page then renews through
+   `POST /console/session/refresh` (same-origin and CSRF-checked like any change) inside the Web
+   Lock `akmcp-console-refresh`, which every tab of the origin shares. Inside the lock it first
+   re-reads the session, because another tab may already have renewed the shared cookie, and
+   retries the original request once ([`api.ts`](../../packages/console/src/app/api.ts)). Without
+   Web Locks the renewals of one tab are still joined. The route renews only when it is still
+   needed, verifies the new token with the same rules and requires the same subject, reseals the
+   session (keeping its CSRF token, its sign-in time and its cap, taking the rotated refresh token)
+   and sets the cookie. It also joins renewals of the same refresh token within one isolate. A
+   renewal is neither charged nor audited as a sign-in: it continues the same grant. A refused
+   renewal ends the session (`401 no_session`, cookie cleared); an authorization server that cannot
+   be reached answers `503 temporarily_unavailable` and keeps the session for a retry. Once the
+   server has answered, the old refresh token is spent, so a renewed token the gateway rejects (it
+   does not verify, names another subject or client, holds `mcp:invoke`, lacks both console scopes,
+   expires within the 15-second margin, or would not fit the cookie) ends the session, the reason
+   is logged, and the newly issued grant is revoked at once. A sign-in token that would itself need
+   renewing at once is refused the same way. Token verification being unavailable at that moment
+   also ends the session (logged separately, not as a rejection): keeping the cookie would only
+   present the spent refresh token again.
+5. **The refresh token lives only in the sealed cookie.** It is sealed with the access token, never
+   stored on the server, logged or returned to the page. Access and refresh tokens together must fit
+   one 4,096-byte cookie; a sign-in that would not answers `token_too_large`.
+6. **Signing out revokes the refresh token, and the isolate forgets it.** `DELETE /console/session` sends the refresh token to
+   the revocation endpoint (best effort, at most 3 seconds) before clearing the cookie, so a copied
+   cookie cannot renew itself; its current access token stays valid until it expires (at most the
+   server's access token lifetime). The isolate also marks the token as given back for the sharing
+   window, so a copy of an older cookie whose renewal produced the signed-out session gets
+   `401 no_session` instead of that shared outcome. Signing in again in the same browser revokes
+   the grant of the session it replaces. A callback that fails after the code exchange, for any
+   reason, revokes the refresh token it was issued and clears the login cookie.
+7. **`/console/login` needs no origin check or rate limit.** It verifies nothing, grants nothing
+   and writes only the browser's own login cookie, so a cross-site link to it is no worse than a
+   link to the authorization server; a forged callback is stopped by the sealed `state`.
+
+**Consequences and gaps.** A copied session cookie is now worth up to 8 hours of renewals until
+sign-out revokes the grant, rather than one access token's lifetime; the keyring, HttpOnly,
+`__Host-` and Strict properties of decision 4 are what protect it. Renewal is single-flight per
+browser, not per session: two browsers holding copies of the same cookie can still race, and the
+server's reuse detection then revokes the grant, which ends both sessions (a safe failure). A
+browser without Web Locks coordinates renewals within each tab only. If the refresh response is
+lost (the connection drops after the server rotated the token), the cookie still holds the spent
+token; the next renewal presents it, reuse detection revokes the grant, and the person signs in
+again. That too fails safe.

@@ -93,7 +93,8 @@ drill-down. Each one already exists as a tool's structured result.
   `_meta.ui.resourceUri` of the tools they link.
 - **Host verification.** Narrowed by the addendum's headless Chromium check, then by the
   [reference host check](#addendum-reference-host-check) on the official ext-apps host bridge; no
-  shipping host product is verified yet. As first recorded: no host rendering is verified. The tests run the view script against a fake
+  shipping host product was verified then. On 2026-12-08 Claude Desktop 18.35363.2 rendered all
+  eight views against staging and handed a held call to its approval page ([run](https://github.com/bestagentkits/agentkit-mcp/issues/65#issuecomment-7511353545)). As first recorded: no host rendering is verified. The tests run the view script against a fake
   parent window and real tool results. They do not run it in a browser sandbox.
 - **Audit of view-initiated calls.** The specification suggests logging the RPC calls a view makes.
   Those calls cannot be told apart from the model's on the server. They get exactly the
@@ -225,9 +226,9 @@ to match them.
    refusal therefore told the person the approval page had opened, which is a false success. It
    now handles both kinds of refusal the same way and shows the address for the person to open.
    [`mcp-apps.test.ts`](../../packages/core/test/apps/mcp-apps.test.ts) covers both.
-4. **Still a gap.** A harness on the official host SDK is not a shipping host. No shipping host,
-   such as Claude, ChatGPT, VS Code or the AgentKit ADE, has rendered the views, so each one stays
-   Unverified in the [support matrix](../support-matrix.md#mcp-apps-audit). The check is not part
+4. **Still a gap.** A harness on the official host SDK is not a shipping host. Of the shipping
+   hosts, only Claude Desktop has rendered the views (2026-12-08); ChatGPT, VS Code, the AgentKit
+   ADE and the rest stay Unverified in the [support matrix](../support-matrix.md#mcp-apps-audit). The check is not part
    of `pnpm test`. It needs Playwright with Chromium and the built Node adapter.
 
 ## Addendum: upstream app-only tools and views

@@ -93,13 +93,19 @@ hash-pinned style (a core test fails while the module is stale). A view reads th
 variable first and the token as the fallback, and follows the host's `light` or `dark` theme through
 `data-theme`.
 
-| Group           | Tokens                                                                                                                                               |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Type            | `--ak-font-sans`, `--ak-font-mono`, `--ak-text-xs` to `--ak-text-xl`, `--ak-leading`                                                                 |
-| Space and shape | `--ak-space-1` to `--ak-space-8`, `--ak-radius-sm`, `--ak-radius-md`, `--ak-focus-width`                                                             |
-| Surfaces        | `--ak-color-bg`, `--ak-color-surface`, `--ak-color-surface-muted`, `--ak-color-border`                                                               |
-| Text and accent | `--ak-color-text`, `--ak-color-text-muted`, `--ak-color-accent`, `--ak-color-accent-text`, `--ak-color-focus`                                        |
-| Status          | `--ak-color-ok`, `--ak-color-warn`, `--ak-color-error`, `--ak-color-info`, `--ak-color-unknown`, and the `-bg` pairs for ok, warn, error and unknown |
+| Group           | Tokens                                                                                                                                                                                                                        |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Type            | `--ak-font-sans`, `--ak-font-mono`, `--ak-text-xs` to `--ak-text-xl`, `--ak-leading`, `--ak-leading-tight`, `--ak-weight-medium`, `--ak-weight-semibold`, `--ak-weight-bold`, `--ak-tracking-tight`, `--ak-tracking-overline` |
+| Space and shape | `--ak-space-1` to `--ak-space-12`, `--ak-radius-sm`, `--ak-radius-md`, `--ak-radius-lg`, `--ak-radius-full`, `--ak-focus-width`, `--ak-control-height`, `--ak-control-height-lg`, `--ak-sidebar-width`, `--ak-topbar-height`  |
+| Surfaces        | `--ak-color-bg`, `--ak-color-surface`, `--ak-color-surface-muted`, `--ak-color-border`, `--ak-color-border-strong`, `--ak-color-border-input`, `--ak-shadow-sm`, `--ak-shadow-md`, `--ak-backdrop`                            |
+| Text and accent | `--ak-color-text`, `--ak-color-text-muted`, `--ak-color-accent`, `--ak-color-accent-hover`, `--ak-color-accent-text`, `--ak-color-accent-soft`, `--ak-color-accent-soft-text`, `--ak-color-focus`                             |
+| Brand           | `--ak-gradient-brand`, `--ak-gradient-cta`, `--ak-gradient-cta-hover`, `--ak-color-on-cta`, `--ak-shadow-cta`                                                                                                                 |
+| Motion          | `--ak-duration-fast`, `--ak-ease-out`                                                                                                                                                                                         |
+| Status          | `--ak-color-ok`, `--ak-color-warn`, `--ak-color-error`, `--ak-color-info`, `--ak-color-unknown`, and the `-bg` pair of each                                                                                                   |
+
+The values follow the agentkit.best design system: the logo blues as the accent, a zinc neutral
+scale, and Inter with JetBrains Mono. The families are named but never fetched, because the console's
+policy allows no remote fonts; a machine without them installed falls back to the system stack.
 
 Light is the default. `prefers-color-scheme: dark` switches to dark unless the page sets
 `data-theme="light"` or `data-theme="dark"` on `<html>`. The console stores the person's choice

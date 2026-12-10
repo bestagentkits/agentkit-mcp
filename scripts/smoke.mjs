@@ -57,7 +57,27 @@ await check('invalid bearer token is rejected with 401 + challenge', async () =>
   );
 });
 
-for (const mode of ['legacy', 'auto']) {
+// A deployment with AUTH_MODE=required refuses a tokenless client with the 401 challenge; then the
+// client checks need AGENTKIT_MCP_TOKEN, and without one the smoke stops after the challenge check.
+let signInRequired = false;
+if (!token) {
+  await check('request without a token', async () => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    if (res.status !== 401) return 'served anonymously';
+    assert(
+      (res.headers.get('www-authenticate') ?? '').includes('resource_metadata='),
+      'missing resource_metadata challenge',
+    );
+    signInRequired = true;
+    return 'sign-in required (401 + challenge); set AGENTKIT_MCP_TOKEN for the client checks';
+  });
+}
+
+for (const mode of signInRequired ? [] : ['legacy', 'auto']) {
   await check(`MCP client (${mode} negotiation): tools, skills, calls`, async () => {
     const client = new Client(
       { name: 'agentkit-mcp-smoke', version: '1.0.0' },

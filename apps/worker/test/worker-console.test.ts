@@ -32,6 +32,20 @@ describe('worker console', () => {
     expect(shell.headers.get('x-frame-options')).toBe('DENY');
   });
 
+  it('offers sign-in through the authorization server when CONSOLE_OAUTH_CLIENT_ID is set', async () => {
+    const plain = { ...baseEnv, CONSOLE_ENABLED: 'true', DB: openNodeSqlite() };
+    const options = await worker.fetch(new Request(`${ORIGIN}/console/session/options`), plain);
+    expect(await options.json()).toEqual({ authorizationServer: false });
+    expect((await worker.fetch(new Request(`${ORIGIN}/console/login`), plain)).status).toBe(404);
+
+    const sso = { ...plain, CONSOLE_OAUTH_CLIENT_ID: 'console-client', DB: openNodeSqlite() };
+    const enabled = await worker.fetch(new Request(`${ORIGIN}/console/session/options`), sso);
+    expect(await enabled.json()).toEqual({ authorizationServer: true });
+    const callback = await worker.fetch(new Request(`${ORIGIN}/console/callback?code=c&state=s`), sso);
+    expect(callback.status).toBe(303);
+    expect(callback.headers.get('location')).toBe('/console?signin_error=login_expired');
+  });
+
   it('refuses a cross-site sign-in before reading the token', async () => {
     const on = { ...baseEnv, CONSOLE_ENABLED: 'true', DB: openNodeSqlite() };
     const response = await worker.fetch(
