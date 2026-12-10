@@ -31,11 +31,18 @@ let styleDigest: Promise<string> | undefined;
 
 /** Base64 SHA-256 of the inline stylesheet, computed once per isolate. */
 function landingStyleDigest(): Promise<string> {
-  styleDigest ??= crypto.subtle.digest('SHA-256', new TextEncoder().encode(LANDING_CSS)).then((buffer) => {
-    let binary = '';
-    for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
-    return btoa(binary);
-  });
+  styleDigest ??= crypto.subtle
+    .digest('SHA-256', new TextEncoder().encode(LANDING_CSS))
+    .then((buffer) => {
+      let binary = '';
+      for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
+      return btoa(binary);
+    })
+    .catch((error: unknown) => {
+      // Do not keep a failure for the life of the isolate; the next request tries again.
+      styleDigest = undefined;
+      throw error;
+    });
   return styleDigest;
 }
 
@@ -44,7 +51,6 @@ export async function landingContentSecurityPolicy(): Promise<string> {
   return [
     "default-src 'none'",
     `style-src 'sha256-${await landingStyleDigest()}'`,
-    "img-src 'self' data:",
     "base-uri 'none'",
     "form-action 'none'",
     "frame-ancestors 'none'",
@@ -78,7 +84,7 @@ function renderIncoming(): string {
 export function renderLandingPage(urls: LandingPageUrls): string {
   const mcp = escapeHtml(urls.mcp);
   const issuer = escapeHtml(urls.issuer);
-  const issuerHost = escapeHtml(new URL(urls.issuer).host);
+  const issuerHost = escapeHtml(URL.canParse(urls.issuer) ? new URL(urls.issuer).host : urls.issuer);
   const consoleLink = urls.consoleEnabled ? '<a class="btn btn-ghost" href="/console">Open the console</a>' : '';
   const consoleNav = urls.consoleEnabled ? '<a href="/console">Console</a>' : '';
   const claudeCode = escapeHtml(`claude mcp add --transport http agentkit ${urls.mcp}`);

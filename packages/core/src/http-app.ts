@@ -658,13 +658,14 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         200,
         {
           'Content-Security-Policy': await landingContentSecurityPolicy(),
-          'Cache-Control': 'public, max-age=300, no-transform',
+          'Cache-Control': 'private, max-age=300, no-transform',
           'X-Content-Type-Options': 'nosniff',
           'X-Frame-Options': 'DENY',
           'Referrer-Policy': 'no-referrer',
         },
       );
     }
+    c.header('Cache-Control', 'private, max-age=300');
     return c.json({
       name: 'AgentKit MCP',
       mcp: config.resourceUrl,

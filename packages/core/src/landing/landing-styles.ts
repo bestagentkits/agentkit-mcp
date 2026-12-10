@@ -53,7 +53,6 @@ h2{font-size:var(--ak-text-xl);letter-spacing:var(--ak-tracking-tight);margin:0 
 .card li strong{display:block;color:var(--ak-color-text);font-weight:var(--ak-weight-semibold)}
 .tag{display:inline-block;font-size:var(--ak-text-xs);font-weight:var(--ak-weight-semibold);letter-spacing:0.02em;padding:0 var(--ak-space-2);border-radius:var(--ak-radius-full);vertical-align:middle;margin-left:var(--ak-space-1)}
 .tag-incoming{color:var(--ak-color-warn);background:var(--ak-color-warn-bg);border:1px solid currentColor}
-.tag-live{color:var(--ak-color-ok);background:var(--ak-color-ok-bg)}
 .issue{font-size:var(--ak-text-xs);color:var(--ak-color-text-muted);margin-left:var(--ak-space-1)}
 ol.steps{margin:0;padding:0;list-style:none;counter-reset:step;display:grid;gap:var(--ak-space-4)}
 ol.steps>li{counter-increment:step;position:relative;padding-left:var(--ak-space-10)}

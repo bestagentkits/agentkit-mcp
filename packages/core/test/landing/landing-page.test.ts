@@ -11,6 +11,7 @@ describe('root landing page', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toMatch(/^text\/html/);
     expect(res.headers.get('vary')).toMatch(/Accept/);
+    expect(res.headers.get('cache-control')).toMatch(/^private/);
     const csp = res.headers.get('content-security-policy') ?? '';
     expect(csp).toMatch(/default-src 'none'/);
     expect(csp).toMatch(/style-src 'sha256-[A-Za-z0-9+/]+=*'/);
@@ -41,6 +42,7 @@ describe('root landing page', () => {
     expect(prefersHtml(BROWSER_ACCEPT)).toBe(true);
     expect(prefersHtml('TEXT/HTML')).toBe(true);
     expect(prefersHtml('text/html;q=0')).toBe(false);
+    expect(prefersHtml('text/html; q=0.0, application/json')).toBe(false);
     expect(prefersHtml('application/json')).toBe(false);
     expect(prefersHtml(undefined)).toBe(false);
   });
