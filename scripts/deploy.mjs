@@ -17,8 +17,23 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const TARGETS = {
-  staging: { host: 'staging.mcp.agentkit.best', database: 'agentkit-mcp-staging', d1Steps: false },
-  production: { host: 'mcp.agentkit.best', database: 'agentkit-mcp-production', d1Steps: true },
+  staging: {
+    host: 'staging.mcp.agentkit.best',
+    issuer: 'https://staging.agentkit.best',
+    database: 'agentkit-mcp-staging',
+    bucket: 'agentkit-mcp-artifacts-staging',
+    d1Steps: false,
+    requiredSecrets: [],
+  },
+  production: {
+    host: 'mcp.agentkit.best',
+    issuer: 'https://agentkit.best',
+    database: 'agentkit-mcp-production',
+    bucket: 'agentkit-mcp-artifacts-production',
+    d1Steps: true,
+    // Checked by name with `wrangler secret list` before deploying; values are never read.
+    requiredSecrets: ['DATA_ENCRYPTION_KEYS', 'AGENTKIT_MCP_GATEWAY_CLIENT_SECRET'],
+  },
 };
 const PLACEHOLDER_ID = '00000000-0000-0000-0000-000000000000';
 const DOCS = 'README.md, section "Production deploy"';
@@ -89,11 +104,39 @@ const db = (envConfig.d1_databases ?? []).find((d) => d.binding === 'DB');
 if (!db || db.database_name !== target.database) {
   fail(`Refusing to deploy: env.${env} must bind DB to ${target.database}.`);
 }
-if (db.database_id === PLACEHOLDER_ID) {
+const vars = envConfig.vars ?? {};
+const expectVar = (name, expected) => {
+  if (vars[name] !== expected) {
+    fail(`Refusing to deploy: env.${env}.vars.${name} must be ${expected} (found: ${vars[name] ?? 'unset'}).`);
+  }
+};
+expectVar('DEPLOY_ENV', env);
+expectVar('MCP_RESOURCE_URL', `https://${target.host}/mcp`);
+expectVar('OAUTH_ISSUER', target.issuer);
+const bucket = (envConfig.r2_buckets ?? []).find((b) => b.binding === 'ARTIFACTS');
+if (bucket?.bucket_name !== target.bucket) {
   fail(
-    `Refusing to deploy ${env}: env.${env} D1 database_id is still the placeholder. ` +
-      `Create the database once (wrangler d1 create ${target.database}) and paste its id; see ${DOCS}.`,
+    `Refusing to deploy: env.${env} must bind ARTIFACTS to ${target.bucket} (found: ${bucket?.bucket_name ?? 'none'}).`,
   );
+}
+const otherIds = [
+  config,
+  ...Object.entries(config.env ?? {})
+    .filter(([name]) => name !== env)
+    .map(([, c]) => c),
+]
+  .flatMap((c) => c.d1_databases ?? [])
+  .map((d) => d.database_id)
+  .filter((id) => id !== PLACEHOLDER_ID);
+if (otherIds.includes(db.database_id)) {
+  fail(`Refusing to deploy: env.${env} D1 database_id is shared with another environment.`);
+}
+if (db.database_id === PLACEHOLDER_ID) {
+  const message =
+    `env.${env} D1 database_id is still the placeholder. ` +
+    `Create the database once (wrangler d1 create ${target.database}) and paste its id; see ${DOCS}.`;
+  if (!dryRun) fail(`Refusing to deploy ${env}: ${message}`);
+  console.warn(`WARNING: a real deploy would refuse: ${message}`);
 }
 
 const git = (args) => {
@@ -129,6 +172,9 @@ console.log(`Deploying ${version} (${commit.slice(0, 12)}) to https://${target.h
 if (target.d1Steps && !hasMigrations) {
   console.log('No D1 migrations directory: the gateway schema migrates itself on first use after deploy.');
 }
+if (target.requiredSecrets.length > 0) {
+  console.log(`${dryRun ? 'plan' : 'run'}: check Worker secrets exist: ${target.requiredSecrets.join(', ')}`);
+}
 for (const step of steps) console.log(`${dryRun ? 'plan' : 'run'}: ${step.label}: wrangler ${step.args.join(' ')}`);
 if (dryRun) {
   console.log('Dry run: nothing was executed.');
@@ -137,6 +183,27 @@ if (dryRun) {
 
 for (const name of ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID']) {
   if (!process.env[name]) fail(`${name} is not set. Export it (from your secret store) and retry.`);
+}
+if (target.requiredSecrets.length > 0) {
+  // stdout is parsed, never echoed: the listing holds secret names and types only, but stays quiet.
+  const listed = spawnSync('npx', ['wrangler', 'secret', 'list', '--env', env, '--format', 'json'], {
+    cwd: workerDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  if (listed.status !== 0) fail(`wrangler secret list --env ${env} failed; deploy skipped.`);
+  let names;
+  try {
+    names = JSON.parse(listed.stdout).map((entry) => entry.name);
+  } catch {
+    fail(`Could not parse the output of wrangler secret list --env ${env}; deploy skipped.`);
+  }
+  const missing = target.requiredSecrets.filter((name) => !names.includes(name));
+  if (missing.length > 0) {
+    fail(
+      `Refusing to deploy ${env}: missing Worker secrets ${missing.join(', ')}; put them with wrangler secret put <NAME> --env ${env} (see ${DOCS}).`,
+    );
+  }
 }
 for (const step of steps) {
   console.log(`\n== ${step.label}`);
