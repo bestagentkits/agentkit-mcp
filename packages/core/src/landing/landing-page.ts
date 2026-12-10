@@ -1,4 +1,4 @@
-import { BRAND_MARK } from './landing-illustrations.js';
+import { BRAND_MARK, BRAND_SPRITE } from './landing-illustrations.js';
 import {
   connectSection,
   consoleSection,
@@ -85,29 +85,31 @@ export function renderLandingPage(urls: LandingPageUrls): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentKit MCP: one MCP endpoint for every tool your agents use</title>
 <meta name="description" content="AgentKit MCP is an open-source MCP gateway: one OAuth-protected endpoint that federates upstream MCP servers, skills, artifacts and approvals for Claude and other MCP clients.">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark light">
 <style>${LANDING_CSS}</style>
 </head>
 <body>
+${BRAND_SPRITE}
 <a class="skip" href="#main">Skip to content</a>
-<header class="top"><div class="wrap">
-<a class="brand" href="/" aria-label="AgentKit MCP home">${BRAND_MARK}<span>Agent<em>Kit</em></span><small>MCP</small></a>
+<header class="top"><div class="wrap top-row">
+<a class="brand" href="/" aria-label="AgentKit MCP home">${BRAND_MARK}<span class="brand-word">AgentKit</span><span class="brand-chip">MCP</span></a>
 <nav class="links" aria-label="Primary">
 <a class="opt" href="#how">How it works</a>
 <a class="opt" href="#use-cases">Use cases</a>
+<a class="opt" href="#connect">Get started</a>
 <a class="opt" href="#features">Features</a>
 <a class="opt" href="#faq">FAQ</a>
 ${v.consoleEnabled ? '<a class="opt" href="/console">Console</a>' : ''}
 <a class="opt" href="${REPOSITORY}">GitHub</a>
 <details class="menu"><summary>Menu</summary><div class="menu-panel">
-<a href="#how">How it works</a><a href="#use-cases">Use cases</a><a href="#features">Features</a><a href="#faq">FAQ</a>${v.consoleEnabled ? '<a href="/console">Console</a>' : ''}<a href="${REPOSITORY}">GitHub</a>
+<a href="#how">How it works</a><a href="#use-cases">Use cases</a><a href="#connect">Get started</a><a href="#features">Features</a><a href="#faq">FAQ</a>${v.consoleEnabled ? '<a href="/console">Console</a>' : ''}<a href="${REPOSITORY}">GitHub</a>
 </div></details>
 <a class="btn btn-primary btn-sm" href="#connect">Connect</a>
 </nav>
 </div></header>
 <main id="main">
 ${heroSection(v)}
-${flowSection()}
+${flowSection(v)}
 ${useCasesSection()}
 ${connectSection(v)}
 ${consoleSection(v)}
@@ -116,8 +118,9 @@ ${incomingSection()}
 ${faqSection()}
 ${ctaSection(v)}
 </main>
-<footer><div class="wrap">
-<span>AgentKit MCP · open source under Apache-2.0</span>
+<footer class="foot"><div class="wrap foot-row">
+<a class="brand" href="/" aria-label="AgentKit MCP home">${BRAND_MARK}<span class="brand-word">AgentKit</span><span class="brand-chip">MCP</span></a>
+<p class="fine">Open-source MCP gateway under Apache-2.0.</p>
 <nav aria-label="Footer">
 <a href="${REPOSITORY}">GitHub</a>
 <a href="${v.issuer}">AgentKit</a>
