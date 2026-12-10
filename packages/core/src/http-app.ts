@@ -25,6 +25,7 @@ import type { ConsoleAssets } from './console/assets.js';
 import { registerConsoleRoutes } from './console/routes.js';
 import { emaAuthorizationServerMetadata, emaAuthorizationServerMetadataPath } from './enterprise/ema-metadata.js';
 import { createEmaTokenVerifier, isEmaAccessToken } from './enterprise/ema-tokens.js';
+import { landingContentSecurityPolicy, prefersHtml, renderLandingPage } from './landing/landing-page.js';
 import {
   LISTEN_MAX_POLLS,
   LISTEN_POLL_INTERVAL_MS,
@@ -647,15 +648,32 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     return finishTraceWithResponse(trace, response, background(c));
   });
 
-  app.get('/', (c) =>
-    c.json({
+  // Browsers get the landing page; MCP clients, scripts and anything else that does not ask for
+  // HTML keep the JSON service description. Both vary on Accept so no cache mixes them up.
+  app.get('/', async (c) => {
+    c.header('Vary', 'Accept');
+    if (prefersHtml(c.req.header('accept'))) {
+      return c.html(
+        renderLandingPage({ mcp: config.resourceUrl, issuer: config.issuer, consoleEnabled: config.consoleEnabled }),
+        200,
+        {
+          'Content-Security-Policy': await landingContentSecurityPolicy(),
+          'Cache-Control': 'private, max-age=300, no-transform',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+          'Referrer-Policy': 'no-referrer',
+        },
+      );
+    }
+    c.header('Cache-Control', 'private, max-age=300');
+    return c.json({
       name: 'AgentKit MCP',
       mcp: config.resourceUrl,
       health: '/healthz',
       protectedResourceMetadata: resourceMetadataUrl,
       source: 'https://github.com/bestagentkits/agentkit-mcp',
-    }),
-  );
+    });
+  });
 
   if (tracer) {
     // One server span per management API request, named by its route template so identifiers in
