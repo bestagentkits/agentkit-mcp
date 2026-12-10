@@ -244,3 +244,117 @@ export const INCOMING_FEATURES: readonly IncomingFeature[] = [
     issues: [66],
   },
 ];
+
+export interface UseCase {
+  icon: 'plug' | 'shield' | 'lock' | 'book' | 'chart' | 'robot';
+  audience: string;
+  title: string;
+  description: string;
+  /** A short monospace line showing the tool or setting involved. */
+  snippet: string;
+}
+
+/** Concrete jobs the shipped features do, each naming the real tool or setting behind it. */
+export const USE_CASES: readonly UseCase[] = [
+  {
+    icon: 'plug',
+    audience: 'Every agent user',
+    title: 'One sign-in for all your MCP servers',
+    description:
+      'Connect your remote MCP servers to the gateway once. Claude Code, Claude Desktop and any other client then find and call their tools through a single endpoint instead of one config per server per machine.',
+    snippet: 'mcp_search_tools → mcp_call_tool',
+  },
+  {
+    icon: 'shield',
+    audience: 'Teams shipping with agents',
+    title: 'Put risky tools behind an approval',
+    description:
+      'Add a policy that requires approval for a tool. The agent’s call is held, you approve it once from another client or the console, and only then does it run.',
+    snippet: 'policy: approve → call held until you say yes',
+  },
+  {
+    icon: 'lock',
+    audience: 'Security-minded owners',
+    title: 'Stop silent tool changes',
+    description:
+      'If an upstream server changes what a tool, resource or prompt says it does, the new definition is quarantined until you approve its fingerprint, so a changed tool cannot slip into your agent unseen.',
+    snippet: 'definition changed → quarantined → approve fingerprint',
+  },
+  {
+    icon: 'book',
+    audience: 'Skill authors',
+    title: 'Ship skills to every agent',
+    description:
+      'Serve agent skills over MCP from one place, keep a personal library you can update and roll back, and let every connected client read the same verified version.',
+    snippet: 'skills_search · skills_read',
+  },
+  {
+    icon: 'chart',
+    audience: 'Operators',
+    title: 'See exactly what your agents did',
+    description:
+      'Every decision lands in the audit trail. Search it, follow a trace, check upstream health and export usage as JSON or CSV when someone asks what happened.',
+    snippet: 'observability_search_audit · observability_get_usage',
+  },
+  {
+    icon: 'robot',
+    audience: 'Automation',
+    title: 'Run headless jobs safely',
+    description:
+      'Scheduled jobs and CI connect as service principals with OAuth client credentials: no browser, no owner rights, and the same policy and audit as everyone else.',
+    snippet: 'grant_type=client_credentials',
+  },
+];
+
+export interface FaqItem {
+  question: string;
+  answer: string;
+}
+
+export const FAQ: readonly FaqItem[] = [
+  {
+    question: 'What is AgentKit MCP?',
+    answer:
+      'An open-source MCP gateway. It is one remote MCP endpoint that federates the MCP servers, skills and files your agents use, and puts sign-in, policy, approvals and an audit trail in front of them.',
+  },
+  {
+    question: 'Which MCP clients can connect?',
+    answer:
+      'Claude Code and Claude Desktop are verified against the gateway. Any other client that speaks Streamable HTTP and MCP OAuth should connect the same way, but has not been verified yet; the support matrix in the repository tracks each one.',
+  },
+  {
+    question: 'How do I sign in?',
+    answer:
+      'With your AgentKit account. The first request from your client gets an OAuth challenge, your client opens the AgentKit sign-in page, and after you approve it receives a token scoped to what you granted. You never paste a secret into a config file.',
+  },
+  {
+    question: 'What happens when an upstream server changes its tools?',
+    answer:
+      'The changed tool, resource or prompt definition goes into quarantine. It stays out of reach until you approve its new fingerprint, from your client or from the console.',
+  },
+  {
+    question: 'Can an agent run a sensitive tool without me?',
+    answer:
+      'Not if your policy says it needs approval. The call is held and answered with approval_required; it runs only after you approve it once, from a different client of yours or from the console. You can also deny a tool outright.',
+  },
+  {
+    question: 'How are my upstream credentials stored?',
+    answer:
+      'Upstream OAuth tokens, API keys and headers are stored sealed with the gateway’s encryption keys, and upstream calls only go to public HTTPS addresses; private and cloud metadata addresses are refused.',
+  },
+  {
+    question: 'How long is my activity kept?',
+    answer:
+      'Audit records are kept for 90 days by default. Usage figures cover up to 31 days and can be exported as JSON or CSV.',
+  },
+  {
+    question: 'Can I run my own gateway?',
+    answer:
+      'Yes. The code is Apache-2.0 and runs on Cloudflare Workers, on Node or in Docker with SQLite storage. Self-hosting is documented step by step in the repository README.',
+  },
+  {
+    question: 'What does “incoming” mean on this page?',
+    answer:
+      'Planned work tracked in an open GitHub issue. It is not available yet; follow the linked issue for status.',
+  },
+];
