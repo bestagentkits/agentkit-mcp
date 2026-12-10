@@ -1,7 +1,8 @@
 name: CI
 
 # Pull requests run lint, blast-radius tests and the secret scan. Pushes to dev and main run the
-# full suite, then release (dev: beta prerelease, main: stable) and, on dev, deploy staging.
+# full suite, then release (dev: beta prerelease, main: stable) and deploy (dev: staging, main:
+# production).
 # Release and deploy are jobs of this workflow, not workflow_run workflows, so they run from the
 # pushed branch with the correct GITHUB_REF and only after every check passed.
 on:
@@ -155,7 +156,7 @@ jobs:
 
   # Deploys dev to https://staging.mcp.agentkit.best. Runs only when the repository has
   # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets; otherwise maintainers deploy with
-  # `pnpm deploy:staging`. There is no production deploy job.
+  # `pnpm deploy:staging`.
   deploy-staging:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     needs: [release]
@@ -191,3 +192,58 @@ jobs:
         run: pnpm install --frozen-lockfile
       - if: steps.creds.outputs.skip != 'true'
         run: pnpm deploy:staging && pnpm smoke:staging
+
+  # Deploys main to https://mcp.agentkit.best through the `production` GitHub Environment. Runs only
+  # when that environment has CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; scripts/deploy.mjs
+  # refuses while the production D1 database_id is a placeholder. The deploy log records the D1 Time
+  # Travel bookmark taken before the deploy, which is the restore point for a rollback.
+  deploy-production:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://mcp.agentkit.best/mcp
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Skip when Cloudflare credentials are not configured
+        id: creds
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Cloudflare secrets are not configured; production deploys run from a maintainer machine."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.creds.outputs.skip != 'true'
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        if: steps.creds.outputs.skip != 'true'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.creds.outputs.skip != 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.creds.outputs.skip != 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Deploy (bookmark, migrations, Worker)
+        if: steps.creds.outputs.skip != 'true'
+        run: pnpm deploy:production
+      - name: Health check
+        if: steps.creds.outputs.skip != 'true'
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsS --max-time 10 https://mcp.agentkit.best/healthz; then echo; exit 0; fi
+            sleep 10
+          done
+          echo "::error::https://mcp.agentkit.best/healthz did not answer 200"
+          exit 1
+      - name: Smoke test
+        if: steps.creds.outputs.skip != 'true'
+        run: pnpm smoke:production
