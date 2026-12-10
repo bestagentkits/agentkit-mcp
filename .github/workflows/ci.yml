@@ -154,8 +154,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm exec semantic-release
 
-  # Deploys dev to https://staging.mcp.agentkit.best. Runs only when the repository has
-  # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets; otherwise maintainers deploy with
+  # Deploys dev to https://staging.mcp.agentkit.best. Runs only when the `staging` GitHub Environment
+  # has CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets; otherwise maintainers deploy with
   # `pnpm deploy:staging`.
   deploy-staging:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
@@ -191,6 +191,9 @@ jobs:
       - if: steps.creds.outputs.skip != 'true'
         run: pnpm install --frozen-lockfile
       - if: steps.creds.outputs.skip != 'true'
+        env:
+          EXPECT_ENV: staging
+          EXPECT_AS: https://staging.agentkit.best
         run: pnpm deploy:staging && pnpm smoke:staging
 
   # Deploys main to https://mcp.agentkit.best through the `production` GitHub Environment. Runs only
@@ -246,4 +249,7 @@ jobs:
           exit 1
       - name: Smoke test
         if: steps.creds.outputs.skip != 'true'
+        env:
+          EXPECT_ENV: production
+          EXPECT_AS: https://agentkit.best
         run: pnpm smoke:production
