@@ -117,13 +117,12 @@
       },
       // Same Worker secrets as staging, put with `wrangler secret put <name> --env production`.
       "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "agentkit-mcp-artifacts-production" }],
-      // Placeholder id: the database is created once by hand (README, "Production deploy");
-      // scripts/deploy.mjs refuses to deploy production until the real id is pasted here.
+      // Created once with `wrangler d1 create agentkit-mcp-production` (README, "Production deploy").
       "d1_databases": [
         {
           "binding": "DB",
           "database_name": "agentkit-mcp-production",
-          "database_id": "00000000-0000-0000-0000-000000000000"
+          "database_id": "468a38ef-00c3-4b07-8a25-6586b1677826"
         }
       ]
     }
