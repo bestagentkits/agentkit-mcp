@@ -916,6 +916,10 @@ claude mcp add --transport http agentkit https://staging.mcp.agentkit.best/mcp
 Then call `server_info` to see the protocol versions, enabled modules, the capability registry and
 your granted scopes.
 
+Opening the gateway root (`/`) in a browser shows a landing page with the features and these
+steps; any request that does not accept `text/html` still gets the JSON service description. The
+feature list lives in `packages/core/src/landing/landing-content.ts`.
+
 ## Repository layout
 
 | Path                    | Purpose                                                                        |
