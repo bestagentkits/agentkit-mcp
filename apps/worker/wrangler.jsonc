@@ -110,9 +110,9 @@
         "MCP_APPS_ENABLED": "true",
         "OBSERVABILITY_ENABLED": "true",
         "CONSOLE_ENABLED": "true",
-        // CONSOLE_OAUTH_CLIENT_ID is deliberately absent: the production console client is not
-        // registered at https://agentkit.best yet. Unset, the console offers token sign-in only.
-        // Once registered (redirect URI https://mcp.agentkit.best/console/callback), add it here.
+        // Public PKCE client registered at https://agentkit.best for the console sign-in
+        // (redirect URI https://mcp.agentkit.best/console/callback).
+        "CONSOLE_OAUTH_CLIENT_ID": "bwak_gQOoI7Juqe0xR1OwsbJB5guCIVX9GtT5Pxc-E8Sg4-k", // gitleaks:allow (a public OAuth client id, not a secret)
         "ARTIFACTS_ENABLED": "true",
         "SKILL_LIBRARY_ENABLED": "true",
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
