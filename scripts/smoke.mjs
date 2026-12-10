@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Smoke-test a deployed gateway the way a real MCP client reaches it.
-// Usage: node scripts/smoke.mjs <mcp-url>   (optional AGENTKIT_MCP_TOKEN for an authenticated pass)
+// Usage: node scripts/smoke.mjs <mcp-url>   (optional AGENTKIT_MCP_TOKEN for an authenticated pass;
+// optional EXPECT_ENV and EXPECT_AS pin the reported environment and authorization server)
 // The authenticated pass reads skills, so AGENTKIT_MCP_TOKEN must carry the skills:read scope;
 // without it the gateway answers the skills checks with a 403 insufficient_scope challenge.
 // Prints only pass/fail lines; never prints tokens.
@@ -8,6 +9,9 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 
 const url = new URL(process.argv[2] ?? 'https://staging.mcp.agentkit.best/mcp');
 const token = process.env.AGENTKIT_MCP_TOKEN;
+// Optional: fail when the deployment reports another environment or authorization server.
+const expectEnv = process.env.EXPECT_ENV;
+const expectAs = process.env.EXPECT_AS;
 let failures = 0;
 
 async function check(name, fn) {
@@ -29,6 +33,7 @@ await check('GET /healthz', async () => {
   assert(res.ok, `status ${res.status}`);
   const body = await res.json();
   assert(body.status === 'ok', 'status not ok');
+  assert(!expectEnv || body.environment === expectEnv, `environment ${body.environment} != ${expectEnv}`);
   return `${body.environment} ${body.version}`;
 });
 
@@ -37,6 +42,8 @@ await check('protected resource metadata', async () => {
   assert(res.ok, `status ${res.status}`);
   const body = await res.json();
   assert(body.resource === url.href, `resource ${body.resource} != ${url.href}`);
+  const as = body.authorization_servers?.[0];
+  assert(!expectAs || as === expectAs, `authorization server ${as} != ${expectAs}`);
   return `AS ${body.authorization_servers?.[0]}`;
 });
 
