@@ -4,6 +4,9 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "agentkit-mcp-dev",
+  // Cloudflare account that owns the staging and production Workers, D1 and R2. An identifier, not a
+  // secret; pinning it stops wrangler asking which account to use on machines signed in to several.
+  "account_id": "009dc0fcd0da3e503fbf38eb2b586e4b", // gitleaks:allow (account id, not a secret)
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   // `enable_request_signal` delivers client disconnects on `request.signal`, so cancelling a JSON-mode
