@@ -8,7 +8,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "dev": "wrangler dev",
-    "deploy:staging": "node ../../scripts/deploy-staging.mjs"
+    "deploy:staging": "node ../../scripts/deploy.mjs --env staging",
+    "deploy:production": "node ../../scripts/deploy.mjs --env production"
   },
   "dependencies": {
     "@agentkit-mcp/console": "workspace:*",

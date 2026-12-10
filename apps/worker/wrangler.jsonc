@@ -1,6 +1,6 @@
 // Cloudflare Workers deployment for AgentKit MCP.
-// Only the staging environment is defined. Production is intentionally absent from this file
-// until an owner-approved production rollout; scripts/deploy-staging.mjs refuses any other target.
+// Two environments: staging (from dev) and production (from main). scripts/deploy.mjs deploys one
+// of them and refuses when the selected environment routes any host other than its own.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "agentkit-mcp-dev",
@@ -53,7 +53,7 @@
         // so a shipping MCP Apps host can be checked against staging.
         "MCP_APPS_ENABLED": "true",
         // Serves the observability tools and /api/v1/observability and advertises observability:read
-        // (ADR 0019); staging only, since the authorization server must issue the scope first.
+        // (ADR 0019); the authorization server must issue the scope first.
         "OBSERVABILITY_ENABLED": "true",
         // Serves the web console at /console (ADR 0023). A person signs in with their own access
         // token, which must not hold mcp:invoke; DATA_ENCRYPTION_KEYS seals the session cookie.
@@ -87,6 +87,43 @@
           "binding": "DB",
           "database_name": "agentkit-mcp-staging",
           "database_id": "f4a6889b-0768-4884-b492-4afedfa09003"
+        }
+      ]
+    },
+    "production": {
+      "name": "agentkit-mcp",
+      "workers_dev": false,
+      "routes": [{ "pattern": "mcp.agentkit.best", "custom_domain": true }],
+      "triggers": { "crons": ["*/15 * * * *"] },
+      // Mirrors env.staging against the production authorization server and host.
+      "vars": {
+        "MCP_RESOURCE_URL": "https://mcp.agentkit.best/mcp",
+        "OAUTH_ISSUER": "https://agentkit.best",
+        "AUTH_MODE": "required",
+        "DEPLOY_ENV": "production",
+        "MODULES": "gateway,build_with_ak",
+        "MCP_TASKS_ENABLED": "true",
+        "MCP_EVENTS_ENABLED": "true",
+        "MCP_APPS_ENABLED": "true",
+        "OBSERVABILITY_ENABLED": "true",
+        "CONSOLE_ENABLED": "true",
+        // CONSOLE_OAUTH_CLIENT_ID is deliberately absent: the production console client is not
+        // registered at https://agentkit.best yet. Unset, the console offers token sign-in only.
+        // Once registered (redirect URI https://mcp.agentkit.best/console/callback), add it here.
+        "ARTIFACTS_ENABLED": "true",
+        "SKILL_LIBRARY_ENABLED": "true",
+        "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
+        "BUILD_WITH_AK_AUDIENCE": "https://agentkit.best/api/build-with-ak"
+      },
+      // Same Worker secrets as staging, put with `wrangler secret put <name> --env production`.
+      "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "agentkit-mcp-artifacts-production" }],
+      // Placeholder id: the database is created once by hand (README, "Production deploy");
+      // scripts/deploy.mjs refuses to deploy production until the real id is pasted here.
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "agentkit-mcp-production",
+          "database_id": "00000000-0000-0000-0000-000000000000"
         }
       ]
     }
