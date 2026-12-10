@@ -97,8 +97,11 @@ export function renderLandingPage(urls: LandingPageUrls): string {
 <a class="opt" href="#use-cases">Use cases</a>
 <a class="opt" href="#features">Features</a>
 <a class="opt" href="#faq">FAQ</a>
-${consoleLink ? consoleLink.replace('<a ', '<a class="opt" ') : ''}
+${v.consoleEnabled ? '<a class="opt" href="/console">Console</a>' : ''}
 <a class="opt" href="${REPOSITORY}">GitHub</a>
+<details class="menu"><summary>Menu</summary><div class="menu-panel">
+<a href="#how">How it works</a><a href="#use-cases">Use cases</a><a href="#features">Features</a><a href="#faq">FAQ</a>${v.consoleEnabled ? '<a href="/console">Console</a>' : ''}<a href="${REPOSITORY}">GitHub</a>
+</div></details>
 <a class="btn btn-primary btn-sm" href="#connect">Connect</a>
 </nav>
 </div></header>

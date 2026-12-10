@@ -100,12 +100,13 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
     items: [
       {
         name: 'Owner policies',
-        description: 'Allow, deny or require approval per user, per connection or per tool.',
+        description:
+          'By default every tool that is not read-only waits for approval. Policies allow, deny or require approval for all your connections, one connection, or one tool.',
       },
       {
         name: 'Held calls',
         description:
-          'A call that needs approval is held, and a different client of the owner approves it once before it runs.',
+          'A call that needs approval is held and answered with a link to the approval page, where you decide that exact call once before it runs. The console lists held calls and links there.',
       },
       {
         name: 'Argument validation',
@@ -137,12 +138,13 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
     items: [
       {
         name: 'MCP Tasks',
-        description: 'Long-running work becomes a durable job that clients can poll, update or cancel.',
+        description:
+          'A catalog refresh can run as a durable MCP Task that clients poll or cancel; the same jobs are listed in the REST API.',
       },
       {
         name: 'Artifacts',
         description:
-          'Upload and pull files between agents and tools through the gateway, with the draft MCP file transfer extension.',
+          'Agents upload files, or pull them from allowlisted hosts, into short-lived, inspected artifacts. Optional support for the draft MCP file transfer extension.',
       },
       {
         name: 'Event webhooks',
@@ -165,7 +167,8 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
     items: [
       {
         name: 'Audit trail',
-        description: 'Every gateway decision is recorded with its outcome and kept for 90 days by default.',
+        description:
+          'Every gateway decision is recorded with its outcome and kept for 90 days by default. Audit and trace snapshots can be shared read-only with named people.',
       },
       {
         name: 'Logs, traces and health',
@@ -174,8 +177,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       },
       {
         name: 'Usage analytics',
-        description:
-          'Up to 31 days of usage figures with their provenance, exportable as JSON or CSV and shareable with named people.',
+        description: 'Up to 31 days of usage figures with their provenance, exportable as JSON or CSV.',
       },
     ],
   },
@@ -269,7 +271,7 @@ export const USE_CASES: readonly UseCase[] = [
     audience: 'Teams shipping with agents',
     title: 'Put risky tools behind an approval',
     description:
-      'Add a policy that requires approval for a tool. The agent’s call is held, you approve it once from another client or the console, and only then does it run.',
+      'Tools that are not read-only wait for approval by default, and a policy can hold any other tool too. The agent’s call is held, you decide it once on the approval page, and only then does it run.',
     snippet: 'policy: approve → call held until you say yes',
   },
   {
@@ -320,7 +322,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'Which MCP clients can connect?',
     answer:
-      'Claude Code and Claude Desktop are verified against the gateway. Any other client that speaks Streamable HTTP and MCP OAuth should connect the same way, but has not been verified yet; the support matrix in the repository tracks each one.',
+      'Claude Desktop is verified against the gateway, sign-in included. Claude Code is verified in the Code tab of the Claude desktop app; signing in from the Claude Code CLI has not been run yet. Any other client that speaks Streamable HTTP and MCP OAuth should connect the same way but is unverified; the support matrix in the repository tracks each one.',
   },
   {
     question: 'How do I sign in?',
@@ -330,12 +332,12 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'What happens when an upstream server changes its tools?',
     answer:
-      'The changed tool, resource or prompt definition goes into quarantine. It stays out of reach until you approve its new fingerprint, from your client or from the console.',
+      'The changed tool, resource or prompt definition goes into quarantine. It stays out of reach until you approve its new fingerprint, from the console or the management API (for example with the ak CLI).',
   },
   {
     question: 'Can an agent run a sensitive tool without me?',
     answer:
-      'Not if your policy says it needs approval. The call is held and answered with approval_required; it runs only after you approve it once, from a different client of yours or from the console. You can also deny a tool outright.',
+      'Not if your policy says it needs approval. The call is held and answered with approval_required; it runs only after you approve it once on the approval page (the AgentKit account page for the hosted gateway), or with ak mcp gateway approvals on a self-hosted one. You can also deny a tool outright.',
   },
   {
     question: 'How are my upstream credentials stored?',

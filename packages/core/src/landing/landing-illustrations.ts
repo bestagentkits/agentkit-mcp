@@ -39,7 +39,7 @@ export function chatMockup(mcpHost: string): string {
 <div class="msg"><span class="avatar">You</span><div class="bubble">Find our deploy tool and ship the staging build.</div></div>
 <div class="msg"><span class="avatar ai">AI</span><div class="tool"><div class="tool-head"><span>mcp_search_tools</span><span class="pill pill-ok">ok</span></div><div class="tool-body"><span class="k">query</span>: "deploy staging"</div></div></div>
 <div class="msg"><span class="avatar ai">AI</span><div class="tool"><div class="tool-head"><span>mcp_call_tool · deploy</span><span class="pill pill-warn">held</span></div><div class="tool-body"><span class="k">arguments</span>: { "env": "staging" }</div></div></div>
-<div class="msg"><span class="avatar ai">AI</span><div class="gate"><div class="gate-title">${ICONS.hand}approval_required</div><p>Your policy asks for approval before this tool runs. Approve it once from another client of yours or from the console.</p></div></div>
+<div class="msg"><span class="avatar ai">AI</span><div class="gate"><div class="gate-title">${ICONS.hand}approval_required</div><p>This tool waits for approval before it runs. Open the approval page from the link, decide once, and the call goes through.</p></div></div>
 </div>
 </div>
 <div class="float-card" aria-hidden="true"><b>Policy checked</b><span class="pill pill-info">token audience</span> <span class="pill pill-info">scope</span> <span class="pill pill-warn">approve</span></div>`;
@@ -137,10 +137,10 @@ export function consoleMockup(gatewayHost: string): string {
 <div class="console">
 <div class="console-nav" aria-hidden="true"><span>Overview</span><span>Connections</span><span class="on">Approvals</span><span>Audit</span><span>Traces</span><span>Health</span></div>
 <div class="console-main">
-<h4>Pending approvals</h4>
+<h4>Approvals and tool reviews</h4>
 <div class="rows">
-<div class="row"><span class="name">deploy<small>held call · from Claude Code</small></span><span class="mini-btns"><span>Deny</span><span class="yes">Approve</span></span></div>
-<div class="row"><span class="name">create_issue<small>changed definition · quarantined</small></span><span class="mini-btns"><span>Review</span><span class="yes">Approve</span></span></div>
+<div class="row"><span class="name">deploy<small>held call · decided on the approval page</small></span><span class="mini-btns"><span class="yes">Open approval page</span></span></div>
+<div class="row"><span class="name">create_issue<small>changed definition · quarantined</small></span><span class="mini-btns"><span>Review</span><span class="yes">Approve fingerprint</span></span></div>
 </div>
 <h4>Connections</h4>
 <div class="rows">

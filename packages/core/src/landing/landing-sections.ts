@@ -77,9 +77,10 @@ export function useCasesSection(): string {
 
 export function consoleSection(v: PageValues): string {
   const items = [
-    ['Approve held calls', 'and changed tool definitions in one queue.'],
+    ['Review changed tool definitions', 'and approve the exact new fingerprint.'],
+    ['See every held call', 'with a link to the approval page that decides it.'],
     ['Add and import connections', 'and finish upstream OAuth in the browser.'],
-    ['Pin tools and choose profiles', 'so agents see what they need.'],
+    ['Pin tools and set the exposure mode', 'so agents see what they need.'],
     ['Review audit, traces and health', 'when you need to know what happened.'],
   ]
     .map(
@@ -92,7 +93,7 @@ export function consoleSection(v: PageValues): string {
     : '<p class="muted">This instance does not serve the console.</p>';
   return `<section id="console" aria-labelledby="console-title"><div class="wrap showcase">
 <div><span class="eyebrow">Web console</span><h2 id="console-title">Run your gateway from the browser.</h2>
-<p class="muted">Sign in with your AgentKit account and manage everything your agents can reach, without editing a config file.</p>
+<p class="muted">Sign in with your AgentKit account and manage your connections, tool reviews and diagnostics, without editing a config file.</p>
 <ul class="checklist">${items}</ul>${cta}</div>
 <div>${consoleMockup(v.mcpHost)}</div>
 </div></section>`;
@@ -103,7 +104,7 @@ export function featuresSection(): string {
     (group, i) => `<article class="feature">
 <h3><span class="num">${String(i + 1).padStart(2, '0')}</span>${escapeHtml(group.title)}</h3>
 <ul>${group.items
-      .map((item) => `<li><strong>${escapeHtml(item.name)}</strong>${escapeHtml(item.description)}</li>`)
+      .map((item) => `<li><strong>${escapeHtml(item.name)}.</strong> ${escapeHtml(item.description)}</li>`)
       .join('')}</ul>
 </article>`,
   ).join('\n');
@@ -120,9 +121,9 @@ export function connectSection(v: PageValues): string {
 <p class="muted">Any client that speaks Streamable HTTP and MCP OAuth can connect. You need an AgentKit account; the sign-in happens in your browser, so no secret ever goes into a config file.</p>
 ${setupTerminal(v.mcp, v.issuerHost)}</div>
 <ol class="steps">
-<li><h3>Add the endpoint to your client</h3><p><b>Claude Code:</b> run this in your terminal.</p><pre><code><span class="p">$</span> ${v.claudeCode}</code></pre></li>
-<li><h3>Or use Claude Desktop, claude.ai or another client</h3><p>Add a custom connector (remote MCP server) with the endpoint below. Clients that read a JSON config usually accept the second form.</p><pre><code>${v.mcp}</code></pre><pre><code>${v.jsonConfig}</code></pre></li>
-<li><h3>Sign in with AgentKit</h3><p>In Claude Code run <code>/mcp</code> and choose Authenticate; other clients prompt on first use. Your browser opens <a href="${v.issuer}">${v.issuerHost}</a>; approve, and the client keeps the token.</p></li>
+<li><h3>Add the endpoint to your client</h3><p><b>Claude Code:</b> run this in your terminal.</p><pre class="cmd" tabindex="0"><code><span class="p">$</span> ${v.claudeCode}</code></pre></li>
+<li><h3>Or use Claude Desktop, claude.ai or another client</h3><p>Add a custom connector (remote MCP server) with the endpoint below. Clients that read a JSON config usually accept the second form.</p><pre class="cmd" tabindex="0"><code>${v.mcp}</code></pre><pre tabindex="0"><code>${v.jsonConfig}</code></pre></li>
+<li><h3>Sign in with AgentKit</h3><p>In Claude Code run <code>/mcp</code> and choose Authenticate (verified in the Claude desktop app; the CLI sign-in has not been run yet); other clients prompt on first use. Your browser opens <a href="${v.issuer}">${v.issuerHost}</a>; approve, and the client keeps the token.</p></li>
 <li><h3>Check, then connect your servers</h3><p>Ask your agent to call <code>server_info</code> to see protocol versions, modules and your scopes. Then add your upstream MCP servers${v.consoleEnabled ? ' in the <a href="/console">console</a>' : ''} and let the agent find their tools with <code>mcp_search_tools</code>.</p></li>
 </ol>
 </div></section>`;
