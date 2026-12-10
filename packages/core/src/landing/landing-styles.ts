@@ -253,8 +253,8 @@ footer nav{display:flex;flex-wrap:wrap;gap:var(--ak-space-5)}
 footer a{display:inline-block;padding:var(--ak-space-2) 0;color:var(--ak-color-text-muted);text-decoration:none}
 footer a:hover{color:var(--ak-color-text)}
 
-/* Entrance: one orchestrated hero reveal, nothing hidden without it */
-@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+/* Entrance: a short hero slide; it never changes opacity, so the text shows even if the animation never runs */
+@keyframes rise{from{transform:translateY(14px)}to{transform:none}}
 .rise{animation:rise .7s var(--ak-ease-out) both}
 .rise-2{animation-delay:.08s}.rise-3{animation-delay:.16s}.rise-4{animation-delay:.28s}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation:none!important;transition:none!important}}
