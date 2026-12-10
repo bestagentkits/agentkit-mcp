@@ -922,10 +922,10 @@ your granted scopes.
 | ----------------------- | ------------------------------------------------------------------------------ |
 | `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app      |
 | `packages/console`      | Web console (Preact), built into assets both adapters embed                    |
-| `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging only)                 |
+| `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging and production)       |
 | `apps/node`             | Node 22.13+ self-host adapter (`node:sqlite` storage), used by `Dockerfile`    |
 | `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests              |
-| `scripts/`              | Staging deploy guard, live smoke test, blast-radius test runner                |
+| `scripts/`              | Deploy guard, live smoke test, blast-radius test runner                        |
 | `test/conformance`      | MCP conformance suite run against the Worker and Node adapters                 |
 | `docs/`                 | Threat model, auth contract, support matrix and ADRs ([index](docs/README.md)) |
 
@@ -1110,13 +1110,55 @@ OAuth audience) and keep the proxy's `Host` header. Back up the volume together 
   `dev` and `main` run the full suite and the secret scan, then release in the same workflow, so a
   release only follows a fully green push.
 - `pnpm deploy:staging` deploys to `staging.mcp.agentkit.best` and refuses any other route.
-  `pnpm smoke:staging` checks the live endpoint with a real MCP client.
+  `pnpm smoke:staging` checks the live endpoint with a real MCP client. Pushes to `dev` deploy
+  staging from CI when the `staging` GitHub Environment holds Cloudflare credentials.
+- `pnpm deploy:production` and `pnpm smoke:production` do the same for `mcp.agentkit.best`; pushes
+  to `main` run them from CI. See [Production deploy](#production-deploy).
+  `node scripts/deploy.mjs --env <staging|production> --dry-run` prints the plan and runs nothing.
 - `LIVE_FIXTURE_URL=<fixture>/mcp LIVE_FIXTURE_KEY="$(cat <key file>)" pnpm --filter @agentkit-mcp/core exec vitest run test/live`
   runs the gateway end to end against the deployed fixture upstream over the real network.
 - Rolling back: migrations only add tables and columns, so an older build runs on a newer database.
   A build from before upstream OAuth does not know the `oauth` credential type, though, so every
   `oauth` connection fails on use there until it is deleted and re-added with another credential
   type, or the gateway is upgraded again.
+
+### Production deploy
+
+`env.production` in `apps/worker/wrangler.jsonc` deploys the Worker `agentkit-mcp` on the custom
+domain `mcp.agentkit.best` against the authorization server `https://agentkit.best`. It needs
+these one-time steps, in this order; until the D1 id is pasted, `scripts/deploy.mjs` refuses to
+deploy production, so do not add the GitHub secrets first or every push to `main` fails.
+
+1. Create the database and bucket (from `apps/worker`):
+   `npx wrangler d1 create agentkit-mcp-production`, then replace the placeholder `database_id`
+   in `env.production` with the printed id and merge that change; and
+   `npx wrangler r2 bucket create agentkit-mcp-artifacts-production`.
+2. Put the Worker secrets (names as on staging) with `npx wrangler secret put <NAME> --env production`
+   before the first deploy, since the console and the gateway client refuse to start without them:
+   `DATA_ENCRYPTION_KEYS` (and `DATA_ENCRYPTION_KEY_ID` once rotated) and
+   `AGENTKIT_MCP_GATEWAY_CLIENT_SECRET` (the `agentkit-mcp-gateway` client's secret at
+   `https://agentkit.best`). Use a production keyring, never the staging one.
+3. Register the console's public client (no secret, `token_endpoint_auth_method: none`) at
+   `https://agentkit.best` with redirect URI `https://mcp.agentkit.best/console/callback`, then set
+   its id as `CONSOLE_OAUTH_CLIENT_ID` in `env.production.vars`. Until then the console works with
+   pasted access tokens only ("Sign in with AgentKit" stays off).
+4. Create the `production` GitHub Environment (restrict it to `main`, add required reviewers if
+   wanted) with secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. The token needs
+   Workers Scripts Edit and D1 Edit on the account, and Workers Routes / custom domain edit on the
+   `agentkit.best` zone. The `staging` environment holds its own pair for `deploy-staging`.
+
+The `deploy-production` job then runs on every push to `main` after the release: it logs the D1
+Time Travel bookmark (`wrangler d1 time-travel info`), applies wrangler D1 migrations if a
+migrations directory exists (the schema otherwise migrates itself on first use), deploys, checks
+`/healthz` and runs the smoke test. Without the environment secrets the job is skipped with a notice.
+
+Rolling back production:
+
+- Code: `npx wrangler deployments list --env production` (or `wrangler versions list`), then
+  `npx wrangler rollback [<version-id>] --env production`.
+- Data, only when a release damaged it: take the bookmark from that deploy's log and run
+  `npx wrangler d1 time-travel restore agentkit-mcp-production --bookmark=<bookmark> --env production`.
+  This rewinds every write after the bookmark, so roll the code back first.
 
 ## Licensing boundary
 
