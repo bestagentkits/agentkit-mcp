@@ -93,9 +93,22 @@ export interface Migration {
   /**
    * Added after `statements`, each only when its table exists and lacks it. A table the statements
    * create already has these columns, so a fresh database and an earlier shape end up the same.
+   *
+   * The runner reads the live columns once, before the first pending migration, and predicts the
+   * rest from `statements` (see `columnPlan`). That prediction holds only while every table named
+   * here follows these rules, which a test over `MIGRATIONS` enforces:
+   * - it is created by an unquoted, non-TEMP `CREATE TABLE [IF NOT EXISTS] name` at the start of a
+   *   `statements` entry of this migration or an earlier one (or it already exists), never in `after`;
+   * - no `CREATE` of it in an earlier migration already has a column listed here, or a new database
+   *   would add that column twice and fail;
+   * - it is never dropped, renamed or rebuilt, which would leave the prediction stale.
+   * A table created any other way is predicted absent, and its additions are skipped without error.
    */
   columns?: ColumnAddition[];
-  /** Applied last, after the column additions (for example indexes on added columns). Idempotent. */
+  /**
+   * Applied last, after the column additions (for example indexes on added columns). Idempotent.
+   * Never creates, drops or renames a table that any migration's `columns` names.
+   */
   after?: string[];
 }
 
@@ -1112,6 +1125,47 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'upstream_connections', column: 'apps_federation', definition: 'INTEGER NOT NULL DEFAULT 0' },
     ],
   },
+  {
+    id: '0031_subscription_intents',
+    // Single-use, expiring consent intents for subscription grants (ADR 0027 addendum). A client
+    // asks for access; the owner approves or denies it once, from a trusted surface, before
+    // `expires_at`. The intent is bound to the owner, the requesting client and session, and
+    // optionally a device and a redirect target; `decision_token` names the decision that consumed
+    // it and guards the grants that decision writes in the same batch. Keyed by owner, written only
+    // behind `SUBSCRIPTIONS_ENABLED` and never on the scheduled path (expired intents of an owner
+    // are deleted when that owner asks for a new one). Grants gain the session they were approved
+    // for (`session_id`, the token's grant id, `''` for a token naming none), and their uniqueness
+    // index moves to include it, so a session revoked at the authorization server never regains
+    // access by signing in again. Rows written before keep `''`, so an older build that inserts
+    // without the column is deduplicated exactly as before. Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_intents (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        session_id TEXT,
+        provider TEXT NOT NULL,
+        account_id TEXT,
+        access TEXT NOT NULL,
+        device_id TEXT,
+        redirect_uri TEXT,
+        status TEXT NOT NULL,
+        decision_token TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS subscription_intents_expiry ON subscription_intents (owner, expires_at)',
+    ],
+    columns: [{ table: 'subscription_grants', column: 'session_id', definition: "TEXT NOT NULL DEFAULT ''" }],
+    after: [
+      'DROP INDEX IF EXISTS subscription_grants_active',
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_grants_session_active
+        ON subscription_grants (owner, account_id, client_id, session_id, access) WHERE revoked_at IS NULL`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
@@ -1263,9 +1317,10 @@ async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<v
   const { results } = await db.prepare('SELECT id FROM schema_migrations').all<{ id: string }>();
   counter.queries += 2;
   const done = new Set(results.map((row) => row.id));
-  for (const migration of MIGRATIONS) {
-    if (done.has(migration.id)) continue;
-    const additions = await missingColumns(db, migration.columns ?? [], counter);
+  const pendingMigrations = MIGRATIONS.filter((migration) => !done.has(migration.id));
+  const schema = await columnPlan(db, pendingMigrations, counter);
+  for (const migration of pendingMigrations) {
+    const additions = schema.missing(migration);
     const statements = [
       ...migration.statements.map((sql) => db.prepare(sql)),
       ...additions.map(({ table, column, definition }) =>
@@ -1290,29 +1345,61 @@ async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<v
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
-/** The columns of `wanted` whose table exists without them. Names are code constants, checked anyway. */
-async function missingColumns(
+const CREATE_TABLE = /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)/i;
+
+/**
+ * Which `columns` of each pending migration to add, from one read of the columns every table they
+ * name has before this run, so migrating costs one query here however many column additions are
+ * pending. A table that exists lacks a column it does not list. A table that does not exist yet is
+ * created by a pending migration: by the one adding the column, whose `CREATE` already has it, or
+ * by an earlier one in this run, whose `CREATE` lacks it (that is why the later addition exists).
+ * Names are code constants, checked anyway.
+ */
+async function columnPlan(
   db: SqlDatabase,
-  wanted: readonly ColumnAddition[],
+  pending: readonly Migration[],
   counter: { queries: number },
-): Promise<ColumnAddition[]> {
-  const existing = new Map<string, Set<string>>();
-  const missing: ColumnAddition[] = [];
-  for (const addition of wanted) {
-    if (!IDENTIFIER.test(addition.table) || !IDENTIFIER.test(addition.column)) {
-      throw new Error(`invalid migration column ${addition.table}.${addition.column}`);
+): Promise<{ missing(migration: Migration): ColumnAddition[] }> {
+  const tables = new Set<string>();
+  for (const { table, column } of pending.flatMap((migration) => migration.columns ?? [])) {
+    if (!IDENTIFIER.test(table) || !IDENTIFIER.test(column)) {
+      throw new Error(`invalid migration column ${table}.${column}`);
     }
-    let columns = existing.get(addition.table);
-    if (!columns) {
-      const { results } = await db.prepare(`PRAGMA table_info(${addition.table})`).all<{ name: string }>();
-      counter.queries += 1;
-      columns = new Set(results.map((row) => row.name));
-      existing.set(addition.table, columns);
-    }
-    // An absent table is created by the migration's statements with every column already.
-    if (columns.size > 0 && !columns.has(addition.column)) missing.push(addition);
+    tables.add(table);
   }
-  return missing;
+  // Each table's current columns; an absent table has none. Set as migrations run: a table created
+  // in this run starts empty and holds the columns this run adds to it.
+  const columns = new Map<string, Set<string>>();
+  if (tables.size > 0) {
+    const { results } = await db
+      .prepare('SELECT t.value AS tbl, p.name AS name FROM json_each(?) AS t, pragma_table_info(t.value) AS p')
+      .bind(JSON.stringify([...tables]))
+      .all<{ tbl: string; name: string }>();
+    counter.queries += 1;
+    for (const { tbl, name } of results) {
+      const known = columns.get(tbl) ?? new Set<string>();
+      known.add(name);
+      columns.set(tbl, known);
+    }
+  }
+  return {
+    missing(migration) {
+      const created = migration.statements
+        .map((sql) => CREATE_TABLE.exec(sql)?.[1]?.toLowerCase())
+        .filter((table): table is string => table !== undefined && !columns.has(table));
+      const missing: ColumnAddition[] = [];
+      for (const addition of migration.columns ?? []) {
+        const known = columns.get(addition.table);
+        // Absent before this run and created by this migration, whose CREATE already has the column.
+        // A table no tracked CREATE makes is skipped too; the `Migration.columns` rules rule that out.
+        if (!known || known.has(addition.column)) continue;
+        missing.push(addition);
+        known.add(addition.column);
+      }
+      for (const table of created) columns.set(table, new Set());
+      return missing;
+    },
+  };
 }
 
 async function isApplied(db: SqlDatabase, id: string): Promise<boolean> {

@@ -496,6 +496,48 @@ describe('schema migrations', () => {
     db.close();
   });
 
+  it('reads the columns of every pending column addition in one query, whatever its migration', async () => {
+    // A database migrated up to the migration before them: the tables the last two migrations add
+    // columns to (catalog_tools, upstream_connections, subscription_grants) exist without them.
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const later = MIGRATIONS.slice(MIGRATIONS.findIndex((m) => m.id === '0030_upstream_app_views'));
+    expect(later.map((m) => m.id)).toEqual(['0030_upstream_app_views', '0031_subscription_intents']);
+    await db.prepare('DROP INDEX subscription_grants_session_active').run();
+    for (const { table, column } of later.flatMap((m) => m.columns ?? [])) {
+      await db.prepare(`ALTER TABLE ${table} DROP COLUMN ${column}`).run();
+    }
+    for (const { id } of later) await db.prepare('DELETE FROM schema_migrations WHERE id = ?').bind(id).run();
+    const reads: string[] = [];
+    const counting: SqlDatabase = {
+      prepare: (sql) => {
+        if (/table_info/i.test(sql)) reads.push(sql);
+        return db.prepare(sql);
+      },
+      batch: (statements) => db.batch(statements),
+    };
+    await ensureSchema(counting);
+    expect(reads).toHaveLength(1);
+    const fresh = openNodeSqlite();
+    const freshReads: string[] = [];
+    await ensureSchema({
+      prepare: (sql) => {
+        if (/table_info/i.test(sql)) freshReads.push(sql);
+        return fresh.prepare(sql);
+      },
+      batch: (statements) => fresh.batch(statements),
+    });
+    // A new database adds columns to tables earlier migrations of the same run created, still with one read.
+    expect(freshReads).toHaveLength(1);
+    for (const table of ['catalog_tools', 'upstream_connections', 'subscription_grants', 'audit_events']) {
+      expect(await columnsOf(db, table)).toEqual(await columnsOf(fresh, table));
+    }
+    expect(await columnsOf(fresh, 'subscription_grants')).toContain('session_id');
+    expect(await columnsOf(fresh, 'catalog_tools')).toEqual(expect.arrayContaining(['ui_view', 'ui_base_fingerprint']));
+    fresh.close();
+    db.close();
+  });
+
   it('still fails a migration that is not applied anywhere', async () => {
     const db = openNodeSqlite();
     const broken: SqlDatabase = {

@@ -3,7 +3,8 @@
 Status: accepted for the first slice (#74 of epic #73). The decisions below were made on 2026-12-11
 by the owner-directed autonomous run that implemented #74, within the epic's stated boundaries; the
 owner may revise them before grants (#75), ingestion (#76) or tools (#77) build on them. Nothing is
-served yet: no route, MCP tool, resource or scope exists, and `SUBSCRIPTIONS_ENABLED` is off by
+served yet: no route, MCP tool or resource exists (the scopes and the access service came with the
+[addendum](#addendum-grants-consent-and-revocation-75)), and `SUBSCRIPTIONS_ENABLED` is off by
 default.
 
 ## Context
@@ -119,7 +120,8 @@ accounts, devices, pools and grants apart. This ADR fixes both before any of the
     (`plan_observed_at`) apart from its last observation, and `unknown` and `error` advance neither
     that time nor the plan, so a failed report can neither change the plan nor hold back a newer one
     from another device.
-11. **Grants are stored, not yet enforced.** Granting the same access twice returns the existing
+11. **Grants are stored, not yet enforced** (enforced since the
+    [addendum](#addendum-grants-consent-and-revocation-75)). Granting the same access twice returns the existing
     grant; revoking keeps the row with its revocation time. Enforcing the owner, client and account
     intersection on every read, the scopes `subscriptions:read`, `:refresh`, `:manage` and
     `:diagnose`, and audit records belong to #75. The store's changes accept a `ChangeCommit`, so
@@ -156,10 +158,119 @@ start of a build that has the migration creates them again, empty.
 
 - Snapshot size enforcement at the transport (the store applies the clock-skew bound) and the
   device binding grant are #76's; the read view's MCP and REST shapes, pagination and `max_age_seconds` are #77's.
-- Account deletion and the removal of a last managed credential follow the epic's revocation
-  sequence and land with #75 and #77.
+- Account deletion landed with #75 (addendum below). The removal of a last managed credential
+  follows the epic's revocation sequence once a gateway adapter stores one (#79 onwards); none is
+  stored today.
 
 Tests: [`snapshot-fixtures.test.ts`](../../packages/core/test/subscriptions/snapshot-fixtures.test.ts),
 [`subscription-store.test.ts`](../../packages/core/test/subscriptions/subscription-store.test.ts),
 [`config.test.ts`](../../packages/core/test/config.test.ts),
 [`modules.test.ts`](../../packages/core/test/modules.test.ts).
+
+## Addendum: grants, consent and revocation (#75)
+
+Decided on 2026-12-11 by the owner-directed autonomous run that implemented #75, within the epic's
+boundaries. Still nothing is served: no route, tool or resource calls the service yet (#77 and #78
+add them), and the scopes are advertised only with `SUBSCRIPTIONS_ENABLED`.
+
+1. **Four scopes, deny by default** ([`scopes.ts`](../../packages/core/src/auth/scopes.ts)).
+   `subscriptions:read` (list granted accounts, read their stored quota), `subscriptions:refresh`
+   (ask for a bounded refresh, #76), `subscriptions:diagnose` (binding and source health, #77) and
+   `subscriptions:manage` (ask to connect a subscription; on a trusted surface, decide consent,
+   link, unlink, delete). Adding them is a minor contract change. They are advertised in
+   `scopes_supported` only with `SUBSCRIPTIONS_ENABLED`. Service and enterprise principals never
+   hold any of them (their scope allowlists do not include them) and the service refuses those
+   kinds again whatever their token says; `subscriptions:manage` is person only, so a delegated
+   agent keeps read, refresh and diagnose but can never decide who sees the quota. None of them
+   registers a tool, reaches an upstream or grants inference, shell or management rights.
+2. **The owner, client and account intersection, in one service**
+   ([`subscription-access.ts`](../../packages/core/src/subscriptions/subscription-access.ts)).
+   Every surface calls it; none reads the store directly. A read, refresh or diagnosis needs the
+   operation's scope and an active grant of that access to the token's `client_id` and session
+   (`grant_id`) on that account of the token's subject. Without one the answer is `not_found`,
+   identical for another owner's id, a missing id and an ungranted account, so a denial reveals
+   nothing about the account. A `read` grant never stands in for `refresh` or `diagnose`.
+3. **Consent through single-use, expiring intents** (migration `0031_subscription_intents`,
+   [`subscription-intents.ts`](../../packages/core/src/subscriptions/subscription-intents.ts)).
+   A client asks for exactly the access its token could use (the scope of each access asked for;
+   `subscriptions:manage` as well to connect a new subscription). The intent is bound to the owner,
+   the requesting client and session (the token's grant id), and optionally a device and a redirect
+   target; it expires after 600 s, an owner holds at most 20 undecided ones and one client at most 5
+   of those (so one client cannot block the others or the owner's own `connect`), and intents
+   expired for a day are deleted when that owner asks again (nothing runs on the scheduled path).
+   The redirect target is chosen by the requesting client, and the gateway cannot see the redirect
+   URIs that client registered at the authorization server, so it accepts only `http` or `https`
+   on a loopback host (a native client's local listener) or `https` on one of the gateway's own
+   origins (its console or dashboard), without user info or fragment. **Rule for the decision
+   surface (#78):** after the decision it may send the person only to a stored target that passes
+   the same check again (`validRedirectUri`); it never redirects anywhere else, and a hosted client
+   without a loopback listener follows its intent instead. Anything wider needs the client's
+   registered redirect URIs from the authorization server first. Only the same owner, client and session
+   can follow it. The owner decides it once: the decision and the grants commit in one batch, the
+   grants guarded by the decision's own token, so a replay (`already_decided`), an expired intent
+   (`expired`), a concurrent decision, an account deleted or a device unlinked in between grant
+   nothing. An intent that names a device can be approved only while that device's binding is
+   linked to the chosen account.
+4. **Who may decide: a trusted surface, not the asking agent.** Deciding consent, linking,
+   unlinking and deleting an account need a person (`user`) holding `subscriptions:manage` and
+   none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose` or `mcp:invoke`
+   (`separation_of_duties`, as [ADR 0005](0005-separation-of-duties.md) separates managing from
+   invoking), from another client than the one that asked (`self_approval`). A token that can use
+   quota access or invoke tools is an agent's token, so a client can never approve its own
+   request with it. The dashboard (#78) and the console obtain such a token. The same surface is the
+   only one that revokes another client's grants (item 5). **Residual risk, as in ADR 0005:** the
+   rule identifies OAuth clients, not people. If the authorization server issues a
+   `subscriptions:manage`-only token to an agent-controlled client, or the person authorizes two
+   clients for one agent, that agent can approve its own request; the authorization server's side
+   is [auth contract open item 12](../auth-contract.md#open-items)
+   ([bestagentkits/ak-web#983](https://github.com/bestagentkits/ak-web/issues/983)). Hardening:
+   the access service takes a list of decider client ids (`deciderClientIds`); when it is set,
+   every decision, link, unlink, deletion and foreign revocation also needs the token's `client_id`
+   to be one of them (`separation_of_duties` otherwise). The surfaces that wire the service (#77,
+   #78) fill it with `CONSOLE_OAUTH_CLIENT_ID` when configured and the dashboard's client id; left
+   empty, the token-shape rule alone applies. Pin only a confidential client, or a public client
+   whose registered redirect URIs are all on the gateway's own `https` origins (such as
+   `{resource origin}/console/callback`, never loopback): a public client id identifies a client
+   without authenticating it, so under any other public client id any app can obtain a token. The
+   console is a public client ([auth contract](../auth-contract.md)), so its pin holds only while its
+   redirect URI stays on the gateway's origin.
+5. **Revocation is immediate and scoped.** There is no cache between a grant and a read: every
+   call reads the grant, so a revocation applies to the next call. Revoking one grant, revoking
+   every grant of one client (client revocation), unlinking a binding (device removal: its samples
+   go and its generation grows, so a late write is refused) and deleting an account are distinct
+   operations that preserve unrelated grants. A client may give up its own grants with any
+   subscription scope. Revoking another client's grant or grants needs the trusted decision surface
+   of item 4; any other caller gets `not_found` for a grant id (identical for a missing one) and
+   the decision gate's refusal for a client id, whichever client it names, so only that surface
+   learns which clients hold grants or how many. Deleting an account, in one batch, unlinks its bindings,
+   deletes its samples and pools, revokes its grants (rows kept with their revocation time), denies
+   pending intents naming it and deletes the account. A later surface that caches anything keys it
+   by owner, client, session and account and re-checks the grant.
+
+   **Grants are bound to the session, not only the client.** Approving an intent grants the
+   requesting client in the session the intent is bound to (the token's `grant_id`, or none for a
+   token that names none), and every check matches both. The gateway verifies tokens offline, so a
+   session revoked at the authorization server keeps working until its last access token expires
+   (the issuer's lifetime; [auth contract revocation timing](../auth-contract.md#revocation-rotation-and-lifetime)),
+   and then ends for good: signing in again starts a new session that holds no grant until the
+   owner approves a new intent. Two sessions of one client (two machines) each need their own
+   decision; client revocation at the gateway ends every session of that client at once.
+6. **Audit.** Every change (intent creation, approval, denial, grant and client revocation, link,
+   unlink, account deletion) commits with its durable audit record in the same batch, guarded so a
+   record exists exactly when the change applied; when the record cannot be stored the change is
+   not applied (`AuditWriteError`, `503 audit_unavailable` on the surfaces). Reads and refusals are
+   recorded best effort as `gateway.subscription.read`, `list`, `refresh`, `diagnose`,
+   `intent.read`, `intent.review` with outcome `allowed` or `denied` and the reason. Records carry
+   ids, access kinds, counts and booleans only: never an alias, a redirect target, a session id, an
+   identity digest or a figure.
+7. **Store guards.** Link and unlink now set the binding's `last_write` to the change's own token
+   and grants and revocations carry guards, so the durable record of a change that lost a race is
+   never written.
+
+Rollback: migration `0031_subscription_intents` creates a table and an index, adds
+`subscription_grants.session_id` (`TEXT NOT NULL DEFAULT ''`) and replaces the grants' uniqueness
+index with one that includes it. An older build ignores the table and the column, and a grant it
+writes without a session gets `''`, deduplicated exactly as before. An operator who wants it gone
+drops `subscription_intents` and deletes its `schema_migrations` row; the column and index can stay.
+
+Tests: [`subscription-access.test.ts`](../../packages/core/test/subscriptions/subscription-access.test.ts).
