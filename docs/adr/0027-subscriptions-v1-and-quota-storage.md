@@ -1,0 +1,165 @@
+# ADR 0027: `subscriptions/v1` snapshots and quota storage
+
+Status: accepted for the first slice (#74 of epic #73). The decisions below were made on 2026-12-11
+by the owner-directed autonomous run that implemented #74, within the epic's stated boundaries; the
+owner may revise them before grants (#75), ingestion (#76) or tools (#77) build on them. Nothing is
+served yet: no route, MCP tool, resource or scope exists, and `SUBSCRIPTIONS_ENABLED` is off by
+default.
+
+## Context
+
+Epic #73 lets a person connect a coding subscription (Codex, agy, OpenCode Go and others) once,
+grant a specific MCP client read access, and ask how much quota remains across devices. The answer
+must carry the provider's real windows, reset times, provenance and freshness, and the same
+subscription signed in on three machines must count once. Device collectors (`ak` CLI,
+bestagentkits/agentkit#4270) report what the provider's official integration shows; later slices
+add grants (#75), device pairing and ingestion (#76), the six MCP tools and management API (#77)
+and the dashboard (#78).
+
+All of them need one versioned document both languages agree on, and storage that keeps owners,
+accounts, devices, pools and grants apart. This ADR fixes both before any of them is exposed.
+
+## Decision
+
+1. **One versioned document, `subscriptions/v1`**
+   ([`snapshot.ts`](../../packages/core/src/subscriptions/snapshot.ts)). A snapshot is one provider
+   account's quota as one source observed it at one moment: `provider`, `plan`, `accountKey`,
+   `source` (`kind`: `device` or `gateway`, and the `integration`), `observedAt`, `status` (`ok`,
+   `partial`, `unknown`, `unsupported`, `error`) and `pools`. A pool is a `workspace` and a model
+   `group` with up to 8 windows; a window has `kind` (`session`, `five_hour`, `daily`, `weekly`,
+   `monthly`, `other`), `durationSeconds`, `usedPercent`, `remainingPercent`, `resetAt` and `status`
+   (`ok`, `limited`, `exhausted`, `unknown`). Every member is always present; the nullable ones are
+   null when the provider does not say. Timestamps are RFC 3339 UTC with `Z`.
+2. **The document never names its owner.** The owner is always the authenticated principal that
+   submits or reads it, so a reporter cannot write into another owner's data by naming one.
+3. **Unknown is not zero.** The remaining share is `remainingPercent`, else `100 - usedPercent`,
+   else unknown. A window is `unknown` exactly when the share is unknown and `exhausted` exactly
+   when it is 0, and both percentages, when present, must sum to 100 within 0.5. Readers therefore
+   never have to guess whether a missing figure means none left or unlimited.
+4. **Identifiers carry nothing personal.** Provider, integration, plan and group are lower-case
+   slugs; `accountKey`, `workspace` and device ids are opaque (`[A-Za-z0-9_-]`), which leaves no room
+   for `@`, `/`, `\`, `.` or whitespace, so an email, a host name or a local path is refused rather
+   than stored. `accountKey` is the reporter's keyed digest of the provider's stable account id,
+   never the id itself, in one fixed form: `akd1_` and the unpadded base64url of an HMAC-SHA-256
+   under a key only the reporter holds (exactly 43 characters, the last one canonical, 48 in all).
+   The fixed prefix and length set a digest apart from a raw provider id (`user-…`), a UUID or a
+   bearer token, which are refused; a later digest form takes a new prefix (`akd2_`). Every id the
+   gateway assigns is a kind prefix and 128 random bits.
+5. **A fail-closed validator with stable codes.** The validator is hand-written and checks in a
+   fixed order (size, JSON, schema version, then each object's unknown, missing and invalid members,
+   then the cross-member rules), so the TypeScript gateway and the Go collector reach the same
+   refusal code and JSON Pointer. A refusal names the member, never its value. Snapshots are capped
+   at 16 KiB, 32 pools and 8 windows per pool. Serialized input that is not UTF-8 (a byte order mark
+   included), is not one JSON value, or names one member twice in an object (after unescaping) is
+   `malformed`, because parsers disagree on what a repeated member means. Numbers are judged by
+   value, not spelling (`6.048e5` is the integer `604800`), so a Go consumer decodes them as
+   `json.Number` or `float64` and checks the value; a number beyond a finite double is `type`.
+6. **Published cross-language fixtures.** [`docs/conformance/subscriptions/v1/`](../conformance/subscriptions/v1/)
+   is the source the Go collector copies byte for byte, as this repository copies the SkillX
+   vectors. It covers weekly-only windows, a session window, multiple model groups, a true zero,
+   unknown quota, `partial`, `error` and `unsupported` reports, workspace pools, gateway sources,
+   document refusals (raw provider ids and malformed digests among them), raw-input vectors (size,
+   UTF-8, repeated members, number spellings) and merge cases: one pool reported by three devices
+   that counts once, both tie-breaks, and the retention rule of decision 7.
+7. **One pool, many reporters, newest observation wins.** A pool is identified by account,
+   workspace and group, and a window by kind and duration. Each binding's latest sample is kept per
+   window; a read merges them so each window shows its newest observation (ties: later receipt, then
+   smaller binding id) with its provenance (`sourceKind`, `integration`, `bindingId`, `observedAt`,
+   `receivedAt`) and `reporters` counts the distinct bindings. Freshness is computed at read time:
+   `expired` once `resetAt` has passed, `stale` past the maximum age (600 s unless the caller asks
+   otherwise), else `fresh`. Figures are kept as observed; freshness tells the reader whether to
+   trust them. A read never triggers a refresh.
+
+   What a snapshot does to its binding's earlier samples depends on its status (`snapshotReplaces`
+   in [`snapshot.ts`](../../packages/core/src/subscriptions/snapshot.ts)): `ok` and `unsupported`
+   are complete reports and replace them all; `partial` replaces the samples of the pools it names
+   and keeps the rest; `unknown` and `error` mean the source could not observe, so they keep every
+   earlier sample, store none of the pools they carry, leave the account's plan alone and only record
+   the binding's last status and times. A failed observation therefore never erases the last good
+   figures: they stay, with their own observation time, and read as `stale` and then `expired`, as
+   the epic requires ("offline or failed: stale or unknown"). Because `unsupported` erases them, it
+   is a definitive answer: the integration cannot report this provider or plan at all. A reporter
+   sends a transient or unexplained failure to read the quota as `error`, never as `unsupported`.
+8. **Storage: migration `0029_subscriptions`** ([`sql.ts`](../../packages/core/src/store/sql.ts),
+   [`subscription-store.ts`](../../packages/core/src/subscriptions/subscription-store.ts)). Five
+   tables, each keyed by `owner` first: `subscription_accounts` (provider, optional identity digest,
+   alias, plan), `subscription_bindings` (one per owner, device and provider: integration, source
+   kind, account, status, generation and the last accepted observation), `subscription_pools`,
+   `subscription_window_samples` (one row per pool, binding and window) and `subscription_grants`
+   (account, client, `read`, `refresh` or `diagnose`, revocation time). Every statement binds the
+   owner, and every table reference in a statement (joins and subqueries included) is bound to it,
+   so another owner's id reads as not found. Lists travel as one JSON parameter through
+   `json_each`, so no statement binds more than 16 values whatever the snapshot holds (D1 refuses
+   over 100), and a snapshot write is two reads and one batch of five statements. Nothing runs on
+   the scheduled path.
+9. **Linking.** A binding whose reporter sends a stable identity digest is linked to the owner's
+   account for that identity, created on first sight; a device whose signed-in account changes moves
+   to the other account. Without one the binding stays `pending` until the owner links it by hand to
+   an account they created. The owner's decisions win: an unlinked binding stays unlinked, a manual
+   link survives a later identity, and a manual link to an account of a different stable identity is
+   refused (`identity_mismatch`).
+10. **Generations refuse late writes.** Every link, relink and unlink, and every change of who
+    reports for a binding (its integration, source kind or identity digest), increments the
+    binding's generation and deletes its samples in the same batch; a pending or linked binding
+    keeps its status. A snapshot is accepted only for a linked binding at the generation it names,
+    for the same provider, source kind and integration (`source_mismatch`), and the same identity:
+    its `accountKey` equals the identity the binding registered (none when it registered none), and
+    the linked account's identity when that account has one (`identity_mismatch`), so a device the
+    owner linked by hand can never report another subscription into the account. It must be newer
+    than the last one stored (a retry is `stale` and changes nothing) and observed at most 300 s
+    (`MAX_CLOCK_SKEW_SECONDS`) after the gateway received it (`skew`): a far-future observation
+    would otherwise make every later report from that binding `stale` and win every merge. Five
+    minutes absorbs ordinary clock drift between a device and the gateway without letting a
+    reporter pin its figures. The write is guarded by a token the binding update sets, and that
+    update re-checks the generation, link, provider, source kind, integration and identity, so a
+    concurrent change between the read and the batch leaves the whole batch without effect. The
+    account's plan follows its newest observation that names one: a snapshot sets it only when no
+    other linked binding of the account has observed a plan later, so an older observation that
+    arrives late does not overwrite a newer plan. Each binding keeps the time it last stated a plan
+    (`plan_observed_at`) apart from its last observation, and `unknown` and `error` advance neither
+    that time nor the plan, so a failed report can neither change the plan nor hold back a newer one
+    from another device.
+11. **Grants are stored, not yet enforced.** Granting the same access twice returns the existing
+    grant; revoking keeps the row with its revocation time. Enforcing the owner, client and account
+    intersection on every read, the scopes `subscriptions:read`, `:refresh`, `:manage` and
+    `:diagnose`, and audit records belong to #75. The store's changes accept a `ChangeCommit`, so
+    that slice commits durable audit evidence in the same batch.
+12. **Behind a flag.** `SUBSCRIPTIONS_ENABLED` (off by default, needs the gateway module) is parsed
+    now so later slices gate their routes, tools and discovery on it. While it is off nothing reads
+    or writes the new tables.
+
+## Rollback
+
+The migration only creates tables and indexes; it alters, drops or rewrites nothing, so an older
+build runs unchanged on the upgraded database and ignores the new tables, the same as every earlier
+migration ([threat model](../threat-model.md)). Turning the feature off is unsetting
+`SUBSCRIPTIONS_ENABLED`. An operator who wants the data gone after a rollback drops the five
+`subscription_*` tables and deletes the `0029_subscriptions` row from `schema_migrations`; the next
+start of a build that has the migration creates them again, empty.
+
+## Rejected alternatives
+
+- **One row per account and window, last writer wins.** Simpler, but a late or skewed device would
+  overwrite a newer observation from another, and unlinking one device could not remove only its
+  figures. Keeping each binding's latest sample and merging at read time costs one more row per
+  device and keeps both properties.
+- **Raw provider account ids or emails as the match key.** Matching would be trivial, but the
+  gateway would then store personal identifiers it does not need. A keyed digest matches the same
+  account across devices without revealing it.
+- **A zod schema as the contract.** Convenient in TypeScript, but its error shapes do not map onto
+  stable codes another language can reproduce. The hand-written validator and the fixtures are the
+  contract; later slices can derive output schemas from the same types.
+- **A versioned envelope with the owner inside.** It would let a reporter assert an owner, which the
+  gateway would then have to check anyway; deriving the owner from the token removes the question.
+
+## Open items
+
+- Snapshot size enforcement at the transport (the store applies the clock-skew bound) and the
+  device binding grant are #76's; the read view's MCP and REST shapes, pagination and `max_age_seconds` are #77's.
+- Account deletion and the removal of a last managed credential follow the epic's revocation
+  sequence and land with #75 and #77.
+
+Tests: [`snapshot-fixtures.test.ts`](../../packages/core/test/subscriptions/snapshot-fixtures.test.ts),
+[`subscription-store.test.ts`](../../packages/core/test/subscriptions/subscription-store.test.ts),
+[`config.test.ts`](../../packages/core/test/config.test.ts),
+[`modules.test.ts`](../../packages/core/test/modules.test.ts).

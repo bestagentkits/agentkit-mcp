@@ -135,6 +135,13 @@ export interface GatewayConfig {
    */
   decisionRerankEnabled: boolean;
   /**
+   * `SUBSCRIPTIONS_ENABLED`: the subscription quota feature (ADR 0027). Off by default; needs the
+   * `gateway` module. Its storage migrates with every other table, but while the flag is off no
+   * subscription route, tool, resource or scope is served or advertised, and nothing reads or writes
+   * that storage.
+   */
+  subscriptionsEnabled: boolean;
+  /**
    * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
    */
@@ -396,6 +403,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     fileTransferEnabled: parseBoolean(env, 'MCP_FILE_TRANSFER_ENABLED'),
     mcpAppsEnabled: parseBoolean(env, 'MCP_APPS_ENABLED'),
     decisionRerankEnabled: parseBoolean(env, 'DECISION_RERANK_ENABLED'),
+    subscriptionsEnabled: parseBoolean(env, 'SUBSCRIPTIONS_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
@@ -436,6 +444,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (config.decisionRerankEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(
       'DECISION_RERANK_ENABLED needs the gateway module: add gateway to MODULES or unset DECISION_RERANK_ENABLED',
+    );
+  }
+  if (config.subscriptionsEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'SUBSCRIPTIONS_ENABLED needs the gateway module: add gateway to MODULES or unset SUBSCRIPTIONS_ENABLED',
     );
   }
   if (config.consoleEnabled && !config.enabledModules.includes('gateway')) {
