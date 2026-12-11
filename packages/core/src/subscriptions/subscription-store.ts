@@ -1,0 +1,831 @@
+import { batchChanges, batchRows, type ChangeCommit, plainCommit, type SqlDatabase } from '../store/sql.js';
+import {
+  ACCOUNT_KEY,
+  DEFAULT_FRESH_SECONDS,
+  LABEL,
+  mergeObservations,
+  OPAQUE_REF,
+  SLUG,
+  type SnapshotStatus,
+  type SourceKind,
+  type SubscriptionSnapshot,
+  type UsagePool,
+  type WindowKind,
+  type WindowObservation,
+  type WindowStatus,
+} from './snapshot.js';
+
+/**
+ * Storage of subscription accounts, their bindings, pools, window samples and client grants
+ * (migration `0029_subscriptions`, [ADR 0027](../../../../docs/adr/0027-subscriptions-v1-and-quota-storage.md)).
+ * Every statement is bound to the owner it is called for, so no id of another owner can be read,
+ * linked, written or revoked through it. Statements bind a constant number of values: lists travel
+ * as one JSON parameter through `json_each`, never as a growing `IN (...)`.
+ *
+ * Changes take a {@link ChangeCommit} so the caller that exposes them can commit durable audit
+ * evidence in the same batch; nothing here runs on the scheduled path.
+ */
+
+export const BINDING_STATUSES = ['pending', 'linked', 'unlinked'] as const;
+export type BindingStatus = (typeof BINDING_STATUSES)[number];
+export const GRANT_ACCESS = ['read', 'refresh', 'diagnose'] as const;
+export type GrantAccess = (typeof GRANT_ACCESS)[number];
+
+/** Most rows one page of accounts, bindings or grants returns. */
+export const MAX_PAGE = 100;
+/** Most window samples one usage read loads. */
+export const MAX_USAGE_ROWS = 1024;
+
+const ALIAS = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,64}$/u;
+const CLIENT_ID = /^[\x21-\x7e]{1,255}$/;
+
+export class SubscriptionStoreInputError extends Error {
+  constructor(readonly field: string) {
+    super(`invalid subscription store input: ${field}`);
+    this.name = 'SubscriptionStoreInputError';
+  }
+}
+
+function check(value: string, pattern: RegExp, field: string): string {
+  if (!pattern.test(value)) throw new SubscriptionStoreInputError(field);
+  return value;
+}
+
+/** A gateway-assigned id: a short kind prefix and 128 random bits, base64url. Carries nothing else. */
+export function newSubscriptionId(prefix: 'sa' | 'sb' | 'sp' | 'sg'): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const encoded = btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  return `${prefix}_${encoded}`;
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms));
+
+export interface SubscriptionAccount {
+  id: string;
+  provider: string;
+  alias: string | null;
+  plan: string | null;
+  /** `provider`: matched by a stable provider identity; `manual`: created by the owner and linked by hand. */
+  identity: 'provider' | 'manual';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubscriptionBinding {
+  id: string;
+  deviceId: string;
+  provider: string;
+  integration: string;
+  sourceKind: SourceKind;
+  accountId: string | null;
+  status: BindingStatus;
+  generation: number;
+  lastStatus: SnapshotStatus | null;
+  lastObservedAt: string | null;
+  lastReceivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubscriptionGrant {
+  id: string;
+  accountId: string;
+  clientId: string;
+  access: GrantAccess;
+  createdAt: string;
+}
+
+interface AccountRow {
+  id: string;
+  provider: string;
+  identity_key: string | null;
+  alias: string | null;
+  plan: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface BindingRow {
+  id: string;
+  device_id: string;
+  provider: string;
+  integration: string;
+  source_kind: SourceKind;
+  identity_key: string | null;
+  account_id: string | null;
+  status: BindingStatus;
+  generation: number;
+  last_status: SnapshotStatus | null;
+  last_observed_at: number | null;
+  last_received_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface GrantRow {
+  id: string;
+  account_id: string;
+  client_id: string;
+  access: GrantAccess;
+  created_at: number;
+}
+
+const ACCOUNT_COLUMNS = 'id, provider, identity_key, alias, plan, created_at, updated_at';
+const BINDING_COLUMNS =
+  'id, device_id, provider, integration, source_kind, identity_key, account_id, status, generation, last_status, last_observed_at, last_received_at, created_at, updated_at';
+const GRANT_COLUMNS = 'id, account_id, client_id, access, created_at';
+
+function accountOf(row: AccountRow): SubscriptionAccount {
+  return {
+    id: row.id,
+    provider: row.provider,
+    alias: row.alias,
+    plan: row.plan,
+    identity: row.identity_key === null ? 'manual' : 'provider',
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function bindingOf(row: BindingRow): SubscriptionBinding {
+  return {
+    id: row.id,
+    deviceId: row.device_id,
+    provider: row.provider,
+    integration: row.integration,
+    sourceKind: row.source_kind,
+    accountId: row.account_id,
+    status: row.status,
+    generation: row.generation,
+    lastStatus: row.last_status,
+    lastObservedAt: isoOrNull(row.last_observed_at),
+    lastReceivedAt: isoOrNull(row.last_received_at),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function grantOf(row: GrantRow): SubscriptionGrant {
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    clientId: row.client_id,
+    access: row.access,
+    createdAt: iso(row.created_at),
+  };
+}
+
+export interface Page<T> {
+  items: T[];
+  /** The offset of the next page, or null when this one is the last. */
+  nextOffset: number | null;
+}
+
+function page<T>(rows: T[], limit: number, offset: number): Page<T> {
+  return { items: rows.slice(0, limit), nextOffset: rows.length > limit ? offset + limit : null };
+}
+
+function bounds(options: { limit?: number; offset?: number }): { limit: number; offset: number } {
+  const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), MAX_PAGE);
+  const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
+  return { limit, offset };
+}
+
+async function readAccountRow(db: SqlDatabase, owner: string, id: string): Promise<AccountRow | null> {
+  return db
+    .prepare(`SELECT ${ACCOUNT_COLUMNS} FROM subscription_accounts WHERE owner = ? AND id = ?`)
+    .bind(owner, id)
+    .first<AccountRow>();
+}
+
+async function readBindingRow(db: SqlDatabase, owner: string, id: string): Promise<BindingRow | null> {
+  return db
+    .prepare(`SELECT ${BINDING_COLUMNS} FROM subscription_bindings WHERE owner = ? AND id = ?`)
+    .bind(owner, id)
+    .first<BindingRow>();
+}
+
+/** One of the owner's accounts, or null (also for another owner's id). One query. */
+export async function getAccount(db: SqlDatabase, owner: string, id: string): Promise<SubscriptionAccount | null> {
+  const row = await readAccountRow(db, owner, id);
+  return row ? accountOf(row) : null;
+}
+
+/** A page of the owner's accounts, oldest first. One query. */
+export async function listAccounts(
+  db: SqlDatabase,
+  owner: string,
+  options: { limit?: number; offset?: number } = {},
+): Promise<Page<SubscriptionAccount>> {
+  const { limit, offset } = bounds(options);
+  const { results } = await db
+    .prepare(
+      `SELECT ${ACCOUNT_COLUMNS} FROM subscription_accounts WHERE owner = ? ORDER BY created_at, id LIMIT ? OFFSET ?`,
+    )
+    .bind(owner, limit + 1, offset)
+    .all<AccountRow>();
+  return page(results.map(accountOf), limit, offset);
+}
+
+/** One of the owner's bindings, or null (also for another owner's id). One query. */
+export async function getBinding(db: SqlDatabase, owner: string, id: string): Promise<SubscriptionBinding | null> {
+  const row = await readBindingRow(db, owner, id);
+  return row ? bindingOf(row) : null;
+}
+
+/** A page of the owner's bindings, all or those linked to `accountId`, oldest first. One query. */
+export async function listBindings(
+  db: SqlDatabase,
+  owner: string,
+  options: { accountId?: string; limit?: number; offset?: number } = {},
+): Promise<Page<SubscriptionBinding>> {
+  const { limit, offset } = bounds(options);
+  const accountId = options.accountId ?? null;
+  const { results } = await db
+    .prepare(
+      `SELECT ${BINDING_COLUMNS} FROM subscription_bindings
+       WHERE owner = ? AND (? IS NULL OR account_id = ?) ORDER BY created_at, id LIMIT ? OFFSET ?`,
+    )
+    .bind(owner, accountId, accountId, limit + 1, offset)
+    .all<BindingRow>();
+  return page(results.map(bindingOf), limit, offset);
+}
+
+/**
+ * Create an account the owner links bindings to by hand: for a provider with no stable identity,
+ * or to group sources the owner knows are one subscription.
+ */
+export async function createAccount(
+  db: SqlDatabase,
+  owner: string,
+  input: { provider: string; alias?: string | null; plan?: string | null },
+  now: number,
+  commit: ChangeCommit = plainCommit(db),
+): Promise<SubscriptionAccount> {
+  const provider = check(input.provider, SLUG, 'provider');
+  const alias = input.alias == null ? null : check(input.alias, ALIAS, 'alias');
+  const plan = input.plan == null ? null : check(input.plan, LABEL, 'plan');
+  const id = newSubscriptionId('sa');
+  const [result] = await commit(
+    [
+      db
+        .prepare(
+          `INSERT INTO subscription_accounts (owner, id, provider, identity_key, alias, plan, created_at, updated_at)
+           VALUES (?, ?, ?, NULL, ?, ?, ?, ?) RETURNING ${ACCOUNT_COLUMNS}`,
+        )
+        .bind(owner, id, provider, alias, plan, now, now),
+    ],
+    { detail: { accountId: id, provider } },
+  );
+  const row = batchRows<AccountRow>(result)[0];
+  if (!row) throw new Error('subscription account insert returned no row');
+  return accountOf(row);
+}
+
+/** The owner's account for a stable provider identity, created when it does not exist yet. */
+async function accountForIdentity(
+  db: SqlDatabase,
+  owner: string,
+  provider: string,
+  identityKey: string,
+  now: number,
+  commit: ChangeCommit,
+): Promise<string> {
+  await commit([
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO subscription_accounts (owner, id, provider, identity_key, alias, plan, created_at, updated_at)
+         VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)`,
+      )
+      .bind(owner, newSubscriptionId('sa'), provider, identityKey, now, now),
+  ]);
+  // Read after the commit: the insert is ignored when the account already exists or a concurrent
+  // registration created it first, and the stored row answers either way.
+  const id = (
+    await db
+      .prepare('SELECT id FROM subscription_accounts WHERE owner = ? AND provider = ? AND identity_key = ?')
+      .bind(owner, provider, identityKey)
+      .first<{ id: string }>()
+  )?.id;
+  if (!id) throw new Error('subscription account for identity not found after insert');
+  return id;
+}
+
+/**
+ * Point a binding at `accountId` (`linked`) or at nothing (`unlinked`), only while it is still at
+ * `generation`. The binding's samples are deleted in the same batch, because they describe the
+ * account it is leaving, and its generation grows, so a write prepared before the change is refused.
+ */
+async function applyLink(
+  db: SqlDatabase,
+  owner: string,
+  binding: BindingRow,
+  accountId: string | null,
+  now: number,
+  commit: ChangeCommit,
+): Promise<SubscriptionBinding | null> {
+  const status: BindingStatus = accountId === null ? 'unlinked' : 'linked';
+  const results = await commit(
+    [
+      db
+        .prepare(
+          `DELETE FROM subscription_window_samples WHERE owner = ? AND binding_id = ?
+           AND EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND id = ? AND generation = ?)`,
+        )
+        .bind(owner, binding.id, owner, binding.id, binding.generation),
+      db
+        .prepare(
+          `UPDATE subscription_bindings SET account_id = ?, status = ?, generation = generation + 1,
+             last_status = NULL, last_observed_at = NULL, last_received_at = NULL, last_write = NULL, updated_at = ?
+           WHERE owner = ? AND id = ? AND generation = ? RETURNING ${BINDING_COLUMNS}`,
+        )
+        .bind(accountId, status, now, owner, binding.id, binding.generation),
+    ],
+    {
+      detail: { bindingId: binding.id, accountId, status, generation: binding.generation + 1 },
+      applied: (batch) => batchRows(batch[1]).length > 0,
+    },
+  );
+  const row = batchRows<BindingRow>(results[1])[0];
+  return row ? bindingOf(row) : null;
+}
+
+export interface BindingRegistration {
+  /** The authenticated device (or gateway adapter) identity: an opaque id, never a host name or path. */
+  deviceId: string;
+  provider: string;
+  integration: string;
+  sourceKind: SourceKind;
+  /** The reporter's keyed digest of the provider's stable account identity, when it has one. */
+  identityKey: string | null;
+}
+
+/**
+ * Register (or refresh) the binding of one device and provider. With a stable identity key the
+ * binding is linked to the owner's account for that identity, created on first sight; a device
+ * whose signed-in account changed moves to the other account. Without one the binding stays
+ * `pending` until the owner links it by hand. The owner's own decisions win: a binding the owner
+ * unlinked stays unlinked, and one the owner linked by hand to a manual account stays there.
+ */
+export async function registerBinding(
+  db: SqlDatabase,
+  owner: string,
+  input: BindingRegistration,
+  now: number,
+  commit: ChangeCommit = plainCommit(db),
+): Promise<SubscriptionBinding> {
+  const deviceId = check(input.deviceId, OPAQUE_REF, 'deviceId');
+  const provider = check(input.provider, SLUG, 'provider');
+  const integration = check(input.integration, SLUG, 'integration');
+  if (input.sourceKind !== 'device' && input.sourceKind !== 'gateway')
+    throw new SubscriptionStoreInputError('sourceKind');
+  const identityKey = input.identityKey === null ? null : check(input.identityKey, ACCOUNT_KEY, 'identityKey');
+
+  const existing = await db
+    .prepare(
+      `SELECT ${BINDING_COLUMNS.split(', ')
+        .map((column) => `b.${column}`)
+        .join(', ')}, a.identity_key AS account_identity
+       FROM subscription_bindings b
+       LEFT JOIN subscription_accounts a ON a.owner = b.owner AND a.id = b.account_id
+       WHERE b.owner = ? AND b.device_id = ? AND b.provider = ?`,
+    )
+    .bind(owner, deviceId, provider)
+    .first<BindingRow & { account_identity: string | null }>();
+
+  if (!existing) {
+    const accountId = identityKey ? await accountForIdentity(db, owner, provider, identityKey, now, commit) : null;
+    const id = newSubscriptionId('sb');
+    await commit(
+      [
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO subscription_bindings (owner, id, device_id, provider, integration, source_kind,
+               identity_key, account_id, status, generation, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          )
+          .bind(
+            owner,
+            id,
+            deviceId,
+            provider,
+            integration,
+            input.sourceKind,
+            identityKey,
+            accountId,
+            accountId ? 'linked' : 'pending',
+            now,
+            now,
+          ),
+      ],
+      { detail: { bindingId: id, accountId, status: accountId ? 'linked' : 'pending' } },
+    );
+    // A concurrent registration of the same device may have won; either way the stored row answers.
+    const row = await db
+      .prepare(
+        `SELECT ${BINDING_COLUMNS} FROM subscription_bindings WHERE owner = ? AND device_id = ? AND provider = ?`,
+      )
+      .bind(owner, deviceId, provider)
+      .first<BindingRow>();
+    if (!row) throw new Error('subscription binding not found after insert');
+    return bindingOf(row);
+  }
+
+  const follows =
+    identityKey !== null &&
+    existing.status !== 'unlinked' &&
+    !(
+      existing.status === 'linked' &&
+      (existing.account_identity === null || existing.account_identity === identityKey)
+    );
+  if (follows) {
+    const accountId = await accountForIdentity(db, owner, provider, identityKey, now, commit);
+    const moved = await applyLink(db, owner, existing, accountId, now, commit);
+    if (moved) await refreshReporter(db, owner, moved.id, integration, input.sourceKind, identityKey, now, commit);
+    const row = await readBindingRow(db, owner, existing.id);
+    if (!row) throw new Error('subscription binding disappeared during registration');
+    return bindingOf(row);
+  }
+  if (
+    existing.integration !== integration ||
+    existing.source_kind !== input.sourceKind ||
+    existing.identity_key !== identityKey
+  ) {
+    await refreshReporter(db, owner, existing.id, integration, input.sourceKind, identityKey, now, commit);
+    const row = await readBindingRow(db, owner, existing.id);
+    if (row) return bindingOf(row);
+  }
+  return bindingOf(existing);
+}
+
+async function refreshReporter(
+  db: SqlDatabase,
+  owner: string,
+  id: string,
+  integration: string,
+  sourceKind: SourceKind,
+  identityKey: string | null,
+  now: number,
+  commit: ChangeCommit,
+): Promise<void> {
+  await commit([
+    db
+      .prepare(
+        `UPDATE subscription_bindings SET integration = ?, source_kind = ?, identity_key = ?, updated_at = ?
+         WHERE owner = ? AND id = ?`,
+      )
+      .bind(integration, sourceKind, identityKey, now, owner, id),
+  ]);
+}
+
+export type LinkResult =
+  | { ok: true; binding: SubscriptionBinding }
+  | { ok: false; error: 'not_found' | 'provider_mismatch' | 'identity_mismatch' | 'conflict' };
+
+/**
+ * The owner links one of their bindings to one of their accounts by hand. Both must belong to the
+ * owner (another owner's id answers `not_found`) and name the same provider. A binding whose
+ * reporter knows a stable identity cannot be linked to an account of a different stable identity.
+ * With `expectedGeneration` the link applies only while the binding is still at it.
+ */
+export async function linkBinding(
+  db: SqlDatabase,
+  owner: string,
+  bindingId: string,
+  accountId: string,
+  now: number,
+  options: { expectedGeneration?: number; commit?: ChangeCommit } = {},
+): Promise<LinkResult> {
+  const [binding, account] = await Promise.all([
+    readBindingRow(db, owner, bindingId),
+    readAccountRow(db, owner, accountId),
+  ]);
+  if (!binding || !account) return { ok: false, error: 'not_found' };
+  if (binding.provider !== account.provider) return { ok: false, error: 'provider_mismatch' };
+  if (binding.identity_key !== null && account.identity_key !== null && binding.identity_key !== account.identity_key) {
+    return { ok: false, error: 'identity_mismatch' };
+  }
+  if (options.expectedGeneration !== undefined && options.expectedGeneration !== binding.generation) {
+    return { ok: false, error: 'conflict' };
+  }
+  if (binding.status === 'linked' && binding.account_id === accountId) return { ok: true, binding: bindingOf(binding) };
+  const linked = await applyLink(db, owner, binding, accountId, now, options.commit ?? plainCommit(db));
+  return linked ? { ok: true, binding: linked } : { ok: false, error: 'conflict' };
+}
+
+export type UnlinkResult = { ok: true; binding: SubscriptionBinding } | { ok: false; error: 'not_found' | 'conflict' };
+
+/**
+ * The owner unlinks a binding: it keeps its device and provider but reports for no account, its
+ * samples are deleted and its generation grows, so a late write is refused. It stays unlinked,
+ * even when its reporter later sends a stable identity, until the owner links it again. Unlinking
+ * an unlinked binding changes nothing.
+ */
+export async function unlinkBinding(
+  db: SqlDatabase,
+  owner: string,
+  bindingId: string,
+  now: number,
+  options: { expectedGeneration?: number; commit?: ChangeCommit } = {},
+): Promise<UnlinkResult> {
+  const binding = await readBindingRow(db, owner, bindingId);
+  if (!binding) return { ok: false, error: 'not_found' };
+  if (options.expectedGeneration !== undefined && options.expectedGeneration !== binding.generation) {
+    return { ok: false, error: 'conflict' };
+  }
+  if (binding.status === 'unlinked') return { ok: true, binding: bindingOf(binding) };
+  const unlinked = await applyLink(db, owner, binding, null, now, options.commit ?? plainCommit(db));
+  return unlinked ? { ok: true, binding: unlinked } : { ok: false, error: 'conflict' };
+}
+
+export type RecordResult =
+  | { ok: true; binding: SubscriptionBinding }
+  | {
+      ok: false;
+      error:
+        | 'not_found'
+        | 'not_linked'
+        | 'generation_mismatch'
+        | 'provider_mismatch'
+        | 'source_mismatch'
+        | 'identity_mismatch'
+        | 'stale'
+        | 'conflict';
+    };
+
+/**
+ * Store a validated snapshot that `bindingId` submitted at `generation`. It replaces everything that
+ * binding reported before, in one batch: the pools it names are created on first sight and its
+ * window samples are replaced. It is refused unless the binding is the owner's, linked, still at
+ * `generation`, for the same provider, source and stable identity, and the observation is newer
+ * than the last one it stored (a retry of the same observation is `stale` and changes nothing).
+ * Two reads and one batch of five statements, whatever the snapshot's size.
+ */
+export async function recordSnapshot(
+  db: SqlDatabase,
+  owner: string,
+  bindingId: string,
+  generation: number,
+  snapshot: SubscriptionSnapshot,
+  receivedAt: number,
+  commit: ChangeCommit = plainCommit(db),
+): Promise<RecordResult> {
+  const binding = await readBindingRow(db, owner, bindingId);
+  if (!binding) return { ok: false, error: 'not_found' };
+  if (binding.status !== 'linked' || binding.account_id === null) return { ok: false, error: 'not_linked' };
+  if (binding.generation !== generation) return { ok: false, error: 'generation_mismatch' };
+  if (binding.provider !== snapshot.provider) return { ok: false, error: 'provider_mismatch' };
+  if (binding.source_kind !== snapshot.source.kind) return { ok: false, error: 'source_mismatch' };
+  if (binding.identity_key !== null && snapshot.accountKey !== null && binding.identity_key !== snapshot.accountKey) {
+    return { ok: false, error: 'identity_mismatch' };
+  }
+  const observedAt = Date.parse(snapshot.observedAt);
+  if (binding.last_observed_at !== null && observedAt <= binding.last_observed_at) return { ok: false, error: 'stale' };
+
+  const accountId = binding.account_id;
+  const write = crypto.randomUUID();
+  const token = `EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND id = ? AND last_write = ?)`;
+  const pools = JSON.stringify(
+    snapshot.pools.map((pool) => ({ id: newSubscriptionId('sp'), workspace: pool.workspace ?? '', group: pool.group })),
+  );
+  const windows = JSON.stringify(
+    snapshot.pools.flatMap((pool) =>
+      pool.windows.map((window) => ({
+        workspace: pool.workspace ?? '',
+        group: pool.group,
+        kind: window.kind,
+        duration: window.durationSeconds ?? 0,
+        used: window.usedPercent,
+        remaining: window.remainingPercent,
+        reset: window.resetAt === null ? null : Date.parse(window.resetAt),
+        status: window.status,
+      })),
+    ),
+  );
+  const results = await commit(
+    [
+      db
+        .prepare(
+          `UPDATE subscription_bindings SET last_status = ?, last_observed_at = ?, last_received_at = ?, last_write = ?,
+             updated_at = ?
+           WHERE owner = ? AND id = ? AND generation = ? AND status = 'linked' AND account_id = ? AND provider = ?
+             AND (last_observed_at IS NULL OR last_observed_at < ?)`,
+        )
+        .bind(
+          snapshot.status,
+          observedAt,
+          receivedAt,
+          write,
+          receivedAt,
+          owner,
+          bindingId,
+          generation,
+          accountId,
+          snapshot.provider,
+          observedAt,
+        ),
+      db
+        .prepare(`DELETE FROM subscription_window_samples WHERE owner = ? AND binding_id = ? AND ${token}`)
+        .bind(owner, bindingId, owner, bindingId, write),
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO subscription_pools (owner, id, account_id, workspace, quota_group, created_at)
+           SELECT ?, json_extract(value, '$.id'), ?, json_extract(value, '$.workspace'), json_extract(value, '$.group'), ?
+           FROM json_each(?) WHERE ${token}`,
+        )
+        .bind(owner, accountId, receivedAt, pools, owner, bindingId, write),
+      db
+        .prepare(
+          `INSERT INTO subscription_window_samples (owner, pool_id, binding_id, kind, duration_seconds, used_percent,
+             remaining_percent, reset_at, status, source_kind, integration, observed_at, received_at)
+           SELECT ?, p.id, ?, json_extract(w.value, '$.kind'), json_extract(w.value, '$.duration'),
+             json_extract(w.value, '$.used'), json_extract(w.value, '$.remaining'), json_extract(w.value, '$.reset'),
+             json_extract(w.value, '$.status'), ?, ?, ?, ?
+           FROM json_each(?) AS w
+           JOIN subscription_pools p ON p.owner = ? AND p.account_id = ?
+             AND p.workspace = json_extract(w.value, '$.workspace') AND p.quota_group = json_extract(w.value, '$.group')
+           WHERE ${token}`,
+        )
+        .bind(
+          owner,
+          bindingId,
+          snapshot.source.kind,
+          snapshot.source.integration,
+          observedAt,
+          receivedAt,
+          windows,
+          owner,
+          accountId,
+          owner,
+          bindingId,
+          write,
+        ),
+      db
+        .prepare(
+          `UPDATE subscription_accounts SET plan = COALESCE(?, plan), updated_at = ? WHERE owner = ? AND id = ? AND ${token}`,
+        )
+        .bind(snapshot.plan, receivedAt, owner, accountId, owner, bindingId, write),
+    ],
+    {
+      detail: { bindingId, accountId, generation, pools: snapshot.pools.length },
+      applied: (batch) => batchChanges(batch[0]) > 0,
+    },
+  );
+  if (batchChanges(results[0]) === 0) return { ok: false, error: 'conflict' };
+  const row = await readBindingRow(db, owner, bindingId);
+  return row ? { ok: true, binding: bindingOf(row) } : { ok: false, error: 'conflict' };
+}
+
+export interface AccountUsage {
+  account: SubscriptionAccount;
+  pools: UsagePool[];
+  /** True when the account held more than {@link MAX_USAGE_ROWS} samples and the oldest were left out. */
+  truncated: boolean;
+}
+
+interface SampleRow {
+  workspace: string;
+  quota_group: string;
+  binding_id: string;
+  kind: WindowKind;
+  duration_seconds: number;
+  used_percent: number | null;
+  remaining_percent: number | null;
+  reset_at: number | null;
+  status: WindowStatus;
+  source_kind: SourceKind;
+  integration: string;
+  observed_at: number;
+  received_at: number;
+}
+
+/**
+ * The owner's account with its pools merged across every linked binding: a pool several devices
+ * report counts once, each window from its newest observation, with provenance and freshness.
+ * Reads only stored samples (it never asks a device or provider to refresh). Two queries.
+ */
+export async function readUsage(
+  db: SqlDatabase,
+  owner: string,
+  accountId: string,
+  now: number,
+  maxAgeMs: number = DEFAULT_FRESH_SECONDS * 1000,
+): Promise<AccountUsage | null> {
+  const account = await readAccountRow(db, owner, accountId);
+  if (!account) return null;
+  const { results } = await db
+    .prepare(
+      `SELECT p.workspace, p.quota_group, s.binding_id, s.kind, s.duration_seconds, s.used_percent, s.remaining_percent,
+         s.reset_at, s.status, s.source_kind, s.integration, s.observed_at, s.received_at
+       FROM subscription_pools p
+       JOIN subscription_window_samples s ON s.owner = p.owner AND s.pool_id = p.id
+       JOIN subscription_bindings b ON b.owner = s.owner AND b.id = s.binding_id
+       WHERE p.owner = ? AND p.account_id = ? AND b.account_id = ? AND b.status = 'linked'
+       ORDER BY s.observed_at DESC, s.binding_id LIMIT ?`,
+    )
+    .bind(owner, accountId, accountId, MAX_USAGE_ROWS + 1)
+    .all<SampleRow>();
+  const truncated = results.length > MAX_USAGE_ROWS;
+  const observations: WindowObservation[] = results.slice(0, MAX_USAGE_ROWS).map((row) => ({
+    workspace: row.workspace === '' ? null : row.workspace,
+    group: row.quota_group,
+    window: {
+      kind: row.kind,
+      durationSeconds: row.duration_seconds === 0 ? null : row.duration_seconds,
+      usedPercent: row.used_percent,
+      remainingPercent: row.remaining_percent,
+      resetAt: isoOrNull(row.reset_at),
+      status: row.status,
+    },
+    provenance: {
+      sourceKind: row.source_kind,
+      integration: row.integration,
+      bindingId: row.binding_id,
+      observedAt: iso(row.observed_at),
+      receivedAt: iso(row.received_at),
+    },
+  }));
+  return { account: accountOf(account), pools: mergeObservations(observations, now, maxAgeMs), truncated };
+}
+
+/**
+ * Grant `clientId` one kind of access to one of the owner's accounts. Granting an access the client
+ * already holds returns the existing grant. Null when the account is not the owner's. Records the
+ * grant only: enforcing it on reads is the caller's job.
+ */
+export async function grantAccess(
+  db: SqlDatabase,
+  owner: string,
+  input: { accountId: string; clientId: string; access: GrantAccess },
+  now: number,
+  commit: ChangeCommit = plainCommit(db),
+): Promise<SubscriptionGrant | null> {
+  const clientId = check(input.clientId, CLIENT_ID, 'clientId');
+  if (!GRANT_ACCESS.includes(input.access)) throw new SubscriptionStoreInputError('access');
+  const id = newSubscriptionId('sg');
+  await commit(
+    [
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO subscription_grants (owner, id, account_id, client_id, access, created_at, revoked_at)
+           SELECT ?, ?, ?, ?, ?, ?, NULL
+           WHERE EXISTS (SELECT 1 FROM subscription_accounts WHERE owner = ? AND id = ?)`,
+        )
+        .bind(owner, id, input.accountId, clientId, input.access, now, owner, input.accountId),
+    ],
+    {
+      detail: { grantId: id, accountId: input.accountId, access: input.access },
+      applied: (batch) => batchChanges(batch[0]) > 0,
+    },
+  );
+  const row = await db
+    .prepare(
+      `SELECT ${GRANT_COLUMNS} FROM subscription_grants
+       WHERE owner = ? AND account_id = ? AND client_id = ? AND access = ? AND revoked_at IS NULL`,
+    )
+    .bind(owner, input.accountId, clientId, input.access)
+    .first<GrantRow>();
+  return row ? grantOf(row) : null;
+}
+
+/** Revoke one of the owner's active grants. False when there was none (or it is another owner's). */
+export async function revokeGrant(
+  db: SqlDatabase,
+  owner: string,
+  grantId: string,
+  now: number,
+  commit: ChangeCommit = plainCommit(db),
+): Promise<boolean> {
+  const [result] = await commit(
+    [
+      db
+        .prepare('UPDATE subscription_grants SET revoked_at = ? WHERE owner = ? AND id = ? AND revoked_at IS NULL')
+        .bind(now, owner, grantId),
+    ],
+    { detail: { grantId }, applied: (batch) => batchChanges(batch[0]) > 0 },
+  );
+  return batchChanges(result) > 0;
+}
+
+/** A page of the owner's active grants, all or those of one account, oldest first. One query. */
+export async function listGrants(
+  db: SqlDatabase,
+  owner: string,
+  options: { accountId?: string; limit?: number; offset?: number } = {},
+): Promise<Page<SubscriptionGrant>> {
+  const { limit, offset } = bounds(options);
+  const accountId = options.accountId ?? null;
+  const { results } = await db
+    .prepare(
+      `SELECT ${GRANT_COLUMNS} FROM subscription_grants
+       WHERE owner = ? AND revoked_at IS NULL AND (? IS NULL OR account_id = ?)
+       ORDER BY created_at, id LIMIT ? OFFSET ?`,
+    )
+    .bind(owner, accountId, accountId, limit + 1, offset)
+    .all<GrantRow>();
+  return page(results.map(grantOf), limit, offset);
+}

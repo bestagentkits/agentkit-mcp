@@ -1,0 +1,2252 @@
+{
+  "description": "subscriptions/v1 snapshot conformance fixtures, authored by agentkit-mcp (ADR 0027). Every value is synthetic. Implementations (the gateway in TypeScript, the ak collector in Go) must accept every valid document, refuse every invalid one with expectedCode at expectedPath, and reproduce every merge case exactly.",
+  "schemaVersion": "subscriptions/v1",
+  "limits": {
+    "maxSnapshotBytes": 16384,
+    "maxPools": 32,
+    "maxWindowsPerPool": 8,
+    "maxWindowSeconds": 31622400,
+    "percentTolerance": 0.5
+  },
+  "consumerRules": [
+    "refuse input over maxSnapshotBytes UTF-8 bytes with too_large, and input that is not UTF-8 JSON with malformed, before anything else",
+    "the document is an object (type at ''); schemaVersion must equal 'subscriptions/v1' or the document is refused with schema_version at /schemaVersion, before any other check",
+    "each object is checked in this order: a member it does not define (first in document order) is unknown_field; a member it defines but lacks (in definition order) is required; then each member in definition order",
+    "members of the document: schemaVersion, provider, plan, accountKey, source, observedAt, status, pools; of source: kind, integration; of a pool: workspace, group, windows; of a window: kind, durationSeconds, usedPercent, remainingPercent, resetAt, status. Every member is present; plan, accountKey, workspace, durationSeconds, usedPercent, remainingPercent and resetAt may be null",
+    "a value of the wrong JSON type is type; a string outside its pattern or enumeration is format; a number outside its range is range",
+    "provider and source.integration match ^[a-z][a-z0-9_-]{0,31}$; plan and group match ^[a-z0-9][a-z0-9._-]{0,63}$; accountKey matches ^[A-Za-z0-9_-]{16,128}$ and is a keyed digest of the provider's stable account id, never the id, an email or a token; workspace matches ^[A-Za-z0-9_-]{1,128}$",
+    "timestamps are RFC 3339 UTC with Z and at most millisecond precision (^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$) naming a real calendar instant, else format",
+    "source.kind is device or gateway; status is ok, partial, unknown, unsupported or error; window kind is session, five_hour, daily, weekly, monthly or other; window status is ok, limited, exhausted or unknown",
+    "durationSeconds is an integer (else type) from 1 to maxWindowSeconds (else range); usedPercent and remainingPercent are finite numbers (else type) from 0 to 100 (else range)",
+    "pools is an array of at most maxPools (too_many) and windows an array of 1 to maxWindowsPerPool (too_many above, required when empty); the length is checked before the items",
+    "after a window's members: when both percentages are present and differ from a sum of 100 by more than percentTolerance, inconsistent at remainingPercent; the remaining share is remainingPercent, else 100 - usedPercent, else unknown; status unknown exactly when the remaining share is unknown, and status exhausted exactly when it is 0, else inconsistent at status. Unknown is never zero and never unlimited",
+    "a window repeating the kind and durationSeconds of an earlier window of its pool is duplicate at its own path; a pool repeating the workspace and group of an earlier pool is duplicate at its own path",
+    "after all pools: status ok or partial with no pool, or unsupported with any pool, is inconsistent at /pools",
+    "the document never names its owner: the owner is the authenticated principal that submits or reads it"
+  ],
+  "mergeRules": [
+    "each sample is a valid document, the binding that submitted it and the time the gateway received it",
+    "a pool is identified by (workspace, group) and a window by (kind, durationSeconds) within it; the same pool from several bindings of one account appears once",
+    "per window the newest observedAt wins; on a tie the later receivedAt; then the smaller bindingId (code-unit order)",
+    "reporters counts the distinct bindings that reported the pool",
+    "freshness is expired when resetAt is not null and resetAt <= now, else stale when now - observedAt > maxAgeSeconds, else fresh; figures are kept as observed",
+    "pools are ordered by workspace (null first) then group, windows by durationSeconds (null last) then kind, in code-unit order",
+    "timestamps in the merged view are canonical: UTC with exactly three fractional digits (2026-12-11T10:00:00.000Z)"
+  ],
+  "valid": [
+    {
+      "name": "weekly-only window",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "multiple model groups",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "agy",
+        "plan": "pro",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "agy_usage"
+        },
+        "observedAt": "2026-12-11T10:00:00.250Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "claude-sonnet-4",
+            "windows": [
+              {
+                "kind": "five_hour",
+                "durationSeconds": 18000,
+                "usedPercent": 80,
+                "remainingPercent": 20,
+                "resetAt": "2026-12-11T13:00:00Z",
+                "status": "limited"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "gemini-2.5-flash",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 5,
+                "remainingPercent": 95,
+                "resetAt": "2026-12-12T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "gemini-2.5-pro",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 60,
+                "remainingPercent": 40,
+                "resetAt": "2026-12-12T00:00:00Z",
+                "status": "ok"
+              },
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 25,
+                "remainingPercent": 75,
+                "resetAt": "2026-12-14T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "true zero remaining is exhausted, not unknown",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "opencode_go",
+        "plan": "go",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "opencode_go"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "five_hour",
+                "durationSeconds": 18000,
+                "usedPercent": 100,
+                "remainingPercent": 0,
+                "resetAt": "2026-12-11T12:00:00Z",
+                "status": "exhausted"
+              },
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 70,
+                "remainingPercent": 30,
+                "resetAt": "2026-12-14T00:00:00Z",
+                "status": "ok"
+              },
+              {
+                "kind": "monthly",
+                "durationSeconds": 2592000,
+                "usedPercent": 40,
+                "remainingPercent": 60,
+                "resetAt": "2027-01-01T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "zero used is a real figure",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "pro",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "five_hour",
+                "durationSeconds": 18000,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": "2026-12-11T15:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown quota has no figure and says so",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": null,
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "unknown",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": null,
+                "remainingPercent": null,
+                "resetAt": null,
+                "status": "unknown"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "only the used share reported, duration unknown",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "pro",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "partial",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "five_hour",
+                "durationSeconds": null,
+                "usedPercent": 30,
+                "remainingPercent": null,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "workspace pool with a stable account key",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "team",
+        "accountKey": "fixture-key-aaaaaaaaaaaaaaaa",
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": "ws_7f3a9c21d4",
+            "group": "default",
+            "windows": [
+              {
+                "kind": "five_hour",
+                "durationSeconds": 18000,
+                "usedPercent": 10,
+                "remainingPercent": 90,
+                "resetAt": "2026-12-11T14:00:00Z",
+                "status": "ok"
+              },
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 33.3,
+                "remainingPercent": 66.7,
+                "resetAt": "2026-12-16T09:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unsupported provider reports no pools",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "cursor",
+        "plan": null,
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "cursor_local"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "unsupported",
+        "pools": []
+      }
+    },
+    {
+      "name": "gateway-polled source",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "pro",
+        "accountKey": null,
+        "source": {
+          "kind": "gateway",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "other",
+                "durationSeconds": 3600,
+                "usedPercent": 12,
+                "remainingPercent": 88,
+                "resetAt": "2026-12-11T11:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unknown schema version",
+      "document": {
+        "schemaVersion": "subscriptions/v2",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "schema_version",
+      "expectedPath": "/schemaVersion"
+    },
+    {
+      "name": "missing schema version",
+      "document": {
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "schema_version",
+      "expectedPath": "/schemaVersion"
+    },
+    {
+      "name": "extra member such as an email",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ],
+        "email": "person@example.com"
+      },
+      "expectedCode": "unknown_field",
+      "expectedPath": "/email"
+    },
+    {
+      "name": "extra window member",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok",
+                "tokens": 1000
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "unknown_field",
+      "expectedPath": "/pools/0/windows/0/tokens"
+    },
+    {
+      "name": "missing observedAt",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "required",
+      "expectedPath": "/observedAt"
+    },
+    {
+      "name": "missing window status",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "required",
+      "expectedPath": "/pools/0/windows/0/status"
+    },
+    {
+      "name": "account key that is an email",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": "person@example.com",
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "format",
+      "expectedPath": "/accountKey"
+    },
+    {
+      "name": "workspace that is a local path",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": "/home/person/project",
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "format",
+      "expectedPath": "/pools/0/workspace"
+    },
+    {
+      "name": "upper-case provider",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "Codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "format",
+      "expectedPath": "/provider"
+    },
+    {
+      "name": "timestamp with an offset",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T17:00:00+07:00",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "format",
+      "expectedPath": "/observedAt"
+    },
+    {
+      "name": "impossible date",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-02-30T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "format",
+      "expectedPath": "/observedAt"
+    },
+    {
+      "name": "unknown window kind",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "hourly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "format",
+      "expectedPath": "/pools/0/windows/0/kind"
+    },
+    {
+      "name": "unknown source kind",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "browser",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "format",
+      "expectedPath": "/source/kind"
+    },
+    {
+      "name": "percent as text",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": "42.5",
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "type",
+      "expectedPath": "/pools/0/windows/0/usedPercent"
+    },
+    {
+      "name": "group as a number",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": 7,
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "type",
+      "expectedPath": "/pools/0/group"
+    },
+    {
+      "name": "percent above 100",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 101,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "range",
+      "expectedPath": "/pools/0/windows/0/usedPercent"
+    },
+    {
+      "name": "negative remaining",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": -1,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "range",
+      "expectedPath": "/pools/0/windows/0/remainingPercent"
+    },
+    {
+      "name": "zero-length window",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 0,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "range",
+      "expectedPath": "/pools/0/windows/0/durationSeconds"
+    },
+    {
+      "name": "fractional duration",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 3600.5,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "type",
+      "expectedPath": "/pools/0/windows/0/durationSeconds"
+    },
+    {
+      "name": "used and remaining disagree",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 30,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "inconsistent",
+      "expectedPath": "/pools/0/windows/0/remainingPercent"
+    },
+    {
+      "name": "unknown status with a figure",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "unknown"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "inconsistent",
+      "expectedPath": "/pools/0/windows/0/status"
+    },
+    {
+      "name": "no figure without unknown status",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": null,
+                "remainingPercent": null,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "inconsistent",
+      "expectedPath": "/pools/0/windows/0/status"
+    },
+    {
+      "name": "zero remaining that is not exhausted",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 100,
+                "remainingPercent": 0,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "inconsistent",
+      "expectedPath": "/pools/0/windows/0/status"
+    },
+    {
+      "name": "exhausted with quota left",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "exhausted"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "inconsistent",
+      "expectedPath": "/pools/0/windows/0/status"
+    },
+    {
+      "name": "ok status without pools",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": []
+      },
+      "expectedCode": "inconsistent",
+      "expectedPath": "/pools"
+    },
+    {
+      "name": "pool without windows",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": []
+          }
+        ]
+      },
+      "expectedCode": "required",
+      "expectedPath": "/pools/0/windows"
+    },
+    {
+      "name": "same window twice",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              },
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "duplicate",
+      "expectedPath": "/pools/0/windows/1"
+    },
+    {
+      "name": "same pool twice",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "weekly",
+                "durationSeconds": 604800,
+                "usedPercent": 42.5,
+                "remainingPercent": 57.5,
+                "resetAt": "2026-12-15T00:00:00Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "duplicate",
+      "expectedPath": "/pools/1"
+    },
+    {
+      "name": "too many windows",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "default",
+            "windows": [
+              {
+                "kind": "other",
+                "durationSeconds": 3600,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              },
+              {
+                "kind": "other",
+                "durationSeconds": 7200,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              },
+              {
+                "kind": "other",
+                "durationSeconds": 10800,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              },
+              {
+                "kind": "other",
+                "durationSeconds": 14400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              },
+              {
+                "kind": "other",
+                "durationSeconds": 18000,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              },
+              {
+                "kind": "other",
+                "durationSeconds": 21600,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              },
+              {
+                "kind": "other",
+                "durationSeconds": 25200,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              },
+              {
+                "kind": "other",
+                "durationSeconds": 28800,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              },
+              {
+                "kind": "other",
+                "durationSeconds": 32400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "too_many",
+      "expectedPath": "/pools/0/windows"
+    },
+    {
+      "name": "too many pools",
+      "document": {
+        "schemaVersion": "subscriptions/v1",
+        "provider": "codex",
+        "plan": "plus",
+        "accountKey": null,
+        "source": {
+          "kind": "device",
+          "integration": "codex_app_server"
+        },
+        "observedAt": "2026-12-11T10:00:00Z",
+        "status": "ok",
+        "pools": [
+          {
+            "workspace": null,
+            "group": "g0",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g1",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g2",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g3",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g4",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g5",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g6",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g7",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g8",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g9",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g10",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g11",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g12",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g13",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g14",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g15",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g16",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g17",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g18",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g19",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g20",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g21",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g22",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g23",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g24",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g25",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g26",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g27",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g28",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g29",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g30",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g31",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "workspace": null,
+            "group": "g32",
+            "windows": [
+              {
+                "kind": "daily",
+                "durationSeconds": 86400,
+                "usedPercent": 0,
+                "remainingPercent": 100,
+                "resetAt": null,
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedCode": "too_many",
+      "expectedPath": "/pools"
+    },
+    {
+      "name": "document is an array",
+      "document": [],
+      "expectedCode": "type",
+      "expectedPath": ""
+    }
+  ],
+  "merge": [
+    {
+      "name": "one shared pool reported by three devices counts once",
+      "now": "2026-12-11T10:06:00Z",
+      "maxAgeSeconds": 600,
+      "samples": [
+        {
+          "bindingId": "sb_deviceAAAAAAAAAAAA",
+          "receivedAt": "2026-12-11T10:00:02Z",
+          "document": {
+            "schemaVersion": "subscriptions/v1",
+            "provider": "codex",
+            "plan": "pro",
+            "accountKey": "fixture-key-aaaaaaaaaaaaaaaa",
+            "source": {
+              "kind": "device",
+              "integration": "codex_app_server"
+            },
+            "observedAt": "2026-12-11T10:00:00Z",
+            "status": "ok",
+            "pools": [
+              {
+                "workspace": null,
+                "group": "default",
+                "windows": [
+                  {
+                    "kind": "five_hour",
+                    "durationSeconds": 18000,
+                    "usedPercent": 20,
+                    "remainingPercent": 80,
+                    "resetAt": "2026-12-11T13:00:00Z",
+                    "status": "ok"
+                  },
+                  {
+                    "kind": "weekly",
+                    "durationSeconds": 604800,
+                    "usedPercent": 50,
+                    "remainingPercent": 50,
+                    "resetAt": "2026-12-15T00:00:00Z",
+                    "status": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "bindingId": "sb_deviceBBBBBBBBBBBB",
+          "receivedAt": "2026-12-11T10:05:01Z",
+          "document": {
+            "schemaVersion": "subscriptions/v1",
+            "provider": "codex",
+            "plan": "pro",
+            "accountKey": "fixture-key-aaaaaaaaaaaaaaaa",
+            "source": {
+              "kind": "device",
+              "integration": "codex_app_server"
+            },
+            "observedAt": "2026-12-11T10:05:00Z",
+            "status": "ok",
+            "pools": [
+              {
+                "workspace": null,
+                "group": "default",
+                "windows": [
+                  {
+                    "kind": "five_hour",
+                    "durationSeconds": 18000,
+                    "usedPercent": 35,
+                    "remainingPercent": 65,
+                    "resetAt": "2026-12-11T13:00:00Z",
+                    "status": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "bindingId": "sb_deviceCCCCCCCCCCCC",
+          "receivedAt": "2026-12-11T10:03:04Z",
+          "document": {
+            "schemaVersion": "subscriptions/v1",
+            "provider": "codex",
+            "plan": "pro",
+            "accountKey": "fixture-key-aaaaaaaaaaaaaaaa",
+            "source": {
+              "kind": "device",
+              "integration": "codex_app_server"
+            },
+            "observedAt": "2026-12-11T10:03:00Z",
+            "status": "ok",
+            "pools": [
+              {
+                "workspace": null,
+                "group": "default",
+                "windows": [
+                  {
+                    "kind": "five_hour",
+                    "durationSeconds": 18000,
+                    "usedPercent": 30,
+                    "remainingPercent": 70,
+                    "resetAt": "2026-12-11T13:00:00Z",
+                    "status": "ok"
+                  },
+                  {
+                    "kind": "weekly",
+                    "durationSeconds": 604800,
+                    "usedPercent": 52,
+                    "remainingPercent": 48,
+                    "resetAt": "2026-12-15T00:00:00Z",
+                    "status": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "expected": [
+        {
+          "workspace": null,
+          "group": "default",
+          "reporters": 3,
+          "windows": [
+            {
+              "kind": "five_hour",
+              "durationSeconds": 18000,
+              "usedPercent": 35,
+              "remainingPercent": 65,
+              "resetAt": "2026-12-11T13:00:00.000Z",
+              "status": "ok",
+              "freshness": "fresh",
+              "provenance": {
+                "sourceKind": "device",
+                "integration": "codex_app_server",
+                "bindingId": "sb_deviceBBBBBBBBBBBB",
+                "observedAt": "2026-12-11T10:05:00.000Z",
+                "receivedAt": "2026-12-11T10:05:01.000Z"
+              }
+            },
+            {
+              "kind": "weekly",
+              "durationSeconds": 604800,
+              "usedPercent": 52,
+              "remainingPercent": 48,
+              "resetAt": "2026-12-15T00:00:00.000Z",
+              "status": "ok",
+              "freshness": "fresh",
+              "provenance": {
+                "sourceKind": "device",
+                "integration": "codex_app_server",
+                "bindingId": "sb_deviceCCCCCCCCCCCC",
+                "observedAt": "2026-12-11T10:03:00.000Z",
+                "receivedAt": "2026-12-11T10:03:04.000Z"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "same observation time: later receipt wins, the pool still counts once",
+      "now": "2026-12-11T10:01:00Z",
+      "maxAgeSeconds": 600,
+      "samples": [
+        {
+          "bindingId": "sb_deviceAAAAAAAAAAAA",
+          "receivedAt": "2026-12-11T10:00:05Z",
+          "document": {
+            "schemaVersion": "subscriptions/v1",
+            "provider": "codex",
+            "plan": "pro",
+            "accountKey": "fixture-key-aaaaaaaaaaaaaaaa",
+            "source": {
+              "kind": "device",
+              "integration": "codex_app_server"
+            },
+            "observedAt": "2026-12-11T10:00:00Z",
+            "status": "ok",
+            "pools": [
+              {
+                "workspace": null,
+                "group": "default",
+                "windows": [
+                  {
+                    "kind": "weekly",
+                    "durationSeconds": 604800,
+                    "usedPercent": 10,
+                    "remainingPercent": 90,
+                    "resetAt": "2026-12-15T00:00:00Z",
+                    "status": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "bindingId": "sb_deviceBBBBBBBBBBBB",
+          "receivedAt": "2026-12-11T10:00:09Z",
+          "document": {
+            "schemaVersion": "subscriptions/v1",
+            "provider": "codex",
+            "plan": "pro",
+            "accountKey": "fixture-key-aaaaaaaaaaaaaaaa",
+            "source": {
+              "kind": "device",
+              "integration": "codex_app_server"
+            },
+            "observedAt": "2026-12-11T10:00:00Z",
+            "status": "ok",
+            "pools": [
+              {
+                "workspace": null,
+                "group": "default",
+                "windows": [
+                  {
+                    "kind": "weekly",
+                    "durationSeconds": 604800,
+                    "usedPercent": 11,
+                    "remainingPercent": 89,
+                    "resetAt": "2026-12-15T00:00:00Z",
+                    "status": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "expected": [
+        {
+          "workspace": null,
+          "group": "default",
+          "reporters": 2,
+          "windows": [
+            {
+              "kind": "weekly",
+              "durationSeconds": 604800,
+              "usedPercent": 11,
+              "remainingPercent": 89,
+              "resetAt": "2026-12-15T00:00:00.000Z",
+              "status": "ok",
+              "freshness": "fresh",
+              "provenance": {
+                "sourceKind": "device",
+                "integration": "codex_app_server",
+                "bindingId": "sb_deviceBBBBBBBBBBBB",
+                "observedAt": "2026-12-11T10:00:00.000Z",
+                "receivedAt": "2026-12-11T10:00:09.000Z"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "stale and expired windows keep their figures and say so; groups stay separate",
+      "now": "2026-12-11T10:00:00Z",
+      "maxAgeSeconds": 600,
+      "samples": [
+        {
+          "bindingId": "sb_deviceAAAAAAAAAAAA",
+          "receivedAt": "2026-12-11T09:00:01Z",
+          "document": {
+            "schemaVersion": "subscriptions/v1",
+            "provider": "agy",
+            "plan": "pro",
+            "accountKey": null,
+            "source": {
+              "kind": "device",
+              "integration": "agy_usage"
+            },
+            "observedAt": "2026-12-11T09:00:00Z",
+            "status": "partial",
+            "pools": [
+              {
+                "workspace": null,
+                "group": "gemini-2.5-pro",
+                "windows": [
+                  {
+                    "kind": "five_hour",
+                    "durationSeconds": 18000,
+                    "usedPercent": 90,
+                    "remainingPercent": 10,
+                    "resetAt": "2026-12-11T09:30:00Z",
+                    "status": "limited"
+                  },
+                  {
+                    "kind": "weekly",
+                    "durationSeconds": 604800,
+                    "usedPercent": null,
+                    "remainingPercent": null,
+                    "resetAt": null,
+                    "status": "unknown"
+                  }
+                ]
+              },
+              {
+                "workspace": null,
+                "group": "claude-sonnet-4",
+                "windows": [
+                  {
+                    "kind": "daily",
+                    "durationSeconds": 86400,
+                    "usedPercent": 100,
+                    "remainingPercent": 0,
+                    "resetAt": "2026-12-12T00:00:00Z",
+                    "status": "exhausted"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "expected": [
+        {
+          "workspace": null,
+          "group": "claude-sonnet-4",
+          "reporters": 1,
+          "windows": [
+            {
+              "kind": "daily",
+              "durationSeconds": 86400,
+              "usedPercent": 100,
+              "remainingPercent": 0,
+              "resetAt": "2026-12-12T00:00:00.000Z",
+              "status": "exhausted",
+              "freshness": "stale",
+              "provenance": {
+                "sourceKind": "device",
+                "integration": "agy_usage",
+                "bindingId": "sb_deviceAAAAAAAAAAAA",
+                "observedAt": "2026-12-11T09:00:00.000Z",
+                "receivedAt": "2026-12-11T09:00:01.000Z"
+              }
+            }
+          ]
+        },
+        {
+          "workspace": null,
+          "group": "gemini-2.5-pro",
+          "reporters": 1,
+          "windows": [
+            {
+              "kind": "five_hour",
+              "durationSeconds": 18000,
+              "usedPercent": 90,
+              "remainingPercent": 10,
+              "resetAt": "2026-12-11T09:30:00.000Z",
+              "status": "limited",
+              "freshness": "expired",
+              "provenance": {
+                "sourceKind": "device",
+                "integration": "agy_usage",
+                "bindingId": "sb_deviceAAAAAAAAAAAA",
+                "observedAt": "2026-12-11T09:00:00.000Z",
+                "receivedAt": "2026-12-11T09:00:01.000Z"
+              }
+            },
+            {
+              "kind": "weekly",
+              "durationSeconds": 604800,
+              "usedPercent": null,
+              "remainingPercent": null,
+              "resetAt": null,
+              "status": "unknown",
+              "freshness": "stale",
+              "provenance": {
+                "sourceKind": "device",
+                "integration": "agy_usage",
+                "bindingId": "sb_deviceAAAAAAAAAAAA",
+                "observedAt": "2026-12-11T09:00:00.000Z",
+                "receivedAt": "2026-12-11T09:00:01.000Z"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

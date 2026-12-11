@@ -460,6 +460,17 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
+  it('keeps subscriptions off by default and refuses them without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).subscriptionsEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })
+        .subscriptionsEnabled,
+    ).toBe(true);
+    expect(() => parseConfig({ ...base, MODULES: '', SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'SUBSCRIPTIONS_ENABLED needs the gateway module',
+    );
+  });
+
   it('keeps artifacts and the draft file transfer extension off by default', () => {
     expect(parseConfig(base, { version: '1' })).toMatchObject({
       artifactsEnabled: false,
