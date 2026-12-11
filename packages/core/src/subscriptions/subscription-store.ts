@@ -54,7 +54,7 @@ function check(value: string, pattern: RegExp, field: string): string {
 }
 
 /** A gateway-assigned id: a short kind prefix and 128 random bits, base64url. Carries nothing else. */
-export function newSubscriptionId(prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si'): string {
+export function newSubscriptionId(prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si' | 'sd' | 'sr'): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   const encoded = btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, '-')
@@ -294,7 +294,7 @@ export async function createAccount(
 }
 
 /** The owner's account for a stable provider identity, created when it does not exist yet. */
-async function accountForIdentity(
+export async function accountForIdentity(
   db: SqlDatabase,
   owner: string,
   provider: string,

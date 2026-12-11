@@ -69,6 +69,11 @@ import {
   SkillRollbackBody,
   SkillUpdateBody,
 } from '../modules/gateway/rest-skills.js';
+import {
+  DevicePairingDecisionBody,
+  DeviceRegistrationBody,
+  PairDeviceBody,
+} from '../modules/gateway/rest-subscription-devices.js';
 import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import {
   APPROVAL_CARD_STATUSES,
@@ -170,6 +175,16 @@ import {
   TelemetryStatus,
 } from '../observability/views.js';
 import { LIBRARY_RETAINED_VERSIONS, MAX_LIBRARY_PACKAGES } from '../skills/library-store.js';
+import {
+  MAX_PENDING_PAIRINGS,
+  MAX_PENDING_PAIRINGS_PER_CLIENT,
+  MAX_SNAPSHOT_AGE_SECONDS,
+  MIN_SUBMIT_INTERVAL_SECONDS,
+  PAIRING_TTL_SECONDS,
+} from '../subscriptions/device-grants.js';
+import { DEVICE_POLL_SECONDS } from '../subscriptions/refresh.js';
+import { MAX_CLOCK_SKEW_SECONDS, MAX_SNAPSHOT_BYTES } from '../subscriptions/snapshot.js';
+import { DECIDER_FORBIDDEN_SCOPES } from '../subscriptions/subscription-access.js';
 import * as S from './schemas.js';
 
 /**
@@ -181,9 +196,11 @@ import * as S from './schemas.js';
 type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
 /**
  * `manage`: mcp:manage gate; `observability`: observability:read gate; `public`; `intent`: transfer
- * intent. A `manage` operation under `/observability` sits behind the observability flag too.
+ * intent; `subscriptions`: a person's own token with `subscriptions:manage`, behind
+ * `SUBSCRIPTIONS_ENABLED`. A `manage` operation under `/observability` sits behind the observability
+ * flag too.
  */
-type Access = 'manage' | 'observability' | 'public' | 'intent';
+type Access = 'manage' | 'observability' | 'public' | 'intent' | 'subscriptions';
 
 interface Operation {
   method: Method;
@@ -207,6 +224,8 @@ interface Operation {
   buckets?: readonly string[];
   /** Scopes the token must hold, when more than the access gate's one. */
   scopes?: readonly string[];
+  /** `subscriptions` access: scopes the token must not hold (the trusted decision surface). */
+  forbidden?: readonly string[];
 }
 
 const COMPONENT_PREFIX = '#/components/schemas/';
@@ -230,6 +249,10 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   ApprovalDecisionRequest: DecisionBody,
   PolicyRequest: PolicyBody,
   NewEventSubscriptionRequest: NewSubscriptionBody,
+  PairDeviceRequest: PairDeviceBody,
+  DevicePairingDecisionRequest: DevicePairingDecisionBody,
+  DeviceRegistrationRequest: DeviceRegistrationBody,
+  SubscriptionSnapshotDocument: S.SubscriptionSnapshotDocument,
   NewProfileRequest: NewProfileBody,
   ProfilePatchRequest: ProfilePatch,
   NewJobRequest: NewJobBody,
@@ -306,6 +329,10 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   EventSubscriptionList: S.EventSubscriptionList,
   EventSubscriptionEnvelope: S.EventSubscriptionEnvelope,
   EventSubscriptionCreated: S.EventSubscriptionCreated,
+  DeviceGrantView: S.DeviceGrantView,
+  DeviceGrantList: S.DeviceGrantList,
+  DeviceStatusView: S.DeviceStatusView,
+  DeviceSubmissionResult: S.DeviceSubmissionResult,
   EventDeliveryView: S.EventDeliveryView,
   EventDeliveryList: S.EventDeliveryList,
   PolicyList: S.PolicyList,
@@ -2156,6 +2183,145 @@ const VIEW_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const SUBSCRIPTIONS_ONLY =
+  'Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token.';
+const DEVICE_CALLER = `${SUBSCRIPTIONS_ONLY} The device's own sign-in: a person (\`user\`) token holding \`${SCOPES.subscriptionsManage}\` (a delegated, service or enterprise token gets \`principal_not_allowed\`); holding \`${SCOPES.mcpInvoke}\` changes nothing. A device grant serves only the owner, client and session (the token's \`grant_id\`) that asked for it; any other caller gets 404 \`not_found\`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools.`;
+const DECIDER_CALLER = `${SUBSCRIPTIONS_ONLY} The owner's trusted decision surface (dashboard or console): a person holding \`${SCOPES.subscriptionsManage}\` and none of ${DECIDER_FORBIDDEN_SCOPES.map((scope) => `\`${scope}\``).join(', ')} (\`separation_of_duties\`), signed in through a pinned decider client when the deployment sets \`CONSOLE_OAUTH_CLIENT_ID\`, never the client that asked (\`self_approval\`).`;
+const DEVICE_GATE_403 = { 403: ['principal_not_allowed'] } as const;
+const DECIDER_GATE_403 = { 403: ['principal_not_allowed', 'separation_of_duties'] } as const;
+const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'post',
+    path: '/subscriptions/devices/pairings',
+    operationId: 'pairSubscriptionDevice',
+    tag: 'subscription-devices',
+    summary: 'A signed-in device asks its owner to let it report one provider integration',
+    description: `${DEVICE_CALLER} The pairing waits ${PAIRING_TTL_SECONDS} s for the owner's decision; asking again for the same device, provider, integration and identity returns the pending one. At most ${MAX_PENDING_PAIRINGS} undecided pairings per owner and ${MAX_PENDING_PAIRINGS_PER_CLIENT} per client. Committed with its audit record. Poll \`GET /subscriptions/devices/grants/{id}\` for the decision.`,
+    access: 'subscriptions',
+    body: 'PairDeviceRequest',
+    ok: { 201: 'DeviceGrantView' },
+    errors: merge(DEVICE_GATE_403, { 409: ['too_many_pairings'], ...AUDIT_503 }),
+  },
+  {
+    method: 'get',
+    path: '/subscriptions/devices/grants/{id}',
+    operationId: 'getSubscriptionDeviceStatus',
+    tag: 'subscription-devices',
+    summary: "A device reads its own grant: its state, its binding's generation and the refresh it should answer",
+    description: `${DEVICE_CALLER} Poll every \`pollAfterSeconds\` (${DEVICE_POLL_SECONDS} s); a poll marks the device online for refresh. When \`refresh\` is set, observe now and submit a snapshot. Outbound only: the gateway never connects to a device.`,
+    access: 'subscriptions',
+    ok: { 200: 'DeviceStatusView' },
+    errors: merge(DEVICE_GATE_403, { 404: ['not_found'] }),
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/devices/grants/{id}/snapshots',
+    operationId: 'submitSubscriptionSnapshot',
+    tag: 'subscription-devices',
+    summary: "A device submits one subscriptions/v1 snapshot for its grant's binding",
+    description: `${DEVICE_CALLER} The body is the snapshot itself, at most ${MAX_SNAPSHOT_BYTES} bytes (413 before it is read whole), and \`generation\` the binding's current generation. Observed at most ${MAX_SNAPSHOT_AGE_SECONDS} s before (\`snapshot_too_old\`) and ${MAX_CLOCK_SKEW_SECONDS} s after (\`clock_skew\`, with \`serverTime\`) the gateway receives it. A retry of the stored observation answers 200 with \`duplicate: true\`; an older one is \`stale_snapshot\`; a changed binding answers \`generation_mismatch\` with the current \`generation\`. \`error\` and \`unknown\` reports keep the last good figures. Paced at one submission per ${MIN_SUBMIT_INTERVAL_SECONDS} s per grant (429 with Retry-After); not charged to \`api_mutation\`.`,
+    access: 'subscriptions',
+    query: ['generation'],
+    body: 'SubscriptionSnapshotDocument',
+    ok: { 200: 'DeviceSubmissionResult' },
+    errors: merge(DEVICE_GATE_403, {
+      400: ['invalid_snapshot'],
+      403: ['device_grant_inactive'],
+      404: ['not_found'],
+      409: [
+        'stale_snapshot',
+        'generation_mismatch',
+        'binding_not_linked',
+        'provider_mismatch',
+        'source_mismatch',
+        'identity_mismatch',
+        'conflict',
+      ],
+      422: ['snapshot_too_old', 'clock_skew'],
+      429: ['rate_limited'],
+    }),
+  },
+  {
+    method: 'put',
+    path: '/subscriptions/devices/grants/{id}/registration',
+    operationId: 'updateSubscriptionDeviceRegistration',
+    tag: 'subscription-devices',
+    summary: "The device's signed-in provider account or integration changed: register the new reporter",
+    description: `${DEVICE_CALLER} A new stable identity moves the binding to the owner's account for it (created on first sight) unless the owner unlinked the binding or linked it by hand; any change grows the generation and deletes the binding's samples, so earlier writes are refused. Answers the new status.`,
+    access: 'subscriptions',
+    body: 'DeviceRegistrationRequest',
+    ok: { 200: 'DeviceStatusView' },
+    errors: merge(DEVICE_GATE_403, { 403: ['device_grant_inactive'], 404: ['not_found'] }),
+  },
+  {
+    method: 'delete',
+    path: '/subscriptions/devices/grants/{id}',
+    operationId: 'disconnectSubscriptionDevice',
+    tag: 'subscription-devices',
+    summary: 'The device gives its grant up: revoked, its binding unlinked and its samples deleted',
+    description: `${DEVICE_CALLER} Committed with its audit record. Reporting again needs a new pairing the owner approves.`,
+    access: 'subscriptions',
+    ok: { 204: null },
+    errors: merge(DEVICE_GATE_403, { 404: ['not_found'], ...AUDIT_503 }),
+  },
+  {
+    method: 'get',
+    path: '/subscriptions/devices/pairings',
+    operationId: 'listSubscriptionDevicePairings',
+    tag: 'subscription-devices',
+    summary: "The owner's device pairings and grants, newest first",
+    description: DECIDER_CALLER,
+    access: 'subscriptions',
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    query: ['pairingStatus', 'limit', 'offset'],
+    ok: { 200: 'DeviceGrantList' },
+    errors: DECIDER_GATE_403,
+  },
+  {
+    method: 'get',
+    path: '/subscriptions/devices/pairings/{id}',
+    operationId: 'reviewSubscriptionDevicePairing',
+    tag: 'subscription-devices',
+    summary: 'The owner reviews a device pairing before deciding it',
+    description: DECIDER_CALLER,
+    access: 'subscriptions',
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    ok: { 200: 'DeviceGrantView' },
+    errors: merge(DECIDER_GATE_403, { 403: ['self_approval'], 404: ['not_found'] }),
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/devices/pairings/{id}/decision',
+    operationId: 'decideSubscriptionDevicePairing',
+    tag: 'subscription-devices',
+    summary: 'The owner approves or denies a device pairing, once, before it expires',
+    description: `${DECIDER_CALLER} Approving registers the device's binding and links it to \`accountId\`, or to the account of the device's stable identity; a device without one needs \`accountId\` (\`account_required\`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding.`,
+    access: 'subscriptions',
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    body: 'DevicePairingDecisionRequest',
+    ok: { 200: 'DeviceGrantView' },
+    errors: merge(DECIDER_GATE_403, {
+      400: ['account_required'],
+      403: ['self_approval'],
+      404: ['not_found'],
+      409: ['expired', 'already_decided', 'provider_mismatch', 'identity_mismatch', 'conflict'],
+      ...AUDIT_503,
+    }),
+  },
+  {
+    method: 'delete',
+    path: '/subscriptions/devices/pairings/{id}',
+    operationId: 'revokeSubscriptionDevicePairing',
+    tag: 'subscription-devices',
+    summary: "The owner revokes a device's pending or active grant; its binding stays as it is",
+    description: `${DECIDER_CALLER} Committed with its audit record.`,
+    access: 'subscriptions',
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    ok: { 204: null },
+    errors: merge(DECIDER_GATE_403, { 404: ['not_found'], ...AUDIT_503 }),
+  },
+];
+
 const ALL_OPERATIONS: readonly Operation[] = [
   ...OPERATIONS,
   ...DECISION_OPERATIONS,
@@ -2165,6 +2331,7 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...ATTENTION_OPERATIONS,
   ...SHARING_OPERATIONS,
   ...APPROVAL_CARD_OPERATIONS,
+  ...SUBSCRIPTION_DEVICE_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
@@ -2235,6 +2402,19 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     description: 'The revision last read; the change is refused with 409 `conflict` when it no longer matches',
+    schema: { type: 'integer', minimum: 1 },
+  },
+  pairingStatus: {
+    name: 'status',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: ['pending', 'active'] },
+  },
+  generation: {
+    name: 'generation',
+    in: 'query',
+    required: true,
+    description: "The binding's current generation, from the device's grant status",
     schema: { type: 'integer', minimum: 1 },
   },
   deliveryStatus: {
@@ -2518,6 +2698,19 @@ function errorTable(op: Operation): Record<number, string[]> {
     if (op.query) shared[400] = ['invalid_request'];
     return merge(shared, op.errors ?? {});
   }
+  if (op.access === 'subscriptions') {
+    const shared: Record<number, string[]> = {
+      401: ['invalid_token'],
+      403: ['insufficient_scope', 'forbidden_origin', 'forbidden_host'],
+      404: ['subscriptions_disabled'],
+      500: ['internal_error'],
+      503: ['temporarily_unavailable', 'storage_unavailable', 'gateway_unavailable'],
+    };
+    if (op.body || op.query) shared[400] = ['invalid_request'];
+    if (op.body) shared[413] = ['payload_too_large'];
+    if (isMutation(op) && op.operationId !== 'submitSubscriptionSnapshot') shared[429] = ['rate_limited'];
+    return merge(shared, op.errors ?? {});
+  }
   if (op.access !== 'manage') return merge(op.errors ?? {});
   const shared: Record<number, string[]> = {
     401: ['invalid_token'],
@@ -2648,7 +2841,14 @@ function operationObject(op: Operation) {
   ];
   const manage = op.access === 'manage';
   const observability = op.access === 'observability';
-  const gate = manage ? SCOPES.mcpManage : observability ? SCOPES.observabilityRead : null;
+  const subscriptions = op.access === 'subscriptions';
+  const gate = manage
+    ? SCOPES.mcpManage
+    : observability
+      ? SCOPES.observabilityRead
+      : subscriptions
+        ? SCOPES.subscriptionsManage
+        : null;
   const required = op.scopes ?? (gate ? [gate] : null);
   return {
     operationId: op.operationId,
@@ -2672,6 +2872,11 @@ function operationObject(op: Operation) {
     ...(manage && isMutation(op) ? { 'x-forbidden-scopes': [SCOPES.mcpInvoke] } : {}),
     ...(manage && isMutation(op) ? { 'x-rate-limit-buckets': ['api_mutation', ...(op.buckets ?? [])] } : {}),
     ...(manage && !isMutation(op) && op.buckets ? { 'x-rate-limit-buckets': [...op.buckets] } : {}),
+    ...(subscriptions && op.forbidden ? { 'x-forbidden-scopes': [...op.forbidden] } : {}),
+    // Snapshot submissions are paced per device grant instead of the owner's `api_mutation` budget.
+    ...(subscriptions && isMutation(op) && op.operationId !== 'submitSubscriptionSnapshot'
+      ? { 'x-rate-limit-buckets': ['api_mutation'] }
+      : {}),
   };
 }
 
@@ -2786,6 +2991,11 @@ export function buildOpenApiDocument() {
         name: 'enterprise',
         description:
           'Enterprise-Managed Authorization (EMA_ENABLED): organizations, trusted IdP issuers, clients, role policies, links and grants',
+      },
+      {
+        name: 'subscription-devices',
+        description:
+          "Subscription device pairing, write-only device grants, snapshot ingestion and the owner's pairing decisions (subscriptions:manage, only with SUBSCRIPTIONS_ENABLED)",
       },
       {
         name: 'ema-public',

@@ -128,16 +128,16 @@ export const DECIDER_FORBIDDEN_SCOPES: readonly Scope[] = [
 /** Largest freshness window a read accepts, in seconds (a day). */
 export const MAX_AGE_SECONDS_LIMIT = 86_400;
 
-type Denial = Extract<AccessResult<never>, { ok: false }>;
+export type Denial = Extract<AccessResult<never>, { ok: false }>;
 
-const deny = (error: SubscriptionAccessError, extra: Omit<Denial, 'ok' | 'error'> = {}): Denial => ({
+export const deny = (error: SubscriptionAccessError, extra: Omit<Denial, 'ok' | 'error'> = {}): Denial => ({
   ok: false,
   error,
   ...extra,
 });
 
 /** Record a read or a refusal, best effort: a lost record never changes the answer. */
-async function note(
+export async function note(
   ctx: SubscriptionAccessContext,
   principal: Principal | undefined,
   action: string,
@@ -157,7 +157,7 @@ async function note(
   }
 }
 
-async function refuse<T>(
+export async function refuse<T>(
   ctx: SubscriptionAccessContext,
   principal: Principal | undefined,
   action: string,
@@ -178,7 +178,7 @@ async function refuse<T>(
  * The caller-level gate: the feature is on, the caller is a person or acts for one (only a person
  * when `personOnly`), and holds every scope in `scopes`. Null when it passes.
  */
-function gate(
+export function gate(
   ctx: SubscriptionAccessContext,
   principal: Principal | undefined,
   scopes: readonly Scope[],
@@ -199,7 +199,7 @@ function gate(
  * {@link DECIDER_FORBIDDEN_SCOPES}, through one of {@link SubscriptionAccessContext.deciderClientIds}
  * when the deployment pins them.
  */
-function deciderGate(ctx: SubscriptionAccessContext, principal: Principal | undefined): Denial | null {
+export function deciderGate(ctx: SubscriptionAccessContext, principal: Principal | undefined): Denial | null {
   const denied = gate(ctx, principal, [SCOPES.subscriptionsManage], true);
   if (denied || !principal) return denied ?? deny('principal_not_allowed');
   const forbidden = DECIDER_FORBIDDEN_SCOPES.filter((scope) => hasScope(principal, scope));
@@ -209,7 +209,7 @@ function deciderGate(ctx: SubscriptionAccessContext, principal: Principal | unde
 }
 
 /** The session a principal's grants are bound to: its token's grant id, or none. */
-const sessionOf = (principal: Principal) => principal.grantId ?? null;
+export const sessionOf = (principal: Principal) => principal.grantId ?? null;
 
 function invalid(error: unknown): Denial {
   if (error instanceof SubscriptionStoreInputError) return deny('invalid_request', { field: error.field });

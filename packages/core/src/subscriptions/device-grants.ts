@@ -1,0 +1,838 @@
+import { durableCommit } from '../audit/audit.js';
+import type { Principal } from '../auth/principal.js';
+import { SCOPES } from '../auth/scopes.js';
+import { batchChanges, plainCommit, type SqlDatabase } from '../store/sql.js';
+import { DEVICE_POLL_SECONDS, type RefreshDirective, refreshDirective } from './refresh.js';
+import {
+  ACCOUNT_KEY,
+  MAX_CLOCK_SKEW_SECONDS,
+  OPAQUE_REF,
+  parseSnapshot,
+  SLUG,
+  type SnapshotErrorCode,
+  type SnapshotStatus,
+  SubscriptionSnapshotError,
+} from './snapshot.js';
+import {
+  type Denial,
+  deciderGate,
+  deny,
+  gate,
+  note,
+  type SubscriptionAccessContext,
+  type SubscriptionAccessError,
+  sessionOf,
+} from './subscription-access.js';
+import {
+  accountForIdentity,
+  type BindingStatus,
+  linkBinding,
+  newSubscriptionId,
+  type Page,
+  recordSnapshot,
+  registerBinding,
+  unlinkBinding,
+} from './subscription-store.js';
+
+/**
+ * Device pairing and snapshot ingestion
+ * ([ADR 0027](../../../../docs/adr/0027-subscriptions-v1-and-quota-storage.md#device-pairing-ingestion-and-refresh-76)).
+ *
+ * A device reuses its signed-in identity: the person's own token on that device (a `user`
+ * principal with `subscriptions:manage`, for example the `ak` CLI's session). It asks to pair one
+ * provider integration; the owner approves the pairing on a trusted surface under the same rules as
+ * consent intents (a person holding `subscriptions:manage` and no quota or invoke scope, from
+ * another client, one of the pinned decider clients when set). Approving registers and links the
+ * device's binding and activates a **write-only device grant**: bound to the owner, the requesting
+ * client and session (the token's grant id), and one binding. It lets that session submit
+ * snapshots for that binding, read the binding's own status and the refresh it should answer, move
+ * the binding to the account the device is now signed in to, and give the grant up. It never
+ * reads quota, lists accounts, grants clients or reaches a tool: those need the quota grants and
+ * scopes of the access service, which a device grant is not.
+ *
+ * A snapshot is at most 16 KiB before it is parsed, must be a valid `subscriptions/v1` document,
+ * observed at most {@link MAX_SNAPSHOT_AGE_SECONDS} before and {@link MAX_CLOCK_SKEW_SECONDS} after
+ * the gateway receives it, and name the binding's current generation; a retry of the stored
+ * observation answers `duplicate` and changes nothing, an older one is `stale_snapshot`.
+ * Submissions are paced at one per {@link MIN_SUBMIT_INTERVAL_SECONDS} per grant.
+ */
+
+/** How long a pairing waits for the owner's decision. */
+export const PAIRING_TTL_SECONDS = 600;
+/** Most undecided, unexpired pairings one owner may hold at once. */
+export const MAX_PENDING_PAIRINGS = 20;
+/** Most undecided, unexpired pairings one client may hold for one owner. */
+export const MAX_PENDING_PAIRINGS_PER_CLIENT = 5;
+/** How long a pairing that will never be active (expired, denied or revoked) is kept for its device to read. */
+export const PAIRING_RETENTION_SECONDS = 24 * 60 * 60;
+/** The least time between two snapshot submissions of one device grant. */
+export const MIN_SUBMIT_INTERVAL_SECONDS = 5;
+/**
+ * The oldest observation a device may submit: older than the longest freshness window a reader may
+ * ask for (a day), it would read as stale under every window, so it is refused rather than stored.
+ */
+export const MAX_SNAPSHOT_AGE_SECONDS = 86_400;
+/** A poll records the device as seen at most this often. */
+export const SEEN_WRITE_INTERVAL_SECONDS = 30;
+
+export const DEVICE_GRANT_STATUSES = ['pending', 'active', 'denied', 'revoked', 'expired'] as const;
+export type DeviceGrantStatus = (typeof DEVICE_GRANT_STATUSES)[number];
+
+/** A device grant id: `sd_` and 128 random bits, base64url. */
+export const DEVICE_GRANT_ID = /^sd_[A-Za-z0-9_-]{22}$/;
+
+/** Device pairing refusals on top of the access service's. */
+export type DeviceAccessError =
+  | SubscriptionAccessError
+  | 'too_many_pairings'
+  | 'device_grant_inactive'
+  | 'rate_limited'
+  | 'invalid_snapshot'
+  | 'snapshot_too_old'
+  | 'clock_skew'
+  | 'stale_snapshot'
+  | 'generation_mismatch'
+  | 'binding_not_linked'
+  | 'source_mismatch';
+
+export type DeviceResult<T> =
+  | { ok: true; value: T }
+  | {
+      ok: false;
+      error: DeviceAccessError;
+      scopes?: Denial['scopes'];
+      field?: string;
+      /** Seconds to wait (`rate_limited`). */
+      retryAfter?: number;
+      /** The binding's current generation (`generation_mismatch`). */
+      generation?: number;
+      /** The validator's refusal (`invalid_snapshot`): its code and JSON Pointer, never a value. */
+      snapshotError?: { code: SnapshotErrorCode; pointer: string };
+      /** The gateway's clock (`clock_skew`, `snapshot_too_old`), so the device can correct its own. */
+      serverTime?: string;
+    };
+
+type DeviceDenial = Extract<DeviceResult<never>, { ok: false }>;
+
+/** A device grant as the device that asked for it and the owner's decision surface see it. */
+export interface DeviceGrant {
+  id: string;
+  /** The client the device signed in with; the grant serves only that client and session. */
+  clientId: string;
+  deviceId: string;
+  provider: string;
+  integration: string;
+  /** Whether the device reports a stable provider identity (its digest is never returned). */
+  identity: boolean;
+  status: DeviceGrantStatus;
+  /** The binding it writes for, once approved. */
+  bindingId: string | null;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt: string | null;
+  revokedAt: string | null;
+  lastSeenAt: string | null;
+}
+
+/** What a device reads about its own grant: its state, its binding's and the refresh it should answer. */
+export interface DeviceStatus {
+  grant: DeviceGrant;
+  binding: {
+    id: string;
+    status: BindingStatus;
+    /** Name it with every submission; it grows on every link, unlink and reporter change. */
+    generation: number;
+    lastStatus: SnapshotStatus | null;
+    lastObservedAt: string | null;
+    lastReceivedAt: string | null;
+  } | null;
+  /** The open refresh request this device should answer with a new snapshot, or null. */
+  refresh: RefreshDirective | null;
+  /** Seconds until the device should poll again. */
+  pollAfterSeconds: number;
+  serverTime: string;
+}
+
+export interface SubmissionResult {
+  /** False for a retry of the observation already stored (`duplicate`). */
+  accepted: boolean;
+  duplicate: boolean;
+  bindingId: string;
+  generation: number;
+  status: SnapshotStatus;
+  observedAt: string;
+  receivedAt: string;
+}
+
+interface GrantRow {
+  id: string;
+  client_id: string;
+  session_id: string;
+  device_id: string;
+  provider: string;
+  integration: string;
+  identity_key: string | null;
+  binding_id: string | null;
+  status: 'pending' | 'active' | 'denied' | 'revoked';
+  created_at: number;
+  expires_at: number;
+  decided_at: number | null;
+  revoked_at: number | null;
+  last_seen_at: number | null;
+  last_submit_at: number | null;
+}
+
+const GRANT_COLUMNS =
+  'id, client_id, session_id, device_id, provider, integration, identity_key, binding_id, status, created_at, expires_at, decided_at, revoked_at, last_seen_at, last_submit_at';
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms));
+
+function statusOf(row: GrantRow, now: number): DeviceGrantStatus {
+  return row.status === 'pending' && row.expires_at <= now ? 'expired' : row.status;
+}
+
+function grantOf(row: GrantRow, now: number): DeviceGrant {
+  return {
+    id: row.id,
+    clientId: row.client_id,
+    deviceId: row.device_id,
+    provider: row.provider,
+    integration: row.integration,
+    identity: row.identity_key !== null,
+    status: statusOf(row, now),
+    bindingId: row.binding_id,
+    createdAt: iso(row.created_at),
+    expiresAt: iso(row.expires_at),
+    decidedAt: isoOrNull(row.decided_at),
+    revokedAt: isoOrNull(row.revoked_at),
+    lastSeenAt: isoOrNull(row.last_seen_at),
+  };
+}
+
+async function readGrant(db: SqlDatabase, owner: string, id: string): Promise<GrantRow | null> {
+  if (!DEVICE_GRANT_ID.test(id)) return null;
+  return db
+    .prepare(`SELECT ${GRANT_COLUMNS} FROM subscription_device_grants WHERE owner = ? AND id = ?`)
+    .bind(owner, id)
+    .first<GrantRow>();
+}
+
+/** Record a refusal best effort and return it. `disabled` records nothing. */
+async function refuseDevice<T>(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+  action: string,
+  denial: DeviceDenial,
+  target?: string,
+): Promise<DeviceResult<T>> {
+  if (denial.error !== 'disabled') {
+    await note(ctx, principal, action, 'denied', target, {
+      reason: denial.error,
+      ...(denial.scopes ? { scopes: denial.scopes.join(' ') } : {}),
+      ...(denial.snapshotError ? { code: denial.snapshotError.code } : {}),
+    });
+  }
+  return denial;
+}
+
+const fail = (error: DeviceAccessError, extra: Omit<DeviceDenial, 'ok' | 'error'> = {}): DeviceDenial => ({
+  ok: false,
+  error,
+  ...extra,
+});
+
+/** The gate of a device's own calls: the feature is on, a person signed in directly, with `subscriptions:manage`. */
+function deviceGate(ctx: SubscriptionAccessContext, principal: Principal | undefined): Denial | null {
+  return gate(ctx, principal, [SCOPES.subscriptionsManage], true);
+}
+
+/** The device's own grant: the owner's, asked for by this client in this session; null otherwise. */
+async function ownGrant(ctx: SubscriptionAccessContext, principal: Principal, id: string): Promise<GrantRow | null> {
+  const row = await readGrant(ctx.db, principal.subject, id);
+  if (!row || row.client_id !== principal.clientId || row.session_id !== (sessionOf(principal) ?? '')) return null;
+  return row;
+}
+
+export interface PairingRequest {
+  /** The device's own opaque, stable id (`[A-Za-z0-9_-]`, at most 128): never a host name or path. */
+  deviceId: string;
+  provider: string;
+  integration: string;
+  /** The device's keyed digest of the provider's stable account identity, or null. */
+  accountKey: string | null;
+}
+
+/**
+ * A signed-in device asks its owner to let it report one provider integration. The pairing is
+ * pending for {@link PAIRING_TTL_SECONDS}, bound to the owner, this client and session and the
+ * device; nothing can be written until the owner approves it on a trusted surface. Asking again for
+ * the same device, provider, integration and identity while a pairing is pending returns it.
+ */
+export async function requestDevicePairing(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+  input: PairingRequest,
+): Promise<DeviceResult<DeviceGrant>> {
+  const action = 'device.pair';
+  const denied = deviceGate(ctx, principal);
+  if (denied || !principal) return refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'));
+  const field = !OPAQUE_REF.test(input.deviceId)
+    ? 'deviceId'
+    : !SLUG.test(input.provider)
+      ? 'provider'
+      : !SLUG.test(input.integration)
+        ? 'integration'
+        : input.accountKey !== null && !ACCOUNT_KEY.test(input.accountKey)
+          ? 'accountKey'
+          : null;
+  if (field) return fail('invalid_request', { field });
+  const owner = principal.subject;
+  const session = sessionOf(principal) ?? '';
+  const now = ctx.now();
+  const existing = await ctx.db
+    .prepare(
+      `SELECT ${GRANT_COLUMNS} FROM subscription_device_grants WHERE owner = ? AND client_id = ? AND session_id = ?
+         AND device_id = ? AND provider = ? AND integration = ? AND identity_key IS ? AND status = 'pending'
+         AND expires_at > ? ORDER BY created_at DESC LIMIT 1`,
+    )
+    .bind(owner, principal.clientId, session, input.deviceId, input.provider, input.integration, input.accountKey, now)
+    .first<GrantRow>();
+  if (existing) return { ok: true, value: grantOf(existing, now) };
+  const id = newSubscriptionId('sd');
+  await durableCommit(ctx.db, ctx.audit, principal, {
+    action: `gateway.subscription.${action}`,
+    outcome: 'success',
+    target: id,
+  })(
+    [
+      ctx.db
+        .prepare(
+          `DELETE FROM subscription_device_grants WHERE owner = ? AND status <> 'active'
+             AND MAX(expires_at, COALESCE(revoked_at, 0)) < ?`,
+        )
+        .bind(owner, now - PAIRING_RETENTION_SECONDS * 1000),
+      ctx.db
+        .prepare(
+          `INSERT INTO subscription_device_grants (owner, id, client_id, session_id, device_id, provider, integration,
+             identity_key, binding_id, status, created_at, expires_at)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending', ?, ?
+           WHERE (SELECT COUNT(*) FROM subscription_device_grants WHERE owner = ? AND status = 'pending' AND expires_at > ?) < ?
+             AND (SELECT COUNT(*) FROM subscription_device_grants
+                  WHERE owner = ? AND client_id = ? AND status = 'pending' AND expires_at > ?) < ?`,
+        )
+        .bind(
+          owner,
+          id,
+          principal.clientId,
+          session,
+          input.deviceId,
+          input.provider,
+          input.integration,
+          input.accountKey,
+          now,
+          now + PAIRING_TTL_SECONDS * 1000,
+          owner,
+          now,
+          MAX_PENDING_PAIRINGS,
+          owner,
+          principal.clientId,
+          now,
+          MAX_PENDING_PAIRINGS_PER_CLIENT,
+        ),
+    ],
+    {
+      detail: { provider: input.provider, integration: input.integration, identity: input.accountKey !== null },
+      guard: {
+        sql: 'EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND id = ?)',
+        params: [owner, id],
+      },
+      applied: (batch) => batchChanges(batch[1]) > 0,
+    },
+  );
+  const row = await readGrant(ctx.db, owner, id);
+  if (!row) return refuseDevice(ctx, principal, action, fail('too_many_pairings'));
+  return { ok: true, value: grantOf(row, now) };
+}
+
+/** The status a device reads about its own grant; also records it as seen (at most every 30 s). */
+export async function getDeviceStatus(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+  grantId: string,
+): Promise<DeviceResult<DeviceStatus>> {
+  const action = 'device.status';
+  const denied = deviceGate(ctx, principal);
+  if (denied || !principal) return refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'));
+  const row = await ownGrant(ctx, principal, grantId);
+  if (!row) return refuseDevice(ctx, principal, action, fail('not_found'), grantId);
+  return { ok: true, value: await statusFor(ctx, principal.subject, row, true) };
+}
+
+async function statusFor(
+  ctx: SubscriptionAccessContext,
+  owner: string,
+  row: GrantRow,
+  touch: boolean,
+): Promise<DeviceStatus> {
+  const now = ctx.now();
+  const status = statusOf(row, now);
+  let binding: DeviceStatus['binding'] = null;
+  let refresh: RefreshDirective | null = null;
+  if (status === 'active' && row.binding_id !== null) {
+    if (touch && (row.last_seen_at === null || row.last_seen_at <= now - SEEN_WRITE_INTERVAL_SECONDS * 1000)) {
+      await ctx.db
+        .prepare(
+          `UPDATE subscription_device_grants SET last_seen_at = ? WHERE owner = ? AND id = ? AND status = 'active'`,
+        )
+        .bind(now, owner, row.id)
+        .run();
+      row = { ...row, last_seen_at: now };
+    }
+    const stored = await ctx.db
+      .prepare(
+        `SELECT id, status, generation, account_id, last_status, last_observed_at, last_received_at
+         FROM subscription_bindings WHERE owner = ? AND id = ?`,
+      )
+      .bind(owner, row.binding_id)
+      .first<{
+        id: string;
+        status: BindingStatus;
+        generation: number;
+        account_id: string | null;
+        last_status: SnapshotStatus | null;
+        last_observed_at: number | null;
+        last_received_at: number | null;
+      }>();
+    if (stored) {
+      binding = {
+        id: stored.id,
+        status: stored.status,
+        generation: stored.generation,
+        lastStatus: stored.last_status,
+        lastObservedAt: isoOrNull(stored.last_observed_at),
+        lastReceivedAt: isoOrNull(stored.last_received_at),
+      };
+      if (stored.status === 'linked' && stored.account_id !== null) {
+        refresh = await refreshDirective(ctx.db, owner, stored.account_id, stored.last_received_at, now);
+      }
+    }
+  }
+  return {
+    grant: grantOf(row, now),
+    binding,
+    refresh,
+    pollAfterSeconds: DEVICE_POLL_SECONDS,
+    serverTime: iso(now),
+  };
+}
+
+/** The device's own active grant, or the refusal. */
+async function activeGrant(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+  action: string,
+  grantId: string,
+): Promise<{ ok: true; row: GrantRow & { binding_id: string }; principal: Principal } | DeviceDenial> {
+  const denied = deviceGate(ctx, principal);
+  if (denied || !principal) {
+    return (await refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'))) as DeviceDenial;
+  }
+  const row = await ownGrant(ctx, principal, grantId);
+  if (!row) return (await refuseDevice(ctx, principal, action, fail('not_found'), grantId)) as DeviceDenial;
+  if (statusOf(row, ctx.now()) !== 'active' || row.binding_id === null) {
+    return (await refuseDevice(ctx, principal, action, fail('device_grant_inactive'), grantId)) as DeviceDenial;
+  }
+  return { ok: true, row: row as GrantRow & { binding_id: string }, principal };
+}
+
+/**
+ * A device submits one serialized `subscriptions/v1` snapshot for its grant's binding at
+ * `generation`. Paced to one submission per {@link MIN_SUBMIT_INTERVAL_SECONDS}; the body is parsed
+ * here (16 KiB at most, the validator refuses more), then the store applies every binding check
+ * (link, generation, provider, source, identity, clock skew, newer than the last).
+ */
+export async function submitDeviceSnapshot(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+  grantId: string,
+  generation: number,
+  body: string | Uint8Array,
+): Promise<DeviceResult<SubmissionResult>> {
+  const action = 'device.submit';
+  const active = await activeGrant(ctx, principal, action, grantId);
+  if (!active.ok) return active;
+  const { row, principal: caller } = active;
+  const owner = caller.subject;
+  const now = ctx.now();
+  const paced = await ctx.db
+    .prepare(
+      `UPDATE subscription_device_grants SET last_submit_at = ?, last_seen_at = ?
+       WHERE owner = ? AND id = ? AND status = 'active' AND (last_submit_at IS NULL OR last_submit_at <= ?)`,
+    )
+    .bind(now, now, owner, row.id, now - MIN_SUBMIT_INTERVAL_SECONDS * 1000)
+    .run();
+  if (batchChanges(paced) === 0) {
+    const wait = (row.last_submit_at ?? now) + MIN_SUBMIT_INTERVAL_SECONDS * 1000 - now;
+    return fail('rate_limited', { retryAfter: Math.max(1, Math.ceil(wait / 1000)) });
+  }
+  const serverTime = iso(now);
+  let snapshot: ReturnType<typeof parseSnapshot>;
+  try {
+    snapshot = parseSnapshot(body);
+  } catch (error) {
+    if (!(error instanceof SubscriptionSnapshotError)) throw error;
+    return refuseDevice(
+      ctx,
+      caller,
+      action,
+      fail('invalid_snapshot', { snapshotError: { code: error.code, pointer: error.path } }),
+      row.binding_id,
+    );
+  }
+  const observedAt = Date.parse(snapshot.observedAt);
+  if (observedAt < now - MAX_SNAPSHOT_AGE_SECONDS * 1000) {
+    return refuseDevice(ctx, caller, action, fail('snapshot_too_old', { serverTime }), row.binding_id);
+  }
+  const recorded = await recordSnapshot(ctx.db, owner, row.binding_id, generation, snapshot, now);
+  if (recorded.ok) {
+    return {
+      ok: true,
+      value: {
+        accepted: true,
+        duplicate: false,
+        bindingId: row.binding_id,
+        generation,
+        status: snapshot.status,
+        observedAt: iso(observedAt),
+        receivedAt: serverTime,
+      },
+    };
+  }
+  const current = await ctx.db
+    .prepare('SELECT generation, last_observed_at FROM subscription_bindings WHERE owner = ? AND id = ?')
+    .bind(owner, row.binding_id)
+    .first<{ generation: number; last_observed_at: number | null }>();
+  // A retry of the observation already stored is answered as done, so a device that lost the first
+  // answer can stop retrying.
+  if (recorded.error === 'stale' && current?.generation === generation && current.last_observed_at === observedAt) {
+    return {
+      ok: true,
+      value: {
+        accepted: false,
+        duplicate: true,
+        bindingId: row.binding_id,
+        generation,
+        status: snapshot.status,
+        observedAt: iso(observedAt),
+        receivedAt: serverTime,
+      },
+    };
+  }
+  const denial: DeviceDenial =
+    recorded.error === 'stale'
+      ? fail('stale_snapshot')
+      : recorded.error === 'skew'
+        ? fail('clock_skew', { serverTime })
+        : recorded.error === 'generation_mismatch'
+          ? fail('generation_mismatch', current ? { generation: current.generation } : {})
+          : recorded.error === 'not_linked'
+            ? fail('binding_not_linked')
+            : recorded.error === 'not_found'
+              ? fail('device_grant_inactive')
+              : fail(recorded.error);
+  return refuseDevice(ctx, caller, action, denial, row.binding_id);
+}
+
+/**
+ * The device's signed-in provider account or integration changed: register the binding's new
+ * reporter. A new stable identity moves the binding to the owner's account for it (created on first
+ * sight) unless the owner unlinked the binding or linked it by hand; any change grows the
+ * generation and deletes the binding's samples, so earlier writes are refused. Answers the new status.
+ */
+export async function updateDeviceRegistration(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+  grantId: string,
+  input: { integration: string; accountKey: string | null },
+): Promise<DeviceResult<DeviceStatus>> {
+  const action = 'device.register';
+  const active = await activeGrant(ctx, principal, action, grantId);
+  if (!active.ok) return active;
+  if (!SLUG.test(input.integration)) return fail('invalid_request', { field: 'integration' });
+  if (input.accountKey !== null && !ACCOUNT_KEY.test(input.accountKey)) {
+    return fail('invalid_request', { field: 'accountKey' });
+  }
+  const { row, principal: caller } = active;
+  const owner = caller.subject;
+  const binding = await registerBinding(
+    ctx.db,
+    owner,
+    {
+      deviceId: row.device_id,
+      provider: row.provider,
+      integration: input.integration,
+      sourceKind: 'device',
+      identityKey: input.accountKey,
+    },
+    ctx.now(),
+  );
+  await note(ctx, caller, action, 'allowed', row.binding_id, {
+    bindingId: binding.id,
+    generation: binding.generation,
+    status: binding.status,
+  });
+  const refreshed = await readGrant(ctx.db, owner, row.id);
+  return { ok: true, value: await statusFor(ctx, owner, refreshed ?? row, false) };
+}
+
+/**
+ * The device gives its grant up (`ak subscriptions disconnect`): the grant is revoked and its
+ * binding unlinked, so the device's samples go and a late write is refused. The owner links the
+ * binding again by approving a new pairing.
+ */
+export async function revokeOwnDeviceGrant(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+  grantId: string,
+): Promise<DeviceResult<{ revoked: true }>> {
+  const action = 'device.disconnect';
+  const denied = deviceGate(ctx, principal);
+  if (denied || !principal) return refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'));
+  const row = await ownGrant(ctx, principal, grantId);
+  if (!row) return refuseDevice(ctx, principal, action, fail('not_found'), grantId);
+  const revoked = await revokeRow(ctx, principal, row, action);
+  if (revoked && row.status === 'active' && row.binding_id !== null) {
+    await unlinkBinding(ctx.db, principal.subject, row.binding_id, ctx.now(), {
+      commit: durableCommit(ctx.db, ctx.audit, principal, {
+        action: 'gateway.subscription.binding.unlink',
+        outcome: 'success',
+        target: row.binding_id,
+      }),
+    });
+  }
+  return { ok: true, value: { revoked: true } };
+}
+
+/** Revoke a pending or active grant with its durable audit record; true when this call revoked it. */
+async function revokeRow(
+  ctx: SubscriptionAccessContext,
+  principal: Principal,
+  row: GrantRow,
+  action: string,
+): Promise<boolean> {
+  if (row.status !== 'pending' && row.status !== 'active') return false;
+  const owner = principal.subject;
+  const token = crypto.randomUUID();
+  const results = await durableCommit(ctx.db, ctx.audit, principal, {
+    action: `gateway.subscription.${action}`,
+    outcome: 'success',
+    target: row.id,
+  })(
+    [
+      ctx.db
+        .prepare(
+          `UPDATE subscription_device_grants SET status = 'revoked', revoked_at = ?, decision_token = ?
+           WHERE owner = ? AND id = ? AND status IN ('pending', 'active')`,
+        )
+        .bind(ctx.now(), token, owner, row.id),
+    ],
+    {
+      detail: { bindingId: row.binding_id, previous: row.status },
+      guard: {
+        sql: 'EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND id = ? AND decision_token = ?)',
+        params: [owner, row.id, token],
+      },
+      applied: (batch) => batchChanges(batch[0]) > 0,
+    },
+  );
+  return batchChanges(results[0]) > 0;
+}
+
+/** A page of the owner's device grants for the decision surface, newest first, optionally of one status. */
+export async function listDevicePairings(
+  ctx: SubscriptionAccessContext,
+  decider: Principal | undefined,
+  options: { status?: 'pending' | 'active'; limit?: number; offset?: number } = {},
+): Promise<DeviceResult<Page<DeviceGrant>>> {
+  const action = 'device.list';
+  const denied = deciderGate(ctx, decider);
+  if (denied || !decider) return refuseDevice(ctx, decider, action, denied ?? deny('principal_not_allowed'));
+  const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 100);
+  const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
+  const now = ctx.now();
+  const status = options.status ?? null;
+  const { results } = await ctx.db
+    .prepare(
+      `SELECT ${GRANT_COLUMNS} FROM subscription_device_grants
+       WHERE owner = ? AND (? IS NULL OR (status = ? AND (? <> 'pending' OR expires_at > ?)))
+       ORDER BY created_at DESC, id LIMIT ? OFFSET ?`,
+    )
+    .bind(decider.subject, status, status, status, now, limit + 1, offset)
+    .all<GrantRow>();
+  return {
+    ok: true,
+    value: {
+      items: results.slice(0, limit).map((row) => grantOf(row, now)),
+      nextOffset: results.length > limit ? offset + limit : null,
+    },
+  };
+}
+
+/** The owner reviews a pairing on the trusted decision surface before deciding it. */
+export async function reviewDevicePairing(
+  ctx: SubscriptionAccessContext,
+  decider: Principal | undefined,
+  grantId: string,
+): Promise<DeviceResult<DeviceGrant>> {
+  const action = 'device.review';
+  const denied = deciderGate(ctx, decider);
+  if (denied || !decider) return refuseDevice(ctx, decider, action, denied ?? deny('principal_not_allowed'));
+  const row = await readGrant(ctx.db, decider.subject, grantId);
+  if (!row) return refuseDevice(ctx, decider, action, fail('not_found'), grantId);
+  if (row.client_id === decider.clientId) return refuseDevice(ctx, decider, action, fail('self_approval'), grantId);
+  return { ok: true, value: grantOf(row, ctx.now()) };
+}
+
+/**
+ * The owner approves or denies a pairing, once, before it expires, on the trusted decision surface
+ * (the same gate as consent intents; never the client that asked). Approving registers the device's
+ * binding and links it: to `accountId` when given, else to the account of the device's stable
+ * identity; a device without one needs `accountId` (`account_required`). The activation commits
+ * with its durable audit record, only while the pairing is still pending and the binding linked,
+ * and revokes any earlier active grant of the same binding, so a binding has one writer.
+ */
+export async function decideDevicePairing(
+  ctx: SubscriptionAccessContext,
+  decider: Principal | undefined,
+  grantId: string,
+  decision: { approve: boolean; accountId?: string | null },
+): Promise<DeviceResult<DeviceGrant>> {
+  const action = decision.approve ? 'device.approve' : 'device.deny';
+  const denied = deciderGate(ctx, decider);
+  if (denied || !decider) return refuseDevice(ctx, decider, action, denied ?? deny('principal_not_allowed'), grantId);
+  const owner = decider.subject;
+  const now = ctx.now();
+  const row = await readGrant(ctx.db, owner, grantId);
+  if (!row) return refuseDevice(ctx, decider, action, fail('not_found'), grantId);
+  if (row.client_id === decider.clientId) return refuseDevice(ctx, decider, action, fail('self_approval'), grantId);
+  const status = statusOf(row, now);
+  if (status === 'expired') return refuseDevice(ctx, decider, action, fail('expired'), grantId);
+  if (status !== 'pending') return refuseDevice(ctx, decider, action, fail('already_decided'), grantId);
+  const accountId = decision.accountId ?? null;
+  if (accountId !== null && !OPAQUE_REF.test(accountId)) return fail('invalid_request', { field: 'accountId' });
+
+  let bindingId: string | null = null;
+  if (decision.approve) {
+    let binding = await registerBinding(
+      ctx.db,
+      owner,
+      {
+        deviceId: row.device_id,
+        provider: row.provider,
+        integration: row.integration,
+        sourceKind: 'device',
+        identityKey: row.identity_key,
+      },
+      now,
+    );
+    // The owner's approval is the owner's decision to let this device report again, so a binding the
+    // owner unlinked earlier is linked to the chosen account or the account of its identity.
+    const target =
+      accountId ??
+      (binding.status === 'linked'
+        ? binding.accountId
+        : row.identity_key !== null
+          ? await accountForIdentity(ctx.db, owner, row.provider, row.identity_key, now, plainCommit(ctx.db))
+          : null);
+    if (target === null) return refuseDevice(ctx, decider, action, fail('account_required'), grantId);
+    if (binding.status !== 'linked' || binding.accountId !== target) {
+      const linked = await linkBinding(ctx.db, owner, binding.id, target, now, {
+        commit: durableCommit(ctx.db, ctx.audit, decider, {
+          action: 'gateway.subscription.binding.link',
+          outcome: 'success',
+          target: binding.id,
+        }),
+      });
+      if (!linked.ok) return refuseDevice(ctx, decider, action, fail(linked.error), grantId);
+      binding = linked.binding;
+    }
+    bindingId = binding.id;
+  }
+
+  const token = crypto.randomUUID();
+  const decided = 'EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND id = ? AND decision_token = ?)';
+  const statements = decision.approve
+    ? [
+        ctx.db
+          .prepare(
+            `UPDATE subscription_device_grants SET status = 'active', binding_id = ?, decision_token = ?, decided_at = ?
+             WHERE owner = ? AND id = ? AND status = 'pending' AND expires_at > ?
+               AND EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND id = ? AND status = 'linked')`,
+          )
+          .bind(bindingId, token, now, owner, grantId, now, owner, bindingId),
+        ctx.db
+          .prepare(
+            `UPDATE subscription_device_grants SET status = 'revoked', revoked_at = ?
+             WHERE owner = ? AND binding_id = ? AND status = 'active' AND id <> ?
+               AND EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND id = ? AND decision_token = ?)`,
+          )
+          .bind(now, owner, bindingId, grantId, owner, grantId, token),
+      ]
+    : [
+        ctx.db
+          .prepare(
+            `UPDATE subscription_device_grants SET status = 'denied', decision_token = ?, decided_at = ?
+             WHERE owner = ? AND id = ? AND status = 'pending' AND expires_at > ?`,
+          )
+          .bind(token, now, owner, grantId, now),
+      ];
+  const results = await durableCommit(ctx.db, ctx.audit, decider, {
+    action: `gateway.subscription.${action}`,
+    outcome: 'success',
+    target: grantId,
+  })(statements, {
+    detail: {
+      bindingId,
+      clientId: row.client_id,
+      provider: row.provider,
+    },
+    guard: { sql: decided, params: [owner, grantId, token] },
+    applied: (batch) => batchChanges(batch[0]) > 0,
+  });
+  if (batchChanges(results[0]) === 0) {
+    const current = await readGrant(ctx.db, owner, grantId);
+    const error = !current
+      ? 'not_found'
+      : statusOf(current, now) === 'expired'
+        ? 'expired'
+        : current.status !== 'pending'
+          ? 'already_decided'
+          : 'conflict';
+    return refuseDevice(ctx, decider, action, fail(error), grantId);
+  }
+  const stored = await readGrant(ctx.db, owner, grantId);
+  return stored ? { ok: true, value: grantOf(stored, now) } : fail('conflict');
+}
+
+/**
+ * The owner revokes a device's pending or active grant on the trusted decision surface. The binding
+ * stays as it is (unlinking it is its own decision); the device can write nothing more.
+ */
+export async function revokeDevicePairing(
+  ctx: SubscriptionAccessContext,
+  decider: Principal | undefined,
+  grantId: string,
+): Promise<DeviceResult<{ revoked: true }>> {
+  const action = 'device.revoke';
+  const denied = deciderGate(ctx, decider);
+  if (denied || !decider) return refuseDevice(ctx, decider, action, denied ?? deny('principal_not_allowed'), grantId);
+  const row = await readGrant(ctx.db, decider.subject, grantId);
+  if (!row || (row.status !== 'pending' && row.status !== 'active')) {
+    return refuseDevice(ctx, decider, action, fail('not_found'), grantId);
+  }
+  const revoked = await revokeRow(ctx, decider, row, action);
+  return revoked
+    ? { ok: true, value: { revoked: true } }
+    : refuseDevice(ctx, decider, action, fail('not_found'), grantId);
+}

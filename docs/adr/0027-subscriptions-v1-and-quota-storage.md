@@ -2,10 +2,11 @@
 
 Status: accepted for the first slice (#74 of epic #73). The decisions below were made on 2026-12-11
 by the owner-directed autonomous run that implemented #74, within the epic's stated boundaries; the
-owner may revise them before grants (#75), ingestion (#76) or tools (#77) build on them. Nothing is
-served yet: no route, MCP tool or resource exists (the scopes and the access service came with the
-[addendum](#addendum-grants-consent-and-revocation-75)), and `SUBSCRIPTIONS_ENABLED` is off by
-default.
+owner may revise them before grants (#75), ingestion (#76) or tools (#77) build on them. The scopes
+and the access service came with the [addendum](#addendum-grants-consent-and-revocation-75); the
+only route so far is the device pairing and ingestion API of the
+[#76 addendum](#device-pairing-ingestion-and-refresh-76); no MCP tool or resource exists yet, and
+`SUBSCRIPTIONS_ENABLED` is off by default.
 
 ## Context
 
@@ -156,8 +157,9 @@ start of a build that has the migration creates them again, empty.
 
 ## Open items
 
-- Snapshot size enforcement at the transport (the store applies the clock-skew bound) and the
-  device binding grant are #76's; the read view's MCP and REST shapes, pagination and `max_age_seconds` are #77's.
+- Snapshot size enforcement at the transport and the device binding grant landed with #76
+  ([addendum](#device-pairing-ingestion-and-refresh-76)); the read view's MCP and REST shapes,
+  pagination and `max_age_seconds` are #77's.
 - Account deletion landed with #75 (addendum below). The removal of a last managed credential
   follows the epic's revocation sequence once a gateway adapter stores one (#79 onwards); none is
   stored today.
@@ -274,3 +276,92 @@ writes without a session gets `''`, deduplicated exactly as before. An operator 
 drops `subscription_intents` and deletes its `schema_migrations` row; the column and index can stay.
 
 Tests: [`subscription-access.test.ts`](../../packages/core/test/subscriptions/subscription-access.test.ts).
+
+## Device pairing, ingestion and refresh (#76)
+
+Decided on 2026-12-11 by the owner-directed autonomous run that implemented #76, within the epic's
+boundaries. Served at `/api/v1/subscriptions/devices` only with `SUBSCRIPTIONS_ENABLED`; with the
+flag off every path there answers `404 subscriptions_disabled` without reading the token. The
+contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) and the
+[auth contract](../auth-contract.md#subscriptions-subscriptions_enabled).
+
+1. **A device reuses its signed-in identity.** The device authenticates with the person's own
+   token on that device, the `ak` CLI's session: a `user` principal holding `subscriptions:manage`
+   (a delegated, service or enterprise token is refused, and holding `mcp:invoke` changes nothing).
+   No new credential is minted, stored or shown: the device's identity is the owner, the OAuth
+   client and the session (`grant_id`) of that token, so revoking the session at the authorization
+   server, or signing in again, ends the device's writes once its tokens expire, as for quota grants.
+   The device also names its own opaque, stable `deviceId` (`[A-Za-z0-9_-]`, never a host name or
+   path) so two machines of one person stay two bindings.
+2. **Pairing is person-approved under the consent rules**
+   ([`device-grants.ts`](../../packages/core/src/subscriptions/device-grants.ts), migration
+   `0032_subscription_devices`). The device asks (`POST /pairings`: device, provider, integration
+   and its optional identity digest); the pairing is pending for 600 s, bound to owner, client and
+   session, and a retry returns it; at most 20 undecided per owner and 5 per client. The owner
+   decides it once on the trusted decision surface with exactly the gate of a consent intent
+   (addendum item 4: `subscriptions:manage` without any quota scope or `mcp:invoke`, never the
+   asking client, a pinned decider client when `CONSOLE_OAUTH_CLIENT_ID` is set). Approving
+   registers the binding and links it to the account the owner chooses, or to the account of the
+   device's stable identity (created on first sight; a binding the owner unlinked earlier is linked
+   again, because the approval is the owner's new decision); without either it is
+   `account_required`. The activation commits with its durable audit record only while the pairing
+   is pending and the binding linked, and revokes an earlier active grant of the same binding, so a
+   binding has one writer (a re-login replaces its old session).
+3. **The device grant is write-only.** It serves only its owner, client and session; every call
+   re-reads it by the decoded path id under the token's subject, so any other caller gets
+   `not_found`. It submits snapshots for its binding, reads its own status (grant state, binding
+   status and generation, last observed and received times, the open refresh request), moves its
+   binding when the device's signed-in provider account or integration changes (`PUT
+   /grants/{id}/registration`, the store's identity-follow rule of decision 9; the generation
+   grows, so writes prepared before are refused) and gives itself up (`DELETE /grants/{id}`, which
+   also unlinks the binding so its figures go). It never reads figures, accounts or grants and
+   grants no scope or tool. The owner revokes a grant on the decision surface without touching the
+   binding; unlinking stays its own decision.
+4. **Ingestion validates before it stores.** The body is read up to 16 KiB and refused
+   (`413 payload_too_large`) before it is read whole; it must pass the `subscriptions/v1` validator
+   (`400 invalid_snapshot` with `snapshotError` `{code, pointer}`, never a value). An observation
+   more than a day old is refused (`422 snapshot_too_old`: the longest freshness window a reader can
+   ask for is a day, so it would read stale under every window), one more than 300 s ahead
+   `422 clock_skew`; both answer `serverTime` so a device can correct its clock. The store's checks
+   follow (decision 10): the binding linked (`binding_not_linked`), the generation named in
+   `?generation=` (`generation_mismatch`, answering the current one), provider, source and identity
+   (`*_mismatch`), and newer than the last stored. A retry of the stored observation answers `200`
+   with `duplicate: true` and changes nothing, so a device that lost an answer can stop; an older
+   one is `409 stale_snapshot`. `error` and `unknown` keep the last good figures (decision 7).
+   Submissions are paced at one per 5 s per grant (`429` with `Retry-After`) instead of the
+   `api_mutation` budget, because a collector's periodic sync is not a management change. Accepted
+   snapshots are not audited one by one (the binding's last status and times record them); refusals
+   are, best effort, after the pacing, so a device cannot flood the audit trail.
+5. **Refresh is bounded and outbound** ([`refresh.ts`](../../packages/core/src/subscriptions/refresh.ts)).
+   `requestRefresh` (the service #77's `subscription_refresh` tool calls) first checks
+   `authorizeAccount(..., 'refresh')`. An account holds one refresh row: a request is open for 120 s
+   and asking again meanwhile returns it (`coalesced`); after it closes the next waits 60 s,
+   doubling for each request in a row that no device answered, up to 960 s (`retryAfterSeconds`).
+   The gateway never connects to a device: a paired device polls its status every 60 s
+   (`pollAfterSeconds`) and sees the open request it has not answered, observes through its own
+   official integration and submits an ordinary snapshot, which fulfils it. A device that polled
+   within 180 s counts as online; with none the request is still queued but answered `offline`, and
+   the caller reads the stored figures (`stale`, `expired` or `unknown`): the epic's offline fallback.
+   A read never triggers a refresh, and a refresh never waits for a device or calls a provider.
+6. **Bounds.** Every statement binds the owner and at most 20 values; a submission is one pacing
+   write, the store's two reads and one batch; a poll at most three reads and one write every 30 s;
+   a refresh at most five queries after the grant check. Nothing runs on the scheduled path.
+
+Rejected alternatives: a separate device secret (it would be a new long-lived credential to mint,
+store and rotate, outside the session revocation the authorization server already provides); the
+gateway pushing refreshes to devices (an inbound connection into a person's machine); auditing every
+accepted snapshot (a periodic collector would dominate the audit trail without adding evidence the
+binding's status does not hold).
+
+Rollback: migration `0032_subscription_devices` creates two tables and two indexes and changes no
+existing one, so an older build ignores them. An operator who wants them gone drops
+`subscription_device_grants` and `subscription_refresh_requests` and deletes the migration's
+`schema_migrations` row.
+
+Gaps: the dashboard's client id is not yet a pinned decider (only `CONSOLE_OAUTH_CLIENT_ID`; #78
+adds it); deleting an account leaves its refresh row, which nothing reads once the account is gone;
+direct gateway polling (`sourceKind: gateway`) is #79's and has no refresh source yet.
+
+Tests: [`device-grants.test.ts`](../../packages/core/test/subscriptions/device-grants.test.ts),
+[`gateway-subscription-devices.test.ts`](../../packages/core/test/gateway/gateway-subscription-devices.test.ts),
+[`openapi.test.ts`](../../packages/core/test/openapi.test.ts).

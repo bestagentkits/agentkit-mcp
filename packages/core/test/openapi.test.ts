@@ -23,6 +23,7 @@ import { API_ERROR_CODES } from '../src/openapi/schemas.js';
 import { toYaml } from '../src/openapi/yaml.js';
 import type { InstallationView } from '../src/skills/skill-library.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
+import type { DeviceGrant, DeviceStatus, SubmissionResult } from '../src/subscriptions/device-grants.js';
 import { KEYRING } from './gateway/gateway-harness.js';
 import { createTestApp } from './helpers.js';
 
@@ -66,7 +67,19 @@ const viewChecks: [
   Assignable<TransferTarget, z.infer<typeof S.TransferTarget>>,
   SameKeys<InstallationView, z.infer<typeof S.SkillInstallationView>>,
   Assignable<InstallationView, z.infer<typeof S.SkillInstallationView>>,
+  SameKeys<DeviceGrant, z.infer<typeof S.DeviceGrantView>>,
+  Assignable<DeviceGrant, z.infer<typeof S.DeviceGrantView>>,
+  SameKeys<DeviceStatus, z.infer<typeof S.DeviceStatusView>>,
+  Assignable<DeviceStatus, z.infer<typeof S.DeviceStatusView>>,
+  SameKeys<SubmissionResult, z.infer<typeof S.DeviceSubmissionResult>>,
+  Assignable<SubmissionResult, z.infer<typeof S.DeviceSubmissionResult>>,
 ] = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
   true,
   true,
   true,
@@ -134,8 +147,16 @@ describe('OpenAPI contract', () => {
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
+      SUBSCRIPTIONS_ENABLED: 'true',
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
+  });
+
+  it('mounts no subscription device route with SUBSCRIPTIONS_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const devices = documentedOperations().filter((op) => op.includes(' /subscriptions/devices/'));
+    expect(devices.length).toBe(9);
+    expect(devices.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no rerank provider route with DECISION_RERANK_ENABLED off', async () => {
@@ -162,6 +183,7 @@ describe('OpenAPI contract', () => {
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
+      SUBSCRIPTIONS_ENABLED: 'true',
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
     expect(enterprise.length).toBeGreaterThan(10);
@@ -185,6 +207,18 @@ describe('OpenAPI contract', () => {
           tags.includes('artifact-transfers')
         ) {
           expect(op.security, `${method} ${path}`).toEqual([]);
+          continue;
+        }
+        // Device pairing and ingestion take a person's own token with subscriptions:manage; the
+        // device's calls do not forbid mcp:invoke, the decision surface's forbid every quota scope.
+        if (tags.includes('subscription-devices')) {
+          expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: ['subscriptions:manage'] }]);
+          const decider = path.includes('/pairings') && !(method === 'post' && path.endsWith('/pairings'));
+          expect(op['x-forbidden-scopes'], `${method} ${path}`).toEqual(
+            decider
+              ? ['subscriptions:read', 'subscriptions:refresh', 'subscriptions:diagnose', 'mcp:invoke']
+              : undefined,
+          );
           continue;
         }
         // The diagnostics routes have their own read-only gate and change nothing; exporting and
@@ -254,6 +288,9 @@ describe('OpenAPI contract', () => {
       'EmaTokenRequest',
       'NewArtifactRequest',
       'PullArtifactRequest',
+      'PairDeviceRequest',
+      'DevicePairingDecisionRequest',
+      'DeviceRegistrationRequest',
     ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);
     }

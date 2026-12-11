@@ -20,6 +20,7 @@ import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js'
 import { registerObservabilityRoutes } from './rest-observability.js';
 import { registerProfileRoutes } from './rest-profiles.js';
 import { registerSkillLibraryRoutes } from './rest-skills.js';
+import { registerSubscriptionDeviceRoutes } from './rest-subscription-devices.js';
 import { registerToolRoutes } from './rest-tools.js';
 import { touchServiceTenant } from './service-tenants.js';
 
@@ -107,5 +108,7 @@ export function registerGatewayRoutes(
   if (services.config.ema) registerEmaTokenRoute(app, services, load);
   // Ahead of the management API, whose gate would otherwise demand mcp:manage for these routes.
   registerObservabilityRoutes(app, services, load, retention);
+  // Device pairing and snapshot ingestion take a person's device token, not a management token.
+  registerSubscriptionDeviceRoutes(app, services, load);
   app.route('/api/v1', api);
 }
