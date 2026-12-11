@@ -1,4 +1,6 @@
 import type {
+  OwnerAccountHistory,
+  QuotaAlertView,
   SubscriptionAccountUsage,
   SubscriptionAccountView,
   SubscriptionIntentView,
@@ -214,4 +216,66 @@ export function continueTarget(value: string | null | undefined, origin: string)
  */
 export function initialChoice(ids: readonly string[]): string {
   return ids.length === 1 ? (ids[0] ?? '') : '';
+}
+
+/** Tone of an alert: its severity, and resolved ones read as fine. */
+export function alertTone(alert: Pick<QuotaAlertView, 'severity' | 'status'>): Tone {
+  if (alert.status === 'resolved') return 'ok';
+  if (alert.severity === 'error') return 'error';
+  return alert.severity === 'warning' ? 'warn' : 'unknown';
+}
+
+/** One sentence naming what an alert says and what to do about it. */
+export function alertText(alert: Pick<QuotaAlertView, 'rule' | 'detail'>): string {
+  const d = alert.detail;
+  const window = d.kind ? `${windowLabel(d.kind, d.durationSeconds ?? null)} of group ${d.group ?? 'unknown'}` : '';
+  switch (alert.rule) {
+    case 'low_quota':
+      return `${window}: ${percentLabel(d.remainingPercent)} left, at or below your threshold. It resets ${localTime(d.resetAt)}.`;
+    case 'window_reset':
+      return `${window} has reset since its last low reading; ask your devices for a new reading to see the new figures.`;
+    case 'stale_device':
+      return `Device ${d.deviceId ?? 'unknown'} sent no reading for more than a day. Check that it is online and still signed in.`;
+    default:
+      return `Device ${d.deviceId ?? 'unknown'} could not read the quota (${d.lastStatus ?? 'unknown'}). Sign in to the provider again on that device.`;
+  }
+}
+
+/** Words for an alert rule. */
+export const ALERT_RULE_LABELS: Readonly<Record<string, string>> = {
+  low_quota: 'Low quota',
+  window_reset: 'Window reset',
+  stale_device: 'Stale device',
+  reconnect_needed: 'Reconnect needed',
+};
+
+/** The owner-entered cost in words, such as `20 USD per month`, or `not set`. */
+export function costLabel(cost: OwnerAccountHistory['subscriptionCost']): string {
+  if (!cost) return 'not set';
+  const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(cost.amount);
+  return `${amount} ${cost.currency} per ${cost.period === 'yearly' ? 'year' : 'month'}`;
+}
+
+/**
+ * SVG polyline points for a history series in a `width` x `height` box: time on x (from the first
+ * point to `until`), remaining share on y (100% at the top). Unknown readings are left out, never
+ * drawn as zero; null when fewer than one point is known.
+ */
+export function sparklinePoints(
+  points: OwnerAccountHistory['providerReported']['series'][number]['points'],
+  until: number,
+  width = 160,
+  height = 32,
+): string | null {
+  const known = points.filter((point) => typeof point.remainingPercent === 'number');
+  if (known.length === 0) return null;
+  const start = Date.parse(known[0]?.at ?? '');
+  const span = Math.max(until - start, 1);
+  return known
+    .map((point) => {
+      const x = Math.min(width, Math.max(0, ((Date.parse(point.at) - start) / span) * width));
+      const y = height - (Math.min(100, Math.max(0, point.remainingPercent ?? 0)) / 100) * height;
+      return `${Math.round(x * 10) / 10},${Math.round(y * 10) / 10}`;
+    })
+    .join(' ');
 }

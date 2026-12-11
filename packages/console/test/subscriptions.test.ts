@@ -4,12 +4,17 @@ import type { ConsoleClient } from '../src/app/api.js';
 import { NAV, navLock, TITLES } from '../src/app/app.js';
 import { refreshMessage } from '../src/app/pages/subscription-account.js';
 import { allAccounts } from '../src/app/pages/subscription-decision.js';
+import { RETENTION_CHOICES } from '../src/app/pages/subscription-history.js';
 import { parseRoute } from '../src/app/router.js';
 import { loginHref } from '../src/app/sign-in.js';
 import {
+  ALERT_RULE_LABELS,
   accountTitle,
+  alertText,
+  alertTone,
   confirmationMatches,
   continueTarget,
+  costLabel,
   deciderBlock,
   freshnessTone,
   groupsOf,
@@ -24,6 +29,7 @@ import {
   newestObservation,
   percentLabel,
   remainingTone,
+  sparklinePoints,
   windowLabel,
 } from '../src/app/subscriptions.js';
 
@@ -243,5 +249,58 @@ describe('account choices and open intents', () => {
     ]);
     const failed = await allAccounts(pages(true), 'codex');
     expect(failed.ok).toBe(false);
+  });
+});
+
+describe('quota history and alerts', () => {
+  const point = (at: string, remainingPercent: number | null) => ({
+    at,
+    periodResetAt: null,
+    usedPercent: remainingPercent === null ? null : 100 - remainingPercent,
+    remainingPercent,
+    status: remainingPercent === null ? ('unknown' as const) : ('ok' as const),
+    sourceKind: 'device' as const,
+  });
+
+  it('draws known readings only, never an unknown one as zero', () => {
+    const end = Date.parse('2026-12-11T11:00:00Z');
+    expect(sparklinePoints([], end)).toBeNull();
+    expect(sparklinePoints([point('2026-12-11T10:00:00Z', null)], end)).toBeNull();
+    expect(
+      sparklinePoints(
+        [point('2026-12-11T10:00:00Z', 100), point('2026-12-11T10:30:00Z', null), point('2026-12-11T11:00:00Z', 50)],
+        end,
+      ),
+    ).toBe('0,0 160,16');
+  });
+
+  it('words every alert rule with what to do, and tones by severity and status', () => {
+    for (const rule of ['low_quota', 'window_reset', 'stale_device', 'reconnect_needed'] as const) {
+      expect(ALERT_RULE_LABELS[rule]).toBeTruthy();
+      const text = alertText({
+        rule,
+        detail: { group: 'default', kind: 'weekly', durationSeconds: 604_800, remainingPercent: 5, deviceId: 'dev-a' },
+      });
+      expect(text.length).toBeGreaterThan(20);
+    }
+    expect(alertText({ rule: 'low_quota', detail: { kind: 'weekly', group: 'g', remainingPercent: null } })).toContain(
+      'unknown',
+    );
+    expect(alertTone({ severity: 'error', status: 'open' })).toBe('error');
+    expect(alertTone({ severity: 'warning', status: 'open' })).toBe('warn');
+    expect(alertTone({ severity: 'info', status: 'open' })).toBe('unknown');
+    expect(alertTone({ severity: 'error', status: 'resolved' })).toBe('ok');
+  });
+
+  it('labels the owner-entered cost apart from any usage figure', () => {
+    expect(costLabel(null)).toBe('not set');
+    expect(costLabel({ amount: 20, currency: 'USD', period: 'monthly', updatedAt: '2026-12-11T10:00:00Z' })).toMatch(
+      /^20 USD per month$/,
+    );
+    expect(costLabel({ amount: 200, currency: 'EUR', period: 'yearly', updatedAt: '2026-12-11T10:00:00Z' })).toMatch(
+      /per year$/,
+    );
+    expect(RETENTION_CHOICES).toContain(30);
+    expect(Math.max(...RETENTION_CHOICES)).toBe(90);
   });
 });
