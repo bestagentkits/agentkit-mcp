@@ -1206,8 +1206,9 @@ export async function listGrantedAccounts(
 }
 
 /**
- * Revoke every active grant the owner gave `clientId`, on every account and in every session: the
- * client loses all subscription access at once. Other clients' grants stay. Returns how many were revoked.
+ * Revoke every active grant the owner gave `clientId`, on every account and in every session, and
+ * its device execution grants in the same batch: the client loses all subscription access at once.
+ * Other clients' grants stay. Returns how many access grants were revoked.
  */
 export async function revokeClientGrants(
   db: SqlDatabase,
@@ -1224,15 +1225,22 @@ export async function revokeClientGrants(
           'UPDATE subscription_grants SET revoked_at = ? WHERE owner = ? AND client_id = ? AND revoked_at IS NULL',
         )
         .bind(now, owner, client),
+      db
+        .prepare(
+          `UPDATE subscription_execution_grants SET revoked_at = ?
+           WHERE owner = ? AND client_id = ? AND revoked_at IS NULL`,
+        )
+        .bind(now, owner, client),
     ],
     {
       detail: { clientId: client },
       guard: {
-        sql: 'EXISTS (SELECT 1 FROM subscription_grants WHERE owner = ? AND client_id = ? AND revoked_at IS NULL)',
-        params: [owner, client],
+        sql: `EXISTS (SELECT 1 FROM subscription_grants WHERE owner = ? AND client_id = ? AND revoked_at IS NULL)
+          OR EXISTS (SELECT 1 FROM subscription_execution_grants WHERE owner = ? AND client_id = ? AND revoked_at IS NULL)`,
+        params: [owner, client, owner, client],
       },
       before: true,
-      applied: (batch) => batchChanges(batch[0]) > 0,
+      applied: (batch) => batchChanges(batch[0]) > 0 || batchChanges(batch[1]) > 0,
     },
   );
   return batchChanges(result);
@@ -1241,9 +1249,10 @@ export async function revokeClientGrants(
 /**
  * Delete one of the owner's accounts in one batch: every binding linked to it is unlinked (its
  * generation grows, so a late write is refused, and it stays unlinked until the owner links it
- * again), its window samples and pools go, every grant on it is revoked (the rows stay with their
- * revocation time), and pending consent intents that name it are denied. False when the account
- * is not the owner's. Six statements, a constant number of bound values.
+ * again), its window samples and pools go, every grant on it, device execution grants included, is
+ * revoked (the rows stay with their revocation time), and pending consent intents that name it are
+ * denied. False when the account is not the owner's. Seven statements, a constant number of bound
+ * values.
  */
 export async function deleteAccount(
   db: SqlDatabase,
@@ -1276,6 +1285,12 @@ export async function deleteAccount(
         .bind(now, owner, accountId),
       db
         .prepare(
+          `UPDATE subscription_execution_grants SET revoked_at = ?
+           WHERE owner = ? AND account_id = ? AND revoked_at IS NULL`,
+        )
+        .bind(now, owner, accountId),
+      db
+        .prepare(
           `UPDATE subscription_intents SET status = 'denied', decided_at = ?
            WHERE owner = ? AND account_id = ? AND status = 'pending'`,
         )
@@ -1291,10 +1306,10 @@ export async function deleteAccount(
         params: [owner, accountId],
       },
       before: true,
-      applied: (batch) => batchChanges(batch[5]) > 0,
+      applied: (batch) => batchChanges(batch[6]) > 0,
     },
   );
-  return batchChanges(results[5]) > 0;
+  return batchChanges(results[6]) > 0;
 }
 
 /**
