@@ -256,26 +256,40 @@ export function costLabel(cost: OwnerAccountHistory['subscriptionCost']): string
   return `${amount} ${cost.currency} per ${cost.period === 'yearly' ? 'year' : 'month'}`;
 }
 
+/** The remaining share a history point stands for: as reported, else `100 - used`, else unknown (null). */
+export function pointRemaining(point: { remainingPercent: number | null; usedPercent: number | null }): number | null {
+  if (typeof point.remainingPercent === 'number') return point.remainingPercent;
+  return typeof point.usedPercent === 'number' ? 100 - point.usedPercent : null;
+}
+
 /**
- * SVG polyline points for a history series in a `width` x `height` box: time on x (from the first
- * point to `until`), remaining share on y (100% at the top). Unknown readings are left out, never
- * drawn as zero; null when fewer than one point is known.
+ * SVG coordinates for a history series in a `width` x `height` box: time on x (from the first
+ * point to `until`), remaining share on y (100% at the top), read as {@link pointRemaining}. Unknown
+ * readings are left out, never drawn as zero; null when no point is known.
  */
 export function sparklinePoints(
   points: OwnerAccountHistory['providerReported']['series'][number]['points'],
   until: number,
   width = 160,
   height = 32,
-): string | null {
-  const known = points.filter((point) => typeof point.remainingPercent === 'number');
+): { x: number; y: number }[] | null {
+  const known = points.flatMap((point) => {
+    const remaining = pointRemaining(point);
+    return remaining === null ? [] : [{ at: Date.parse(point.at), remaining }];
+  });
   if (known.length === 0) return null;
-  const start = Date.parse(known[0]?.at ?? '');
+  const start = known[0]?.at ?? until;
   const span = Math.max(until - start, 1);
-  return known
-    .map((point) => {
-      const x = Math.min(width, Math.max(0, ((Date.parse(point.at) - start) / span) * width));
-      const y = height - (Math.min(100, Math.max(0, point.remainingPercent ?? 0)) / 100) * height;
-      return `${Math.round(x * 10) / 10},${Math.round(y * 10) / 10}`;
-    })
-    .join(' ');
+  const round = (value: number) => Math.round(value * 10) / 10;
+  return known.map((point) => ({
+    x: round(Math.min(width, Math.max(0, ((point.at - start) / span) * width))),
+    y: round(height - (Math.min(100, Math.max(0, point.remaining)) / 100) * height),
+  }));
+}
+
+/** The time between two points of a history read, in words, such as `15 minutes` or `3 hours`. */
+export function stepLabel(seconds: number): string {
+  if (seconds < 3600) return `${Math.round(seconds / 60)} minutes`;
+  const hours = Math.round(seconds / 360) / 10;
+  return hours === 1 ? '1 hour' : `${hours} hours`;
 }

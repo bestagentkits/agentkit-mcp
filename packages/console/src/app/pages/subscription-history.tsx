@@ -1,5 +1,5 @@
 import type { OwnerAccountHistory, OwnerHistorySettings, QuotaAlertView } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { ChangeOutcome, DataTable, type InputEvent, KeyValues, Panel, Resource, Status, Time } from '../components.js';
 import { href, segment } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
@@ -10,13 +10,18 @@ import {
   costLabel,
   localTime,
   percentLabel,
+  pointRemaining,
   sparklinePoints,
+  stepLabel,
   windowLabel,
 } from '../subscriptions.js';
 import { ConfirmDestructive } from './subscription-parts.js';
 
 /** Retention choices the settings form offers, in days. */
 export const RETENTION_CHOICES = [1, 7, 14, 30, 60, 90] as const;
+/** The low-quota threshold the gateway accepts, in % left. */
+const LOW_QUOTA_MIN = 1;
+const LOW_QUOTA_MAX = 50;
 
 /**
  * The owner's quota history and alert settings: both off until turned on here, with the retention
@@ -28,7 +33,16 @@ export function HistorySettingsPanel({ onChanged }: { onChanged: () => void }) {
   const settings = useResource(() => client.get('GET /subscriptions/owner/history/settings'), []);
   const change = useChange<unknown>();
   const [draft, setDraft] = useState<OwnerHistorySettings | null>(null);
+  // What the owner typed as the threshold, kept apart from the draft until it is a valid number.
+  const [lowQuotaText, setLowQuotaText] = useState<string | null>(null);
   const current = draft ?? settings.last?.data ?? null;
+  const lowQuotaValue = lowQuotaText === null ? null : Number(lowQuotaText);
+  const lowQuotaInvalid =
+    lowQuotaValue !== null &&
+    (lowQuotaText?.trim() === '' ||
+      !Number.isInteger(lowQuotaValue) ||
+      lowQuotaValue < LOW_QUOTA_MIN ||
+      lowQuotaValue > LOW_QUOTA_MAX);
 
   const save = async () => {
     if (!current) return;
@@ -46,6 +60,7 @@ export function HistorySettingsPanel({ onChanged }: { onChanged: () => void }) {
     );
     if (result?.ok) {
       setDraft(null);
+      setLowQuotaText(null);
       settings.reload();
       onChanged();
     }
@@ -61,8 +76,8 @@ export function HistorySettingsPanel({ onChanged }: { onChanged: () => void }) {
     <Panel title="History and alerts" id="history-settings">
       <p class="meta">
         Off unless you turn them on. History keeps, per window, the remaining and used share in 15-minute steps and the
-        reset time; never which device reported it, its sign-in or the exact time. Alerts are checked when you open this
-        page, never in the background.
+        reset time; never which device reported it, its sign-in or the exact time. A long period is shown at a coarser
+        step. Alerts are checked when you open this page, at most once a minute, never in the background.
       </p>
       <Resource state={settings} now={Date.now()} label="history settings">
         {() =>
@@ -70,7 +85,7 @@ export function HistorySettingsPanel({ onChanged }: { onChanged: () => void }) {
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                void save();
+                if (!lowQuotaInvalid) void save();
               }}
             >
               <div class="filters">
@@ -111,19 +126,33 @@ export function HistorySettingsPanel({ onChanged }: { onChanged: () => void }) {
                   <span>Low quota at (% left)</span>
                   <input
                     type="number"
-                    min={1}
-                    max={50}
+                    min={LOW_QUOTA_MIN}
+                    max={LOW_QUOTA_MAX}
                     step={1}
-                    value={String(current.lowQuotaPercent)}
+                    aria-invalid={lowQuotaInvalid}
+                    aria-describedby={lowQuotaInvalid ? 'low-quota-error' : undefined}
+                    value={lowQuotaText ?? String(current.lowQuotaPercent)}
                     onInput={(e: InputEvent) => {
-                      const value = Number(e.currentTarget.value);
-                      if (Number.isInteger(value) && value >= 1 && value <= 50) {
+                      const text = e.currentTarget.value;
+                      setLowQuotaText(text);
+                      const value = Number(text);
+                      if (
+                        text.trim() !== '' &&
+                        Number.isInteger(value) &&
+                        value >= LOW_QUOTA_MIN &&
+                        value <= LOW_QUOTA_MAX
+                      ) {
                         setDraft({ ...current, lowQuotaPercent: value });
                       }
                     }}
                   />
                 </label>
               </div>
+              {lowQuotaInvalid ? (
+                <p class="notice notice-warn" id="low-quota-error" role="alert">
+                  Enter a whole number from {LOW_QUOTA_MIN} to {LOW_QUOTA_MAX} for the low-quota threshold.
+                </p>
+              ) : null}
               {settings.last?.data.historyEnabled && !current.historyEnabled ? (
                 <p class="notice notice-warn">Saving with history off deletes every stored history sample.</p>
               ) : null}
@@ -131,7 +160,7 @@ export function HistorySettingsPanel({ onChanged }: { onChanged: () => void }) {
                 <p class="notice notice-warn">Saving with alerts off deletes every alert.</p>
               ) : null}
               <div class="actions">
-                <button type="submit" disabled={change.busy !== null || draft === null}>
+                <button type="submit" disabled={change.busy !== null || draft === null || lowQuotaInvalid}>
                   {change.busy === 'Save history settings' ? 'Saving…' : 'Save'}
                 </button>
                 <ConfirmDestructive
@@ -218,6 +247,18 @@ export function AlertsPanel({ now, reloadKey }: { now: number; reloadKey: number
 
 type Series = OwnerAccountHistory['providerReported']['series'][number];
 
+/** What the history answer covers, in words: the period and step actually returned. */
+function historySummary(data: OwnerAccountHistory): string {
+  if (!data.settings.historyEnabled) return 'history is off';
+  const { series, stepSeconds, truncated } = data.providerReported;
+  const oldest = series
+    .map((entry) => entry.points[0]?.at)
+    .filter((at): at is string => typeof at === 'string')
+    .sort()[0];
+  const from = truncated && oldest ? oldest : data.since;
+  return `kept for ${data.settings.retentionDays} days; shown from ${localTime(from)}, one reading per ${stepLabel(stepSeconds)}`;
+}
+
 /** One window's history: a small line of the remaining share and its latest point in words. */
 function SeriesRow({ series, now }: { series: Series; now: number }) {
   const points = sparklinePoints(series.points, now);
@@ -235,11 +276,21 @@ function SeriesRow({ series, now }: { series: Series; now: number }) {
           role="img"
           aria-label={`Remaining share of ${label}`}
         >
-          <polyline points={points} fill="none" stroke="currentColor" stroke-width="1.5" />
+          {points.length === 1 ? (
+            <circle cx={points[0]?.x} cy={points[0]?.y} r="2" fill="currentColor" />
+          ) : (
+            <polyline
+              points={points.map((point) => `${point.x},${point.y}`).join(' ')}
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+            />
+          )}
         </svg>
       ) : null}
       <div class="meta">
-        {series.points.length} readings; latest {percentLabel(last?.remainingPercent)} left at {localTime(last?.at)}
+        {series.points.length} readings; latest {percentLabel(last ? pointRemaining(last) : null)} left at{' '}
+        {localTime(last?.at)}
         {last?.periodResetAt ? `, period resets ${localTime(last.periodResetAt)}` : ''}
       </div>
     </li>
@@ -261,6 +312,13 @@ export function AccountHistoryPanel({ accountId, now }: { accountId: string; now
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState('USD');
   const [period, setPeriod] = useState<'monthly' | 'yearly'>('monthly');
+  const stored = history.last?.data.subscriptionCost ?? null;
+  // Prefill the form with the stored cost whenever it changes, so editing does not mean retyping it.
+  useEffect(() => {
+    setAmount(stored ? String(stored.amount) : '');
+    setCurrency(stored?.currency ?? 'USD');
+    setPeriod(stored?.period ?? 'monthly');
+  }, [stored?.updatedAt]);
 
   const saveCost = async (clear: boolean) => {
     const value = Number(amount);
@@ -290,12 +348,7 @@ export function AccountHistoryPanel({ accountId, now }: { accountId: string; now
               items={[
                 ['Subscription cost (you entered)', costLabel(data.subscriptionCost)],
                 ['Local estimate', `not available: ${data.localEstimate.reason}`],
-                [
-                  'Provider-reported usage',
-                  data.settings.historyEnabled
-                    ? `kept for ${data.settings.retentionDays} days, since ${localTime(data.since)}`
-                    : 'history is off',
-                ],
+                ['Provider-reported usage', historySummary(data)],
               ]}
             />
             <form
@@ -360,7 +413,11 @@ export function AccountHistoryPanel({ accountId, now }: { accountId: string; now
                 History is off. Turn it on from the <a href={href('/subscriptions')}>Subscriptions</a> page.
               </p>
             )}
-            {data.providerReported.truncated ? <p class="meta">Older readings were left out.</p> : null}
+            {data.providerReported.truncated ? (
+              <p class="meta">
+                The oldest readings of the period were left out: the line starts later than the period.
+              </p>
+            ) : null}
             {data.settings.historyEnabled ? (
               <div class="actions">
                 <ConfirmDestructive

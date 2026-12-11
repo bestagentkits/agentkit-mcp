@@ -28,8 +28,10 @@ import {
   meterValue,
   newestObservation,
   percentLabel,
+  pointRemaining,
   remainingTone,
   sparklinePoints,
+  stepLabel,
   windowLabel,
 } from '../src/app/subscriptions.js';
 
@@ -271,7 +273,21 @@ describe('quota history and alerts', () => {
         [point('2026-12-11T10:00:00Z', 100), point('2026-12-11T10:30:00Z', null), point('2026-12-11T11:00:00Z', 50)],
         end,
       ),
-    ).toBe('0,0 160,16');
+    ).toEqual([
+      { x: 0, y: 0 },
+      { x: 160, y: 16 },
+    ]);
+  });
+
+  it('reads a point that reports only the used share as 100 minus it, and keeps a single point', () => {
+    const end = Date.parse('2026-12-11T11:00:00Z');
+    const usedOnly = { ...point('2026-12-11T10:00:00Z', null), usedPercent: 25 };
+    expect(pointRemaining(usedOnly)).toBe(75);
+    expect(sparklinePoints([usedOnly], end)).toEqual([{ x: 0, y: 8 }]);
+    expect(stepLabel(900)).toBe('15 minutes');
+    expect(stepLabel(3600)).toBe('1 hour');
+    expect(stepLabel(11_700)).toBe('3.3 hours');
+    expect(stepLabel(10_800)).toBe('3 hours');
   });
 
   it('words every alert rule with what to do, and tones by severity and status', () => {
