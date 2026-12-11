@@ -388,7 +388,10 @@ contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) an
    not recorded, and gate refusals go through the same once-per-minute limit as item 4.
    Trade-off: the gateway holds the key, so it can confirm a guessed provider account id for that
    owner, but it never reverses a key; provider account ids are opaque identifiers, not secrets,
-   and the quota they label is already the owner's data on the gateway. Rotating the salt is out of
+   and the quota they label is already the owner's data on the gateway. The salt is stored
+   unsealed on purpose: it authorizes nothing (submitting still needs a device grant), the gateway
+   must read it on every call anyway, and sealing it would protect only against a reader of the
+   database who can already see the keys it produces. Rotating the salt is out of
    scope and would relink nothing by itself: every device's key changes, so the owner re-registers
    each device. No owner-wide purge of a person exists yet (account deletion is per provider
    account, and the idle-tenant purge covers service clients only, which never get a salt), so the
