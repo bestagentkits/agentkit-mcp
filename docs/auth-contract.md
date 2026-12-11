@@ -725,6 +725,23 @@ its audit record (`503 audit_unavailable` otherwise). A refresh changes no owner
 devices for a reading, as the granted `subscription_refresh` does), so it is recorded best effort as
 `gateway.subscription.owner.refresh`, a failing refresh port included (outcome `error`).
 
+**Gateway-managed OpenCode Go (#79, off by default).** With
+`SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED` as well, the same decider gate serves
+`/owner/gateway-sources` ([`rest-subscription-gateway-source.ts`](../packages/core/src/modules/gateway/rest-subscription-gateway-source.ts),
+[`gateway-source.ts`](../packages/core/src/subscriptions/gateway-source.ts),
+[ADR 0029](adr/0029-gateway-managed-opencode-go.md)): `POST` stores an OpenCode Go API key for one of
+the owner's `opencode_go` accounts after checking it at OpenCode's fixed usage endpoint,
+`POST /{sourceId}/rotate` replaces it (the binding starts a new generation), `POST /{sourceId}/refresh`
+reads the provider now (at most once per 60 s per source) and `POST /{sourceId}/delete` wipes the key
+and then removes the binding and its readings (`503 cleanup_incomplete` leaves a key-less `deleting`
+row that deleting again finishes). `GET` lists sources and says whether the flag is on; listing and
+deleting work with the flag off, the others answer `404 gateway_source_disabled`. The key is
+write-only: sealed with the data keyring, bound to the owner and the source, never returned, logged
+or audited, and sent nowhere but the fixed URL, never following a redirect (`502 redirect_refused`).
+The provider is read only on these owner requests, never on the scheduled path and never through a
+granted client's `subscription_refresh`. OpenCode's terms forbid making a key available to a third
+party without its written approval, so the flag is for a gateway the subscriber runs for themselves.
+
 ### Approval continuation
 
 A held call reaches the person who decides it through the approval page, `APPROVAL_PAGE_URL`

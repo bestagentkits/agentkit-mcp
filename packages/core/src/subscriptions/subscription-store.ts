@@ -62,7 +62,7 @@ function check(value: string, pattern: RegExp, field: string): string {
 }
 
 /** A gateway-assigned id: a short kind prefix and 128 random bits, base64url. Carries nothing else. */
-export function newSubscriptionId(prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si' | 'sd' | 'sr' | 'ss'): string {
+export function newSubscriptionId(prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si' | 'sd' | 'sr' | 'ss' | 'sc'): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   const encoded = btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, '-')
@@ -546,6 +546,24 @@ export async function linkBinding(
   if (binding.status === 'linked' && binding.account_id === accountId) return { ok: true, binding: bindingOf(binding) };
   const linked = await applyLink(db, owner, binding, accountId, now, options.commit ?? plainCommit(db));
   return linked ? { ok: true, binding: linked } : { ok: false, error: 'conflict' };
+}
+
+/**
+ * Start a new generation of a binding without changing its link or reporter: its samples go and a
+ * write prepared before is refused. A gateway credential's rotation uses it, so a reading taken with
+ * the replaced key can never land after the new one (ADR 0029). Null when the binding is not the
+ * owner's or changed concurrently.
+ */
+export async function renewBinding(
+  db: SqlDatabase,
+  owner: string,
+  bindingId: string,
+  now: number,
+  commit: ChangeCommit = plainCommit(db),
+): Promise<SubscriptionBinding | null> {
+  const binding = await readBindingRow(db, owner, bindingId);
+  if (!binding) return null;
+  return applyLink(db, owner, binding, binding.account_id, now, commit, reporterOf(binding), binding.status);
 }
 
 export type UnlinkResult = { ok: true; binding: SubscriptionBinding } | { ok: false; error: 'not_found' | 'conflict' };
@@ -1242,8 +1260,10 @@ export async function revokeClientGrants(
  * Delete one of the owner's accounts in one batch: every binding linked to it is unlinked (its
  * generation grows, so a late write is refused, and it stays unlinked until the owner links it
  * again), its window samples and pools go, every grant on it is revoked (the rows stay with their
- * revocation time), and pending consent intents that name it are denied. False when the account
- * is not the owner's. Six statements, a constant number of bound values.
+ * revocation time), pending consent intents that name it are denied, and every gateway-managed
+ * credential whose binding reports it is deleted with its sealed key (ADR 0029: removing the last
+ * managed credential binding removes the reference). False when the account is not the owner's.
+ * Seven statements, a constant number of bound values.
  */
 export async function deleteAccount(
   db: SqlDatabase,
@@ -1254,6 +1274,13 @@ export async function deleteAccount(
 ): Promise<boolean> {
   const results = await commit(
     [
+      // First, while the bindings still name the account: the gateway credentials reporting it.
+      db
+        .prepare(
+          `DELETE FROM subscription_gateway_credentials WHERE owner = ? AND binding_id IN (
+             SELECT b.id FROM subscription_bindings b WHERE b.owner = ? AND b.account_id = ?)`,
+        )
+        .bind(owner, owner, accountId),
       db
         .prepare(
           `DELETE FROM subscription_window_samples WHERE owner = ? AND pool_id IN (
@@ -1291,10 +1318,10 @@ export async function deleteAccount(
         params: [owner, accountId],
       },
       before: true,
-      applied: (batch) => batchChanges(batch[5]) > 0,
+      applied: (batch) => batchChanges(batch[6]) > 0,
     },
   );
-  return batchChanges(results[5]) > 0;
+  return batchChanges(results[6]) > 0;
 }
 
 /**

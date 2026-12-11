@@ -155,6 +155,15 @@ export interface GatewayConfig {
    */
   subscriptionsEnabled: boolean;
   /**
+   * `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED`: the owner may store an OpenCode Go API key, sealed
+   * with `DATA_ENCRYPTION_KEYS`, and have the gateway read its quota from OpenCode's fixed usage
+   * endpoint on the owner's own request (ADR 0029). Off by default; needs `SUBSCRIPTIONS_ENABLED`.
+   * OpenCode's terms forbid making a key available to a third party without its written approval, so
+   * turn it on only where the gateway's operator is the subscriber (a self-hosted gateway for one
+   * person) or holds that approval. Off, no key is accepted or read; stored ones can still be deleted.
+   */
+  subscriptionsOpenCodeGoGatewayEnabled: boolean;
+  /**
    * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
    */
@@ -419,6 +428,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     mcpAppsFederationClients: parseFederationClients(env.MCP_APPS_FEDERATION_CLIENTS),
     decisionRerankEnabled: parseBoolean(env, 'DECISION_RERANK_ENABLED'),
     subscriptionsEnabled: parseBoolean(env, 'SUBSCRIPTIONS_ENABLED'),
+    subscriptionsOpenCodeGoGatewayEnabled: parseBoolean(env, 'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
@@ -472,6 +482,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (config.subscriptionsEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(
       'SUBSCRIPTIONS_ENABLED needs the gateway module: add gateway to MODULES or unset SUBSCRIPTIONS_ENABLED',
+    );
+  }
+  if (config.subscriptionsOpenCodeGoGatewayEnabled && !config.subscriptionsEnabled) {
+    throw new Error(
+      'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED needs SUBSCRIPTIONS_ENABLED=true: set it or unset SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED',
     );
   }
   if (config.consoleEnabled && !config.enabledModules.includes('gateway')) {

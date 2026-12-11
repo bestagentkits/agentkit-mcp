@@ -21,6 +21,7 @@ import { logFailure } from '../../observability/log-line.js';
 import type { TraceStore } from '../../observability/trace-store.js';
 import { type ApprovalService, createApprovalService } from '../../policy/approvals.js';
 import { type BatchExtension, batchChanges, type SqlDatabase } from '../../store/sql.js';
+import { OPENCODE_GO_MAX_RESPONSE_BYTES, OPENCODE_GO_TIMEOUT_MS } from '../../subscriptions/opencode-go.js';
 import { refreshPort } from '../../subscriptions/refresh.js';
 import type { SubscriptionRefreshPort } from '../../subscriptions/refresh-port.js';
 import type { OtlpExporter } from '../../telemetry/otlp-exporter.js';
@@ -67,6 +68,13 @@ export interface GatewayModuleOptions {
    * refuses private addresses at connect time. Tests inject a fake provider.
    */
   rerankFetch?: typeof fetch;
+  /**
+   * Underlying fetch behind the SSRF guard for gateway-managed subscription providers (with
+   * `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED`); defaults to `fetch`. The destination is a fixed
+   * public HTTPS URL, so a runtime that pins connections passes one that refuses private addresses at
+   * connect time. Tests inject a fake provider.
+   */
+  subscriptionProviderFetch?: typeof fetch;
   /**
    * DNS check for upstream destinations: every resolved address must be public. Defaults to the
    * DoH resolver, so a public name pointing at a private or metadata address is refused in every
@@ -202,6 +210,11 @@ export interface GatewayContext {
    * a capped answer. Present only with `DECISION_RERANK_ENABLED`.
    */
   rerankFetch?: typeof fetch;
+  /**
+   * SSRF-safe fetch for gateway-managed subscription providers: public destinations only, no
+   * redirect, a capped answer. Present only with `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED`.
+   */
+  subscriptionProviderFetch?: typeof fetch;
   /**
    * The artifact gateway, present whenever the runtime binds artifact storage, so the scheduled GC
    * can remove bytes after the feature is turned off. Surfaces also check `config.artifactsEnabled`.
@@ -376,6 +389,22 @@ async function build(
         ...((options.rerankFetch ?? options.fetch) ? { fetch: options.rerankFetch ?? options.fetch } : {}),
       })
     : undefined;
+  // The owner's provider key rides the Authorization header to a fixed URL: no redirect is
+  // followed, so the key can never be bounced to another host, and private addresses are refused.
+  const subscriptionProviderFetch =
+    config.subscriptionsEnabled && config.subscriptionsOpenCodeGoGatewayEnabled
+      ? createSafeFetch({
+          ...destinationPolicy,
+          allowPrivateNetworks: false,
+          credentialHeaders: ['authorization'],
+          maxRedirects: 0,
+          maxResponseBytes: OPENCODE_GO_MAX_RESPONSE_BYTES,
+          timeoutMs: OPENCODE_GO_TIMEOUT_MS,
+          ...((options.subscriptionProviderFetch ?? options.fetch)
+            ? { fetch: options.subscriptionProviderFetch ?? options.fetch }
+            : {}),
+        })
+      : undefined;
   const context: GatewayContext = {
     db,
     config,
@@ -405,6 +434,7 @@ async function build(
     upstreamFetch,
     vault,
     ...(rerankFetch ? { rerankFetch } : {}),
+    ...(subscriptionProviderFetch ? { subscriptionProviderFetch } : {}),
     artifacts,
     now,
     ...(options.approvalWaitMs !== undefined ? { approvalWaitMs: options.approvalWaitMs } : {}),

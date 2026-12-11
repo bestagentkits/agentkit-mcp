@@ -183,8 +183,9 @@ describe('OpenAPI contract', () => {
     const subscriptions = documentedOperations().filter(
       (op) => / \/subscriptions(\/|$)/.test(op) && !op.includes(' /subscriptions/devices/'),
     );
-    // The six tools' REST twins and the follow route, plus the owner's fourteen decision routes.
-    expect(subscriptions.length).toBe(21);
+    // The six tools' REST twins and the follow route, the owner's fourteen decision routes and the
+    // five gateway-source routes.
+    expect(subscriptions.length).toBe(26);
     expect(subscriptions.filter((op) => mounted.has(op))).toEqual([]);
   });
 

@@ -68,6 +68,11 @@ export interface Endpoints {
   'POST /subscriptions/owner/bindings/{bindingId}/unlink': T.OwnerBindingEnvelope;
   'POST /subscriptions/owner/grants/{grantId}/revoke': T.OwnerGrantRevokeResult;
   'POST /subscriptions/owner/clients/revoke': T.OwnerClientRevokeResult;
+  'GET /subscriptions/owner/gateway-sources': T.GatewaySourceList;
+  'POST /subscriptions/owner/gateway-sources': T.GatewaySourceReadResult;
+  'POST /subscriptions/owner/gateway-sources/{sourceId}/rotate': T.GatewaySourceReadResult;
+  'POST /subscriptions/owner/gateway-sources/{sourceId}/refresh': T.GatewaySourceReadResult;
+  'POST /subscriptions/owner/gateway-sources/{sourceId}/delete': T.GatewaySourceDeleteResult;
   'GET /subscriptions/devices/pairings': T.DeviceGrantList;
   'GET /subscriptions/devices/pairings/{id}': T.DeviceGrantView;
   'POST /subscriptions/devices/pairings/{id}/decision': T.DeviceGrantView;
@@ -138,6 +143,11 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /subscriptions/owner/bindings/{bindingId}/unlink',
   'POST /subscriptions/owner/grants/{grantId}/revoke',
   'POST /subscriptions/owner/clients/revoke',
+  'GET /subscriptions/owner/gateway-sources',
+  'POST /subscriptions/owner/gateway-sources',
+  'POST /subscriptions/owner/gateway-sources/{sourceId}/rotate',
+  'POST /subscriptions/owner/gateway-sources/{sourceId}/refresh',
+  'POST /subscriptions/owner/gateway-sources/{sourceId}/delete',
   'GET /subscriptions/devices/pairings',
   'GET /subscriptions/devices/pairings/{id}',
   'POST /subscriptions/devices/pairings/{id}/decision',

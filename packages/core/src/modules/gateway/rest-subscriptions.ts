@@ -4,6 +4,7 @@ import { logFailure } from '../../observability/log-line.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { apiError, auditUnavailable, readBody, refuseIfMutationLimited } from './rest-helpers.js';
+import { registerGatewaySourceRoutes } from './rest-subscription-gateway-source.js';
 import { registerOwnerSubscriptionRoutes } from './rest-subscription-owner.js';
 import { parseQuery, reply, type SubscriptionEnv } from './rest-subscription-reply.js';
 import {
@@ -75,6 +76,7 @@ export function registerSubscriptionRoutes(
 
   // The owner's trusted decision surface (the console) under `/owner`, ahead of the per-account routes.
   registerOwnerSubscriptionRoutes(api);
+  registerGatewaySourceRoutes(api);
 
   api.get('/', async (c) => {
     const input = parseQuery(c, SubscriptionListInput);

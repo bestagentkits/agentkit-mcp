@@ -164,8 +164,9 @@ start of a build that has the migration creates them again, empty.
   pagination and `maxAgeSeconds` landed with #77
   ([tools addendum](#addendum-mcp-tools-and-management-api-77)).
 - Account deletion landed with #75 (addendum below). The removal of a last managed credential
-  follows the epic's revocation sequence once a gateway adapter stores one (#79 onwards); none is
-  stored today.
+  follows the epic's revocation sequence: since #79 the gateway may store an OpenCode Go key, off by
+  default, and deleting the account deletes it in the same batch
+  ([ADR 0029](0029-gateway-managed-opencode-go.md)).
 
 Tests: [`snapshot-fixtures.test.ts`](../../packages/core/test/subscriptions/snapshot-fixtures.test.ts),
 [`subscription-store.test.ts`](../../packages/core/test/subscriptions/subscription-store.test.ts),
@@ -418,7 +419,7 @@ call, so every device's `accountKey` changes and each device must be registered 
 
 Gaps: only `CONSOLE_OAUTH_CLIENT_ID` is a pinned decider; #78 made the console the decision
 surface instead of pinning a separate dashboard client, which does not exist; the authorization server does not issue `subscriptions:report` yet (ak-web#985); deleting an account leaves its refresh row, which nothing reads once the account is gone;
-direct gateway polling (`sourceKind: gateway`) is #79's and has no refresh source yet.
+direct gateway reads (`sourceKind: gateway`) came with #79 as an owner-triggered, off-by-default OpenCode Go source ([ADR 0029](0029-gateway-managed-opencode-go.md)); a granted client's refresh still asks devices only.
 
 Tests: [`device-grants.test.ts`](../../packages/core/test/subscriptions/device-grants.test.ts),
 [`gateway-subscription-devices.test.ts`](../../packages/core/test/gateway/gateway-subscription-devices.test.ts),

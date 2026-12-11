@@ -75,6 +75,14 @@ import {
   PairDeviceBody,
 } from '../modules/gateway/rest-subscription-devices.js';
 import {
+  GatewaySourceCreateBody,
+  GatewaySourceDeleteResult,
+  GatewaySourceEmptyBody,
+  GatewaySourceList,
+  GatewaySourceReadResult,
+  GatewaySourceRotateBody,
+} from '../modules/gateway/rest-subscription-gateway-source.js';
+import {
   OwnerAccountDeleteResult,
   OwnerAccountList,
   OwnerBindingEnvelope,
@@ -215,6 +223,8 @@ import {
   MIN_SUBMIT_INTERVAL_SECONDS,
   PAIRING_TTL_SECONDS,
 } from '../subscriptions/device-grants.js';
+import { GATEWAY_REFRESH_INTERVAL_SECONDS, MAX_GATEWAY_SOURCES_PER_OWNER } from '../subscriptions/gateway-source.js';
+import { OPENCODE_GO_USAGE_URL } from '../subscriptions/opencode-go.js';
 import { MAX_OWNER_USAGE_PAGE } from '../subscriptions/owner-view.js';
 import { DEVICE_POLL_SECONDS } from '../subscriptions/refresh.js';
 import { MAX_CLOCK_SKEW_SECONDS, MAX_SNAPSHOT_BYTES } from '../subscriptions/snapshot.js';
@@ -333,6 +343,9 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OwnerUnlinkRequest: OwnerUnlinkBody,
   OwnerClientRevokeRequest: OwnerClientRevokeBody,
   OwnerEmptyRequest: OwnerEmptyBody,
+  GatewaySourceCreateRequest: GatewaySourceCreateBody,
+  GatewaySourceRotateRequest: GatewaySourceRotateBody,
+  GatewaySourceEmptyRequest: GatewaySourceEmptyBody,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -500,6 +513,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   OwnerGrantRevokeResult,
   OwnerClientRevokeResult,
   OwnerAccountDeleteResult,
+  GatewaySourceList,
+  GatewaySourceReadResult,
+  GatewaySourceDeleteResult,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -2726,6 +2742,102 @@ const SUBSCRIPTION_OWNER_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const GATEWAY_SOURCE_ONLY =
+  "Needs `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED=true` (off by default; 404 `gateway_source_disabled` otherwise). OpenCode's terms forbid making a key available to a third party without its written approval, so an operator turns it on only for a gateway run by the subscriber or with that approval (ADR 0029).";
+const GATEWAY_SOURCE_KEY = `The key is write-only: sealed at rest with the data keyring, bound to the owner and the source, and never returned, logged or audited. It is sent only to the fixed \`${OPENCODE_GO_USAGE_URL}\`, no redirect is followed (502 \`redirect_refused\`), and a key OpenCode refuses is never stored (422 \`credential_rejected\` or \`no_subscription\`).`;
+const GATEWAY_SOURCE_READ = `Reads the provider on this request only (never on the scheduled path) and records the reading as a \`subscriptions/v1\` snapshot of source kind \`gateway\`, merged with device readings like any other binding.`;
+/** The owner's gateway-managed OpenCode Go sources (ADR 0029). */
+const GATEWAY_SOURCE_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/subscriptions/owner/gateway-sources',
+    operationId: 'listOwnerGatewaySources',
+    tag: 'subscription-owner',
+    summary: "The owner's gateway-managed sources, oldest first, never a key",
+    description: `${OWNER_CALLER} Answered whenever subscriptions are on, so a stored key can always be found and deleted.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    query: ['subscriptionLimit', 'offset'],
+    ok: { 200: 'GatewaySourceList' },
+    errors: DECIDER_GATE_403,
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/owner/gateway-sources',
+    operationId: 'createOwnerGatewaySource',
+    tag: 'subscription-owner',
+    summary: 'The owner stores an OpenCode Go API key for one of their accounts and takes a first reading',
+    description: `${OWNER_CALLER} ${GATEWAY_SOURCE_ONLY} ${GATEWAY_SOURCE_KEY} ${GATEWAY_SOURCE_READ} One source per account and at most ${MAX_GATEWAY_SOURCES_PER_OWNER} per owner. ${OWNER_CHANGE}`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    body: 'GatewaySourceCreateRequest',
+    ok: { 201: 'GatewaySourceReadResult' },
+    errors: merge(DECIDER_GATE_403, {
+      404: ['not_found', 'gateway_source_disabled'],
+      409: ['provider_mismatch', 'source_exists', 'limit_reached', 'conflict'],
+      422: ['credential_rejected', 'no_subscription'],
+      502: ['redirect_refused', 'provider_rate_limited', 'provider_unavailable'],
+      ...AUDIT_503,
+    }),
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/owner/gateway-sources/{sourceId}/rotate',
+    operationId: 'rotateOwnerGatewaySource',
+    tag: 'subscription-owner',
+    summary: "The owner replaces a source's key; the old key's readings go and a late one is refused",
+    description: `${OWNER_CALLER} ${GATEWAY_SOURCE_ONLY} ${GATEWAY_SOURCE_KEY} The binding starts a new generation, so a reading still in flight with the old key is refused. ${OWNER_CHANGE}`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    body: 'GatewaySourceRotateRequest',
+    ok: { 200: 'GatewaySourceReadResult' },
+    errors: merge(DECIDER_GATE_403, {
+      404: ['not_found', 'gateway_source_disabled'],
+      409: ['conflict'],
+      422: ['credential_rejected', 'no_subscription'],
+      502: ['redirect_refused', 'provider_rate_limited', 'provider_unavailable'],
+      ...AUDIT_503,
+    }),
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/owner/gateway-sources/{sourceId}/refresh',
+    operationId: 'refreshOwnerGatewaySource',
+    tag: 'subscription-owner',
+    summary: 'The owner asks the gateway to read the provider now with the stored key',
+    description: `${OWNER_CALLER} ${GATEWAY_SOURCE_ONLY} ${GATEWAY_SOURCE_READ} At most once per ${GATEWAY_REFRESH_INTERVAL_SECONDS} seconds per source (429 \`rate_limited\` with \`Retry-After\`). A provider failure is stored as an \`error\` report, which keeps the last good figures, and answered as that failure. Counts against the \`api_mutation\` limit; recorded best effort.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    body: 'GatewaySourceEmptyRequest',
+    ok: { 200: 'GatewaySourceReadResult' },
+    errors: merge(DECIDER_GATE_403, {
+      404: ['not_found', 'gateway_source_disabled'],
+      409: ['device_not_linked'],
+      422: ['credential_rejected', 'no_subscription'],
+      429: ['rate_limited'],
+      502: ['redirect_refused', 'provider_rate_limited', 'provider_unavailable'],
+    }),
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/owner/gateway-sources/{sourceId}/delete',
+    operationId: 'deleteOwnerGatewaySource',
+    tag: 'subscription-owner',
+    summary: 'The owner deletes a source: the sealed key is wiped, then its binding and readings go',
+    description: `${OWNER_CALLER} Answered whenever subscriptions are on, whatever the feature flag says. Wiping the key commits with its audit record; when the cleanup after it fails, 503 \`cleanup_incomplete\` says so, the source lists as \`deleting\` (holding no key) and deleting again finishes it. OpenCode documents no key revocation API (\`providerRevoked\` is false): revoke the key in the OpenCode console. Counts against the \`api_mutation\` limit.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    body: 'GatewaySourceEmptyRequest',
+    ok: { 200: 'GatewaySourceDeleteResult' },
+    errors: merge(DECIDER_GATE_403, { 404: ['not_found'], 503: ['audit_unavailable', 'cleanup_incomplete'] }),
+  },
+];
+
 const ALL_OPERATIONS: readonly Operation[] = [
   ...OPERATIONS,
   ...DECISION_OPERATIONS,
@@ -2738,6 +2850,7 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...SUBSCRIPTION_OPERATIONS,
   ...SUBSCRIPTION_DEVICE_OPERATIONS,
   ...SUBSCRIPTION_OWNER_OPERATIONS,
+  ...GATEWAY_SOURCE_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
