@@ -24,6 +24,16 @@ const MAX_ACCESS_TOKEN_LENGTH = 16_384;
 /** The scopes the console asks for: management and diagnostics reads, never `mcp:invoke`. */
 export const CONSOLE_OAUTH_SCOPES = ['mcp:manage', 'observability:read'] as const;
 
+/**
+ * The console's scope request. With `SUBSCRIPTIONS_ENABLED` it adds `subscriptions:manage`, so the
+ * console is the owner's trusted decision surface for subscriptions; it never asks for a quota
+ * scope (`subscriptions:read`, `:refresh`, `:diagnose`), `subscriptions:report` or `mcp:invoke`,
+ * any of which would make the decider gate refuse its decisions.
+ */
+export function consoleOAuthScopes(subscriptionsEnabled: boolean): string[] {
+  return subscriptionsEnabled ? [...CONSOLE_OAUTH_SCOPES, 'subscriptions:manage'] : [...CONSOLE_OAUTH_SCOPES];
+}
+
 export type ConsoleAuthorizationErrorKind =
   /** The server could not be reached, answered 5xx, or its metadata is unusable. */
   | 'unavailable'
@@ -65,6 +75,8 @@ export interface ConsoleAuthorizationClientOptions {
   redirectUri: string;
   /** The gateway's resource (RFC 8707 `resource`), so the token is issued for this audience. */
   resource: string;
+  /** The scopes to ask for; {@link CONSOLE_OAUTH_SCOPES} when unset. */
+  scopes?: readonly string[];
   fetch?: typeof fetch;
   /** Unix milliseconds. */
   now?: () => number;
@@ -246,7 +258,7 @@ export function createConsoleAuthorizationClient(
         response_type: 'code',
         client_id: options.clientId,
         redirect_uri: options.redirectUri,
-        scope: CONSOLE_OAUTH_SCOPES.join(' '),
+        scope: (options.scopes ?? CONSOLE_OAUTH_SCOPES).join(' '),
         resource: options.resource,
         code_challenge: codeChallenge,
         code_challenge_method: 'S256',

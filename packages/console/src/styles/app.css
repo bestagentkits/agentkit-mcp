@@ -1080,6 +1080,72 @@ main > .panel-head {
   text-decoration: underline;
 }
 
+/* Subscriptions: destructive actions, confirmations and quota meters */
+button.danger {
+  border-color: var(--ak-color-error);
+  background: transparent;
+  color: var(--ak-color-error);
+}
+
+button.danger:hover:not(:disabled) {
+  background: var(--ak-color-error-bg);
+  color: var(--ak-color-error);
+}
+
+.confirm-panel {
+  display: grid;
+  margin: 0;
+  min-width: 0;
+  gap: var(--ak-space-2);
+  max-width: 36rem;
+  padding: var(--ak-space-3);
+  border: 1px solid var(--ak-color-error);
+  border-radius: var(--ak-radius-sm);
+  background: var(--ak-color-error-bg);
+}
+
+.confirm-panel legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.confirm-panel ul {
+  margin: 0;
+  padding-left: var(--ak-space-4);
+}
+
+.remaining {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-2);
+}
+
+.remaining meter {
+  width: 6rem;
+  height: 0.75rem;
+}
+
+.decision {
+  margin-top: var(--ak-space-4);
+}
+
+.decision fieldset {
+  display: grid;
+  gap: var(--ak-space-2);
+  margin: 0 0 var(--ak-space-3);
+  padding: var(--ak-space-3);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-sm);
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-1);
+  min-height: var(--ak-control-height);
+}
+
 @media (max-width: 64rem) {
   .brand .brand-product,
   .env-name {
@@ -1092,6 +1158,12 @@ main > .panel-head {
 }
 
 @media (max-width: 48rem) {
+  .confirm-panel,
+  .remaining meter {
+    width: 100%;
+    max-width: none;
+  }
+
   /* 16px inputs keep mobile browsers from zooming on focus. */
   input,
   select,

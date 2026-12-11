@@ -164,6 +164,26 @@ export interface ConsoleLoginState {
   verifier: string;
   /** Unix seconds. */
   expiresAt: number;
+  /** The console page to open after signing in ({@link consoleReturnPath}); the console's home when unset. */
+  returnTo?: string;
+}
+
+/** Console paths a sign-in never returns to: they are not pages. */
+const NOT_PAGES = ['/console/api/', '/console/assets/', '/console/login', '/console/callback', '/console/session'];
+
+/**
+ * `value` when it is a console page path a sign-in may return to, else null: an absolute path under
+ * `/console/` of unreserved characters and percent escapes only (no query, fragment, backslash,
+ * empty or dot segment, or encoded slash, dot or backslash), so it can never name another origin or
+ * leave the console, and never an API, asset or sign-in path.
+ */
+export function consoleReturnPath(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 512) return null;
+  if (!/^\/console\/[A-Za-z0-9._~%/-]+$/.test(value)) return null;
+  if (value.includes('//') || /%(?:2e|2f|5c)/i.test(value)) return null;
+  if (value.split('/').some((part) => part === '.' || part === '..')) return null;
+  if (NOT_PAGES.some((prefix) => value === prefix.replace(/\/$/, '') || value.startsWith(prefix))) return null;
+  return value;
 }
 
 type Keyring = { keys: string; currentKeyId?: string };
@@ -224,7 +244,8 @@ function asLoginState(value: unknown): ConsoleLoginState | null {
   if (typeof v.state !== 'string' || v.state.length === 0) return null;
   if (typeof v.verifier !== 'string' || v.verifier.length === 0) return null;
   if (typeof v.expiresAt !== 'number') return null;
-  return { state: v.state, verifier: v.verifier, expiresAt: v.expiresAt };
+  const returnTo = consoleReturnPath(v.returnTo);
+  return { state: v.state, verifier: v.verifier, expiresAt: v.expiresAt, ...(returnTo ? { returnTo } : {}) };
 }
 
 function asSession(value: unknown): ConsoleSession | null {

@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TokenVerificationUnavailableError } from '../../src/auth/verifier.js';
 import { parseConfig } from '../../src/config.js';
 import { CONSOLE_OAUTH_SCOPES } from '../../src/console/authorization-server.js';
-import { consoleCookieName, consoleLoginCookieName } from '../../src/console/session.js';
-import { createGatewayHarness, KEYRING } from '../gateway/gateway-harness.js';
+import { consoleCookieName, consoleLoginCookieName, consoleReturnPath } from '../../src/console/session.js';
+import { createGatewayHarness, KEYRING, SUBSCRIPTIONS_ON } from '../gateway/gateway-harness.js';
 import { ISSUER, RESOURCE } from '../helpers.js';
 
 const ORIGIN = 'https://gw.test';
@@ -119,11 +119,12 @@ describe('console sign-in through the authorization server', () => {
     const on = await harness();
     const options = await req(on.h, 'GET', '/console/session/options', { 'sec-fetch-site': 'same-origin' });
     expect(options.status).toBe(200);
-    expect(await options.json()).toEqual({ authorizationServer: true });
+    expect(await options.json()).toEqual({ authorizationServer: true, scopes: [...CONSOLE_OAUTH_SCOPES] });
 
     const off = await harness({});
     expect(await (await req(off.h, 'GET', '/console/session/options')).json()).toEqual({
       authorizationServer: false,
+      scopes: [...CONSOLE_OAUTH_SCOPES],
     });
     expect((await req(off.h, 'GET', '/console/login')).status).toBe(404);
     expect((await req(off.h, 'GET', '/console/callback?code=x&state=y')).status).toBe(404);
@@ -512,5 +513,94 @@ describe('console sign-in through the authorization server', () => {
     });
     expect(res.headers.get('location')).toBe('/console?signin_error=token_too_large');
     expect(cookieOf(res, COOKIE)).toBeUndefined();
+  });
+});
+
+describe('console sign-in for the subscription decision surface', () => {
+  it('asks for subscriptions:manage with SUBSCRIPTIONS_ENABLED, and never a quota or invoke scope', async () => {
+    const { h } = await harness({ ...SUBSCRIPTIONS_ON, CONSOLE_OAUTH_CLIENT_ID: CLIENT_ID });
+    const { location } = await startLogin(h);
+    const scopes = (location.searchParams.get('scope') ?? '').split(' ');
+    expect(scopes).toEqual([...CONSOLE_OAUTH_SCOPES, 'subscriptions:manage']);
+    for (const forbidden of [
+      'subscriptions:read',
+      'subscriptions:refresh',
+      'subscriptions:diagnose',
+      'subscriptions:report',
+      'mcp:invoke',
+    ]) {
+      expect(scopes).not.toContain(forbidden);
+    }
+    const options = await req(h, 'GET', '/console/session/options', { 'sec-fetch-site': 'same-origin' });
+    expect(((await options.json()) as { scopes: string[] }).scopes).toEqual(scopes);
+  });
+
+  it('opens a session for a subscriptions:manage-only token only while subscriptions are on', async () => {
+    const on = await harness({ ...SUBSCRIPTIONS_ON, CONSOLE_OAUTH_CLIENT_ID: CLIENT_ID });
+    const token = await on.h.issuer.sign({ scope: 'subscriptions:manage', sub: 'user-1', client_id: CLIENT_ID });
+    const opened = await completeLogin(on.h, on.as, {
+      body: { access_token: token, token_type: 'Bearer', expires_in: 300, refresh_token: opaque('refresh') },
+    });
+    expect(opened.headers.get('location')).toBe('/console');
+    const off = await harness();
+    const offToken = await off.h.issuer.sign({ scope: 'subscriptions:manage', sub: 'user-1', client_id: CLIENT_ID });
+    const refused = await completeLogin(off.h, off.as, {
+      body: { access_token: offToken, token_type: 'Bearer', expires_in: 300, refresh_token: opaque('refresh') },
+    });
+    expect(refused.headers.get('location')).toBe('/console?signin_error=insufficient_scope');
+  });
+
+  it('returns to the console page the person signed in from, and only to a console page', async () => {
+    const { h, as } = await harness();
+    const signIn = async (returnTo: string) => {
+      const token = await h.issuer.sign({ scope: MANAGE, sub: 'user-1', client_id: CLIENT_ID });
+      as.answers.splice(0, as.answers.length, async () => ({
+        body: { access_token: token, token_type: 'Bearer', expires_in: 300, refresh_token: opaque('refresh') },
+      }));
+      const start = await req(h, 'GET', `/console/login?return_to=${encodeURIComponent(returnTo)}`, {
+        'sec-fetch-site': 'same-origin',
+      });
+      const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+      const done = await req(
+        h,
+        'GET',
+        `/console/callback?code=${opaque('code')}&state=${state}&iss=${encodeURIComponent(ISSUER)}`,
+        {
+          cookie: cookieOf(start, LOGIN_COOKIE)?.pair ?? '',
+          'sec-fetch-site': 'cross-site',
+        },
+      );
+      return done.headers.get('location');
+    };
+    expect(await signIn('/console/subscriptions/intents/si_abc')).toBe('/console/subscriptions/intents/si_abc');
+    for (const value of ['//evil.test/x', 'https://evil.test/console/x', '/console/api/v1/connections', '/elsewhere']) {
+      expect(await signIn(value), value).toBe('/console');
+    }
+  });
+
+  it('accepts only console page paths as a return target', () => {
+    expect(consoleReturnPath('/console/subscriptions/pairings/sd_x')).toBe('/console/subscriptions/pairings/sd_x');
+    for (const value of [
+      undefined,
+      '',
+      '/console',
+      '/console/',
+      '//console/x',
+      '/console//x',
+      '/console/../x',
+      '/console/%2e%2e/x',
+      '/console/a%2Fb',
+      '/console/x?next=https://evil.test',
+      '/console/x#frag',
+      '/console/x\\y',
+      '/console/login',
+      '/console/callback',
+      '/console/session/refresh',
+      '/console/assets/app.js',
+      '/console/api/v1/x',
+      `/console/${'a'.repeat(600)}`,
+    ]) {
+      expect(consoleReturnPath(value), String(value)).toBeNull();
+    }
   });
 });

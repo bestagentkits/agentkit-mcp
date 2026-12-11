@@ -5,6 +5,9 @@
  */
 import type * as z from 'zod/v4';
 import type { CapabilitiesDocument } from '../capabilities.js';
+import type * as DS from '../modules/gateway/rest-subscription-devices.js';
+import type * as O from '../modules/gateway/rest-subscription-owner.js';
+import type * as SS from '../modules/gateway/subscription-surface.js';
 import type {
   AttentionRuleEnvelope,
   AttentionRuleSettings,
@@ -93,6 +96,27 @@ export type ConnectionQuarantineResult = z.infer<typeof S.ConnectionQuarantineRe
 export type OAuthRenewResult = z.infer<typeof S.OAuthRenewResult>;
 export type JobEnvelope = z.infer<typeof S.JobEnvelope>;
 export type ArtifactDownloadResult = z.infer<typeof S.ArtifactDownloadResult>;
+export type SubscriptionAccountView = z.infer<typeof SS.SubscriptionAccountView>;
+export type SubscriptionAccountUsage = z.infer<typeof SS.AccountUsageView>;
+export type SubscriptionBindingView = z.infer<typeof SS.BindingView>;
+export type SubscriptionIntentView = z.infer<typeof SS.IntentView>;
+export type SubscriptionGrantView = z.infer<typeof O.SubscriptionGrantView>;
+export type OwnerSubscriptionUsage = z.infer<typeof O.OwnerSubscriptionUsage>;
+export type OwnerSubscriptionAccount = z.infer<typeof O.OwnerSubscriptionAccount>;
+export type OwnerAccountList = z.infer<typeof O.OwnerAccountList>;
+export type OwnerBindingList = z.infer<typeof O.OwnerBindingList>;
+export type OwnerGrantList = z.infer<typeof O.OwnerGrantList>;
+export type OwnerIntentList = z.infer<typeof O.OwnerIntentList>;
+export type OwnerIntentReview = z.infer<typeof O.OwnerIntentReview>;
+export type OwnerIntentDecision = z.infer<typeof O.OwnerIntentDecision>;
+export type OwnerBindingEnvelope = z.infer<typeof O.OwnerBindingEnvelope>;
+export type OwnerRefreshResult = z.infer<typeof O.OwnerRefreshResult>;
+export type OwnerGrantRevokeResult = z.infer<typeof O.OwnerGrantRevokeResult>;
+export type OwnerClientRevokeResult = z.infer<typeof O.OwnerClientRevokeResult>;
+export type OwnerAccountDeleteResult = z.infer<typeof O.OwnerAccountDeleteResult>;
+export type DeviceGrantView = z.infer<typeof S.DeviceGrantView>;
+export type DeviceGrantList = z.infer<typeof S.DeviceGrantList>;
+export type DevicePairingDecision = z.input<typeof DS.DevicePairingDecisionBody>;
 export type {
   DiagnosticsExport,
   DiagnosticsExportArtifact,

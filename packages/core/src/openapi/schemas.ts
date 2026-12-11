@@ -166,6 +166,7 @@ export const API_ERROR_CODES = [
     'device_not_linked',
     'conflict',
     'refresh_unavailable',
+    'disconnect_incomplete',
     // Upstream OAuth renewal.
     'not_oauth',
     'authorization_required',

@@ -13,6 +13,9 @@ import { ConnectionsPage } from './pages/connections.js';
 import { DiagnosticsPage } from './pages/diagnostics.js';
 import { HealthPage } from './pages/health.js';
 import { OverviewPage } from './pages/overview.js';
+import { SubscriptionAccountPage } from './pages/subscription-account.js';
+import { SubscriptionIntentPage, SubscriptionPairingPage } from './pages/subscription-decision.js';
+import { SubscriptionsPage } from './pages/subscriptions.js';
 import { TelemetryPage } from './pages/telemetry.js';
 import { TracePage, TracesPage } from './pages/traces.js';
 import { href, onLinkClick, type Route, useLocation } from './router.js';
@@ -21,6 +24,7 @@ import { ConsoleContext, type ConsoleContextValue } from './state.js';
 import { applyTheme, readTheme, THEME_CHOICES, type ThemeChoice } from './theme.js';
 
 const MANAGE = 'mcp:manage';
+const MANAGE_SUBSCRIPTIONS = 'subscriptions:manage';
 
 const THEME_LABELS: Record<ThemeChoice, string> = { system: 'System', light: 'Light', dark: 'Dark' };
 const READ = 'observability:read';
@@ -63,6 +67,13 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
         icon: 'connections',
       },
       { label: 'Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'approvals' },
+      {
+        label: 'Subscriptions',
+        path: '/subscriptions',
+        pages: ['subscriptions', 'subscription_account', 'subscription_intent', 'subscription_pairing'],
+        scope: MANAGE_SUBSCRIPTIONS,
+        icon: 'subscriptions',
+      },
     ],
   },
 ];
@@ -90,6 +101,10 @@ export const TITLES: Record<Route['page'], string> = {
   connection: 'Connection',
   connection_new: 'Add a connection',
   approvals: 'Approvals',
+  subscriptions: 'Subscriptions',
+  subscription_account: 'Subscription account',
+  subscription_intent: 'Subscription access request',
+  subscription_pairing: 'Device pairing',
   not_found: 'Not found',
 };
 
@@ -325,6 +340,14 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <ConnectionPage id={route.id} query={query} />;
     case 'approvals':
       return <ApprovalsPage query={query} />;
+    case 'subscriptions':
+      return <SubscriptionsPage query={query} />;
+    case 'subscription_account':
+      return <SubscriptionAccountPage id={route.id} />;
+    case 'subscription_intent':
+      return <SubscriptionIntentPage id={route.id} />;
+    case 'subscription_pairing':
+      return <SubscriptionPairingPage id={route.id} />;
     default:
       return (
         <>

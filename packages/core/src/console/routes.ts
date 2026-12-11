@@ -14,6 +14,7 @@ import {
   type ConsoleAuthorizationClient,
   ConsoleAuthorizationError,
   type ConsoleTokens,
+  consoleOAuthScopes,
   createConsoleAuthorizationClient,
   newLoginState,
   pkcePair,
@@ -29,6 +30,7 @@ import {
   consoleCookie,
   consoleCookieFits,
   consoleLoginCookie,
+  consoleReturnPath,
   createConsoleLoginSealer,
   createConsoleSessionSealer,
   newCsrfToken,
@@ -119,7 +121,7 @@ export type ConsoleSigninError = (typeof CONSOLE_SIGNIN_ERRORS)[number];
 
 /** One change the console replays: its method, its exact `/api/v1` path and, when set, the body fields it may send. */
 export interface ConsoleChange {
-  method: 'POST' | 'PATCH';
+  method: 'POST' | 'PATCH' | 'DELETE';
   path: RegExp;
   /**
    * The only top-level body fields the console may send to this route; a body naming any other
@@ -174,6 +176,28 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/observability\/shares\/[^/]+\/revoke$/ },
   { method: 'POST', path: /^\/api\/v1\/artifacts\/([^/]+)\/download$/, artifactOrigin: 'diagnostics' },
+  // Subscriptions (SUBSCRIPTIONS_ENABLED): the owner's decision surface. Each route repeats the
+  // decider gate, so a session whose token holds a quota scope, subscriptions:report or mcp:invoke,
+  // or another client than the pinned console client, is refused there.
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/subscriptions\/owner\/intents\/[^/]+\/decision$/,
+    fields: ['approve', 'accountId'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/accounts\/[^/]+\/(?:refresh|delete)$/, fields: [] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/subscriptions\/owner\/bindings\/[^/]+\/(?:link|unlink)$/,
+    fields: ['accountId', 'expectedGeneration'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/grants\/[^/]+\/revoke$/, fields: [] },
+  { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/clients\/revoke$/, fields: ['clientId'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/subscriptions\/devices\/pairings\/[^/]+\/decision$/,
+    fields: ['approve', 'accountId'],
+  },
+  { method: 'DELETE', path: /^\/api\/v1\/subscriptions\/devices\/pairings\/[^/]+$/ },
 ];
 
 /** The change the console replays for `method` on `path`, or undefined. */
@@ -235,6 +259,8 @@ export interface ConsoleRouteDeps {
 export interface ConsoleSignInOptions {
   /** Whether "Sign in with AgentKit" (`/console/login`) is available. */
   authorizationServer: boolean;
+  /** The scopes "Sign in with AgentKit" asks for; never a quota scope or `mcp:invoke`. */
+  scopes: string[];
 }
 
 /** Why a sign-in did not open a session, with the HTTP status the pasted-token route answers. */
@@ -321,6 +347,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     config.resourceUrl,
   );
   const origins = consoleOrigins(config.resourceUrl);
+  const subscriptions = config.subscriptionsEnabled;
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
   const authorization: ConsoleAuthorizationClient | undefined = config.consoleOAuthClientId
     ? createConsoleAuthorizationClient({
@@ -328,6 +355,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
         clientId: config.consoleOAuthClientId,
         redirectUri: `${new URL(config.resourceUrl).origin}${CONSOLE_PATH}/callback`,
         resource: config.resourceUrl,
+        scopes: consoleOAuthScopes(config.subscriptionsEnabled),
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
         now: () => now() * 1000,
       })
@@ -570,11 +598,14 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
         message: `Use a token without ${SCOPES.mcpInvoke}: the console is a management client, not an agent`,
       };
     }
-    if (!principal.scopes.includes(SCOPES.mcpManage) && !principal.scopes.includes(SCOPES.observabilityRead)) {
+    // With subscriptions on, a token holding only subscriptions:manage opens a session too: the
+    // owner's decision surface needs nothing else.
+    const enough = [SCOPES.mcpManage, SCOPES.observabilityRead, ...(subscriptions ? [SCOPES.subscriptionsManage] : [])];
+    if (!enough.some((scope) => principal.scopes.includes(scope))) {
       return {
         status: 403,
         error: 'insufficient_scope',
-        message: `The console needs a token with ${SCOPES.mcpManage}, ${SCOPES.observabilityRead} or both`,
+        message: `The console needs a token with ${enough.join(', ')} or several of them`,
       };
     }
     return null;
@@ -702,7 +733,10 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     const refused = crossSite(c, false);
     if (refused) return refused;
     secure(c, NO_STORE);
-    const options: ConsoleSignInOptions = { authorizationServer: authorization !== undefined };
+    const options: ConsoleSignInOptions = {
+      authorizationServer: authorization !== undefined,
+      scopes: consoleOAuthScopes(subscriptions),
+    };
     return c.json(options);
   });
 
@@ -731,7 +765,15 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       if (!(error instanceof ConsoleAuthorizationError)) throw error;
       return signinFailed(c, 'temporarily_unavailable');
     }
-    const sealed = await loginSealer.seal({ state, verifier, expiresAt: now() + CONSOLE_LOGIN_MAX_SECONDS });
+    // The page the person was on (a decision link, say) is opened again after signing in, never
+    // anything but a console page of this origin.
+    const returnTo = consoleReturnPath(c.req.query('return_to'));
+    const sealed = await loginSealer.seal({
+      state,
+      verifier,
+      expiresAt: now() + CONSOLE_LOGIN_MAX_SECONDS,
+      ...(returnTo ? { returnTo } : {}),
+    });
     secure(c, NO_STORE);
     c.header('Set-Cookie', consoleLoginCookie(config.resourceUrl, sealed));
     return c.redirect(location, 302);
@@ -787,7 +829,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     } finally {
       if (!granted && tokens.refreshToken) await authorization.revoke(tokens.refreshToken);
     }
-    return c.redirect(CONSOLE_PATH, 303);
+    return c.redirect(login.returnTo ?? CONSOLE_PATH, 303);
   });
 
   app.get(`${CONSOLE_PATH}/session`, async (c) => {

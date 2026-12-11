@@ -183,7 +183,8 @@ describe('OpenAPI contract', () => {
     const subscriptions = documentedOperations().filter(
       (op) => / \/subscriptions(\/|$)/.test(op) && !op.includes(' /subscriptions/devices/'),
     );
-    expect(subscriptions.length).toBe(7);
+    // The six tools' REST twins and the follow route, plus the owner's fourteen decision routes.
+    expect(subscriptions.length).toBe(21);
     expect(subscriptions.filter((op) => mounted.has(op))).toEqual([]);
   });
 
@@ -253,6 +254,20 @@ describe('OpenAPI contract', () => {
                 ]
               : undefined,
           );
+          continue;
+        }
+        // The owner's decision surface takes subscriptions:manage and forbids the same scopes as
+        // the pairing decisions; its changes count against api_mutation.
+        if (tags.includes('subscription-owner')) {
+          expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: ['subscriptions:manage'] }]);
+          expect(op['x-forbidden-scopes'], `${method} ${path}`).toEqual([
+            'subscriptions:read',
+            'subscriptions:refresh',
+            'subscriptions:diagnose',
+            'subscriptions:report',
+            'mcp:invoke',
+          ]);
+          if (method !== 'get') expect(op['x-rate-limit-buckets'], `${method} ${path}`).toEqual(['api_mutation']);
           continue;
         }
         // The diagnostics routes have their own read-only gate and change nothing; exporting and

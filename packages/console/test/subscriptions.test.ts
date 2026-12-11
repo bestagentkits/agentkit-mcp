@@ -1,0 +1,247 @@
+import type { SubscriptionAccountUsage } from '@agentkit-mcp/core/console-api';
+import { describe, expect, it } from 'vitest';
+import type { ConsoleClient } from '../src/app/api.js';
+import { NAV, navLock, TITLES } from '../src/app/app.js';
+import { refreshMessage } from '../src/app/pages/subscription-account.js';
+import { allAccounts } from '../src/app/pages/subscription-decision.js';
+import { parseRoute } from '../src/app/router.js';
+import { loginHref } from '../src/app/sign-in.js';
+import {
+  accountTitle,
+  confirmationMatches,
+  continueTarget,
+  deciderBlock,
+  freshnessTone,
+  groupsOf,
+  initialChoice,
+  intentEffect,
+  intentStatus,
+  intentTone,
+  listedIntentStatus,
+  localTime,
+  lowestRemaining,
+  meterValue,
+  newestObservation,
+  percentLabel,
+  remainingTone,
+  windowLabel,
+} from '../src/app/subscriptions.js';
+
+const NOW = Date.parse('2026-12-11T10:00:00Z');
+
+function window(remainingPercent: number | null, freshness: string, observedAt: string) {
+  return {
+    kind: 'five_hour',
+    durationSeconds: 18_000,
+    remainingPercent,
+    usedPercent: remainingPercent === null ? null : 100 - remainingPercent,
+    resetAt: '2026-12-11T15:00:00Z',
+    freshness,
+    provenance: { observedAt, sourceKind: 'cli', integration: 'codex-cli' },
+  };
+}
+
+const usage = {
+  account: { id: 'sa_1', provider: 'codex', alias: 'work', plan: 'pro', identity: 'provider' },
+  pools: [
+    {
+      group: 'default',
+      workspace: null,
+      reporters: 2,
+      windows: [window(70, 'fresh', '2026-12-11T09:00:00Z'), window(5, 'expired', '2026-12-10T09:00:00Z')],
+    },
+    { group: 'gpt-5', workspace: null, reporters: 1, windows: [window(40, 'stale', '2026-12-11T09:30:00Z')] },
+  ],
+  truncated: false,
+} as unknown as SubscriptionAccountUsage;
+
+describe('subscription routes', () => {
+  it('maps the subscription pages, including the consent link the gateway hands out', () => {
+    expect(parseRoute('/console/subscriptions')).toEqual({ page: 'subscriptions' });
+    expect(parseRoute('/console/subscriptions/accounts/sa_1')).toEqual({ page: 'subscription_account', id: 'sa_1' });
+    expect(parseRoute('/console/subscriptions/intents/si_abc')).toEqual({ page: 'subscription_intent', id: 'si_abc' });
+    expect(parseRoute('/console/subscriptions/pairings/sd_1')).toEqual({ page: 'subscription_pairing', id: 'sd_1' });
+    for (const path of [
+      '/console/subscriptions/intents',
+      '/console/subscriptions/intents/a/b',
+      '/console/subscriptions/other/x',
+      '/console/subscriptions/intents/..',
+    ]) {
+      expect(parseRoute(path)).toEqual({ page: 'not_found' });
+    }
+  });
+
+  it('puts every subscription page under one navigation entry locked behind subscriptions:manage', () => {
+    const item = NAV.flatMap((section) => section.items).find((entry) => entry.path === '/subscriptions');
+    expect(item?.pages).toEqual([
+      'subscriptions',
+      'subscription_account',
+      'subscription_intent',
+      'subscription_pairing',
+    ]);
+    if (!item) throw new Error('missing');
+    expect(navLock(item, ['subscriptions:manage'], ['subscriptions:manage'])).toBeNull();
+    expect(navLock(item, ['mcp:manage'], ['subscriptions:manage'])).toBe('needs subscriptions:manage');
+    expect(navLock(item, ['subscriptions:manage'], ['mcp:manage'])).toBe('off on this instance');
+    for (const page of item.pages) expect(TITLES[page]).toBeTruthy();
+  });
+
+  it('carries the opened console page through sign-in, and nothing else', () => {
+    expect(loginHref('/console/subscriptions/intents/si_1')).toBe(
+      '/console/login?return_to=%2Fconsole%2Fsubscriptions%2Fintents%2Fsi_1',
+    );
+    expect(loginHref('/elsewhere')).toBe('/console/login');
+    expect(loginHref('/console')).toBe('/console/login');
+    expect(loginHref(`/console/${'a'.repeat(600)}`)).toBe('/console/login');
+  });
+});
+
+describe('subscription wording', () => {
+  it('refuses a session that cannot decide, saying why', () => {
+    expect(deciderBlock(['subscriptions:manage', 'mcp:manage'])).toBeNull();
+    expect(deciderBlock(['mcp:manage'])).toContain('does not hold subscriptions:manage');
+    expect(deciderBlock(['subscriptions:manage', 'subscriptions:read', 'mcp:invoke'])).toContain(
+      'subscriptions:read, mcp:invoke',
+    );
+  });
+
+  it('never shows unknown quota as zero or full', () => {
+    expect(percentLabel(null)).toBe('unknown');
+    expect(percentLabel(Number.NaN)).toBe('unknown');
+    expect(percentLabel(12.345)).toBe('12.3%');
+    expect(meterValue(null)).toBeNull();
+    expect(meterValue(140)).toBe(100);
+    expect(meterValue(-3)).toBe(0);
+    expect(remainingTone(null, 'fresh')).toBe('unknown');
+    expect(remainingTone(80, 'expired')).toBe('unknown');
+    expect(remainingTone(5, 'fresh')).toBe('error');
+    expect(remainingTone(80, 'stale')).toBe('warn');
+    expect(remainingTone(80, 'fresh')).toBe('ok');
+    expect(freshnessTone('fresh')).toBe('ok');
+    expect(freshnessTone('stale')).toBe('warn');
+    expect(freshnessTone('expired')).toBe('unknown');
+  });
+
+  it('names windows, accounts, groups and the lowest current remaining', () => {
+    expect(windowLabel('five_hour', 18_000)).toBe('5-hour window');
+    expect(windowLabel('custom', 7200)).toBe('2-hour window');
+    expect(windowLabel('other', null)).toBe('Other window');
+    expect(accountTitle({ alias: 'work', provider: 'codex' })).toBe('work (codex)');
+    expect(accountTitle({ alias: null, provider: 'codex' })).toBe('codex');
+    expect(groupsOf(usage)).toEqual(['default', 'gpt-5']);
+    // The expired 5% window no longer counts.
+    expect(lowestRemaining(usage)).toEqual({ percent: 40, freshness: 'stale' });
+    expect(newestObservation(usage)).toBe('2026-12-11T09:30:00Z');
+  });
+
+  it('writes reset times in the reader own time zone with the zone named', () => {
+    const text = localTime('2026-12-11T15:00:00Z', { timeZone: 'Asia/Ho_Chi_Minh', locale: 'en-US' });
+    expect(text).toContain('10:00');
+    expect(text).toMatch(/GMT\+7/);
+    expect(localTime('2026-12-11T15:00:00Z', { timeZone: 'UTC', locale: 'en-US' })).toContain('03:00');
+    expect(localTime(null)).toBe('unknown');
+    expect(localTime('not a time')).toBe('unknown');
+  });
+
+  it('says what an approval does for each intent kind, and when a pending intent has expired', () => {
+    expect(intentEffect({ kind: 'grant', clientId: 'cli', provider: 'codex' })).toContain('no inference');
+    expect(intentEffect({ kind: 'connect', clientId: 'cli', provider: 'codex' })).toContain('you connect now');
+    expect(intentEffect({ kind: 'disconnect', clientId: 'cli', provider: 'codex' })).toContain('unlinked');
+    expect(intentStatus({ status: 'pending', expiresAt: '2026-12-11T09:59:59Z' }, NOW)).toBe('expired');
+    expect(intentStatus({ status: 'pending', expiresAt: '2026-12-11T10:05:00Z' }, NOW)).toBe('pending');
+    expect(intentStatus({ status: 'denied', expiresAt: '2026-12-11T09:00:00Z' }, NOW)).toBe('denied');
+  });
+
+  it('explains each refresh answer', () => {
+    expect(refreshMessage({ status: 'requested' } as never)).toContain('reload in a minute');
+    expect(refreshMessage({ status: 'offline', retryAfterSeconds: 30 } as never)).toContain('30 seconds');
+    expect(refreshMessage({ status: 'unsupported' } as never)).toContain('No device of this account can be asked');
+  });
+});
+
+describe('destructive confirmation and the continue link', () => {
+  it('enables a deletion only after the confirmation word', () => {
+    expect(confirmationMatches('delete')).toBe(true);
+    expect(confirmationMatches('  Delete ')).toBe(true);
+    expect(confirmationMatches('')).toBe(false);
+    expect(confirmationMatches('yes')).toBe(false);
+  });
+
+  it('follows a continue link only to loopback or this console origin', () => {
+    const origin = 'https://gw.example.test';
+    expect(continueTarget('http://127.0.0.1:8765/cb?code=1', origin)).toBe('http://127.0.0.1:8765/cb?code=1');
+    expect(continueTarget('http://localhost:9/cb', origin)).toBe('http://localhost:9/cb');
+    expect(continueTarget('https://gw.example.test/done', origin)).toBe('https://gw.example.test/done');
+    for (const value of [
+      null,
+      '',
+      'not a url',
+      'http://gw.example.test/done',
+      'https://evil.example.test/cb',
+      'javascript:alert(1)',
+      'http://user:pw@127.0.0.1/cb',
+      'http://127.0.0.1/cb#frag',
+    ]) {
+      expect(continueTarget(value, origin)).toBeNull();
+    }
+  });
+});
+
+describe('account choices and open intents', () => {
+  it('pre-selects an account only when it is the only candidate', () => {
+    expect(initialChoice([])).toBe('');
+    expect(initialChoice(['sa_1'])).toBe('sa_1');
+    expect(initialChoice(['sa_1', 'sa_2'])).toBe('');
+  });
+
+  it('lists an approved disconnect as unfinished, so the overview offers to finish it', () => {
+    const base = { kind: 'disconnect' as const, expiresAt: '2026-12-11T09:00:00Z' };
+    expect(listedIntentStatus({ ...base, status: 'approved' }, NOW)).toBe('unfinished');
+    expect(intentTone('unfinished')).toBe('warn');
+    expect(listedIntentStatus({ ...base, kind: 'grant', status: 'approved' }, NOW)).toBe('approved');
+    expect(listedIntentStatus({ ...base, status: 'pending' }, NOW)).toBe('expired');
+  });
+
+  it("reads every page of the owner's accounts for a picker, and stops at the first failure", async () => {
+    const account = (n: number) => ({
+      id: `sa_${n}`,
+      provider: 'codex',
+      alias: null,
+      plan: null,
+      identity: 'manual' as const,
+      createdAt: '2026-12-11T09:00:00Z',
+      updatedAt: '2026-12-11T09:00:00Z',
+    });
+    const calls: unknown[] = [];
+    const pages = (fail: boolean) =>
+      ({
+        get: async (_key: string, _params: unknown, query: { offset: number; provider: string; limit: number }) => {
+          calls.push(query);
+          if (fail && query.offset > 0) {
+            return { ok: false, kind: 'error', status: 500, code: 'internal_error', message: 'x', receivedAt: 0 };
+          }
+          const start = query.offset;
+          const count = Math.min(100, 230 - start);
+          return {
+            ok: true,
+            status: 200,
+            receivedAt: 0,
+            data: {
+              accounts: Array.from({ length: count }, (_, i) => account(start + i)),
+              nextOffset: start + count < 230 ? start + count : null,
+            },
+          };
+        },
+      }) as unknown as ConsoleClient;
+    const all = await allAccounts(pages(false), 'codex');
+    expect(all.ok && all.data.accounts.length).toBe(230);
+    expect(all.ok && all.data.nextOffset).toBeNull();
+    expect(calls).toEqual([
+      { provider: 'codex', limit: 100, offset: 0 },
+      { provider: 'codex', limit: 100, offset: 100 },
+      { provider: 'codex', limit: 100, offset: 200 },
+    ]);
+    const failed = await allAccounts(pages(true), 'codex');
+    expect(failed.ok).toBe(false);
+  });
+});

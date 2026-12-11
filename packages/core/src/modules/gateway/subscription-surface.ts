@@ -217,7 +217,7 @@ export interface SurfaceFailure {
 export type SurfaceResult<T> = { ok: true; value: T } | SurfaceFailure;
 
 /** The service's refusal as a surface refusal. */
-function failure(result: Extract<AccessResult<unknown>, { ok: false }>): SurfaceFailure {
+export function failure(result: Extract<AccessResult<unknown>, { ok: false }>): SurfaceFailure {
   return {
     ok: false,
     code: result.error === 'disabled' ? 'subscriptions_disabled' : result.error,
@@ -335,7 +335,7 @@ export const IntentView = z.object({
   decidedAt: Timestamp.nullable(),
 });
 
-const BindingView = z.object({
+export const BindingView = z.object({
   id: z.string(),
   deviceId: z.string(),
   provider: z.string(),

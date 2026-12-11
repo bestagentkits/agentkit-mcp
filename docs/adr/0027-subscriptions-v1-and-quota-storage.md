@@ -416,8 +416,8 @@ existing one, so an older build ignores them. An operator who wants them gone dr
 existing one; dropping it and its `schema_migrations` row gives every owner a new salt on the next
 call, so every device's `accountKey` changes and each device must be registered again.
 
-Gaps: the dashboard's client id is not yet a pinned decider (only `CONSOLE_OAUTH_CLIENT_ID`; #78
-adds it); the authorization server does not issue `subscriptions:report` yet (ak-web#985); deleting an account leaves its refresh row, which nothing reads once the account is gone;
+Gaps: only `CONSOLE_OAUTH_CLIENT_ID` is a pinned decider; #78 made the console the decision
+surface instead of pinning a separate dashboard client, which does not exist; the authorization server does not issue `subscriptions:report` yet (ak-web#985); deleting an account leaves its refresh row, which nothing reads once the account is gone;
 direct gateway polling (`sourceKind: gateway`) is #79's and has no refresh source yet.
 
 Tests: [`device-grants.test.ts`](../../packages/core/test/subscriptions/device-grants.test.ts),
@@ -512,9 +512,8 @@ redirects only to a stored target that passes `validRedirectUri` again; plus the
 routes the console proxies (review, decide, link, unlink, delete, revoke) and their entries in
 `CONSOLE_CHANGES`.
 
-Gaps: until #78 serves the console page at `confirmationUrl` and the decider routes, nothing can
-decide an intent, so `subscription_connect` and `subscription_disconnect` (and their REST twins)
-create intents that expire undecided; turn the flag on only with #78.
+Gaps: closed by #78 (below), which serves the console page at `confirmationUrl` and the decider
+routes; a build of #77 without #78 creates intents that expire undecided.
 
 Rollback: nothing migrates. Turning the flag off removes every tool and route. An older build reads
 a stored `disconnect` intent as an intent asking for no access: deciding it there grants nothing and
@@ -523,3 +522,61 @@ deletes nothing, and a pending one expires.
 Tests: [`gateway-subscriptions.test.ts`](../../packages/core/test/gateway/gateway-subscriptions.test.ts),
 [`subscription-access.test.ts`](../../packages/core/test/subscriptions/subscription-access.test.ts),
 [`openapi.test.ts`](../../packages/core/test/openapi.test.ts).
+
+## Addendum: owner console and quota view (#78)
+
+Decided on 2026-12-11 by the owner-directed autonomous run that implemented #78, within the epic's
+boundaries. Sources: [`owner-view.ts`](../../packages/core/src/subscriptions/owner-view.ts),
+[`rest-subscription-owner.ts`](../../packages/core/src/modules/gateway/rest-subscription-owner.ts),
+[`console/routes.ts`](../../packages/core/src/console/routes.ts), the console's subscription pages
+under [`packages/console/src/app/pages/`](../../packages/console/src/app/pages/), and the
+`subscriptions` view in [`app-views.ts`](../../packages/core/src/apps/app-views.ts).
+
+1. **The owner reads without a grant, behind the decider gate.** Grants exist so the owner can
+   share quota with a client; the owner's own view needs none. Every owner route therefore passes
+   the same gate as deciding (a person with `subscriptions:manage`, none of the quota scopes,
+   `subscriptions:report` or `mcp:invoke`, through the pinned console client) on every call, and
+   never consults a grant. An agent's or device's token, or any other client's, cannot reach it, so
+   this adds no read path for agents. Reads are stored snapshots only.
+2. **One gate, two services.** The owner routes call the access service's existing operations
+   (review, decide, link, unlink, delete, revoke) and add only reads; the service still owns every
+   rule. Pairing decisions stay on #76's device routes, which already pass the same gate, and the
+   console replays them.
+3. **`continueUrl` is checked twice.** After a decision the route returns the intent's stored
+   redirect target only if `validRedirectUri` still accepts it, and the page checks it again
+   (loopback, or `https` on the console's own origin, no credentials or fragment) before sending
+   the person there. Anything else leaves the person on the page.
+4. **Disconnect is resumable, and says so.** An approved disconnect whose deletion failed after the
+   decision committed answers `503 disconnect_incomplete` (the decision stands); the page says to
+   approve again, which finishes it. That state survives a reload: the intent review reports
+   `unfinishedDisconnect` while the approved disconnect's account still exists, the page then offers
+   **Finish disconnect**, and the owner's intent list keeps such an intent until it is finished, so
+   the deletion is written with the intent's own `account.delete` record. Every destructive action (approve disconnect, delete account,
+   unlink, revoke every grant of a client, revoke a pairing) opens a confirmation that names what
+   goes and needs the typed word `delete`.
+5. **The console asks for `subscriptions:manage` only with the flag on.** Never a quota scope,
+   `subscriptions:report` or `mcp:invoke`, so the console session is a decider by construction. A
+   session holding only `subscriptions:manage` may sign in when the flag is on. A sealed `return_to`
+   carries a consent link through sign-in, limited to console page paths.
+6. **The proxy gains `DELETE`.** `CONSOLE_CHANGES` lists the owner changes with the body fields each
+   may carry, and `DELETE /subscriptions/devices/pairings/{id}` as the only `DELETE`.
+7. **MCP Apps quota view.** `ui://agentkit-mcp/subscriptions` renders `subscription_usage` and
+   `subscription_list` for a holder of `subscriptions:read` ([ADR 0024](0024-gateway-owned-mcp-apps.md)):
+   remaining percentage (or `unknown`), reset in the reader's local time, freshness and reporters.
+   It decides nothing and calls only those read tools.
+8. **Query budget.** A usage page holds at most 10 accounts at two queries each; an account page is
+   five queries; list pages are single statements of at most 100 rows; nothing runs on the
+   scheduled path.
+
+Gaps: tool-call approvals still decide on the authorization server's page, not here; the console
+has no browser end-to-end test of the subscription pages (unit tests cover their helpers and the
+routes they call).
+
+Rollback: nothing migrates. An older build drops the owner routes, the console pages and the view;
+intents again expire undecided.
+
+Tests: [`gateway-subscription-owner.test.ts`](../../packages/core/test/gateway/gateway-subscription-owner.test.ts),
+[`console-sso.test.ts`](../../packages/core/test/console/console-sso.test.ts),
+[`console-routes.test.ts`](../../packages/core/test/console/console-routes.test.ts),
+[`mcp-apps.test.ts`](../../packages/core/test/apps/mcp-apps.test.ts),
+[`subscriptions.test.ts`](../../packages/console/test/subscriptions.test.ts).

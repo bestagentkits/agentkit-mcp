@@ -260,6 +260,15 @@ No migration is needed: nothing new is stored, and the [extension
 registry](../../packages/core/src/protocol/extensions.ts) and [bridge
 rules](../../packages/core/src/protocol/bridge.ts) record the treatment.
 
+## Addendum: subscription quota view
+
+`ui://agentkit-mcp/subscriptions` (#78, [ADR 0027](0027-subscriptions-v1-and-quota-storage.md#addendum-owner-console-and-quota-view-78))
+is linked from `subscription_usage` and `subscription_list` and offered only to a holder of
+`subscriptions:read`, with the subscriptions flag on. It renders the granted accounts' remaining
+percentage (`unknown` when not reported, never zero), reset times in the reader's local time,
+freshness, reporters and per-account errors, with drill-downs that call only those two read tools.
+It decides nothing: consent, linking and revocation stay on the console's authenticated pages.
+
 ## Consequences
 
 - Hosts that support MCP Apps can render the four views when an owner turns the flag on. Every other

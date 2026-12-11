@@ -355,6 +355,58 @@ const ARTIFACTS_RENDER = `
   ui.root.appendChild(ui.button('All artifacts', 'artifact_list', {}));
 `;
 
+const SUBSCRIPTIONS_RENDER = `
+  var tones = { fresh: 'ok', stale: 'warn', expired: 'error' };
+  function local(value) {
+    if (!value) return 'unknown';
+    var d = new Date(String(value));
+    return isNaN(d.getTime()) ? ui.text(value) : d.toLocaleString() + ' (' + ui.remaining(value) + ')';
+  }
+  function percent(value) { return typeof value === 'number' ? value + '%' : 'unknown'; }
+  function title(a) { return a.alias ? ui.text(a.alias) + ' (' + ui.text(a.provider) + ')' : ui.text(a.provider); }
+  if (typeof data.maxAgeSeconds === 'number' && Array.isArray(data.accounts)) {
+    ui.root.appendChild(ui.el('h1', 'Subscription quota (' + data.accounts.length + ')'));
+    ui.root.appendChild(ui.el('p', 'Stored observations only; a window reads stale after ' + data.maxAgeSeconds +
+      ' s. Unknown is never zero or unlimited. Resets are in your local time.', 'muted'));
+    if (data.accounts.length === 0) ui.root.appendChild(ui.el('p', 'No account is shared with this client.', 'muted'));
+    data.accounts.forEach(function (u) {
+      var a = u.account || {};
+      var card = ui.card(title(a));
+      card.appendChild(ui.kv([['Plan', a.plan || 'unknown'], ['Account', a.id]]));
+      (u.pools || []).forEach(function (p) {
+        card.appendChild(ui.el('h3', 'Group ' + ui.text(p.group) + (p.workspace ? ' - workspace ' + ui.text(p.workspace) : '') +
+          ' (' + p.reporters + ' device' + (p.reporters === 1 ? '' : 's') + ')'));
+        card.appendChild(ui.table(['Window', 'Remaining', 'Used', 'Resets', 'Freshness', 'Observed'], (p.windows || []).map(function (w) {
+          var src = w.provenance || {};
+          return [w.kind, percent(w.remainingPercent), percent(w.usedPercent), local(w.resetAt),
+            ui.badge(w.freshness, tones[w.freshness]), ui.when(src.observedAt) + ' via ' + ui.text(src.integration)];
+        })));
+      });
+      if ((u.pools || []).length === 0) card.appendChild(ui.el('p', 'No device has reported this account yet.', 'muted'));
+      if (u.truncated) card.appendChild(ui.el('p', 'Older observations were left out.', 'muted'));
+      card.appendChild(ui.button('Only this account', 'subscription_usage', { accountIds: [a.id] }));
+      ui.root.appendChild(card);
+    });
+    if (Array.isArray(data.errors) && data.errors.length > 0) {
+      ui.root.appendChild(ui.el('h2', 'Not available'));
+      ui.root.appendChild(ui.table(['Account', 'Error', 'Why'], data.errors.map(function (e) {
+        return [e.accountId, e.error, e.message];
+      })));
+    }
+    if (typeof data.nextOffset === 'number') ui.root.appendChild(ui.button('Next page', 'subscription_usage', { offset: data.nextOffset }));
+    ui.root.appendChild(ui.button('All accounts', 'subscription_list', {}));
+    return;
+  }
+  if (!Array.isArray(data.accounts)) throw new Error('unknown result');
+  ui.root.appendChild(ui.el('h1', 'Subscription accounts (' + data.accounts.length + ')'));
+  if (data.accounts.length === 0) ui.root.appendChild(ui.el('p', 'No account is shared with this client.', 'muted'));
+  else ui.root.appendChild(ui.table(['Account', 'Plan', 'Identity', ''], data.accounts.map(function (a) {
+    return [title(a), a.plan || 'unknown', a.identity, ui.button('Quota', 'subscription_usage', { accountIds: [a.id] })];
+  })));
+  if (typeof data.nextOffset === 'number') ui.root.appendChild(ui.button('Next page', 'subscription_list', { offset: data.nextOffset }));
+  ui.root.appendChild(ui.button('Quota of every account', 'subscription_usage', {}));
+`;
+
 export const APP_VIEWS: readonly AppView[] = [
   {
     uri: `${APP_URI_PREFIX}capabilities`,
@@ -440,5 +492,17 @@ export const APP_VIEWS: readonly AppView[] = [
     appTools: ['artifact_list', 'artifact_get'],
     allowed: (principal) => hasScope(principal, SCOPES.mcpDiscover),
     render: ARTIFACTS_RENDER,
+  },
+  {
+    uri: `${APP_URI_PREFIX}subscriptions`,
+    name: 'app_subscriptions',
+    title: 'Subscription quota',
+    description:
+      'Read-only quota of the subscription accounts shared with this client: plan, groups, remaining percentage, ' +
+      'reset in local time and freshness per window. Never refreshes, connects or disconnects.',
+    tools: ['subscription_usage', 'subscription_list'],
+    appTools: ['subscription_usage', 'subscription_list'],
+    allowed: (principal) => hasScope(principal, SCOPES.subscriptionsRead),
+    render: SUBSCRIPTIONS_RENDER,
   },
 ];
