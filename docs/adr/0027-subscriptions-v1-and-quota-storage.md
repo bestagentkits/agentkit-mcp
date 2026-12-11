@@ -5,8 +5,9 @@ by the owner-directed autonomous run that implemented #74, within the epic's sta
 owner may revise them before grants (#75), ingestion (#76) or tools (#77) build on them. The scopes
 and the access service came with the [grants addendum](#addendum-grants-consent-and-revocation-75),
 the device pairing and ingestion API with the [#76 addendum](#device-pairing-ingestion-and-refresh-76),
-and the six MCP tools and `/api/v1/subscriptions` with the
-[tools addendum](#addendum-mcp-tools-and-management-api-77); everything is behind
+the six MCP tools and `/api/v1/subscriptions` with the
+[tools addendum](#addendum-mcp-tools-and-management-api-77), and opt-in quota history and alerts
+with the [#80 addendum](#addendum-quota-history-alerts-and-privacy-controls-80); everything is behind
 `SUBSCRIPTIONS_ENABLED`, off by default.
 
 ## Context
@@ -579,4 +580,82 @@ Tests: [`gateway-subscription-owner.test.ts`](../../packages/core/test/gateway/g
 [`console-sso.test.ts`](../../packages/core/test/console/console-sso.test.ts),
 [`console-routes.test.ts`](../../packages/core/test/console/console-routes.test.ts),
 [`mcp-apps.test.ts`](../../packages/core/test/apps/mcp-apps.test.ts),
+[`subscriptions.test.ts`](../../packages/console/test/subscriptions.test.ts).
+
+## Addendum: quota history, alerts and privacy controls (#80)
+
+Decided on 2026-12-11 by the owner-directed autonomous run that implemented #80, within the epic's
+boundaries. Sources: [`history-store.ts`](../../packages/core/src/subscriptions/history-store.ts),
+[`quota-alerts.ts`](../../packages/core/src/subscriptions/quota-alerts.ts),
+[`owner-history.ts`](../../packages/core/src/subscriptions/owner-history.ts),
+[`rest-subscription-history.ts`](../../packages/core/src/modules/gateway/rest-subscription-history.ts)
+and the console's [`subscription-history.tsx`](../../packages/console/src/app/pages/subscription-history.tsx);
+migration `0034_subscription_history`.
+
+1. **Owner only, through the decider gate; no new scope or tool.** History, alerts and cost are
+   read and changed only on the owner surface (`/api/v1/subscriptions/owner/history/*`,
+   `/owner/accounts/{accountId}/history`, `/owner/accounts/{accountId}/cost`, `/owner/alerts`), each
+   passing the decider gate of the #78 addendum on every call. Rejected: a new read scope or
+   reusing `subscriptions:read` or `observability:read`. A quota grant answers "how much is left
+   now" for one client; a history of when an owner works and when quota runs out is more revealing
+   than that, and an `observability:read` caller must never see per-owner activity times. Adding a
+   read scope later is a minor contract change with its own consent; nothing here forecloses it.
+2. **Opt-in per owner, default off.** One settings row per owner; its absence means history and
+   alerts are off. While history is off nothing is written; turning it off deletes every stored
+   sample, and turning alerts off deletes every alert, in the same batch as the change and its
+   durable record (`gateway.subscription.history.settings`, booleans and numbers only).
+3. **Bounded, allowlisted history.** A snapshot accepted on the device route adds, in one batch
+   after it is stored and only while the owner's setting is on (checked inside the statement), one
+   sample per pool window: account id (gateway-assigned), workspace, group, window kind and
+   duration, used and remaining percentages, window status, source kind, the window's reset time
+   (its period) and the 15-minute bucket the observation fell in. Never a binding or device id, an
+   integration, an identity digest or the exact observation time. The key is the window, bucket
+   and period with `INSERT OR IGNORE`, so a pool several devices report counts once, a retry adds
+   nothing, and a reset inside a bucket keeps both the last reading before it and the first after
+   it. `unknown` and `error` reports add nothing (they observed nothing); unknown figures stay null.
+   A failed history write is logged and never refuses the submission: the figures are stored.
+4. **Retention on the write path and on reads, never scheduled.** Retention is 1 to 90 days
+   (default 30). The same batch that adds samples deletes the owner's samples older than the
+   retention and the account's oldest buckets beyond 5000 samples; reads ignore anything older
+   than the retention; shortening it deletes what falls outside at once. Deletion: the owner deletes
+   one account's history or all of it (`/owner/history/delete`, durable record
+   `gateway.subscription.history.delete`), and deleting an account deletes its history, alerts and
+   cost in the account's own batch.
+5. **Three sources, never mixed.** An account's history answer carries `providerReported` (the
+   bucketed windows), `subscriptionCost` (what the owner said they pay: amount, ISO 4217 currency,
+   `monthly` or `yearly`, entered on the console; never derived from usage, never a provider bill,
+   never in an audit record) and `localEstimate`, which is always unavailable because
+   `subscriptions/v1` carries no local estimate. A later snapshot version that reports one adds it
+   there, beside the others, not into them.
+6. **Deduplicated alerts with recovery, evaluated on read.** While alerts are on, reading
+   `/owner/alerts` evaluates four rules against stored state, modelled on the #63 Attention Inbox:
+   `low_quota` (a window that has not reset at or below the owner's threshold, 1 to 50, default
+   10), `window_reset` (such a window whose reset time has passed, so its figures no longer apply),
+   `stale_device` (a linked binding with no reading for 24 hours) and `reconnect_needed` (a linked
+   binding whose last report was `error` or `unknown`). Windows are merged across devices first,
+   so one window raises one alert. One row per fingerprint: it opens, resolves as `recovered` when
+   the condition ends and re-opens (counting `reopenCount`) when it returns. An evaluation reads at
+   most 100 bindings and 1024 samples and never resolves a rule whose input was cut, writes at most
+   40 rows, keeps at most 100 open and 100 resolved alerts and prunes resolved ones after 30 days.
+   Alert times are cut to the minute. Nothing is evaluated on the scheduled path and nothing is
+   sent anywhere; outbound alert delivery would reuse #63's signed webhooks in a later slice.
+7. **Bounds.** Every statement binds the owner and at most 20 values; a submission adds one batch;
+   an alert read is the gate, four reads, one batch, one page read and a best-effort audit record;
+   a history read is four queries and a best-effort audit record. A statement-counting test holds an alert read over ten accounts
+   and a history read inside the 50 D1 queries of one Workers Free invocation.
+
+Gaps: no outbound notification of alerts (only the console shows them); alerts are evaluated only
+when the owner opens the console, so a condition that comes and goes between two visits leaves no
+trace; history buckets keep the first reading of a bucket, not the newest; there is no export of
+the history.
+
+Rollback: migration `0034_subscription_history` creates four tables and three indexes and changes
+no existing one, so an older build ignores them; its account deletion then leaves an account's
+history, alerts and cost rows behind, which nothing reads. An operator who wants them gone drops
+`subscription_history_settings`, `subscription_history_samples`, `subscription_alerts` and
+`subscription_costs` and deletes the migration's `schema_migrations` row.
+
+Tests: [`subscription-history.test.ts`](../../packages/core/test/subscriptions/subscription-history.test.ts),
+[`gateway-subscription-history.test.ts`](../../packages/core/test/gateway/gateway-subscription-history.test.ts),
+[`openapi.test.ts`](../../packages/core/test/openapi.test.ts),
 [`subscriptions.test.ts`](../../packages/console/test/subscriptions.test.ts).

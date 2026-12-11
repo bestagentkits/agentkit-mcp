@@ -719,11 +719,19 @@ the same `404 not_found`. Reads use stored snapshots only.
 | `POST /owner/accounts/{accountId}/delete`                           | Deletes the account, its figures and every grant on it; unlinks its bindings                                                                                                                                                                                                                                                          |
 | `POST /owner/bindings/{bindingId}/link`, `/unlink`                  | Links a binding to one of the owner's accounts of its provider, or unlinks it, at `expectedGeneration` (`409 conflict` otherwise)                                                                                                                                                                                                     |
 | `POST /owner/grants/{grantId}/revoke`, `POST /owner/clients/revoke` | Revokes one grant, or every grant of `clientId`                                                                                                                                                                                                                                                                                       |
+| `GET /owner/history/settings`, `POST /owner/history/settings`       | The owner's quota history and alert settings (`historyEnabled`, `alertsEnabled`, both off by default; `retentionDays` 1 to 90, default 30; `lowQuotaPercent` 1 to 50, default 10). Turning history off deletes every sample, turning alerts off every alert, in the change's batch                                                    |
+| `GET /owner/accounts/{accountId}/history`                           | One account's provider-reported history (optional `days`, at most the retention), in 15-minute buckets per window and reset period, beside the owner-entered `subscriptionCost` and an always unavailable `localEstimate`. No device, binding, integration, identity digest or exact observation time                                 |
+| `POST /owner/accounts/{accountId}/cost`                             | Sets (`cost`: `amount`, ISO 4217 `currency`, `period` `monthly` or `yearly`) or clears (`cost: null`) what the owner pays; the audit record never carries the amount                                                                                                                                                                  |
+| `POST /owner/history/delete`                                        | Deletes the owner's history, of one `accountId` or of all; the setting stays                                                                                                                                                                                                                                                          |
+| `GET /owner/alerts`                                                 | While alerts are on, evaluates the deduplicated alerts (`low_quota`, `window_reset`, `stale_device`, `reconnect_needed`) from stored state and lists them (`status` `open` by default, `resolved` or `all`; `limit`, `offset`); each resolves as `recovered` when its condition ends. `enabled: false` and an empty list while off    |
 
 Changes count against the owner's `api_mutation` limit. Every change except a refresh commits with
 its audit record (`503 audit_unavailable` otherwise). A refresh changes no owner state (it asks
 devices for a reading, as the granted `subscription_refresh` does), so it is recorded best effort as
-`gateway.subscription.owner.refresh`, a failing refresh port included (outcome `error`).
+`gateway.subscription.owner.refresh`, a failing refresh port included (outcome `error`). Quota
+history, alerts and cost (#80) are reachable only here, through the same decider gate: no grant,
+read scope (`subscriptions:read` or `observability:read`) or MCP tool reads them
+([ADR 0027 #80 addendum](adr/0027-subscriptions-v1-and-quota-storage.md#addendum-quota-history-alerts-and-privacy-controls-80)).
 
 ### Approval continuation
 
@@ -838,29 +846,32 @@ The changes the console replays (`CONSOLE_CHANGES` in
 [`console/routes.ts`](../packages/core/src/console/routes.ts)); each lands on the documented
 `/api/v1` route with that route's own checks, audit and error codes:
 
-| Change                                                               | Body fields the proxy passes                          |
-| -------------------------------------------------------------------- | ----------------------------------------------------- |
-| `POST /connections`, `POST /connections/import/preview` and `/apply` | any (the route validates them)                        |
-| `PATCH /connections/{id}`                                            | `enabled` only                                        |
-| `POST /connections/{id}/test`, `/refresh` and `/quarantine`          | any                                                   |
-| `POST /connections/{id}/oauth/start`, `/complete` and `/renew`       | any                                                   |
-| `PATCH /connections/{id}/tools/{name}`                               | `enabled`, `approve`, `fingerprint`, `quarantine`     |
-| `POST /resources/approve`, `POST /prompts/approve`                   | any                                                   |
-| `POST /profiles`                                                     | `name`, `mode`, `hybridLimit`, `pinned`, `isDefault`  |
-| `PATCH /profiles/{id}`                                               | `mode`, `hybridLimit`, `pinned`, `revision`           |
-| `POST /observability/incidents/{id}/acknowledge` and `/resolve`      | any                                                   |
-| `PATCH /observability/attention/rules/{rule}`                        | any                                                   |
-| `POST /observability/exports`                                        | `source`, `format`, `filters`                         |
-| `POST /observability/shares`                                         | `source`, `filters`, `recipients`, `expiresInSeconds` |
-| `POST /observability/shares/{id}/revoke`                             | any                                                   |
-| `POST /artifacts/{id}/download` (diagnostics artifacts only)         | any                                                   |
-| `POST /subscriptions/owner/intents/{id}/decision`                    | `approve`, `accountId`                                |
-| `POST /subscriptions/owner/accounts/{id}/refresh` and `/delete`      | none                                                  |
-| `POST /subscriptions/owner/bindings/{id}/link` and `/unlink`         | `accountId`, `expectedGeneration`                     |
-| `POST /subscriptions/owner/grants/{id}/revoke`                       | none                                                  |
-| `POST /subscriptions/owner/clients/revoke`                           | `clientId`                                            |
-| `POST /subscriptions/devices/pairings/{id}/decision`                 | `approve`, `accountId`                                |
-| `DELETE /subscriptions/devices/pairings/{id}`                        | none (no body)                                        |
+| Change                                                               | Body fields the proxy passes                                          |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `POST /connections`, `POST /connections/import/preview` and `/apply` | any (the route validates them)                                        |
+| `PATCH /connections/{id}`                                            | `enabled` only                                                        |
+| `POST /connections/{id}/test`, `/refresh` and `/quarantine`          | any                                                                   |
+| `POST /connections/{id}/oauth/start`, `/complete` and `/renew`       | any                                                                   |
+| `PATCH /connections/{id}/tools/{name}`                               | `enabled`, `approve`, `fingerprint`, `quarantine`                     |
+| `POST /resources/approve`, `POST /prompts/approve`                   | any                                                                   |
+| `POST /profiles`                                                     | `name`, `mode`, `hybridLimit`, `pinned`, `isDefault`                  |
+| `PATCH /profiles/{id}`                                               | `mode`, `hybridLimit`, `pinned`, `revision`                           |
+| `POST /observability/incidents/{id}/acknowledge` and `/resolve`      | any                                                                   |
+| `PATCH /observability/attention/rules/{rule}`                        | any                                                                   |
+| `POST /observability/exports`                                        | `source`, `format`, `filters`                                         |
+| `POST /observability/shares`                                         | `source`, `filters`, `recipients`, `expiresInSeconds`                 |
+| `POST /observability/shares/{id}/revoke`                             | any                                                                   |
+| `POST /artifacts/{id}/download` (diagnostics artifacts only)         | any                                                                   |
+| `POST /subscriptions/owner/intents/{id}/decision`                    | `approve`, `accountId`                                                |
+| `POST /subscriptions/owner/accounts/{id}/refresh` and `/delete`      | none                                                                  |
+| `POST /subscriptions/owner/bindings/{id}/link` and `/unlink`         | `accountId`, `expectedGeneration`                                     |
+| `POST /subscriptions/owner/grants/{id}/revoke`                       | none                                                                  |
+| `POST /subscriptions/owner/clients/revoke`                           | `clientId`                                                            |
+| `POST /subscriptions/owner/history/settings`                         | `historyEnabled`, `alertsEnabled`, `retentionDays`, `lowQuotaPercent` |
+| `POST /subscriptions/owner/history/delete`                           | `accountId`                                                           |
+| `POST /subscriptions/owner/accounts/{id}/cost`                       | `cost`                                                                |
+| `POST /subscriptions/devices/pairings/{id}/decision`                 | `approve`, `accountId`                                                |
+| `DELETE /subscriptions/devices/pairings/{id}`                        | none (no body)                                                        |
 
 The console never decides a tool-call approval: it lists them and links to the trusted approval page
 (`APPROVAL_PAGE_URL`). It is the trusted decision surface for subscriptions (#78): consent intents,
