@@ -1,8 +1,9 @@
 # Auth contract and scope registry
 
-**Contract version: 0 (draft).** Version 0 records what the gateway enforces today. It becomes
-version 1 when the owner settles the [open items](#open-items) and the authorization server issues
-tokens for each instance audience. Code owns the behavior: scopes in
+**Contract version: 0 (draft).** Version 0 records what the gateway enforces today. The owner has
+settled the naming and scope-split decisions (open items 1 to 3); it becomes version 1 when the
+authorization server issues tokens for each instance audience, including self-hosted ones (open
+items 5 and 6). Code owns the behavior: scopes in
 [`auth/scopes.ts`](../packages/core/src/auth/scopes.ts), token checks in
 [`auth/verifier.ts`](../packages/core/src/auth/verifier.ts), the HTTP gate in
 [`http-app.ts`](../packages/core/src/http-app.ts), and the management gate in
@@ -1039,13 +1040,19 @@ not only the ones its mode lists. An alias two tools share answers `tool_not_fou
 These need an owner decision or work outside this repository. Until settled, the contract stays at
 version 0.
 
-1. **Final scope names.** `build-with-ak:read`, `build-with-ak:write`, the eight `account:*` scopes
-   and `contributor:read` and `contributor:write` are implemented with the names the Account and
-   Contributor APIs enforce, and the authorization server shows its own consent copy for each. The rest of the proposed matrix (`skills:install`, `skills:toggle`) is
-   not implemented. Names stay provisional until the authorization server issues them.
-2. **Splitting high-risk scopes.** Candidates: split `mcp:invoke` by tool risk class (read versus
-   write or destructive); split `mcp:manage` so changing connections and deciding approvals need
-   different grants; a dedicated approval scope that only a human-operated client receives.
+1. **Final scope names.** Settled by the owner on 2026-12-11
+   ([#3](https://github.com/bestagentkits/agentkit-mcp/issues/3#issuecomment-7624819556)): the
+   names in the [scope registry](#scope-registry) are final for this contract, including
+   `build-with-ak:read`, `build-with-ak:write`, the eight `account:*` scopes and
+   `contributor:read` and `contributor:write`, which match what the Account, Contributor and Build
+   with AK APIs enforce. `skills:install` and `skills:toggle` are not gateway scopes: the
+   authorization server may issue them for a person's kits, and the gateway drops them like any
+   other scope it does not serve.
+2. **Splitting high-risk scopes.** Settled by the owner on 2026-12-11: no split. Tool risk is
+   enforced per tool by policy, fingerprint and single-use approval, approval decisions need a
+   person on the authorization server's approval page, and management changes already need a
+   token without `mcp:invoke`. Revisit when service principals gain a way to have write calls
+   approved (item 6).
 3. **Separation of duties versus management meta-tools.** Settled: no management meta-tools
    ([ADR 0007](adr/0007-exposure-profiles-and-modes.md)); profiles, policies, connections and
    approvals change only through the management API.
