@@ -11,19 +11,23 @@ import {
 import { SCOPES, SUBSCRIPTION_SCOPES } from '../../src/auth/scopes.js';
 import { parseConfig } from '../../src/config.js';
 import { createGatewayModule } from '../../src/modules/gateway/index.js';
+import { SUBSCRIPTION_TOOL_NAMES } from '../../src/modules/gateway/subscription-surface.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { type ChangeCommit, ensureSchema, MIGRATIONS, plainCommit, type SqlDatabase } from '../../src/store/sql.js';
 import { ACCOUNT_KEY_PREFIX, validateSnapshot } from '../../src/subscriptions/snapshot.js';
 import {
   authorizeAccount,
   DECIDER_FORBIDDEN_SCOPES,
+  DisconnectIncompleteError,
   decideAccessRequest,
   deleteSubscriptionAccount,
+  diagnoseSubscription,
   getAccessRequest,
   linkSubscriptionBinding,
   listGrantedSubscriptions,
   readGrantedUsage,
   requestAccess,
+  requestDisconnect,
   reviewAccessRequest,
   revokeSubscriptionClient,
   revokeSubscriptionGrant,
@@ -211,10 +215,12 @@ describe('subscription scopes', () => {
         await client.close();
         return tools;
       };
-      // The subscription scopes add no tool to what a token with no scope at all sees.
+      // The subscription scopes add only the subscription tools (#77), and only with the flag on, to
+      // what a token with no scope at all sees: never mcp_call_tool or any other tool.
       const baseline = await toolsFor('');
       expect(baseline).not.toContain('mcp_call_tool');
-      expect(await toolsFor(ALL.join(' '))).toEqual(baseline);
+      const added = (await toolsFor(ALL.join(' '))).filter((name) => !baseline.includes(name));
+      expect(added.sort()).toEqual(enabled ? [...SUBSCRIPTION_TOOL_NAMES].sort() : []);
     }
   });
 });
@@ -832,6 +838,140 @@ describe('subscription access', () => {
     });
   });
 
+  it('disconnects an account only when the owner approves a disconnect intent, and never grants with one', async () => {
+    const { db, ctx, clock } = await setup();
+    const { accountId } = await reportedAccount(db);
+    const manager = person('cli-client', [SCOPES.subscriptionsManage, SCOPES.subscriptionsRead]);
+    // Only a person asks: a delegated agent is refused whatever its token holds.
+    expect(
+      await requestDisconnect(
+        ctx,
+        person('cli-client', [SCOPES.subscriptionsManage], { kind: 'delegated', actors: ['a'] }),
+        accountId,
+      ),
+    ).toEqual({ ok: false, error: 'principal_not_allowed' });
+    expect(await requestDisconnect(ctx, person('cli-client', [SCOPES.subscriptionsRead]), accountId)).toMatchObject({
+      ok: false,
+      error: 'insufficient_scope',
+      scopes: [SCOPES.subscriptionsManage],
+    });
+    // Without a grant of its own on the account, the client learns nothing: the same not_found as a
+    // missing id or another owner's, and no intent naming the provider.
+    const foreign = (await reportedAccount(db, OTHER)).accountId;
+    for (const id of [accountId, 'sa_missing', foreign]) {
+      expect(await requestDisconnect(ctx, manager, id)).toEqual({ ok: false, error: 'not_found' });
+    }
+    expect((await listGrants(db, OWNER)).items).toEqual([]);
+    await grantRead(ctx, accountId, manager);
+    // The intent store refuses a disconnect that asks for access, names no account or names a device.
+    for (const input of [
+      { access: ['read'] as const, accountId, deviceId: null },
+      { access: [] as const, accountId: null, deviceId: null },
+      { access: [] as const, accountId, deviceId: 'dev-a' },
+    ]) {
+      await expect(
+        createIntent(
+          db,
+          OWNER,
+          {
+            kind: 'disconnect',
+            clientId: 'c',
+            sessionId: null,
+            provider: 'codex',
+            redirectUri: null,
+            ...input,
+            access: [...input.access],
+          },
+          T0,
+        ),
+      ).rejects.toThrow();
+    }
+
+    // Denied or expired: the account stays.
+    const denied = await requestDisconnect(ctx, manager, accountId);
+    if (!denied.ok) throw new Error(denied.error);
+    expect(denied.value).toMatchObject({ kind: 'disconnect', access: [], accountId, status: 'pending' });
+    await decideAccessRequest(ctx, consoleUser(), denied.value.id, { approve: false });
+    const late = await requestDisconnect(ctx, manager, accountId);
+    if (!late.ok) throw new Error(late.error);
+    clock.now += (INTENT_TTL_SECONDS + 1) * 1000;
+    expect(await decideAccessRequest(ctx, consoleUser(), late.value.id, { approve: true })).toMatchObject({
+      ok: false,
+      error: 'expired',
+    });
+    expect((await listGrants(db, OWNER)).items.map((grant) => grant.clientId)).toEqual(['cli-client']);
+
+    // Approved: the account and everything on it go, and no grant is written.
+    const approved = await requestDisconnect(ctx, manager, accountId);
+    if (!approved.ok) throw new Error(approved.error);
+    expect(await decideAccessRequest(ctx, consoleUser(), approved.value.id, { approve: true })).toMatchObject({
+      ok: true,
+      value: { grants: [], deleted: true, intent: { status: 'approved' } },
+    });
+    expect(await requestDisconnect(ctx, manager, accountId)).toMatchObject({ ok: false, error: 'not_found' });
+    expect(await getAccessRequest(ctx, manager, approved.value.id)).toMatchObject({
+      ok: true,
+      value: { status: 'approved' },
+    });
+  });
+
+  it('finishes an approved disconnect whose deletion failed when the decision is repeated', async () => {
+    const { db, ctx } = await setup();
+    const { accountId } = await reportedAccount(db);
+    const manager = person('cli-client', [SCOPES.subscriptionsManage, SCOPES.subscriptionsRead]);
+    await grantRead(ctx, accountId, manager);
+    const requested = await requestDisconnect(ctx, manager, accountId);
+    if (!requested.ok) throw new Error(requested.error);
+    // The approval commits; the deletion's batch fails with its audit record.
+    await db
+      .prepare(
+        `CREATE TRIGGER fail_delete BEFORE INSERT ON audit_events
+         WHEN NEW.action = 'gateway.subscription.account.delete' BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`,
+      )
+      .run();
+    const failed = decideAccessRequest(ctx, consoleUser(), requested.value.id, { approve: true });
+    await expect(failed).rejects.toBeInstanceOf(DisconnectIncompleteError);
+    await expect(failed).rejects.toMatchObject({ applied: true, intentId: requested.value.id });
+    expect(await getAccessRequest(ctx, manager, requested.value.id)).toMatchObject({
+      ok: true,
+      value: { status: 'approved' },
+    });
+    expect(await listGrantedSubscriptions(ctx, manager)).toMatchObject({
+      ok: true,
+      value: { items: [{ id: accountId }] },
+    });
+    // Repeating it while storage still fails changes nothing more and says so again.
+    await expect(decideAccessRequest(ctx, consoleUser(), requested.value.id, { approve: true })).rejects.toBeInstanceOf(
+      AuditWriteError,
+    );
+    await db.prepare('DROP TRIGGER fail_delete').run();
+    // Denying an approved intent is a replay; only the same approval finishes it, and only once.
+    expect(await decideAccessRequest(ctx, consoleUser(), requested.value.id, { approve: false })).toEqual({
+      ok: false,
+      error: 'already_decided',
+    });
+    expect(await decideAccessRequest(ctx, manager, requested.value.id, { approve: true })).toMatchObject({
+      ok: false,
+      error: 'separation_of_duties',
+    });
+    expect(await decideAccessRequest(ctx, consoleUser(), requested.value.id, { approve: true })).toMatchObject({
+      ok: true,
+      value: { deleted: true, grants: [], intent: { status: 'approved' } },
+    });
+    expect(await listGrantedSubscriptions(ctx, manager)).toMatchObject({ ok: true, value: { items: [] } });
+    expect(await decideAccessRequest(ctx, consoleUser(), requested.value.id, { approve: true })).toEqual({
+      ok: false,
+      error: 'already_decided',
+    });
+    const actions = (await auditRows(db))
+      .filter((row) => row.outcome === 'success')
+      .map((row) => [row.action, JSON.parse(row.detail ?? '{}').intentId]);
+    expect(actions.filter(([action]) => action === 'gateway.subscription.consent.approve').length).toBe(2);
+    expect(actions.filter(([action]) => action === 'gateway.subscription.account.delete')).toEqual([
+      ['gateway.subscription.account.delete', requested.value.id],
+    ]);
+  });
+
   it('binds every statement to the owner and stays within D1’s bound-value limit', async () => {
     const seen = { maxBound: 0 };
     const inner = openNodeSqlite();
@@ -873,6 +1013,15 @@ describe('subscription access', () => {
     await linkSubscriptionBinding(ctx, consoleUser(), binding.id, accountId);
     if (decided.ok) await revokeSubscriptionGrant(ctx, agent(), decided.value.grants[0]?.id ?? '');
     await revokeSubscriptionClient(ctx, consoleUser(), 'agent-client');
+    await diagnoseSubscription(ctx, agent(), accountId);
+    const manager = person('cli-client', [SCOPES.subscriptionsManage, SCOPES.subscriptionsRead]);
+    await grantRead(ctx, accountId, manager);
+    const disconnect = await requestDisconnect(ctx, manager, accountId);
+    if (!disconnect.ok) throw new Error(disconnect.error);
+    expect(await decideAccessRequest(ctx, consoleUser(), disconnect.value.id, { approve: true })).toMatchObject({
+      ok: true,
+      value: { deleted: true },
+    });
     await deleteSubscriptionAccount(ctx, consoleUser(), accountId);
     const own = [...new Set(statements)].filter((sql) => /subscription_/.test(sql));
     expect(own.length).toBeGreaterThan(15);

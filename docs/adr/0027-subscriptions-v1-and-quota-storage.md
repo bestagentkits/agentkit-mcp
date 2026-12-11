@@ -3,10 +3,11 @@
 Status: accepted for the first slice (#74 of epic #73). The decisions below were made on 2026-12-11
 by the owner-directed autonomous run that implemented #74, within the epic's stated boundaries; the
 owner may revise them before grants (#75), ingestion (#76) or tools (#77) build on them. The scopes
-and the access service came with the [addendum](#addendum-grants-consent-and-revocation-75); the
-only route so far is the device pairing and ingestion API of the
-[#76 addendum](#device-pairing-ingestion-and-refresh-76); no MCP tool or resource exists yet, and
-`SUBSCRIPTIONS_ENABLED` is off by default.
+and the access service came with the [grants addendum](#addendum-grants-consent-and-revocation-75),
+the device pairing and ingestion API with the [#76 addendum](#device-pairing-ingestion-and-refresh-76),
+and the six MCP tools and `/api/v1/subscriptions` with the
+[tools addendum](#addendum-mcp-tools-and-management-api-77); everything is behind
+`SUBSCRIPTIONS_ENABLED`, off by default.
 
 ## Context
 
@@ -159,7 +160,8 @@ start of a build that has the migration creates them again, empty.
 
 - Snapshot size enforcement at the transport and the device binding grant landed with #76
   ([addendum](#device-pairing-ingestion-and-refresh-76)); the read view's MCP and REST shapes,
-  pagination and `max_age_seconds` are #77's.
+  pagination and `maxAgeSeconds` landed with #77
+  ([tools addendum](#addendum-mcp-tools-and-management-api-77)).
 - Account deletion landed with #75 (addendum below). The removal of a last managed credential
   follows the epic's revocation sequence once a gateway adapter stores one (#79 onwards); none is
   stored today.
@@ -172,8 +174,9 @@ Tests: [`snapshot-fixtures.test.ts`](../../packages/core/test/subscriptions/snap
 ## Addendum: grants, consent and revocation (#75)
 
 Decided on 2026-12-11 by the owner-directed autonomous run that implemented #75, within the epic's
-boundaries. Still nothing is served: no route, tool or resource calls the service yet (#77 and #78
-add them), and the scopes are advertised only with `SUBSCRIPTIONS_ENABLED`.
+boundaries. The scopes are advertised only with `SUBSCRIPTIONS_ENABLED`; the tools and routes that
+call the service came with the [tools addendum](#addendum-mcp-tools-and-management-api-77) (#77),
+the decision surface with #78.
 
 1. **Four scopes, deny by default** ([`scopes.ts`](../../packages/core/src/auth/scopes.ts)).
    `subscriptions:read` (list granted accounts, read their stored quota), `subscriptions:refresh`
@@ -389,4 +392,104 @@ direct gateway polling (`sourceKind: gateway`) is #79's and has no refresh sourc
 
 Tests: [`device-grants.test.ts`](../../packages/core/test/subscriptions/device-grants.test.ts),
 [`gateway-subscription-devices.test.ts`](../../packages/core/test/gateway/gateway-subscription-devices.test.ts),
+[`openapi.test.ts`](../../packages/core/test/openapi.test.ts).
+
+## Addendum: MCP tools and management API (#77)
+
+Decided on 2026-12-11 by the owner-directed autonomous run that implemented #77, within the epic's
+boundaries. Sources: [`subscription-tools.ts`](../../packages/core/src/modules/gateway/subscription-tools.ts),
+[`rest-subscriptions.ts`](../../packages/core/src/modules/gateway/rest-subscriptions.ts) and
+[`subscription-surface.ts`](../../packages/core/src/modules/gateway/subscription-surface.ts), which
+both share; the contract is the [auth contract](../auth-contract.md#subscriptions-subscriptions_enabled)
+and [`openapi.yaml`](../openapi.yaml) (tag `subscriptions`).
+
+1. **Six tools, one REST twin each, one service.** `subscription_list`, `subscription_usage`,
+   `subscription_refresh`, `subscription_diagnose`, `subscription_connect` and
+   `subscription_disconnect`, and `/api/v1/subscriptions` (list, `usage`, `refresh`,
+   `{accountId}/diagnosis`, `intents`, `intents/{intentId}`, `{accountId}/disconnect`). Both run
+   the same operations, which call only `subscription-access.ts`; no surface reads the store.
+   Inputs are validated by one set of zod schemas, so a query, a body and a tool argument accept
+   exactly the same values.
+2. **Gated discovery.** With the flag off no tool is registered and every route answers
+   `404 subscriptions_disabled` without reading the token. With it on, each tool is registered per
+   request only for a caller holding its scope (`read`: list and usage; `refresh`; `diagnose`;
+   `manage`: disconnect; any of them: connect), so the capability document lists each tool with its
+   scope. The routes are mounted ahead of the management API, after the device routes of #76, with
+   their own gate: a bearer token for this resource, no `mcp:manage`, and holding `mcp:invoke`
+   refuses nothing, because asking the owner is how an agent reaches them and every decision stays
+   on the trusted surface. The POST routes (`refresh`, `intents`, `{accountId}/disconnect`) count
+   against the owner's `api_mutation` limit like every other change route.
+3. **Reads are cached reads.** `subscription_usage` reads stored snapshots only, for up to 10 named
+   accounts or a page of the granted ones (`limit` 1 to 10, `offset`, `nextOffset`; not both),
+   with `maxAgeSeconds` 1 to 86400 (default 600) and optional `groups` and `workspace` filters
+   applied to the service's answer. `subscription_list` pages up to 100. Each account costs four
+   queries (grant, account, samples, audit), so a full call with the token check and the gateway
+   load stays under the 50 D1 queries of one Workers Free invocation; a statement-counting test
+   holds both usage and refresh to that budget at their caps.
+4. **Partial failures.** A multi-account call answers each account it cannot serve in `errors`
+   (`not_found`, `internal_error`, or another refusal of that account alone such as `conflict`)
+   next to the others' results; a refusal of the caller (`subscriptions_disabled`,
+   `principal_not_allowed`, `insufficient_scope`, `invalid_request`) answers the whole call, as
+   does `refresh_unavailable`. Every service refusal maps to one public code and
+   HTTP status (`SUBSCRIPTION_ERRORS`, listed in `API_ERROR_CODES` and the auth contract), and
+   `AuditWriteError` to `503 audit_unavailable` (a tool error of that code on MCP).
+5. **Refresh goes through a port.** `subscription_refresh` covers at most 5 accounts, authorizes
+   each with `authorizeAccount(..., 'refresh')` and then calls `SubscriptionRefreshPort`
+   ([`refresh-port.ts`](../../packages/core/src/subscriptions/refresh-port.ts)). With the flag on
+   the gateway context always holds one: #76's device refresh (`refreshPort` in
+   [`refresh.ts`](../../packages/core/src/subscriptions/refresh.ts)) unless the host's
+   `subscriptionRefresh` option supplies another. It calls the core `openRefreshRequest`, which
+   authorizes nothing again, and maps its answer: no linked binding is `unsupported` with no row
+   written; a new request is `requested`, or `offline` (with `retryAfterSeconds`) when no paired
+   device polled recently; an open or answered request returned again is `coalesced`; one that
+   closed unanswered while its backoff runs is `rate_limited` (with `retryAfterSeconds`); a
+   `conflict` throws and becomes that account's `internal_error`. A host without a port answers
+   the whole call `refresh_unavailable`. Never figures, never a wait for a device.
+6. **Manage calls only ask.** `subscription_connect` creates a `grant` intent (or `connect`, with
+   `subscriptions:manage`) and `subscription_disconnect` a new `disconnect` intent; neither changes
+   anything until the owner decides on the trusted page `{origin}/console/subscriptions/intents/{intentId}`
+   (`confirmationUrl`, served by #78). A 2026-07-28 client that declares URL elicitation gets an
+   `input_required` result with one URL elicitation (`confirmation`) and a `requestState` sealed
+   by the keyring to the owner and naming the tool and intent; its retry follows the intent through
+   `getAccessRequest` (so only the same client and session can), asks again while it is pending
+   unless the person declined in the client, and answers the decision once made. Every other client
+   gets the intent and `confirmationUrl` to open in a browser and follows with `intentId` (or
+   `GET /subscriptions/intents/{intentId}`). `confirmationUrl` is null once the intent is decided.
+7. **Disconnect is a consent intent too.** `requestDisconnect` creates a `disconnect` intent that
+   names one of the owner's accounts, asks for no access and has the same expiry, caps and
+   binding as any intent (`requestAccess` refuses that kind). Only a person (`user`) asks, and only
+   for an account on which its client and session hold a grant of any access: any other id is the
+   same `not_found` as a missing one, so the request reveals nothing, not even the provider, about
+   an account the client was never granted. Approving it on the trusted surface commits the
+   decision and then deletes the account as `deleteSubscriptionAccount` does, each batch with its
+   own durable record (`consent.approve`, then `account.delete` naming the intent); it writes no
+   grant. If the deletion's batch fails, the decision stands and the service throws
+   `DisconnectIncompleteError` (an `AuditWriteError` with `applied` true); approving the same
+   intent again finds it approved with its account in place and finishes the deletion, and once
+   the account is gone a repeat answers `already_decided`. Rejected: one batch for the decision and
+   the deletion, which would fold the deletion's own record into the decision's.
+8. **Wiring.** `deciderClientIds` is `CONSOLE_OAUTH_CLIENT_ID`, which `SUBSCRIPTIONS_ENABLED`
+   requires at startup (#76), so no deployment with the flag on decides by the token-shape rule
+   alone: a manage-only token of any other client, the `ak` CLI's included, is
+   `separation_of_duties`. No separate dashboard client exists yet. `gatewayOrigins` is the origin
+   of `MCP_RESOURCE_URL`, so an intent may carry a redirect target on this gateway's own `https`
+   origin or a loopback address.
+
+What #78 builds on this: the console page at `/console/subscriptions/intents/{intentId}`, which
+reviews (`reviewAccessRequest`) and decides (`decideAccessRequest`) an intent of any kind, shows
+the requesting client, the access asked for and, for `disconnect`, what deletion removes, then
+redirects only to a stored target that passes `validRedirectUri` again; plus the decider REST
+routes the console proxies (review, decide, link, unlink, delete, revoke) and their entries in
+`CONSOLE_CHANGES`.
+
+Gaps: until #78 serves the console page at `confirmationUrl` and the decider routes, nothing can
+decide an intent, so `subscription_connect` and `subscription_disconnect` (and their REST twins)
+create intents that expire undecided; turn the flag on only with #78.
+
+Rollback: nothing migrates. Turning the flag off removes every tool and route. An older build reads
+a stored `disconnect` intent as an intent asking for no access: deciding it there grants nothing and
+deletes nothing, and a pending one expires.
+
+Tests: [`gateway-subscriptions.test.ts`](../../packages/core/test/gateway/gateway-subscriptions.test.ts),
+[`subscription-access.test.ts`](../../packages/core/test/subscriptions/subscription-access.test.ts),
 [`openapi.test.ts`](../../packages/core/test/openapi.test.ts).

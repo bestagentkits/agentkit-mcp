@@ -1,4 +1,4 @@
-import { type AuditEvent, type AuditSink, durableCommit } from '../audit/audit.js';
+import { type AuditEvent, type AuditSink, AuditWriteError, durableCommit } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { hasScope, SCOPES, type Scope, SUBSCRIPTION_SCOPES } from '../auth/scopes.js';
 import type { SqlDatabase } from '../store/sql.js';
@@ -19,7 +19,10 @@ import {
   getActiveGrant,
   hasActiveGrant,
   linkBinding,
+  listBindings,
+  listClientGrants,
   listGrantedAccounts,
+  MAX_PAGE,
   type Page,
   readUsage,
   revokeClientGrants,
@@ -328,6 +331,8 @@ export async function requestAccess(
   if (!Array.isArray(request.access as unknown) || request.access.some((item) => !Object.hasOwn(ACCESS_SCOPES, item))) {
     return deny('invalid_request', { field: 'access' });
   }
+  // A disconnect names an account and asks for no access: requestDisconnect.
+  if (request.kind === 'disconnect') return deny('invalid_request', { field: 'kind' });
   const scopes = [
     ...new Set([
       ...request.access.map((item) => ACCESS_SCOPES[item]),
@@ -360,6 +365,85 @@ export async function requestAccess(
   } catch (error) {
     return invalid(error);
   }
+}
+
+/**
+ * A client asks its owner to disconnect (delete) one of their accounts: a single-use `disconnect`
+ * intent with the same binding, expiry and caps as {@link requestAccess}, which needs a person
+ * (`user`, never `delegated`) holding `subscriptions:manage` and grants nothing. The account is
+ * deleted only when the owner approves the intent from a trusted surface ({@link decideAccessRequest}).
+ * The caller's client and session must hold an active grant on the account, of any access: an
+ * account it holds none on, another owner's and a missing id are one `not_found`, so the request
+ * says nothing (not even the provider) about an account the client was never granted.
+ */
+export async function requestDisconnect(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+  accountId: string,
+  options: { redirectUri?: string | null } = {},
+): Promise<AccessResult<SubscriptionIntent>> {
+  const action = 'intent.create';
+  const denied = gate(ctx, principal, [SCOPES.subscriptionsManage], true);
+  if (denied || !principal) return refuse(ctx, principal, action, denied ?? deny('principal_not_allowed'), accountId);
+  const owner = principal.subject;
+  try {
+    const held = await listClientGrants(ctx.db, owner, {
+      accountId,
+      clientId: principal.clientId,
+      sessionId: sessionOf(principal),
+    });
+    const account = held.length > 0 ? await getAccount(ctx.db, owner, accountId) : null;
+    if (!account) return refuse(ctx, principal, action, deny('not_found'), accountId);
+    const created = await createIntent(
+      ctx.db,
+      owner,
+      {
+        kind: 'disconnect',
+        clientId: principal.clientId,
+        sessionId: sessionOf(principal),
+        provider: account.provider,
+        accountId,
+        access: [],
+        deviceId: null,
+        redirectUri: options.redirectUri ?? null,
+      },
+      ctx.now(),
+      durableCommit(ctx.db, ctx.audit, principal, { action: `gateway.subscription.${action}`, outcome: 'success' }),
+      ctx.gatewayOrigins ?? [],
+    );
+    if (!created.ok) return refuse(ctx, principal, action, deny(created.error), accountId);
+    return { ok: true, value: publicIntent(created.intent) };
+  } catch (error) {
+    return invalid(error);
+  }
+}
+
+/** One account's binding and source health, for a caller whose client holds a `diagnose` grant on it. */
+export interface SubscriptionDiagnosis {
+  account: SubscriptionAccount;
+  /** The bindings (devices or gateway sources) linked to the account, oldest first, at most {@link MAX_PAGE}. */
+  bindings: SubscriptionBinding[];
+  /** True when the account has more bindings than were returned. */
+  truncated: boolean;
+}
+
+/**
+ * Binding and source health of one account (`subscriptions:diagnose` and a `diagnose` grant):
+ * each linked binding's integration, source kind, status, generation and last observation times.
+ * Never a figure, an identity digest or a device's local detail; never contacts a device or provider.
+ */
+export async function diagnoseSubscription(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+  accountId: string,
+): Promise<AccessResult<SubscriptionDiagnosis>> {
+  const authorized = await authorizeAccount(ctx, principal, accountId, 'diagnose');
+  if (!authorized.ok || !principal) return authorized as AccessResult<never>;
+  const page = await listBindings(ctx.db, principal.subject, { accountId, limit: MAX_PAGE });
+  return {
+    ok: true,
+    value: { account: authorized.value, bindings: page.items, truncated: page.nextOffset !== null },
+  };
 }
 
 /**
@@ -398,17 +482,37 @@ export async function reviewAccessRequest(
 }
 
 /**
+ * An approved `disconnect` intent whose account deletion could not be committed: the approval and
+ * its record are stored, the account is not deleted. `applied` is true because the decision
+ * changed; approving the same intent again finishes the deletion ({@link decideAccessRequest}).
+ */
+export class DisconnectIncompleteError extends AuditWriteError {
+  override name = 'DisconnectIncompleteError';
+  constructor(readonly intentId: string) {
+    super(true);
+    this.message =
+      'The disconnect was approved, but the account could not be deleted with its audit record; approve the intent again to finish it';
+  }
+}
+
+/**
  * The owner approves or denies an intent, once, on a trusted surface. Approving grants the
  * requesting client exactly the access it asked for on the intent's account, or on the account the
  * owner chooses when the intent names none. Deciding a replayed, expired or another owner's intent
  * grants nothing.
+ *
+ * Approving a `disconnect` intent deletes its account after the decision commits, in a second batch
+ * with its own durable record (`account.delete`, naming the intent). When that batch fails the
+ * decision stands and this throws {@link DisconnectIncompleteError}; approving the same intent again
+ * finds it approved with its account still there and finishes the deletion, so the retry is
+ * idempotent: once the account is gone it answers `already_decided`, as any replay does.
  */
 export async function decideAccessRequest(
   ctx: SubscriptionAccessContext,
   decider: Principal | undefined,
   intentId: string,
   decision: { approve: boolean; accountId?: string | null },
-): Promise<AccessResult<{ intent: SubscriptionIntent; grants: SubscriptionGrant[] }>> {
+): Promise<AccessResult<{ intent: SubscriptionIntent; grants: SubscriptionGrant[]; deleted?: boolean }>> {
   const action = decision.approve ? 'consent.approve' : 'consent.deny';
   const denied = deciderGate(ctx, decider);
   if (denied || !decider) return refuse(ctx, decider, action, denied ?? deny('principal_not_allowed'), intentId);
@@ -417,6 +521,12 @@ export async function decideAccessRequest(
   const intent = await getIntent(ctx.db, owner, intentId, now);
   if (!intent) return refuse(ctx, decider, action, deny('not_found'), intentId);
   if (intent.clientId === decider.clientId) return refuse(ctx, decider, action, deny('self_approval'), intentId);
+  if (decision.approve && intent.kind === 'disconnect' && intent.status === 'approved' && intent.accountId) {
+    // A disconnect approved earlier whose deletion did not commit: finish it.
+    const deleted = await deleteDisconnected(ctx, decider, intent.accountId, intentId, now);
+    if (!deleted) return refuse(ctx, decider, action, deny('already_decided'), intentId);
+    return { ok: true, value: { intent: publicIntent(intent), grants: [], deleted } };
+  }
   const decided = await decideIntent(
     ctx.db,
     owner,
@@ -430,7 +540,43 @@ export async function decideAccessRequest(
     }),
   );
   if (!decided.ok) return refuse(ctx, decider, action, deny(decided.error), intentId);
-  return { ok: true, value: { intent: publicIntent(decided.intent), grants: decided.grants } };
+  const value = { intent: publicIntent(decided.intent), grants: decided.grants };
+  if (!decision.approve || decided.intent.kind !== 'disconnect' || decided.intent.accountId === null) {
+    return { ok: true, value };
+  }
+  // An approved disconnect deletes the account in a second batch with its own durable record. When
+  // that batch fails the intent stays approved and the account stays until the decision is repeated.
+  // `deleted` is false when the account was already gone.
+  let deleted: boolean;
+  try {
+    deleted = await deleteDisconnected(ctx, decider, decided.intent.accountId, intentId, now);
+  } catch (error) {
+    if (error instanceof AuditWriteError) throw new DisconnectIncompleteError(intentId);
+    throw error;
+  }
+  return { ok: true, value: { ...value, deleted } };
+}
+
+/** Delete the account of an approved disconnect intent with its durable record naming the intent. */
+function deleteDisconnected(
+  ctx: SubscriptionAccessContext,
+  decider: Principal,
+  accountId: string,
+  intentId: string,
+  now: number,
+): Promise<boolean> {
+  return deleteAccount(
+    ctx.db,
+    decider.subject,
+    accountId,
+    now,
+    durableCommit(ctx.db, ctx.audit, decider, {
+      action: 'gateway.subscription.account.delete',
+      outcome: 'success',
+      target: accountId,
+      detail: { intentId },
+    }),
+  );
 }
 
 /**

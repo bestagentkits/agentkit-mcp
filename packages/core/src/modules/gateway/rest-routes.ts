@@ -21,6 +21,7 @@ import { registerObservabilityRoutes } from './rest-observability.js';
 import { registerProfileRoutes } from './rest-profiles.js';
 import { registerSkillLibraryRoutes } from './rest-skills.js';
 import { registerSubscriptionDeviceRoutes } from './rest-subscription-devices.js';
+import { registerSubscriptionRoutes } from './rest-subscriptions.js';
 import { registerToolRoutes } from './rest-tools.js';
 import { touchServiceTenant } from './service-tenants.js';
 
@@ -28,7 +29,8 @@ import { touchServiceTenant } from './service-tenants.js';
  * The JSON management API under `/api/v1`. Every route needs a valid Bearer token for this
  * resource with `mcp:manage`, and acts only on the token subject's own rows. Changes (any method
  * but GET) also need a token without `mcp:invoke`. The read-only diagnostics under
- * `/api/v1/observability` have their own `observability:read` gate and are mounted first.
+ * `/api/v1/observability` have their own `observability:read` gate and are mounted first, as are
+ * the subscription routes under `/api/v1/subscriptions` (`SUBSCRIPTIONS_ENABLED`).
  */
 export function registerGatewayRoutes(
   app: Hono,
@@ -109,6 +111,9 @@ export function registerGatewayRoutes(
   // Ahead of the management API, whose gate would otherwise demand mcp:manage for these routes.
   registerObservabilityRoutes(app, services, load, retention);
   // Device pairing and snapshot ingestion take a person's device token, not a management token.
+  // Registered before the subscription API, whose middleware must not also gate `/devices/*`.
   registerSubscriptionDeviceRoutes(app, services, load);
+  // The subscription API has its own gate too: the access service checks each call's scope and grant.
+  registerSubscriptionRoutes(app, services, load);
   app.route('/api/v1', api);
 }
