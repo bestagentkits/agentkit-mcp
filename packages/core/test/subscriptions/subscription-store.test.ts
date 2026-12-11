@@ -717,6 +717,30 @@ describe('subscription store: identity, retention and ordering', () => {
     expect((await getAccount(db, OWNER, accountId))?.plan).toBe('plus');
   });
 
+  it('keeps the plan from unknown and error observations and lets them hold no newer plan back', async () => {
+    const db = await freshDb();
+    const key = digest('acct');
+    const a = await registerBinding(db, OWNER, device('dev-a', key), T0);
+    const b = await registerBinding(db, OWNER, device('dev-b', key), T0);
+    const accountId = a.accountId ?? '';
+    const plan = async () => (await getAccount(db, OWNER, accountId))?.plan;
+    // A: ok, pro at 10:00.
+    expect((await recordSnapshot(db, OWNER, a.id, 1, keyed(key, T0, weekly(1), { plan: 'pro' }), T0)).ok).toBe(true);
+    expect(await plan()).toBe('pro');
+    // A: error, free at 10:10 records its status and leaves the plan.
+    const failed = keyed(key, T0 + 10 * MINUTE, [], { status: 'error', pools: [], plan: 'free' });
+    expect((await recordSnapshot(db, OWNER, a.id, 1, failed, T0 + 10 * MINUTE)).ok).toBe(true);
+    expect(await plan()).toBe('pro');
+    // B: ok, plus observed at 10:05 is newer than A's last plan (10:00), so it wins.
+    const plus = keyed(key, T0 + 5 * MINUTE, weekly(1), { plan: 'plus' });
+    expect((await recordSnapshot(db, OWNER, b.id, 1, plus, T0 + 11 * MINUTE)).ok).toBe(true);
+    expect(await plan()).toBe('plus');
+    // An unknown observation does not set the plan either.
+    const unknown = keyed(key, T0 + 12 * MINUTE, [], { status: 'unknown', pools: [], plan: 'team' });
+    expect((await recordSnapshot(db, OWNER, b.id, 1, unknown, T0 + 12 * MINUTE)).ok).toBe(true);
+    expect(await plan()).toBe('plus');
+  });
+
   it('falls back to the default page for limits and offsets that are not finite numbers', async () => {
     const db = await freshDb();
     await createAccount(db, OWNER, { provider: 'codex' }, T0);

@@ -363,7 +363,7 @@ async function applyLink(
         .prepare(
           `UPDATE subscription_bindings SET account_id = ?, status = ?, integration = ?, source_kind = ?,
              identity_key = ?, generation = generation + 1, last_status = NULL, last_observed_at = NULL,
-             last_received_at = NULL, last_write = NULL, updated_at = ?
+             last_received_at = NULL, plan_observed_at = NULL, last_write = NULL, updated_at = ?
            WHERE owner = ? AND id = ? AND generation = ? RETURNING ${BINDING_COLUMNS}`,
         )
         .bind(
@@ -580,8 +580,9 @@ export type RecordResult =
  * identity (the snapshot's `accountKey` equals the binding's registered identity, and the linked
  * account's when that account has one), the observation is at most {@link MAX_CLOCK_SKEW_SECONDS}
  * after `receivedAt` (`skew`), and newer than the last one it stored (a retry of the same observation
- * is `stale` and changes nothing). The account's plan follows its newest observation, not the last
- * arrival. Two reads and one batch of five statements, whatever the snapshot's size.
+ * is `stale` and changes nothing). The account's plan follows its newest observation that names one,
+ * not the last arrival; `unknown` and `error` never set it and never hold it back. Two reads and one
+ * batch of five statements, whatever the snapshot's size.
  */
 export async function recordSnapshot(
   db: SqlDatabase,
@@ -625,6 +626,8 @@ export async function recordSnapshot(
   const accountId = binding.account_id;
   const replaces = snapshotReplaces(snapshot.status);
   const stored = replaces === 'none' ? [] : snapshot.pools;
+  // `unknown` and `error` do not state the plan: they leave it and the time it was observed.
+  const plan = replaces === 'none' ? null : snapshot.plan;
   const write = crypto.randomUUID();
   const token = `EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND id = ? AND last_write = ?)`;
   const pools = JSON.stringify(
@@ -651,7 +654,7 @@ export async function recordSnapshot(
       db
         .prepare(
           `UPDATE subscription_bindings SET last_status = ?, last_observed_at = ?, last_received_at = ?, last_write = ?,
-             updated_at = ?
+             plan_observed_at = CASE WHEN ? IS NULL THEN plan_observed_at ELSE ? END, updated_at = ?
            WHERE owner = ? AND id = ? AND generation = ? AND status = 'linked' AND account_id = ? AND provider = ?
              AND source_kind = ? AND integration = ? AND identity_key IS ?
              AND (last_observed_at IS NULL OR last_observed_at < ?)`,
@@ -661,6 +664,8 @@ export async function recordSnapshot(
           observedAt,
           receivedAt,
           write,
+          plan,
+          observedAt,
           receivedAt,
           owner,
           bindingId,
@@ -716,15 +721,16 @@ export async function recordSnapshot(
           bindingId,
           write,
         ),
-      // The plan follows the account's newest observation: an older one that arrives late, from
-      // another binding, leaves the plan a newer observation set.
+      // The plan follows the account's newest observation that stated one: an older one that arrives
+      // late, from another binding, leaves the plan a newer one set. An `unknown` or `error` observation
+      // neither sets the plan nor advances `plan_observed_at`, so it cannot hold one back.
       db
         .prepare(
           `UPDATE subscription_accounts SET plan = COALESCE(?, plan), updated_at = ? WHERE owner = ? AND id = ? AND ${token}
              AND NOT EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND account_id = ? AND status = 'linked'
-               AND last_observed_at > ?)`,
+               AND plan_observed_at > ?)`,
         )
-        .bind(snapshot.plan, receivedAt, owner, accountId, owner, bindingId, write, owner, accountId, observedAt),
+        .bind(plan, receivedAt, owner, accountId, owner, bindingId, write, owner, accountId, observedAt),
     ],
     {
       detail: { bindingId, accountId, generation, pools: stored.length },

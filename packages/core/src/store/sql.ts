@@ -1045,6 +1045,7 @@ export const MIGRATIONS: readonly Migration[] = [
         last_status TEXT,
         last_observed_at INTEGER,
         last_received_at INTEGER,
+        plan_observed_at INTEGER,
         last_write TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,

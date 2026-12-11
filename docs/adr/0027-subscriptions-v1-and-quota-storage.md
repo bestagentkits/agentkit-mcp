@@ -74,10 +74,12 @@ accounts, devices, pools and grants apart. This ADR fixes both before any of the
    in [`snapshot.ts`](../../packages/core/src/subscriptions/snapshot.ts)): `ok` and `unsupported`
    are complete reports and replace them all; `partial` replaces the samples of the pools it names
    and keeps the rest; `unknown` and `error` mean the source could not observe, so they keep every
-   earlier sample, store none of the pools they carry and only record the binding's last status and
-   times. A failed observation therefore never erases the last good figures: they stay, with their
-   own observation time, and read as `stale` and then `expired`, as the epic requires ("offline or
-   failed: stale or unknown").
+   earlier sample, store none of the pools they carry, leave the account's plan alone and only record
+   the binding's last status and times. A failed observation therefore never erases the last good
+   figures: they stay, with their own observation time, and read as `stale` and then `expired`, as
+   the epic requires ("offline or failed: stale or unknown"). Because `unsupported` erases them, it
+   is a definitive answer: the integration cannot report this provider or plan at all. A reporter
+   sends a transient or unexplained failure to read the quota as `error`, never as `unsupported`.
 8. **Storage: migration `0029_subscriptions`** ([`sql.ts`](../../packages/core/src/store/sql.ts),
    [`subscription-store.ts`](../../packages/core/src/subscriptions/subscription-store.ts)). Five
    tables, each keyed by `owner` first: `subscription_accounts` (provider, optional identity digest,
@@ -87,7 +89,7 @@ accounts, devices, pools and grants apart. This ADR fixes both before any of the
    (account, client, `read`, `refresh` or `diagnose`, revocation time). Every statement binds the
    owner, and every table reference in a statement (joins and subqueries included) is bound to it,
    so another owner's id reads as not found. Lists travel as one JSON parameter through
-   `json_each`, so no statement binds more than 14 values whatever the snapshot holds (D1 refuses
+   `json_each`, so no statement binds more than 16 values whatever the snapshot holds (D1 refuses
    over 100), and a snapshot write is two reads and one batch of five statements. Nothing runs on
    the scheduled path.
 9. **Linking.** A binding whose reporter sends a stable identity digest is linked to the owner's
@@ -111,9 +113,12 @@ accounts, devices, pools and grants apart. This ADR fixes both before any of the
     reporter pin its figures. The write is guarded by a token the binding update sets, and that
     update re-checks the generation, link, provider, source kind, integration and identity, so a
     concurrent change between the read and the batch leaves the whole batch without effect. The
-    account's plan follows its newest observation: a snapshot sets it only when no other linked
-    binding of the account has observed later, so an older observation that arrives late does not
-    overwrite a newer plan.
+    account's plan follows its newest observation that names one: a snapshot sets it only when no
+    other linked binding of the account has observed a plan later, so an older observation that
+    arrives late does not overwrite a newer plan. Each binding keeps the time it last stated a plan
+    (`plan_observed_at`) apart from its last observation, and `unknown` and `error` advance neither
+    that time nor the plan, so a failed report can neither change the plan nor hold back a newer one
+    from another device.
 11. **Grants are stored, not yet enforced.** Granting the same access twice returns the existing
     grant; revoking keeps the row with its revocation time. Enforcing the owner, client and account
     intersection on every read, the scopes `subscriptions:read`, `:refresh`, `:manage` and

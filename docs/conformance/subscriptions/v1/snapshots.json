@@ -25,7 +25,8 @@
     "a window repeating the kind and durationSeconds of an earlier window of its pool is duplicate at its own path; a pool repeating the workspace and group of an earlier pool is duplicate at its own path",
     "after all pools: status ok or partial with no pool, or unsupported with any pool, is inconsistent at /pools",
     "the document never names its owner: the owner is the authenticated principal that submits or reads it",
-    "the gateway refuses (skew, not a document code) a snapshot whose observedAt is more than maxClockSkewSeconds after the time it received it; a reporter should not send one"
+    "the gateway refuses (skew, not a document code) a snapshot whose observedAt is more than maxClockSkewSeconds after the time it received it; a reporter should not send one",
+    "unsupported is a definitive statement that the integration cannot report this provider or plan; the gateway replaces every earlier window of the binding with it. A transient or unexplained failure to read the quota is error, never unsupported, so the last good windows are kept"
   ],
   "mergeRules": [
     "each sample is a valid document, the binding that submitted it and the time the gateway received it",

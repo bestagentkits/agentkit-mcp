@@ -29,4 +29,4 @@ A change to a fixture is a contract change: record its new sha256 below and tell
 
 | File             | sha256                                                             |
 | ---------------- | ------------------------------------------------------------------ |
-| `snapshots.json` | `d5eca995a7b4ab98bc44c0b8bc17c88aef795cccac97fe75badde98571d3d5f9` |
+| `snapshots.json` | `e49fac7c3870dcb2d09f29f33bee1370e5254e66ef6cb06080e6250709297af0` |
