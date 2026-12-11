@@ -63,9 +63,15 @@ integration `opencode_go_usage`), without an account identity (OpenCode answers 
    `sealData` under the purpose `subscription-gateway-credential`, with the owner and the row id as
    additional data, so a sealed key opens only for that owner and that row and never as an upstream
    credential or a sealed flow. A key written under an older keyring key is sealed again under the
-   current one on its next read, as upstream credentials are. The row references its own binding
-   (source kind `gateway`, device id `gw-<source id>`), linked to the owner's chosen account of
-   provider `opencode_go`; at most one source per account and 10 per owner.
+   current one on its next read, as upstream credentials are; that write, like every outcome a
+   refresh stores on the row, is a compare-and-swap on the envelope the refresh opened
+   (`key_id`, `iv`, `ciphertext`), so a rotation that commits while a refresh waits on OpenCode keeps
+   its new key and the old key is never written back. The row stores the owner's chosen account of
+   provider `opencode_go` (`account_id`, unique per owner: at most one source per account, two racing
+   creates store one key and the other removes its own binding again) and references its own
+   binding (source kind `gateway`, device id `gw-<source id>`), linked to that account; at most 10
+   sources per owner. The `gw-` device-id prefix is reserved: a device pairing, registration or
+   link plan that names it is refused, so no device can take over a gateway binding.
 6. **Check before storing.** Create and rotate read the usage endpoint with the new key first; a
    key OpenCode refuses (401 `credential_rejected`, 403 `no_subscription`), a redirect or an
    unavailable provider stores nothing and, for a rotation, leaves the old key in place.
@@ -80,22 +86,33 @@ integration `opencode_go_usage`), without an account identity (OpenCode answers 
    mapped exactly as the CLI maps it: rolling to `five_hour` (18000 s), weekly to `weekly`
    (604800 s), monthly to `monthly` (no fixed duration), used and remaining percentages rounded to
    three decimals, `exhausted` at 0 remaining, `limited` for a `rate-limited` meter, `ok` otherwise;
-   a meter without a percent is left out. It passes the same validator and `recordSnapshot` as a
+   a meter without a percent is left out, and a reset time is kept only when it is strict RFC 3339
+   (`T`, `Z` or `±HH:MM`, Go's range checks), the shape the CLI's `time.Parse(time.RFC3339Nano, …)`
+   accepts, so both readers agree on odd input. It passes the same validator and `recordSnapshot` as a
    device's, so it merges with device readings of the same account (newest observation wins per
    window) and is refused at a stale generation. A provider failure is stored as an `error` report,
    which keeps the last good figures and lets them age to stale (ADR 0027 decision 7).
-9. **Rotation renews the binding.** After the new key is sealed the binding starts a new
-   generation (`renewBinding`): the old key's readings are deleted and a reading still in flight
-   with the old key is refused (`generation_mismatch`).
-10. **Deletion wipes first and retries cleanup.** Deleting commits, with its durable audit record,
+9. **The source, not its binding, owns the key's lifecycle.** The owner can still unlink the `gw-`
+   binding (or link it to another account) from the Devices tables like any binding; that only
+   decides whether readings are stored. The source stays listed and counted for the account it was
+   stored for (`bindingStatus` says it is not linked, and the console panel says so and offers
+   Delete), a refresh answers `409 device_not_linked` without contacting OpenCode while the binding
+   does not report for that account, and reconnecting the binding resumes readings. This keeps one
+   lifecycle for the key (create, rotate, delete on the source) instead of a special case in the
+   shared binding routes, which blocking Unlink for gateway bindings would need.
+10. **Rotation renews the binding.** After the new key is sealed the binding starts a new
+    generation (`renewBinding`): the old key's readings are deleted and a reading still in flight
+    with the old key is refused (`generation_mismatch`).
+11. **Deletion wipes first and retries cleanup.** Deleting commits, with its durable audit record,
     an update that sets the row to `deleting` and clears the sealed key in the same statement. A
     second batch deletes the binding's samples, the binding and the row. If that batch fails the
     answer is `503 cleanup_incomplete`, the row lists as `deleting` without key material, it is
-    never read again, and deleting again finishes the cleanup. Deleting the account deletes its
-    sources in the account's own batch (ADR 0027's open item on the last managed credential).
+    never read again, and deleting again finishes the cleanup. Deleting the account deletes the
+    sources stored for it, linked or not, with their `gw-` bindings and those bindings' samples, in
+    the account's own batch (ADR 0027's open item on the last managed credential).
     OpenCode documents no revocation API, so the answer carries `providerRevoked: false` and the
     console tells the person to revoke the key in the OpenCode console.
-11. **Redaction.** The key is never returned, logged, audited or put in an error. Audit records
+12. **Redaction.** The key is never returned, logged, audited or put in an error. Audit records
     carry the source, binding and account ids, the reason code and the provider's HTTP status only;
     the response body of the provider is never stored or echoed. A test drives every path (create,
     refusals by status, redirect, a network error whose message names the key, a malformed key,
@@ -107,13 +124,19 @@ integration `opencode_go_usage`), without an account identity (OpenCode answers 
 - The key is only as safe as `DATA_ENCRYPTION_KEYS`. Keep the keyring in a secret store
   (`DATA_ENCRYPTION_KEYS_FILE` for a Docker secret, a Wrangler secret on Workers), never in the
   repository or the image, and back it up with the database: a database without its keyring holds
-  keys nobody can open, and a refresh then answers `provider_unavailable` until the owner rotates in
-  a new key.
+  keys nobody can open, and a refresh then answers `provider_unavailable` (also stored as the
+  source's last result) until the owner rotates in a new key.
 - Rotate the keyring by adding a new key id and setting `DATA_ENCRYPTION_KEY_ID` to it; keep the old
   key until every row has been read once (each refresh re-seals under the current key), then remove
   it.
 - Prefer a dedicated OpenCode key for the gateway, so revoking it in the OpenCode console stops the
   gateway without touching the keys your coding tools use.
+- Deleting a source, or rotating its key, removes the old ciphertext from the live row only. SQLite
+  without `secure_delete` keeps it in free pages until they are reused, and D1 Time Travel keeps
+  the database's earlier states for its restore window (30 days on paid plans), so a restored or
+  forensically read copy still holds the old ciphertext, and it still opens while the keyring key
+  that sealed it exists. Revoking the key in the OpenCode console is the real end of its life;
+  retiring the keyring key after every row was re-sealed narrows what an old copy can open.
 - To stop using the feature: delete each source on the console (and revoke its key in the OpenCode
   console), then unset `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED`. Unsetting the flag alone keeps
   stored keys sealed and unused; deleting them still works.
@@ -143,7 +166,7 @@ used instead. Revisit if AK Vault gains a recurring, scoped grant for a named se
 
 ## Rollback
 
-Migration `0035_subscription_gateway_credentials` creates one table and one index and changes no
+Migration `0035_subscription_gateway_credentials` creates one table and two indexes and changes no
 existing one, so an older build ignores them. Turning the feature off is unsetting
 `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED`. An operator who wants the data gone deletes each source
 first (so the bindings and readings go too), then may drop `subscription_gateway_credentials` and
@@ -153,8 +176,11 @@ which the owner can unlink.
 ## Gaps
 
 - Hosted enablement needs OpenCode's written approval; none is on record.
-- A failed create between linking the binding and storing the key leaves a linked `gw-` binding with
-  no writer and no key; the owner can unlink it.
+- A create that fails between linking the binding and storing the key (a storage error, not the
+  lost race, which cleans up) leaves a linked `gw-` binding with no writer and no key; the owner can
+  unlink it.
+- Old ciphertext outlives deletion and rotation in SQLite free pages and D1 Time Travel (see
+  self-hosted key management); the gateway does not turn on `secure_delete`.
 - OpenCode Go Teams service account keys are not covered by Go Teams per the docs; the gateway
   treats every key alike and relies on OpenCode's 403 to refuse one without a Go subscription.
 

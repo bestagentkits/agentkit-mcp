@@ -120,6 +120,7 @@ export interface Env {
   DECISION_RERANK_ENABLED?: string;
   /** `true` turns on the subscription quota feature: the `subscription_*` tools, `/api/v1/subscriptions` and the device pairing API (needs `MODULES=gateway` and `CONSOLE_OAUTH_CLIENT_ID`); off when unset. */
   SUBSCRIPTIONS_ENABLED?: string;
+  /** `true` lets owners store an OpenCode Go API key on the console so the gateway reads its quota on request (needs `SUBSCRIPTIONS_ENABLED`; only on a gateway the subscriber runs for themselves, see ADR 0029); off when unset. */
   SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED?: string;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
