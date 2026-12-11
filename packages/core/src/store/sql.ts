@@ -1240,7 +1240,8 @@ export const MIGRATIONS: readonly Migration[] = [
     // alerts are one row per condition fingerprint (open or resolved, with recovery); costs are what
     // the owner says they pay, kept apart from provider-reported figures. Keyed by owner, written only
     // behind `SUBSCRIPTIONS_ENABLED`, on snapshot submission and owner calls, never on the scheduled
-    // path; retention is pruned on those writes. Additive and idempotent.
+    // path; retention is pruned on those writes, and alert reads evaluate at most once a minute per
+    // owner (`alerts_evaluated_at`). Additive and idempotent.
     statements: [
       `CREATE TABLE IF NOT EXISTS subscription_history_settings (
         owner TEXT NOT NULL PRIMARY KEY,
@@ -1250,7 +1251,8 @@ export const MIGRATIONS: readonly Migration[] = [
         retention_days INTEGER NOT NULL,
         low_quota_percent INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        alerts_evaluated_at INTEGER
       )`,
       `CREATE TABLE IF NOT EXISTS subscription_history_samples (
         owner TEXT NOT NULL,

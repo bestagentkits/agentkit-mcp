@@ -13078,7 +13078,7 @@ paths:
       tags:
         - subscription-owner
       summary: "The owner turns quota history or alerts on or off and sets the retention and low-quota threshold; turning one off deletes what it kept"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes). A body that changes nothing (empty, or the stored values) writes and records nothing and answers the current settings."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -13267,7 +13267,7 @@ paths:
       operationId: getOwnerSubscriptionHistory
       tags:
         - subscription-owner
-      summary: "One account's provider-reported quota history in 15-minute buckets, beside the owner-entered cost and the (unavailable) local estimate"
+      summary: "One account's provider-reported quota history in 15-minute buckets (a coarser step over a long period), beside the owner-entered cost and the (unavailable) local estimate"
       description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Samples carry only allowlisted window fields: no device, binding, integration, identity digest or exact observation time. Empty while history is off."
       security:
         - bearerAuth:
@@ -13451,7 +13451,7 @@ paths:
       tags:
         - subscription-owner
       summary: "The owner's deduplicated quota alerts (low quota, window reset, stale device, reconnect needed), evaluated from stored state on read"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. One alert per condition: it resolves as `recovered` when the condition ends and re-opens when it returns. Evaluated only here, never on the scheduled path; empty with `enabled: false` while alerts are off."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. One alert per condition: it resolves when the condition ends (`reset` when a low window's period ended, `removed` when its binding was unlinked or revoked, `recovered` otherwise) and re-opens, counting the return, when it comes back after `recovered`. Evaluated only here, at most once a minute per owner (a read in between lists what is stored, and a settings change makes the next read evaluate), never on the scheduled path; empty with `enabled: false` while alerts are off."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -23781,11 +23781,15 @@ components:
                   - points
                 additionalProperties: false
               description: "Empty while history is off"
+            stepSeconds:
+              type: integer
+              description: "Seconds between two points of a series: 900 up to 240 buckets, coarser for a longer period (the latest reading of each step); 0 while history is off"
             truncated:
               type: boolean
               description: "True when the oldest samples of the period were left out"
           required:
             - series
+            - stepSeconds
             - truncated
           additionalProperties: false
           description: "Provider-reported windows, as the owner's devices observed them"
@@ -23967,12 +23971,15 @@ components:
               resolution:
                 anyOf:
                   - type: string
-                    const: recovered
+                    enum:
+                      - recovered
+                      - reset
+                      - removed
                   - type: "null"
-                description: "`recovered` once the condition ended"
+                description: "Why it ended: `reset` when the low window's period ended, `removed` when its binding was unlinked or revoked, `recovered` otherwise"
               reopenCount:
                 type: integer
-                description: "Times the condition came back after recovering"
+                description: "Times the condition came back after `recovered`; a new period or a new link starts afresh"
             required:
               - id
               - rule

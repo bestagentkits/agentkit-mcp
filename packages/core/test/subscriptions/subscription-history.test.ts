@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { effectiveScopes, type Principal } from '../../src/auth/principal.js';
 import { SCOPES } from '../../src/auth/scopes.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, MIGRATIONS, type SqlDatabase } from '../../src/store/sql.js';
+import { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement, type SqlValue } from '../../src/store/sql.js';
 import {
   type DeviceGrant,
   decideDevicePairing,
@@ -14,8 +14,11 @@ import {
 import {
   bucketOf,
   HISTORY_BUCKET_SECONDS,
-  historyStatements,
-  MAX_HISTORY_ROWS_PER_ACCOUNT,
+  historyPruneStatement,
+  historyStatement,
+  MAX_HISTORY_POINTS_PER_SERIES,
+  MAX_HISTORY_PRUNE_ROWS,
+  readHistory,
   settingsStatements,
 } from '../../src/subscriptions/history-store.js';
 import {
@@ -27,6 +30,7 @@ import {
   updateOwnerHistorySettings,
 } from '../../src/subscriptions/owner-history.js';
 import {
+  ALERT_EVALUATION_INTERVAL_MS,
   type AlertRow,
   evaluateAlerts,
   MAX_ALERT_WRITES,
@@ -35,7 +39,7 @@ import {
 } from '../../src/subscriptions/quota-alerts.js';
 import { ACCOUNT_KEY_PREFIX, validateSnapshot } from '../../src/subscriptions/snapshot.js';
 import type { SubscriptionAccessContext } from '../../src/subscriptions/subscription-access.js';
-import { deleteSubscriptionAccount } from '../../src/subscriptions/subscription-access.js';
+import { deleteSubscriptionAccount, unlinkSubscriptionBinding } from '../../src/subscriptions/subscription-access.js';
 import { getBinding } from '../../src/subscriptions/subscription-store.js';
 import { d1Shaped, unscopedReferences } from './sql-checks.js';
 
@@ -147,8 +151,8 @@ async function accountOf(env: Env, grant: DeviceGrant): Promise<string> {
   return (await getBinding(env.db, OWNER, grant.bindingId ?? ''))?.accountId ?? '';
 }
 
-async function history(env: Env, accountId: string, who: Principal = owner()) {
-  const read = await readOwnerAccountHistory(env.ctx, who, accountId);
+async function history(env: Env, accountId: string, who: Principal = owner(), days?: number) {
+  const read = await readOwnerAccountHistory(env.ctx, who, accountId, days === undefined ? {} : { days });
   if (!read.ok) throw new Error(`history refused: ${read.error}`);
   return read.value;
 }
@@ -190,7 +194,7 @@ describe('quota history: opt-in', () => {
     expect(await submit(env, who, grant, { observedAt: T0 })).toMatchObject({ ok: true });
     expect(await rows(env.db, 'subscription_history_samples')).toEqual([]);
     const read = await history(env, await accountOf(env, grant));
-    expect(read.providerReported).toEqual({ series: [], truncated: false });
+    expect(read.providerReported).toEqual({ series: [], stepSeconds: 0, truncated: false });
     const alerts = await listOwnerAlerts(env.ctx, owner());
     expect(alerts).toEqual({ ok: true, value: { enabled: false, alerts: [], nextOffset: null } });
     expect(await rows(env.db, 'subscription_alerts')).toEqual([]);
@@ -241,6 +245,28 @@ describe('quota history: opt-in', () => {
       .all<{ detail: string }>();
     expect(audit.results).toHaveLength(1);
     expect(JSON.parse(audit.results[0]?.detail ?? '{}')).toMatchObject({ historyEnabled: true, retentionDays: 7 });
+  });
+
+  it('writes and records nothing for a change that changes nothing', async () => {
+    const env = await setup();
+    const auditCount = async () =>
+      (
+        await env.db
+          .prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action = 'gateway.subscription.history.settings'")
+          .first<{ n: number }>()
+      )?.n;
+    // The defaults, never set: nothing is stored.
+    expect(await updateOwnerHistorySettings(env.ctx, owner(), {})).toMatchObject({
+      ok: true,
+      value: { updatedAt: null },
+    });
+    expect(await rows(env.db, 'subscription_history_settings')).toEqual([]);
+    await enable(env);
+    const stored = await readOwnerHistorySettings(env.ctx, owner());
+    env.clock.now += HOUR;
+    expect(await updateOwnerHistorySettings(env.ctx, owner(), {})).toEqual(stored);
+    expect(await updateOwnerHistorySettings(env.ctx, owner(), { historyEnabled: true })).toEqual(stored);
+    expect(await auditCount()).toBe(1);
   });
 });
 
@@ -326,7 +352,76 @@ describe('quota history: recording', () => {
     // A later bucket adds one point.
     env.clock.now = T0 + HISTORY_BUCKET_SECONDS * SECOND + MINUTE;
     expect(await submit(env, second, b, { observedAt: env.clock.now, remaining: 60 })).toMatchObject({ ok: true });
-    expect((await history(env, await accountOf(env, a))).providerReported.series[0]?.points).toHaveLength(2);
+    expect((await history(env, await accountOf(env, a), owner(), 1)).providerReported.series[0]?.points).toHaveLength(
+      2,
+    );
+  });
+
+  it('keeps one period when devices report its reset time a second or so apart', async () => {
+    const env = await setup();
+    await enable(env);
+    const first = device('ak-cli-1');
+    const second = device('ak-cli-2');
+    const a = await pair(env, first, 'dev-a');
+    const b = await pair(env, second, 'dev-b');
+    // Reset times derived from "resets in N seconds" drift by a second between readings.
+    const reset = RESET + 20 * SECOND;
+    expect(await submit(env, first, a, { observedAt: T0, remaining: 70, resetAt: reset })).toMatchObject({ ok: true });
+    expect(
+      await submit(env, second, b, { observedAt: T0 + SECOND, remaining: 69, resetAt: reset + SECOND }),
+    ).toMatchObject({ ok: true });
+    env.clock.now = T0 + HISTORY_BUCKET_SECONDS * SECOND;
+    expect(
+      await submit(env, first, a, { observedAt: env.clock.now, remaining: 60, resetAt: reset - SECOND }),
+    ).toMatchObject({ ok: true });
+    const stored = await rows(env.db, 'subscription_history_samples');
+    expect(stored).toHaveLength(2);
+    expect(new Set(stored.map((row) => row.period_reset_at))).toEqual(new Set([RESET]));
+    const points = (await history(env, await accountOf(env, a), owner(), 1)).providerReported.series[0]?.points ?? [];
+    expect(points.map((point) => point.periodResetAt)).toEqual([
+      new Date(RESET).toISOString(),
+      new Date(RESET).toISOString(),
+    ]);
+  });
+
+  it('never refuses a submission because its history write failed, and logs no value', async () => {
+    const env = await setup();
+    await enable(env);
+    const who = device();
+    const grant = await pair(env, who, 'dev-a');
+    // A database that fails every batch touching the history samples, and nothing else.
+    const sqlOf = new WeakMap<SqlStatement, string>();
+    const track = (statement: SqlStatement, sql: string): SqlStatement => {
+      sqlOf.set(statement, sql);
+      const bind = statement.bind.bind(statement);
+      statement.bind = (...values: SqlValue[]) => track(bind(...values), sql);
+      return statement;
+    };
+    const failing: SqlDatabase = {
+      prepare: (sql) => track(env.db.prepare(sql), sql),
+      batch: async (list) => {
+        if (list.some((statement) => sqlOf.get(statement)?.includes('subscription_history_samples'))) {
+          throw new Error(`injected failure remaining 37 ${KEY_A}`);
+        }
+        return env.db.batch(list);
+      },
+    };
+    const failEnv = { ...env, db: failing, ctx: { ...env.ctx, db: failing } };
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await submit(failEnv, who, grant, { observedAt: T0, remaining: 37 })).toMatchObject({ ok: true });
+      const lines = logged.mock.calls.map((call) => String(call[0]));
+      const line = lines.find((text) => text.includes('history_write_failed'));
+      expect(line).toBeDefined();
+      for (const secret of ['remaining', KEY_A, 'injected', grant.bindingId ?? 'missing', 'dev-a']) {
+        expect(line).not.toContain(secret);
+      }
+    } finally {
+      logged.mockRestore();
+    }
+    // The snapshot is stored; only its history sample is missing.
+    expect(await rows(env.db, 'subscription_window_samples')).toMatchObject([{ remaining_percent: 37 }]);
+    expect(await rows(env.db, 'subscription_history_samples')).toEqual([]);
   });
 
   it('keeps the last reading before a reset and the first after it, even within one bucket', async () => {
@@ -392,30 +487,88 @@ describe('quota history: retention and deletion', () => {
     expect(await rows(env.db, 'subscription_history_samples')).toHaveLength(1);
   });
 
-  it('caps the samples one account keeps, deleting the oldest buckets on write', async () => {
+  it('keeps the whole retention for an account with three windows, and reads all of it', async () => {
     const env = await setup();
     const db = env.db;
     await db.batch(
       settingsStatements(
         db,
         OWNER,
-        { historyEnabled: true, alertsEnabled: false, retentionDays: 90, lowQuotaPercent: 10 },
+        { historyEnabled: true, alertsEnabled: false, retentionDays: 30, lowQuotaPercent: 10 },
         T0,
       ),
     );
     const snapshot = (observedAt: number) =>
-      validateSnapshot(JSON.parse(snapshotText({ observedAt, groups: ['g1', 'g2', 'g3', 'g4', 'g5'] })));
-    const buckets = Math.ceil(MAX_HISTORY_ROWS_PER_ACCOUNT / 5) + 3;
+      validateSnapshot(JSON.parse(snapshotText({ observedAt, groups: ['g1', 'g2', 'g3'] })));
+    // Every 15-minute bucket of 30 days fills, as a device polling every minute fills it.
+    const buckets = (30 * DAY) / (HISTORY_BUCKET_SECONDS * SECOND);
+    const start = T0 - 30 * DAY + HISTORY_BUCKET_SECONDS * SECOND;
+    const now = start + (buckets - 1) * HISTORY_BUCKET_SECONDS * SECOND;
     for (let i = 0; i < buckets; i += 1) {
-      const observedAt = T0 - (buckets - i) * HISTORY_BUCKET_SECONDS * SECOND;
-      await db.batch(historyStatements(db, OWNER, 'sa_x', snapshot(observedAt), T0));
+      const at = start + i * HISTORY_BUCKET_SECONDS * SECOND;
+      const insert = historyStatement(db, OWNER, 'sa_x', snapshot(at));
+      if (!insert) throw new Error('no history statement');
+      await db.batch([insert, historyPruneStatement(db, OWNER, at)]);
     }
     const { count } = (await db
       .prepare('SELECT COUNT(*) AS count FROM subscription_history_samples WHERE owner = ?')
       .bind(OWNER)
       .first<{ count: number }>()) ?? { count: 0 };
-    expect(count).toBeLessThanOrEqual(MAX_HISTORY_ROWS_PER_ACCOUNT + 5);
-    expect(count).toBeGreaterThanOrEqual(MAX_HISTORY_ROWS_PER_ACCOUNT);
+    expect(count).toBe(buckets * 3);
+    const answered = await readHistory(db, OWNER, 'sa_x', now, 30);
+    expect(answered.truncated).toBe(false);
+    expect(answered.series).toHaveLength(3);
+    for (const series of answered.series) {
+      expect(series.points.length).toBeLessThanOrEqual(MAX_HISTORY_POINTS_PER_SERIES);
+      // The oldest point is within one step of the start of the retention: all 30 days are answered.
+      expect(Date.parse(series.points[0]?.at ?? '')).toBeLessThan(now - 30 * DAY + answered.stepSeconds * SECOND * 2);
+      expect(series.points[series.points.length - 1]?.at).toBe(new Date(now).toISOString());
+    }
+  });
+
+  it('prunes by age only after a write that added a sample, a bounded number of rows at a time', async () => {
+    const env = await setup();
+    await enable(env, { retentionDays: 1 });
+    const statements: string[] = [];
+    const recording: SqlDatabase = {
+      prepare: (sql) => {
+        statements.push(sql);
+        return env.db.prepare(sql);
+      },
+      batch: (list) => env.db.batch(list),
+    };
+    const recEnv = { ...env, db: recording, ctx: { ...env.ctx, db: recording } };
+    const who = device();
+    const grant = await pair(env, who, 'dev-a');
+    const prunes = () => statements.filter((sql) => /DELETE FROM subscription_history_samples/.test(sql)).length;
+    expect(await submit(recEnv, who, grant, { observedAt: env.clock.now })).toMatchObject({ ok: true });
+    expect(prunes()).toBe(1);
+    // A second reading in the same bucket adds nothing, so nothing is pruned.
+    expect(await submit(recEnv, who, grant, { observedAt: env.clock.now })).toMatchObject({ ok: true });
+    expect(prunes()).toBe(1);
+    // A backlog older than the retention is cleared a bounded batch at a time.
+    const old = T0 - 10 * DAY;
+    const backlog = MAX_HISTORY_PRUNE_ROWS + 20;
+    for (let i = 0; i < backlog; i += 1) {
+      const insert = historyStatement(
+        env.db,
+        OWNER,
+        'sa_old',
+        validateSnapshot(JSON.parse(snapshotText({ observedAt: old + i * HISTORY_BUCKET_SECONDS * SECOND }))),
+      );
+      if (insert) await env.db.batch([insert]);
+    }
+    const count = async () =>
+      (
+        await env.db
+          .prepare("SELECT COUNT(*) AS n FROM subscription_history_samples WHERE account_id = 'sa_old'")
+          .first<{ n: number }>()
+      )?.n;
+    expect(await count()).toBe(backlog);
+    await env.db.batch([historyPruneStatement(env.db, OWNER, env.clock.now)]);
+    expect(await count()).toBe(20);
+    await env.db.batch([historyPruneStatement(env.db, OWNER, env.clock.now)]);
+    expect(await count()).toBe(0);
   });
 
   it('deletes on request, on opt-out and with the account, with its audit record', async () => {
@@ -507,7 +660,9 @@ describe('subscription cost', () => {
 });
 
 describe('quota alerts', () => {
+  /** Lists the alerts a minute later, so this read evaluates (reads evaluate at most once a minute). */
   async function alerts(env: Env, status: 'open' | 'resolved' | 'all' = 'all') {
+    env.clock.now += ALERT_EVALUATION_INTERVAL_MS;
     const listed = await listOwnerAlerts(env.ctx, owner(), { status });
     if (!listed.ok) throw new Error(`alerts refused: ${listed.error}`);
     return listed.value.alerts;
@@ -569,10 +724,93 @@ describe('quota alerts', () => {
     expect(await alerts(env, 'open')).toMatchObject([{ rule: 'low_quota' }]);
     env.clock.now = reset;
     expect(await alerts(env, 'open')).toMatchObject([{ rule: 'window_reset', severity: 'info' }]);
-    expect(await alerts(env, 'resolved')).toMatchObject([{ rule: 'low_quota', resolution: 'recovered' }]);
-    env.clock.now = reset + MINUTE;
+    // The low window's period ended: that is a reset, not a recovery.
+    expect(await alerts(env, 'resolved')).toMatchObject([{ rule: 'low_quota', resolution: 'reset' }]);
     await submit(env, who, grant, { observedAt: env.clock.now, remaining: 100, resetAt: reset + 7 * DAY });
     expect(await alerts(env, 'open')).toEqual([]);
+    expect(await alerts(env, 'resolved')).toMatchObject([
+      { rule: 'window_reset', resolution: 'recovered' },
+      { rule: 'low_quota', resolution: 'reset' },
+    ]);
+  });
+
+  it('starts a low-quota alert afresh in a new period, never counting it as a return', async () => {
+    const env = await setup();
+    await enable(env);
+    const who = device();
+    const grant = await pair(env, who, 'dev-a');
+    const reset = T0 + HOUR;
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 5, resetAt: reset });
+    const [first] = await alerts(env, 'open');
+    // Read straight into the next period, still low, without an evaluation at the reset.
+    env.clock.now = reset + MINUTE;
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 4, resetAt: reset + 7 * DAY });
+    const [renewed] = await alerts(env, 'open');
+    expect(renewed).toMatchObject({ id: first?.id, rule: 'low_quota', reopenCount: 0 });
+    expect(Date.parse(renewed?.firstSeenAt ?? '')).toBeGreaterThan(Date.parse(first?.firstSeenAt ?? ''));
+    // Through a reset seen in between: the reset closes it, the next low period opens it afresh.
+    const next = reset + 7 * DAY;
+    // A reading just before that period ends keeps the device from going stale.
+    env.clock.now = next - 2 * MINUTE;
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 4, resetAt: next });
+    env.clock.now = next;
+    expect(await alerts(env, 'open')).toMatchObject([{ rule: 'window_reset' }]);
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 3, resetAt: next + 7 * DAY });
+    expect(await alerts(env, 'open')).toMatchObject([{ id: first?.id, rule: 'low_quota', reopenCount: 0 }]);
+  });
+
+  it('resolves a device alert as removed when its binding is unlinked', async () => {
+    const env = await setup();
+    await enable(env);
+    const who = device();
+    const grant = await pair(env, who, 'dev-a');
+    await submit(env, who, grant, { observedAt: env.clock.now, status: 'error' });
+    expect(await alerts(env, 'open')).toMatchObject([{ rule: 'reconnect_needed', bindingId: grant.bindingId }]);
+    expect((await unlinkSubscriptionBinding(env.ctx, owner(), grant.bindingId ?? '')).ok).toBe(true);
+    expect(await alerts(env, 'open')).toEqual([]);
+    expect(await alerts(env, 'resolved')).toMatchObject([{ rule: 'reconnect_needed', resolution: 'removed' }]);
+  });
+
+  it("moves a binding's alert to the account it is linked to now", async () => {
+    const env = await setup();
+    await enable(env);
+    const who = device();
+    const grant = await pair(env, who, 'dev-a');
+    const accountId = await accountOf(env, grant);
+    await submit(env, who, grant, { observedAt: env.clock.now, status: 'error' });
+    expect(await alerts(env, 'open')).toMatchObject([{ rule: 'reconnect_needed', accountId }]);
+    // As if the binding had been relinked from another account: the alert row still names that one.
+    await env.db.prepare("UPDATE subscription_alerts SET account_id = 'sa_previous' WHERE owner = ?").bind(OWNER).run();
+    expect(await alerts(env, 'open')).toMatchObject([{ rule: 'reconnect_needed', accountId }]);
+    await env.db
+      .prepare(
+        "UPDATE subscription_alerts SET account_id = 'sa_previous', status = 'resolved', resolution = 'recovered' WHERE owner = ?",
+      )
+      .bind(OWNER)
+      .run();
+    expect(await alerts(env, 'open')).toMatchObject([{ rule: 'reconnect_needed', accountId, reopenCount: 1 }]);
+  });
+
+  it('evaluates at most once a minute per owner, and at once after a settings change', async () => {
+    const env = await setup();
+    await enable(env);
+    const who = device();
+    const grant = await pair(env, who, 'dev-a');
+    const list = async () => {
+      const listed = await listOwnerAlerts(env.ctx, owner(), { status: 'open' });
+      if (!listed.ok) throw new Error(listed.error);
+      return listed.value.alerts;
+    };
+    expect(await list()).toEqual([]);
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 5 });
+    // Within the minute the read lists what is stored and writes nothing.
+    expect(await list()).toEqual([]);
+    expect(await rows(env.db, 'subscription_alerts')).toEqual([]);
+    env.clock.now += ALERT_EVALUATION_INTERVAL_MS;
+    expect(await list()).toMatchObject([{ rule: 'low_quota' }]);
+    // A threshold change takes effect on the next read.
+    await enable(env, { lowQuotaPercent: 2 });
+    expect(await list()).toEqual([]);
   });
 
   it('flags a device that stopped reporting or cannot observe, and clears it when it reports again', async () => {
@@ -613,8 +851,12 @@ describe('quota alerts', () => {
       reopen_count: 0,
     });
     const existing = [row('a', 'low_quota'), row('b', 'stale_device')];
-    expect(planAlertChanges(existing, [], T0, { samplesTruncated: true })).toEqual([{ op: 'resolve', id: 'b' }]);
-    expect(planAlertChanges(existing, [], T0, { bindingsTruncated: true })).toEqual([{ op: 'resolve', id: 'a' }]);
+    expect(planAlertChanges(existing, [], T0, { samplesTruncated: true })).toEqual([
+      { op: 'resolve', id: 'b', resolution: 'recovered' },
+    ]);
+    expect(planAlertChanges(existing, [], T0, { bindingsTruncated: true })).toEqual([
+      { op: 'resolve', id: 'a', resolution: 'recovered' },
+    ]);
     const many = Array.from({ length: MAX_ALERT_WRITES + 10 }, (_, i) => ({
       fingerprint: `stale_device:sb_${i}`,
       rule: 'stale_device' as const,

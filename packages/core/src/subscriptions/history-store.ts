@@ -22,10 +22,12 @@ import { newSubscriptionId } from './subscription-store.js';
  * retry adds nothing. A reset inside a bucket starts a new period, so the last reading before the
  * reset and the first after it are both kept.
  *
- * Retention is enforced on the write path and on reads, never on the scheduled path: every history
- * write deletes the owner's samples older than the retention and the account's samples beyond
- * {@link MAX_HISTORY_ROWS_PER_ACCOUNT}, and reads ignore anything older than the retention.
- * Statements bind the owner and a constant number of values.
+ * Retention is enforced on the write path and on reads, never on the scheduled path: a history
+ * write that added a sample deletes up to {@link MAX_HISTORY_PRUNE_ROWS} of the owner's samples
+ * older than the retention, and reads ignore anything older than the retention. Storage is bounded
+ * by age alone: at most {@link MAX_HISTORY_WINDOWS} windows per snapshot, one sample per window and
+ * bucket (two at a reset), for at most {@link MAX_RETENTION_DAYS} days. Statements bind the owner
+ * and a constant number of values.
  */
 
 /** Width of a history bucket: one sample per window, bucket and reset period. */
@@ -37,10 +39,14 @@ export const MAX_RETENTION_DAYS = 90;
 export const DEFAULT_LOW_QUOTA_PERCENT = 10;
 export const MIN_LOW_QUOTA_PERCENT = 1;
 export const MAX_LOW_QUOTA_PERCENT = 50;
-/** Samples kept per account: the oldest buckets beyond it are deleted on the next write. */
-export const MAX_HISTORY_ROWS_PER_ACCOUNT = 5000;
+/** Windows of one snapshot the history keeps, in the snapshot's order; the rest are not recorded. */
+export const MAX_HISTORY_WINDOWS = 16;
+/** Expired samples one write deletes; a longer backlog is cleared by the next writes. */
+export const MAX_HISTORY_PRUNE_ROWS = 500;
+/** Points one series of a history read carries at most: longer periods are read at a coarser step. */
+export const MAX_HISTORY_POINTS_PER_SERIES = 240;
 /** Samples one history read returns, newest kept when there are more. */
-export const MAX_HISTORY_READ_ROWS = 2000;
+export const MAX_HISTORY_READ_ROWS = 2 * MAX_HISTORY_POINTS_PER_SERIES * MAX_HISTORY_WINDOWS;
 /** The periods a subscription cost is stated for. */
 export const COST_PERIODS = ['monthly', 'yearly'] as const;
 export type CostPeriod = (typeof COST_PERIODS)[number];
@@ -77,25 +83,41 @@ interface SettingsRow {
   retention_days: number;
   low_quota_percent: number;
   updated_at: number;
+  alerts_evaluated_at: number | null;
 }
 
-/** The owner's history and alert settings; the defaults (both off) when the owner never set them. One query. */
-export async function getHistorySettings(db: SqlDatabase, owner: string): Promise<HistorySettings> {
+/**
+ * The owner's history and alert settings, the defaults (both off) when the owner never set them,
+ * and when their alerts were last evaluated (null when never, or since the settings last changed).
+ * One query.
+ */
+export async function loadHistorySettings(
+  db: SqlDatabase,
+  owner: string,
+): Promise<{ settings: HistorySettings; alertsEvaluatedAt: number | null }> {
   const row = await db
     .prepare(
-      `SELECT history_enabled, alerts_enabled, retention_days, low_quota_percent, updated_at
+      `SELECT history_enabled, alerts_enabled, retention_days, low_quota_percent, updated_at, alerts_evaluated_at
        FROM subscription_history_settings WHERE owner = ?`,
     )
     .bind(owner)
     .first<SettingsRow>();
-  if (!row) return { ...DEFAULT_HISTORY_SETTINGS };
+  if (!row) return { settings: { ...DEFAULT_HISTORY_SETTINGS }, alertsEvaluatedAt: null };
   return {
-    historyEnabled: row.history_enabled === 1,
-    alertsEnabled: row.alerts_enabled === 1,
-    retentionDays: row.retention_days,
-    lowQuotaPercent: row.low_quota_percent,
-    updatedAt: iso(row.updated_at),
+    settings: {
+      historyEnabled: row.history_enabled === 1,
+      alertsEnabled: row.alerts_enabled === 1,
+      retentionDays: row.retention_days,
+      lowQuotaPercent: row.low_quota_percent,
+      updatedAt: iso(row.updated_at),
+    },
+    alertsEvaluatedAt: row.alerts_evaluated_at,
   };
+}
+
+/** The owner's history and alert settings; the defaults (both off) when the owner never set them. One query. */
+export async function getHistorySettings(db: SqlDatabase, owner: string): Promise<HistorySettings> {
+  return (await loadHistorySettings(db, owner)).settings;
 }
 
 const whole = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max;
@@ -115,8 +137,8 @@ export function invalidSettingsField(patch: HistorySettingsPatch): string | null
 }
 
 /**
- * The statements that store `next` as the owner's settings: an upsert, and the deletions the change
- * implies. Turning history off deletes every stored sample; turning alerts off deletes every alert;
+ * The statements that store `next` as the owner's settings: an upsert, which also makes the next
+ * alert read evaluate, and the deletions the change implies. Turning history off deletes every stored sample; turning alerts off deletes every alert;
  * a shorter retention deletes the samples now outside it. Statement 0 is the upsert.
  */
 export function settingsStatements(
@@ -133,7 +155,8 @@ export function settingsStatements(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (owner) DO UPDATE SET history_enabled = excluded.history_enabled,
            alerts_enabled = excluded.alerts_enabled, retention_days = excluded.retention_days,
-           low_quota_percent = excluded.low_quota_percent, updated_at = excluded.updated_at`,
+           low_quota_percent = excluded.low_quota_percent, updated_at = excluded.updated_at,
+           alerts_evaluated_at = NULL`,
       )
       .bind(
         owner,
@@ -164,62 +187,80 @@ export function settingsStatements(
 /** The bucket an observation falls in: its time cut to {@link HISTORY_BUCKET_SECONDS}. */
 export const bucketOf = (ms: number) => Math.floor(ms / BUCKET_MS) * BUCKET_MS;
 
+const MINUTE_MS = 60_000;
 /**
- * The statements that add a stored snapshot to the owner's history, or none when the snapshot
- * stores no window (`unknown` and `error` keep the last figures and add nothing). Each statement
- * re-checks that the owner turned history on, so the write is a no-op while it is off, and the
- * pruning of the owner's samples beyond the retention and of the account's beyond
- * {@link MAX_HISTORY_ROWS_PER_ACCOUNT} rides on the same batch. Three statements at most.
+ * The period a reset time names, rounded to the minute: integrations that derive the reset time
+ * from a relative "resets in N seconds" report it a second or so apart from one reading to the next,
+ * and that jitter must not start a new period.
  */
-export function historyStatements(
+export const periodOf = (resetAt: string | null) =>
+  resetAt === null ? 0 : Math.round(Date.parse(resetAt) / MINUTE_MS) * MINUTE_MS;
+
+/**
+ * The step, in buckets, a read of `days` uses so one series carries at most
+ * {@link MAX_HISTORY_POINTS_PER_SERIES} points (steps align to the epoch, so a period may touch one
+ * more step than it spans): 1, every bucket, up to two and a half days.
+ */
+export const historyStepBuckets = (days: number) =>
+  Math.max(1, Math.ceil((days * DAY_MS) / BUCKET_MS / (MAX_HISTORY_POINTS_PER_SERIES - 1)));
+
+/**
+ * The statement that adds a stored snapshot to the owner's history, or null when the snapshot
+ * stores no window (`unknown` and `error` keep the last figures and add nothing). It re-checks that
+ * the owner turned history on, so the write is a no-op while it is off. Its change count says
+ * whether a new sample was added: only then is {@link historyPruneStatement} worth running.
+ */
+export function historyStatement(
   db: SqlDatabase,
   owner: string,
   accountId: string,
   snapshot: Pick<SubscriptionSnapshot, 'status' | 'observedAt' | 'pools' | 'source'>,
-  now: number,
-): SqlStatement[] {
-  if (snapshotReplaces(snapshot.status) === 'none') return [];
+): SqlStatement | null {
+  if (snapshotReplaces(snapshot.status) === 'none') return null;
   const bucket = bucketOf(Date.parse(snapshot.observedAt));
   // The allowlist: nothing else of the snapshot reaches the history.
-  const windows = snapshot.pools.flatMap((pool) =>
-    pool.windows.map((window) => ({
-      workspace: pool.workspace ?? '',
-      group: pool.group,
-      kind: window.kind,
-      duration: window.durationSeconds ?? 0,
-      period: window.resetAt === null ? 0 : Date.parse(window.resetAt),
-      used: window.usedPercent,
-      remaining: window.remainingPercent,
-      status: window.status,
-    })),
-  );
-  if (windows.length === 0) return [];
+  const windows = snapshot.pools
+    .flatMap((pool) =>
+      pool.windows.map((window) => ({
+        workspace: pool.workspace ?? '',
+        group: pool.group,
+        kind: window.kind,
+        duration: window.durationSeconds ?? 0,
+        period: periodOf(window.resetAt),
+        used: window.usedPercent,
+        remaining: window.remainingPercent,
+        status: window.status,
+      })),
+    )
+    .slice(0, MAX_HISTORY_WINDOWS);
+  if (windows.length === 0) return null;
   const enabled = 'EXISTS (SELECT 1 FROM subscription_history_settings WHERE owner = ? AND history_enabled = 1)';
-  return [
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO subscription_history_samples (owner, account_id, workspace, quota_group, kind,
-           duration_seconds, period_reset_at, bucket_at, used_percent, remaining_percent, status, source_kind)
-         SELECT ?, ?, json_extract(value, '$.workspace'), json_extract(value, '$.group'), json_extract(value, '$.kind'),
-           json_extract(value, '$.duration'), json_extract(value, '$.period'), ?, json_extract(value, '$.used'),
-           json_extract(value, '$.remaining'), json_extract(value, '$.status'), ?
-         FROM json_each(?) WHERE ${enabled}`,
-      )
-      .bind(owner, accountId, bucket, snapshot.source.kind, JSON.stringify(windows), owner),
-    db
-      .prepare(
-        `DELETE FROM subscription_history_samples WHERE owner = ? AND bucket_at < ? - ${DAY_MS} * COALESCE(
-           (SELECT retention_days FROM subscription_history_settings WHERE owner = ?), ${DEFAULT_RETENTION_DAYS})`,
-      )
-      .bind(owner, now, owner),
-    db
-      .prepare(
-        `DELETE FROM subscription_history_samples WHERE owner = ? AND account_id = ? AND bucket_at < (
-           SELECT bucket_at FROM subscription_history_samples WHERE owner = ? AND account_id = ?
-           ORDER BY bucket_at DESC LIMIT 1 OFFSET ?)`,
-      )
-      .bind(owner, accountId, owner, accountId, MAX_HISTORY_ROWS_PER_ACCOUNT),
-  ];
+  return db
+    .prepare(
+      `INSERT OR IGNORE INTO subscription_history_samples (owner, account_id, workspace, quota_group, kind,
+         duration_seconds, period_reset_at, bucket_at, used_percent, remaining_percent, status, source_kind)
+       SELECT ?, ?, json_extract(value, '$.workspace'), json_extract(value, '$.group'), json_extract(value, '$.kind'),
+         json_extract(value, '$.duration'), json_extract(value, '$.period'), ?, json_extract(value, '$.used'),
+         json_extract(value, '$.remaining'), json_extract(value, '$.status'), ?
+       FROM json_each(?) WHERE ${enabled}`,
+    )
+    .bind(owner, accountId, bucket, snapshot.source.kind, JSON.stringify(windows), owner);
+}
+
+/**
+ * Deletes up to {@link MAX_HISTORY_PRUNE_ROWS} of the owner's samples older than their retention,
+ * through the `(owner, bucket_at)` index. Run after a write that added a sample, so at most once per
+ * bucket and window, never on every submission.
+ */
+export function historyPruneStatement(db: SqlDatabase, owner: string, now: number): SqlStatement {
+  return db
+    .prepare(
+      `DELETE FROM subscription_history_samples WHERE owner = ? AND rowid IN (
+         SELECT rowid FROM subscription_history_samples WHERE owner = ? AND bucket_at < ? - ${DAY_MS} * COALESCE(
+           (SELECT retention_days FROM subscription_history_settings WHERE owner = ?), ${DEFAULT_RETENTION_DAYS})
+         LIMIT ${MAX_HISTORY_PRUNE_ROWS})`,
+    )
+    .bind(owner, owner, now, owner);
 }
 
 /** One stored point of a window's history. */
@@ -245,6 +286,8 @@ export interface HistorySeries {
 
 export interface AccountHistory {
   series: HistorySeries[];
+  /** Seconds between two points of a series: the latest reading of each step is kept. */
+  stepSeconds: number;
   /** True when more than {@link MAX_HISTORY_READ_ROWS} samples matched and the oldest were left out. */
   truncated: boolean;
 }
@@ -255,7 +298,7 @@ interface HistoryRow {
   kind: WindowKind;
   duration_seconds: number;
   period_reset_at: number;
-  bucket_at: number;
+  latest_at: number;
   used_percent: number | null;
   remaining_percent: number | null;
   status: WindowStatus;
@@ -263,23 +306,30 @@ interface HistoryRow {
 }
 
 /**
- * The account's history since `since` (ms, already bounded by the retention), one series per pool
- * window, oldest point first. One query of at most {@link MAX_HISTORY_READ_ROWS} rows, newest kept.
+ * The account's history over the last `days` before `now` (already bounded by the retention), one
+ * series per pool window, oldest point first. A period longer than
+ * {@link MAX_HISTORY_POINTS_PER_SERIES} buckets is read at a coarser step ({@link historyStepBuckets}),
+ * keeping the latest reading of each step and period, so the whole period is answered. One query
+ * of at most {@link MAX_HISTORY_READ_ROWS} rows, newest kept.
  */
 export async function readHistory(
   db: SqlDatabase,
   owner: string,
   accountId: string,
-  since: number,
+  now: number,
+  days: number,
 ): Promise<AccountHistory> {
+  const step = historyStepBuckets(days) * BUCKET_MS;
+  // SQLite answers the other columns of a MAX() group from the row holding the maximum.
   const { results } = await db
     .prepare(
-      `SELECT workspace, quota_group, kind, duration_seconds, period_reset_at, bucket_at, used_percent,
-         remaining_percent, status, source_kind
+      `SELECT workspace, quota_group, kind, duration_seconds, period_reset_at, MAX(bucket_at) AS latest_at,
+         used_percent, remaining_percent, status, source_kind
        FROM subscription_history_samples WHERE owner = ? AND account_id = ? AND bucket_at >= ?
-       ORDER BY bucket_at DESC, period_reset_at DESC LIMIT ?`,
+       GROUP BY workspace, quota_group, kind, duration_seconds, period_reset_at, bucket_at / CAST(? AS INTEGER)
+       ORDER BY latest_at DESC, period_reset_at DESC LIMIT ?`,
     )
-    .bind(owner, accountId, since, MAX_HISTORY_READ_ROWS + 1)
+    .bind(owner, accountId, now - days * DAY_MS, step, MAX_HISTORY_READ_ROWS + 1)
     .all<HistoryRow>();
   const truncated = results.length > MAX_HISTORY_READ_ROWS;
   const series = new Map<string, HistorySeries>();
@@ -297,7 +347,7 @@ export async function readHistory(
       series.set(key, entry);
     }
     entry.points.push({
-      at: iso(row.bucket_at),
+      at: iso(row.latest_at),
       periodResetAt: row.period_reset_at === 0 ? null : iso(row.period_reset_at),
       usedPercent: row.used_percent,
       remainingPercent: row.remaining_percent,
@@ -305,7 +355,7 @@ export async function readHistory(
       sourceKind: row.source_kind,
     });
   }
-  return { series: [...series.values()], truncated };
+  return { series: [...series.values()], stepSeconds: step / 1000, truncated };
 }
 
 /** Deletes the owner's history, of one account or of all. Statement 0 reports the rows deleted. */

@@ -3,7 +3,7 @@ import type { Principal } from '../auth/principal.js';
 import { SCOPES } from '../auth/scopes.js';
 import { logFailure } from '../observability/log-line.js';
 import { batchChanges, type SqlDatabase, type SqlStatement } from '../store/sql.js';
-import { historyStatements } from './history-store.js';
+import { historyPruneStatement, historyStatement } from './history-store.js';
 import { DEVICE_POLL_SECONDS, type RefreshDirective, refreshDirective } from './refresh.js';
 import {
   ACCOUNT_KEY,
@@ -486,9 +486,10 @@ async function activeGrant(
 
 /**
  * Adds an accepted snapshot to its owner's quota history (#80), when the owner turned history on:
- * one batch that inserts the allowlisted window fields and prunes what the retention and the
- * per-account cap leave out. The figures are already stored, so a failure here never refuses the
- * submission; it is logged without a value and the next reading fills the bucket.
+ * one statement that inserts the allowlisted window fields and, only when it added a sample (at most
+ * once per bucket and window), a second that prunes what the retention leaves out. The figures are
+ * already stored, so a failure here never refuses the submission; it is logged without a value and
+ * the next reading fills the bucket.
  */
 async function recordHistory(
   ctx: SubscriptionAccessContext,
@@ -498,10 +499,11 @@ async function recordHistory(
   now: number,
 ): Promise<void> {
   if (!accountId) return;
-  const statements = historyStatements(ctx.db, owner, accountId, snapshot, now);
-  if (statements.length === 0) return;
+  const insert = historyStatement(ctx.db, owner, accountId, snapshot);
+  if (!insert) return;
   try {
-    await ctx.db.batch(statements);
+    const [inserted] = await ctx.db.batch([insert]);
+    if (batchChanges(inserted) > 0) await ctx.db.batch([historyPruneStatement(ctx.db, owner, now)]);
   } catch (error) {
     logFailure('gateway.subscriptions', 'history_write_failed', error);
   }

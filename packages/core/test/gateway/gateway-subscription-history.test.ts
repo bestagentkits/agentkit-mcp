@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
-import { historyStatements } from '../../src/subscriptions/history-store.js';
+import { historyStatement } from '../../src/subscriptions/history-store.js';
+import { MAX_ALERT_WRITES } from '../../src/subscriptions/quota-alerts.js';
 import { ACCOUNT_KEY_PREFIX, validateSnapshot } from '../../src/subscriptions/snapshot.js';
 import { recordSnapshot, registerBinding } from '../../src/subscriptions/subscription-store.js';
 import {
@@ -66,7 +67,8 @@ async function reportedAccount(db: SqlDatabase, seed: string, remaining = 5) {
   });
   expect((await recordSnapshot(db, OWNER, binding.id, binding.generation, snapshot, T0)).ok).toBe(true);
   const accountId = binding.accountId as string;
-  await db.batch(historyStatements(db, OWNER, accountId, snapshot, T0));
+  const insert = historyStatement(db, OWNER, accountId, snapshot);
+  if (insert) await db.batch([insert]);
   return accountId;
 }
 
@@ -152,7 +154,7 @@ describe('subscription owner surface: quota history, alerts and cost', () => {
     expect(after.json.providerReported.series).toEqual([]);
   });
 
-  it('keeps an alert read and a history read inside the D1 query budget of one invocation', async () => {
+  it('keeps an alert read at its most writes and a history read inside the D1 query budget of one invocation', async () => {
     let counter: ReturnType<typeof countingDatabase>['counter'] | undefined;
     const h = await setup({
       wrapDb: (db) => {
@@ -165,13 +167,27 @@ describe('subscription owner surface: quota history, alerts and cost', () => {
       historyEnabled: true,
       alertsEnabled: true,
     });
+    // The worst case: more low accounts than one evaluation may write, so it writes the most it can.
     const ids: string[] = [];
-    for (let i = 0; i < 10; i++) ids.push(await reportedAccount(h.db, `acct${i}`));
+    for (let i = 0; i < MAX_ALERT_WRITES + 5; i++) ids.push(await reportedAccount(h.db, `acct${i}`));
     if (!counter) throw new Error('no counter');
     let before = counter.executed;
     const alerts = await h.api('GET', '/subscriptions/owner/alerts', h.decider);
-    expect(alerts.json.alerts).toHaveLength(10);
+    expect(alerts.status).toBe(200);
+    expect(alerts.json.alerts).toHaveLength(MAX_ALERT_WRITES);
     expect(counter.executed - before).toBeLessThan(FREE_D1_QUERIES_PER_INVOCATION);
+    // A read within the minute lists what is stored and evaluates nothing.
+    before = counter.executed;
+    expect((await h.api('GET', '/subscriptions/owner/alerts', h.decider)).json.alerts).toHaveLength(MAX_ALERT_WRITES);
+    const listed = counter.executed - before;
+    // The next evaluation writes the rest.
+    h.clock.now += MINUTE;
+    before = counter.executed;
+    expect((await h.api('GET', '/subscriptions/owner/alerts?limit=100', h.decider)).json.alerts).toHaveLength(
+      MAX_ALERT_WRITES + 5,
+    );
+    expect(counter.executed - before).toBeLessThan(FREE_D1_QUERIES_PER_INVOCATION);
+    expect(counter.executed - before).toBeGreaterThan(listed);
     before = counter.executed;
     const read = await h.api('GET', `/subscriptions/owner/accounts/${ids[0]}/history`, h.decider);
     expect(read.status).toBe(200);

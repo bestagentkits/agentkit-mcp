@@ -11,12 +11,13 @@ import {
   type HistorySettingsPatch,
   invalidCostField,
   invalidSettingsField,
+  loadHistorySettings,
   readHistory,
   type SubscriptionCost,
   type SubscriptionCostInput,
   settingsStatements,
 } from './history-store.js';
-import { type AlertFilter, evaluateAlerts, listAlerts, type QuotaAlert } from './quota-alerts.js';
+import { type AlertFilter, alertsDue, evaluateAlerts, listAlerts, type QuotaAlert } from './quota-alerts.js';
 import {
   type AccessResult,
   deciderGate,
@@ -83,7 +84,9 @@ export async function readOwnerHistorySettings(
 
 /**
  * The owner changes their history and alert settings. Turning history off deletes every stored
- * sample and turning alerts off every alert, in the same batch as the change and its record.
+ * sample and turning alerts off every alert, in the same batch as the change and its record. A
+ * change that changes nothing (an empty body, or the values already stored) writes nothing and
+ * answers the current settings.
  */
 export async function updateOwnerHistorySettings(
   ctx: SubscriptionAccessContext,
@@ -103,6 +106,12 @@ export async function updateOwnerHistorySettings(
     retentionDays: patch.retentionDays ?? current.retentionDays,
     lowQuotaPercent: patch.lowQuotaPercent ?? current.lowQuotaPercent,
   };
+  const unchanged =
+    next.historyEnabled === current.historyEnabled &&
+    next.alertsEnabled === current.alertsEnabled &&
+    next.retentionDays === current.retentionDays &&
+    next.lowQuotaPercent === current.lowQuotaPercent;
+  if (unchanged) return { ok: true, value: current };
   const now = ctx.now();
   await durableCommit(ctx.db, ctx.audit, decider, {
     action: `gateway.subscription.${action}`,
@@ -119,7 +128,8 @@ export async function updateOwnerHistorySettings(
 
 /**
  * One of the owner's accounts' history over the last `days` (at most the retention), with the
- * owner-entered cost beside it. Four queries. History that is off reads as empty, never as zero.
+ * owner-entered cost beside it. Four queries. History that is off reads as empty, never as zero. A
+ * long period is answered whole at a coarser step (`providerReported.stepSeconds`).
  */
 export async function readOwnerAccountHistory(
   ctx: SubscriptionAccessContext,
@@ -137,8 +147,8 @@ export async function readOwnerAccountHistory(
   const now = ctx.now();
   const since = now - days * DAY_MS;
   const providerReported = settings.historyEnabled
-    ? await readHistory(ctx.db, owner, accountId, since)
-    : { series: [], truncated: false };
+    ? await readHistory(ctx.db, owner, accountId, now, days)
+    : { series: [], stepSeconds: 0, truncated: false };
   const subscriptionCost = await getCost(ctx.db, owner, accountId);
   await note(ctx, decider, 'owner.read', 'allowed', accountId, {
     view: 'history',
@@ -213,7 +223,9 @@ export async function setOwnerAccountCost(
 
 /**
  * The owner's quota alerts, evaluated against stored state first while alerts are on (at most
- * {@link MAX_PAGE} per page). With alerts off nothing is evaluated or kept, and the list is empty.
+ * {@link MAX_PAGE} per page). An evaluation writes alert rows, so this read evaluates at most once a
+ * minute per owner (`alertsDue`); a read in between lists what is stored. With alerts off nothing is
+ * evaluated or kept, and the list is empty.
  */
 export async function listOwnerAlerts(
   ctx: SubscriptionAccessContext,
@@ -223,9 +235,10 @@ export async function listOwnerAlerts(
   const refused = await ownerGate(ctx, decider, 'owner.read');
   if (refused || !decider) return refused ?? deny('principal_not_allowed');
   const owner = decider.subject;
-  const settings = await getHistorySettings(ctx.db, owner);
+  const { settings, alertsEvaluatedAt } = await loadHistorySettings(ctx.db, owner);
   if (!settings.alertsEnabled) return { ok: true, value: { enabled: false, alerts: [], nextOffset: null } };
-  await evaluateAlerts(ctx.db, owner, ctx.now(), settings.lowQuotaPercent);
+  const now = ctx.now();
+  if (alertsDue(alertsEvaluatedAt, now)) await evaluateAlerts(ctx.db, owner, now, settings.lowQuotaPercent);
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), MAX_PAGE);
   const page = await listAlerts(ctx.db, owner, {
     status: options.status ?? 'open',

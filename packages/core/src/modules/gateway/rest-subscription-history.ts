@@ -4,6 +4,7 @@ import {
   COST_PERIODS,
   HISTORY_BUCKET_SECONDS,
   MAX_COST_AMOUNT,
+  MAX_HISTORY_POINTS_PER_SERIES,
   MAX_LOW_QUOTA_PERCENT,
   MAX_RETENTION_DAYS,
   MIN_LOW_QUOTA_PERCENT,
@@ -17,7 +18,13 @@ import {
   setOwnerAccountCost,
   updateOwnerHistorySettings,
 } from '../../subscriptions/owner-history.js';
-import { ALERT_FILTERS, ALERT_RULES, ALERT_SEVERITIES, ALERT_STATUSES } from '../../subscriptions/quota-alerts.js';
+import {
+  ALERT_FILTERS,
+  ALERT_RESOLUTIONS,
+  ALERT_RULES,
+  ALERT_SEVERITIES,
+  ALERT_STATUSES,
+} from '../../subscriptions/quota-alerts.js';
 import { OPAQUE_REF, SOURCE_KINDS, WINDOW_KINDS, WINDOW_STATUSES } from '../../subscriptions/snapshot.js';
 import type { AccessResult } from '../../subscriptions/subscription-access.js';
 import { MAX_PAGE } from '../../subscriptions/subscription-store.js';
@@ -99,6 +106,12 @@ export const OwnerAccountHistoryView = z.object({
   providerReported: z
     .object({
       series: z.array(HistorySeriesView).describe('Empty while history is off'),
+      stepSeconds: z
+        .number()
+        .int()
+        .describe(
+          `Seconds between two points of a series: ${HISTORY_BUCKET_SECONDS} up to ${MAX_HISTORY_POINTS_PER_SERIES} buckets, coarser for a longer period (the latest reading of each step); 0 while history is off`,
+        ),
       truncated: z.boolean().describe('True when the oldest samples of the period were left out'),
     })
     .describe("Provider-reported windows, as the owner's devices observed them"),
@@ -158,8 +171,16 @@ export const QuotaAlertView = z.object({
   firstSeenAt: Timestamp.describe('Cut to the minute'),
   lastSeenAt: Timestamp.describe('Cut to the minute'),
   resolvedAt: Timestamp.nullable(),
-  resolution: z.literal('recovered').nullable().describe('`recovered` once the condition ended'),
-  reopenCount: z.number().int().describe('Times the condition came back after recovering'),
+  resolution: z
+    .enum(ALERT_RESOLUTIONS)
+    .nullable()
+    .describe(
+      "Why it ended: `reset` when the low window's period ended, `removed` when its binding was unlinked or revoked, `recovered` otherwise",
+    ),
+  reopenCount: z
+    .number()
+    .int()
+    .describe('Times the condition came back after `recovered`; a new period or a new link starts afresh'),
 });
 
 export const OwnerAlertList = z.object({

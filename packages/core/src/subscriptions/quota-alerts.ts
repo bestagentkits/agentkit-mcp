@@ -13,10 +13,14 @@ import { newSubscriptionId } from './subscription-store.js';
 /**
  * Deduplicated quota alerts of one owner (migration `0034_subscription_history`, ADR 0027 addendum
  * for #80), modelled on the Attention Inbox of #63: one row per condition fingerprint, opened when
- * the condition holds, resolved as `recovered` when it ends, and re-opened (counting) when it comes
- * back. Alerts are evaluated when their owner reads them on the trusted surface, from stored state
- * only, never on the scheduled path and never by asking a device or provider. One evaluation is
- * four reads and one batch of at most {@link MAX_ALERT_WRITES} changes plus two prunes.
+ * the condition holds and resolved when it ends: `reset` when a low window's period ended, `removed`
+ * when its binding is no longer linked, `recovered` otherwise. A condition that comes back after
+ * `recovered` re-opens the same row and counts the return; after `reset` or `removed` it starts
+ * afresh (a new period or a new link is not a return). Alerts are evaluated when their owner reads
+ * them on the trusted surface, at most once per {@link ALERT_EVALUATION_INTERVAL_MS}, from stored
+ * state only, never on the scheduled path and never by asking a device or provider. One evaluation
+ * is three reads and one batch of at most {@link MAX_ALERT_WRITES} changes, two prunes and the
+ * evaluation time.
  *
  * Rules, each from what the gateway already stores:
  * - `low_quota`: a window that has not reset reads at or below the owner's threshold.
@@ -37,6 +41,8 @@ export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
 export const ALERT_STATUSES = ['open', 'resolved'] as const;
 export type AlertStatus = (typeof ALERT_STATUSES)[number];
 export const ALERT_FILTERS = ['open', 'resolved', 'all'] as const;
+export const ALERT_RESOLUTIONS = ['recovered', 'reset', 'removed'] as const;
+export type AlertResolution = (typeof ALERT_RESOLUTIONS)[number];
 export type AlertFilter = (typeof ALERT_FILTERS)[number];
 
 /** A linked binding with no reading for this long raises `stale_device`. */
@@ -48,7 +54,9 @@ export const MAX_RESOLVED_ALERTS = 100;
 /** Days a resolved alert is kept. */
 export const RESOLVED_ALERT_RETENTION_DAYS = 30;
 /** Most alert rows one evaluation writes; the rest wait for the next evaluation. */
-export const MAX_ALERT_WRITES = 40;
+export const MAX_ALERT_WRITES = 30;
+/** An alert read evaluates at most once in this interval per owner; reads in between list what is stored. */
+export const ALERT_EVALUATION_INTERVAL_MS = 60_000;
 /** How stale `lastSeenAt` of a persisting alert may get before an evaluation refreshes it. */
 export const ALERT_SEEN_REFRESH_MS = 5 * 60_000;
 /** Linked bindings and window samples one evaluation reads. */
@@ -93,7 +101,7 @@ export interface QuotaAlert {
   firstSeenAt: string;
   lastSeenAt: string;
   resolvedAt: string | null;
-  resolution: 'recovered' | null;
+  resolution: AlertResolution | null;
   reopenCount: number;
 }
 
@@ -243,26 +251,54 @@ export interface AlertRow {
 const ALERT_COLUMNS =
   'id, fingerprint, rule, severity, account_id, binding_id, detail, status, first_seen_at, last_seen_at, resolved_at, resolution, reopen_count';
 
-/** One change an evaluation makes. */
+/**
+ * One change an evaluation makes. `reopen` counts a return after recovery; `renew` starts a row over
+ * (new first-seen time, no return counted) for a new period or a new link.
+ */
 export type AlertChange =
   | { op: 'open'; condition: AlertCondition }
   | { op: 'reopen'; id: string; condition: AlertCondition }
+  | { op: 'renew'; id: string; condition: AlertCondition }
   | { op: 'touch'; id: string; condition: AlertCondition }
-  | { op: 'resolve'; id: string };
+  | { op: 'resolve'; id: string; resolution: AlertResolution };
 
 const SAMPLE_RULES: ReadonlySet<AlertRule> = new Set(['low_quota', 'window_reset']);
+
+/** The reset time stored with an alert row, in ms, or null. */
+function storedResetAt(row: AlertRow): number | null {
+  try {
+    const resetAt = (JSON.parse(row.detail) as AlertDetail).resetAt;
+    return typeof resetAt === 'string' ? Date.parse(resetAt) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a `low_quota` row names a period that has ended by `now`. */
+function periodEnded(row: AlertRow, now: number): boolean {
+  const resetAt = storedResetAt(row);
+  return row.rule === 'low_quota' && resetAt !== null && resetAt <= now;
+}
+
+/** Why an open row whose condition no longer holds ends. */
+function resolutionOf(row: AlertRow, now: number, linked: ReadonlySet<string> | undefined): AlertResolution {
+  if (periodEnded(row, now)) return 'reset';
+  if (row.binding_id !== null && linked && !linked.has(row.binding_id)) return 'removed';
+  return 'recovered';
+}
 
 /**
  * The changes that bring the stored alerts in line with the conditions that hold now. Recovery
  * first, then new and returning conditions, then refreshes, at most {@link MAX_ALERT_WRITES} in all.
  * A rule whose input was cut at its read bound (`samplesTruncated`, `bindingsTruncated`) never
- * resolves, because a condition it did not see may still hold.
+ * resolves, because a condition it did not see may still hold. `linkedBindings`, the bindings read
+ * as linked, tells a binding that was unlinked or revoked (`removed`) from one that recovered.
  */
 export function planAlertChanges(
   existing: readonly AlertRow[],
   conditions: readonly AlertCondition[],
   now: number,
-  options: { samplesTruncated?: boolean; bindingsTruncated?: boolean } = {},
+  options: { samplesTruncated?: boolean; bindingsTruncated?: boolean; linkedBindings?: ReadonlySet<string> } = {},
 ): AlertChange[] {
   const byFingerprint = new Map(existing.map((row) => [row.fingerprint, row]));
   const holding = new Set(conditions.map((condition) => condition.fingerprint));
@@ -270,7 +306,8 @@ export function planAlertChanges(
   for (const row of existing) {
     if (row.status !== 'open' || holding.has(row.fingerprint)) continue;
     const truncated = SAMPLE_RULES.has(row.rule) ? options.samplesTruncated : options.bindingsTruncated;
-    if (!truncated) resolves.push({ op: 'resolve', id: row.id });
+    if (!truncated)
+      resolves.push({ op: 'resolve', id: row.id, resolution: resolutionOf(row, now, options.linkedBindings) });
   }
   let open = existing.filter((row) => row.status === 'open').length - resolves.length;
   const arrivals: AlertChange[] = [];
@@ -280,10 +317,20 @@ export function planAlertChanges(
     if (!row || row.status === 'resolved') {
       if (open >= MAX_OPEN_ALERTS) continue;
       open += 1;
-      arrivals.push(row ? { op: 'reopen', id: row.id, condition } : { op: 'open', condition });
+      if (!row) arrivals.push({ op: 'open', condition });
+      else if (row.resolution === 'recovered') arrivals.push({ op: 'reopen', id: row.id, condition });
+      else arrivals.push({ op: 'renew', id: row.id, condition });
       continue;
     }
-    const changed = row.severity !== condition.severity || row.detail !== JSON.stringify(condition.detail);
+    // A low window still low in a new period is a new alert, not the same one going on.
+    if (periodEnded(row, now) && storedResetAt(row) !== Date.parse(condition.detail.resetAt ?? '')) {
+      arrivals.push({ op: 'renew', id: row.id, condition });
+      continue;
+    }
+    const changed =
+      row.severity !== condition.severity ||
+      row.detail !== JSON.stringify(condition.detail) ||
+      row.account_id !== condition.accountId;
     if (changed || now - row.last_seen_at >= ALERT_SEEN_REFRESH_MS)
       touches.push({ op: 'touch', id: row.id, condition });
   }
@@ -294,10 +341,10 @@ function changeStatement(db: SqlDatabase, owner: string, change: AlertChange, no
   if (change.op === 'resolve') {
     return db
       .prepare(
-        `UPDATE subscription_alerts SET status = 'resolved', resolved_at = ?, resolution = 'recovered'
+        `UPDATE subscription_alerts SET status = 'resolved', resolved_at = ?, resolution = ?
          WHERE owner = ? AND id = ? AND status = 'open'`,
       )
-      .bind(now, owner, change.id);
+      .bind(now, change.resolution, owner, change.id);
   }
   const { condition } = change;
   const detail = JSON.stringify(condition.detail);
@@ -325,24 +372,34 @@ function changeStatement(db: SqlDatabase, owner: string, change: AlertChange, no
   if (change.op === 'reopen') {
     return db
       .prepare(
-        `UPDATE subscription_alerts SET status = 'open', severity = ?, detail = ?, last_seen_at = ?, resolved_at = NULL,
-           resolution = NULL, reopen_count = reopen_count + 1
+        `UPDATE subscription_alerts SET status = 'open', severity = ?, detail = ?, account_id = ?, last_seen_at = ?,
+           resolved_at = NULL, resolution = NULL, reopen_count = reopen_count + 1
          WHERE owner = ? AND id = ? AND status = 'resolved'`,
       )
-      .bind(condition.severity, detail, now, owner, change.id);
+      .bind(condition.severity, detail, condition.accountId, now, owner, change.id);
+  }
+  if (change.op === 'renew') {
+    return db
+      .prepare(
+        `UPDATE subscription_alerts SET status = 'open', severity = ?, detail = ?, account_id = ?, first_seen_at = ?,
+           last_seen_at = ?, resolved_at = NULL, resolution = NULL
+         WHERE owner = ? AND id = ?`,
+      )
+      .bind(condition.severity, detail, condition.accountId, now, now, owner, change.id);
   }
   return db
     .prepare(
-      `UPDATE subscription_alerts SET severity = ?, detail = ?, last_seen_at = ?
+      `UPDATE subscription_alerts SET severity = ?, detail = ?, account_id = ?, last_seen_at = ?
        WHERE owner = ? AND id = ? AND status = 'open'`,
     )
-    .bind(condition.severity, detail, now, owner, change.id);
+    .bind(condition.severity, detail, condition.accountId, now, owner, change.id);
 }
 
 /**
  * Evaluates the owner's alerts against stored state and applies the changes in one batch, with the
  * pruning of resolved alerts past {@link RESOLVED_ALERT_RETENTION_DAYS} days or beyond
- * {@link MAX_RESOLVED_ALERTS}. Three reads and one batch. Answers the rows changed.
+ * {@link MAX_RESOLVED_ALERTS} and the evaluation time (read back by {@link alertsDue}). Three reads
+ * and one batch. Answers the rows changed.
  */
 export async function evaluateAlerts(
   db: SqlDatabase,
@@ -383,7 +440,11 @@ export async function evaluateAlerts(
     now,
     lowQuotaPercent,
   });
-  const changes = planAlertChanges(existing.results, conditions, now, { samplesTruncated, bindingsTruncated });
+  const changes = planAlertChanges(existing.results, conditions, now, {
+    samplesTruncated,
+    bindingsTruncated,
+    linkedBindings: new Set(bindings.results.map((binding) => binding.id)),
+  });
   const statements = [
     ...changes.map((change) => changeStatement(db, owner, change, now)),
     db
@@ -396,10 +457,15 @@ export async function evaluateAlerts(
            ORDER BY resolved_at DESC LIMIT 1 OFFSET ?)`,
       )
       .bind(owner, owner, MAX_RESOLVED_ALERTS - 1),
+    db.prepare('UPDATE subscription_history_settings SET alerts_evaluated_at = ? WHERE owner = ?').bind(now, owner),
   ];
   const results = await db.batch(statements);
   return results.slice(0, changes.length).reduce<number>((sum, result) => sum + batchChanges(result), 0);
 }
+
+/** Whether an alert read at `now` evaluates, given when the owner's alerts were last evaluated. */
+export const alertsDue = (evaluatedAt: number | null, now: number) =>
+  evaluatedAt === null || now - evaluatedAt >= ALERT_EVALUATION_INTERVAL_MS || now < evaluatedAt;
 
 function alertOf(row: AlertRow): QuotaAlert {
   let detail: AlertDetail = {};
@@ -419,7 +485,9 @@ function alertOf(row: AlertRow): QuotaAlert {
     firstSeenAt: minuteIso(row.first_seen_at),
     lastSeenAt: minuteIso(row.last_seen_at),
     resolvedAt: row.resolved_at === null ? null : minuteIso(row.resolved_at),
-    resolution: row.resolution === 'recovered' ? 'recovered' : null,
+    resolution: (ALERT_RESOLUTIONS as readonly string[]).includes(row.resolution ?? '')
+      ? (row.resolution as AlertResolution)
+      : null,
     reopenCount: row.reopen_count,
   };
 }

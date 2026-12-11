@@ -609,15 +609,23 @@ migration `0034_subscription_history`.
    sample per pool window: account id (gateway-assigned), workspace, group, window kind and
    duration, used and remaining percentages, window status, source kind, the window's reset time
    (its period) and the 15-minute bucket the observation fell in. Never a binding or device id, an
-   integration, an identity digest or the exact observation time. The key is the window, bucket
-   and period with `INSERT OR IGNORE`, so a pool several devices report counts once, a retry adds
+   integration, an identity digest or the exact observation time. At most 16 windows of a snapshot
+   are kept. The period is the reset time rounded to the minute, so a reset time an integration
+   derives from "resets in N seconds" and reports a second apart names one period. The key is the
+   window, bucket and period with `INSERT OR IGNORE`, so a pool several devices report counts once, a retry adds
    nothing, and a reset inside a bucket keeps both the last reading before it and the first after
    it. `unknown` and `error` reports add nothing (they observed nothing); unknown figures stay null.
    A failed history write is logged and never refuses the submission: the figures are stored.
 4. **Retention on the write path and on reads, never scheduled.** Retention is 1 to 90 days
-   (default 30). The same batch that adds samples deletes the owner's samples older than the
-   retention and the account's oldest buckets beyond 5000 samples; reads ignore anything older
-   than the retention; shortening it deletes what falls outside at once. Deletion: the owner deletes
+   (default 30), and storage is bounded by age alone, so the stated retention is always reached:
+   a write that added a sample (at most once per bucket and window) is followed by a prune of up
+   to 500 of the owner's samples older than the retention through the `(owner, bucket_at)` index;
+   a write that added nothing prunes nothing. Reads ignore anything older than the retention;
+   shortening it deletes what falls outside at once. A read answers the whole period asked for:
+   up to 240 buckets (two and a half days) every bucket, a longer period at a coarser
+   `stepSeconds` keeping the latest reading of each step and period. Rejected: a per-account row
+   cap, which a device polling every minute fills in weeks, cutting the retention short, and whose
+   offset prune scans the cap on every submission. Deletion: the owner deletes
    one account's history or all of it (`/owner/history/delete`, durable record
    `gateway.subscription.history.delete`), and deleting an account deletes its history, alerts and
    cost in the account's own batch.
@@ -633,20 +641,29 @@ migration `0034_subscription_history`.
    10), `window_reset` (such a window whose reset time has passed, so its figures no longer apply),
    `stale_device` (a linked binding with no reading for 24 hours) and `reconnect_needed` (a linked
    binding whose last report was `error` or `unknown`). Windows are merged across devices first,
-   so one window raises one alert. One row per fingerprint: it opens, resolves as `recovered` when
-   the condition ends and re-opens (counting `reopenCount`) when it returns. An evaluation reads at
-   most 100 bindings and 1024 samples and never resolves a rule whose input was cut, writes at most
-   40 rows, keeps at most 100 open and 100 resolved alerts and prunes resolved ones after 30 days.
+   so one window raises one alert. One row per fingerprint: it opens and resolves when the
+   condition ends, as `reset` when a low window's period ended, `removed` when its binding is no
+   longer linked, `recovered` otherwise. A return after `recovered` re-opens the row and counts
+   `reopenCount`; after `reset` or `removed`, and for a window still low in a new period, the row
+   starts afresh (new first-seen time, no return counted), since a new period or a new link is not
+   a return. Opening, re-opening and refreshing a row set its account to the binding's current
+   one. An evaluation reads at most 100 bindings and 1024 samples and never resolves a rule whose
+   input was cut, writes at most 30 rows, keeps at most 100 open and 100 resolved alerts and prunes
+   resolved ones after 30 days. Because the read writes, it evaluates at most once a minute per
+   owner (`alerts_evaluated_at`, cleared by a settings change); a read in between lists what is
+   stored.
    Alert times are cut to the minute. Nothing is evaluated on the scheduled path and nothing is
    sent anywhere; outbound alert delivery would reuse #63's signed webhooks in a later slice.
-7. **Bounds.** Every statement binds the owner and at most 20 values; a submission adds one batch;
-   an alert read is the gate, four reads, one batch, one page read and a best-effort audit record;
-   a history read is four queries and a best-effort audit record. A statement-counting test holds an alert read over ten accounts
-   and a history read inside the 50 D1 queries of one Workers Free invocation.
+7. **Bounds.** Every statement binds the owner and at most 20 values; a submission adds one
+   statement, and a second (the prune) only when it added a sample; an alert read is the gate,
+   four reads, one batch, one page read and a best-effort audit record; a history read is four
+   queries and a best-effort audit record. A statement-counting test holds an alert read at its
+   most writes (more low accounts than one evaluation may write) and a history read inside the 50
+   D1 queries of one Workers Free invocation.
 
 Gaps: no outbound notification of alerts (only the console shows them); alerts are evaluated only
-when the owner opens the console, so a condition that comes and goes between two visits leaves no
-trace; history buckets keep the first reading of a bucket, not the newest; there is no export of
+when the owner opens the console, at most once a minute, so a condition that comes and goes between
+two evaluations leaves no trace; history buckets keep the first reading of a bucket, not the newest; there is no export of
 the history.
 
 Rollback: migration `0034_subscription_history` creates four tables and three indexes and changes

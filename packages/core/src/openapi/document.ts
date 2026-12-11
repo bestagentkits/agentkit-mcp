@@ -2764,7 +2764,7 @@ const SUBSCRIPTION_OWNER_OPERATIONS: readonly Operation[] = [
     tag: 'subscription-owner',
     summary:
       'The owner turns quota history or alerts on or off and sets the retention and low-quota threshold; turning one off deletes what it kept',
-    description: `${OWNER_CALLER} ${OWNER_CHANGE}`,
+    description: `${OWNER_CALLER} ${OWNER_CHANGE} A body that changes nothing (empty, or the stored values) writes and records nothing and answers the current settings.`,
     access: 'subscriptions',
     scopes: [SCOPES.subscriptionsManage],
     forbidden: DECIDER_FORBIDDEN_SCOPES,
@@ -2792,7 +2792,7 @@ const SUBSCRIPTION_OWNER_OPERATIONS: readonly Operation[] = [
     operationId: 'getOwnerSubscriptionHistory',
     tag: 'subscription-owner',
     summary:
-      "One account's provider-reported quota history in 15-minute buckets, beside the owner-entered cost and the (unavailable) local estimate",
+      "One account's provider-reported quota history in 15-minute buckets (a coarser step over a long period), beside the owner-entered cost and the (unavailable) local estimate",
     description: `${OWNER_CALLER} Samples carry only allowlisted window fields: no device, binding, integration, identity digest or exact observation time. Empty while history is off.`,
     access: 'subscriptions',
     scopes: [SCOPES.subscriptionsManage],
@@ -2822,7 +2822,7 @@ const SUBSCRIPTION_OWNER_OPERATIONS: readonly Operation[] = [
     tag: 'subscription-owner',
     summary:
       "The owner's deduplicated quota alerts (low quota, window reset, stale device, reconnect needed), evaluated from stored state on read",
-    description: `${OWNER_CALLER} One alert per condition: it resolves as \`recovered\` when the condition ends and re-opens when it returns. Evaluated only here, never on the scheduled path; empty with \`enabled: false\` while alerts are off.`,
+    description: `${OWNER_CALLER} One alert per condition: it resolves when the condition ends (\`reset\` when a low window's period ended, \`removed\` when its binding was unlinked or revoked, \`recovered\` otherwise) and re-opens, counting the return, when it comes back after \`recovered\`. Evaluated only here, at most once a minute per owner (a read in between lists what is stored, and a settings change makes the next read evaluate), never on the scheduled path; empty with \`enabled: false\` while alerts are off.`,
     access: 'subscriptions',
     scopes: [SCOPES.subscriptionsManage],
     forbidden: DECIDER_FORBIDDEN_SCOPES,
