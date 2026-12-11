@@ -414,7 +414,7 @@ Module routes under `/api/v1/` always require a valid token, whatever the mode
 | `subscriptions:diagnose` | Read binding and source health of the accounts the owner granted this client `diagnose` access to | Same, with a `diagnose` grant | Enforced (service layer; `subscription_diagnose`, `GET /api/v1/subscriptions/{accountId}/diagnosis`) |
 | `subscriptions:manage` | Ask the owner to connect or disconnect a subscription; on a trusted surface, decide consent intents, link and unlink bindings, revoke any client's grants and delete accounts. Never grants quota access by itself | The same service. Person only: narrowed away from delegated, service and enterprise principals. Deciding, linking, unlinking, deleting and revoking another client's grants also need a token holding none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule` and `mcp:invoke` (`separation_of_duties`), from another client than the one that asked (`self_approval`), and the pinned decider client (`CONSOLE_OAUTH_CLIENT_ID`, which `SUBSCRIPTIONS_ENABLED` requires) | Enforced (service layer; `subscription_connect` with `kind: connect` and `subscription_disconnect` ask; the console decides through `/api/v1/subscriptions/owner` and asks for this scope when the flag is on) |
 | `subscriptions:report` | A paired device's own calls: read the owner's identity salt, ask to pair, submit snapshots for its binding, read its own grant's status, update its registration and give its grant up (`GET /api/v1/subscriptions/devices/identity-salt`, `POST /api/v1/subscriptions/devices/pairings` and `/grants/{id}`). Never a default scope; the `ak` CLI asks for it alone. Reads no quota, decides nothing, grants no tool | The device grant service ([`device-grants.ts`](../packages/core/src/subscriptions/device-grants.ts)) on every call: the scope **and** the caller's own device grant (same owner, client and session). Person only: narrowed away from delegated, service and enterprise principals. A decider must not hold it (`separation_of_duties`), so a device's token, which runs where coding agents run, never approves consent or pairings. Served and advertised only with `SUBSCRIPTIONS_ENABLED`; not yet registered at the authorization server, see open items | Enforced (service layer and `/api/v1/subscriptions/devices`) |
-| `subscriptions:schedule` | Ask for advisory scheduling recommendations (`subscription_schedule`, `GET /api/v1/subscriptions/schedule`): rank the pools of the accounts the owner granted this client `read` access to by device availability, model group, freshness, remaining quota and the owner's scheduling policy, with reasons. Never dispatches work; grants no inference, shell, tool or management right | The scheduling service ([`scheduling-access.ts`](../packages/core/src/subscriptions/scheduling-access.ts)) on every call: this scope **and** `subscriptions:read`, and only accounts with an active `read` grant to the token's client and session. `user` or `delegated`; never service or enterprise principals. A decider must not hold it (`separation_of_duties`). Served and advertised only with `SUBSCRIPTIONS_ENABLED` and `SUBSCRIPTION_SCHEDULING_ENABLED`; not yet registered at the authorization server, see open item 12 | Enforced (service layer; `subscription_schedule` and `/api/v1/subscriptions/schedule`) |
+| `subscriptions:schedule` | Ask for advisory scheduling recommendations (`subscription_schedule`, `GET /api/v1/subscriptions/schedule`): rank the pools of the accounts the owner granted this client `read` access to by device availability, model group, freshness, remaining quota and the owner's scheduling policy, with reasons. Never dispatches work; grants no inference, shell, tool or management right | The scheduling service ([`scheduling-access.ts`](../packages/core/src/subscriptions/scheduling-access.ts)) on every call: this scope **and** `subscriptions:read`, and only accounts with an active `read` grant to the token's client and session. `user` or `delegated`; never service or enterprise principals. A decider must not hold it (`separation_of_duties`). Served and advertised only with `SUBSCRIPTIONS_ENABLED` and `SUBSCRIPTION_SCHEDULING_ENABLED`; registered for `user` or `delegated` principals by bestagentkits/ak-web#990 (issue bestagentkits/ak-web#989), not yet shipped, see open item 12 | Enforced (service layer; `subscription_schedule` and `/api/v1/subscriptions/schedule`) |
 
 `mcp:manage` is never a default scope. Holding `mcp:invoke` together with `mcp:manage` reduces the
 management API to read only ([ADR 0005](adr/0005-separation-of-duties.md)).
@@ -701,13 +701,18 @@ active `read` grant to its client and session (`truncated` beyond); no other acc
 Until the owner opts in nothing is read and nothing recommended (`policy.optedIn` false). Each
 eligible pool is recommended with its reasons; every other pool of those accounts is listed with
 every reason that applies (`excluded_by_owner`, `no_quota_data`, `model_not_reported`,
-`model_group_preferred`, `no_linked_device`, `devices_offline`, `quota_unknown`, `quota_stale`,
-`quota_expired`, `quota_exhausted`). The answer is always `mode: advisory`, `dispatch:
-not_enabled`. The owner reads and replaces the policy (`optedIn`, at most 100 `excludedAccountIds`)
+`model_group_preferred`, `devices_offline`, `quota_unknown`, `quota_stale`, `quota_expired`,
+`quota_exhausted`). Devices count per pool: only an online device among the linked bindings that
+reported the pool makes it available. An account with more samples than one answer reads for it
+(204) has every pool `quota_unknown`, and `quotaTruncated` says so. The answer is always `mode:
+advisory`, `dispatch: not_enabled`. The owner reads and replaces the policy (`optedIn`, at most 100 `excludedAccountIds`)
 at `GET` and `POST /owner/scheduling-policy`, behind the decider gate, which now also forbids
 `subscriptions:schedule`. Device execution grants (one client, session, account and binding, at
 most a day) and the dispatch recheck exist in the service only: no route writes or uses one, and the
-recheck refuses with `execution_not_enabled` until a runtime approval enables execution. With
+recheck refuses with `execution_not_enabled` until a runtime approval enables execution. The recheck
+needs `subscriptions:schedule` and `subscriptions:read`; once the account or the caller's `read`
+grant is gone it names only that, never the device's presence or the owner's policy. Revoking a
+client's grants and deleting an account revoke its execution grants in the same batch. With
 `SUBSCRIPTION_SCHEDULING_ENABLED` off the tool is not registered, the scope not advertised and those
 routes answer `404 scheduling_disabled`.
 
@@ -1272,9 +1277,14 @@ version 0.
     `subscriptions:report` (person only, never a default, the one scope the `ak` CLI asks for on a
     device) is registered by
     [bestagentkits/ak-web#985](https://github.com/bestagentkits/ak-web/issues/985), and
-    `subscriptions:schedule` (person and delegated clients, never service, enterprise or the
-    console's decider client, never a default) by
-    [bestagentkits/ak-web#989](https://github.com/bestagentkits/ak-web/issues/989); keep
+    `subscriptions:schedule` (never a default, never service or enterprise clients, never the
+    console's decider client) is tracked in
+    [bestagentkits/ak-web#989](https://github.com/bestagentkits/ak-web/issues/989) and registered
+    by [bestagentkits/ak-web#990](https://github.com/bestagentkits/ak-web/pull/990) for person
+    clients, whose tokens the gateway accepts as `user` or `delegated` principals: the
+    authorization server cannot tell a delegated principal apart, so the gateway's own
+    `user`/`delegated` check still applies, and it refuses a request for `subscriptions:schedule`
+    together with `subscriptions:manage`, so the console's token never holds both. Keep
     `SUBSCRIPTION_SCHEDULING_ENABLED` off until that has shipped.
     Turn the flag on for an instance only once that has shipped for it. Until a person is
     identified apart from their clients, a person who authorizes two clients for one agent lets it

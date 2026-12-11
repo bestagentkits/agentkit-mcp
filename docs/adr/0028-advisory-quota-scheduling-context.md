@@ -38,12 +38,19 @@ dispatching to a device needs authority that a read grant must never imply.
      one `model_group_preferred`. Without `model`, every pool serves (`any`). The gateway has no
      model catalog, so the group the device reports is the only evidence of support, and the answer
      says which kind of match it used.
-   - **Devices.** A linked binding is needed (`no_linked_device`) whose paired device polled within
-     180 s, the same online rule as refresh (`devices_offline`). A device's presence is its active
-     device grant's `last_seen_at`; the gateway never connects to a device.
+   - **Devices.** Availability is judged per pool: one of the linked bindings that reported the
+     pool must have a paired device that polled within 180 s, the same online rule as refresh
+     (`devices_offline`). A device of the same account that reports only other pools (signed in to
+     another workspace, say) does not make the pool available, and the pool's `devices`,
+     `onlineBindingIds` and `execution.grants` name only its own reporting bindings. A device's
+     presence is its active device grant's `last_seen_at`; the gateway never connects to a device.
+     Samples are read only from linked bindings, so every pool has a linked reporter.
    - **Quota.** Every window of the pool must have a known remaining share (`quota_unknown`: unknown
      is never zero or unlimited), be observed within `maxAgeSeconds` (default 600, `quota_stale`),
-     before its reset (`quota_expired`) and not be exhausted (`quota_exhausted`).
+     before its reset (`quota_expired`) and not be exhausted (`quota_exhausted`). When an account
+     holds more samples than one answer reads for it, the ones left out are its oldest, exactly the
+     windows that could be stale or exhausted, so every pool of that account is `quota_unknown` and
+     the answer sets `quotaTruncated`.
 
    A pool fails with **every** reason that applies, each a stable code and a message, so an
    exclusion explains itself. Eligible pools rank by their lowest remaining share (the window that
@@ -56,7 +63,14 @@ dispatching to a device needs authority that a read grant must never imply.
    `recommendSchedule` ([`scheduling-access.ts`](../../packages/core/src/subscriptions/scheduling-access.ts))
    needs it **and** `subscriptions:read`, because the answer carries remaining shares: a token
    that may not read quota learns none through scheduling. It is open to `user` and `delegated`
-   principals (a runtime or Mesh scheduler acts for a person), never service or enterprise ones. It
+   principals (a runtime or Mesh scheduler acts for a person), never service or enterprise ones.
+   The authorization server registers it for person clients, whose tokens the gateway sees as
+   `user` or `delegated` principals, in
+   [bestagentkits/ak-web#990](https://github.com/bestagentkits/ak-web/pull/990) (closing
+   [bestagentkits/ak-web#989](https://github.com/bestagentkits/ak-web/issues/989)): never a
+   default, never for service clients, and never in one request with `subscriptions:manage`, so
+   the console's decider token cannot hold it. It cannot tell a delegated principal apart, so the
+   gateway's own `user`/`delegated` check still applies. It
    considers only accounts of the requested provider on which the client and session hold an active
    `read` grant, at most 20 (`truncated` beyond), and mentions no other account, not even as
    excluded. A decider must not hold the scope (it joins `DECIDER_FORBIDDEN_SCOPES`), so the
@@ -77,14 +91,19 @@ dispatching to a device needs authority that a read grant must never imply.
    `subscription_grants` and nothing reads them as execution. A recommendation shows the caller's
    valid grants on the pool's online devices (`execution.grants`); without one the reason is
    `advisory_only`. The client and session revoke their own (`revokeDeviceExecution`), the decider
-   any.
+   any. Revoking a client's access and deleting an account revoke its execution grants in the same
+   batch, so the stored state never shows an active grant without the access behind it.
 5. **Recheck at dispatch, and execution off.** `checkDispatch` is the call a runtime makes right
-   before dispatching: it re-reads the grant (`execution_revoked`, `execution_expired`), the account
-   (`account_missing`), the binding at the granted generation (`binding_changed`), the caller's
-   `read` grant (`read_grant_missing`: execution never outlives the client's access, so client
-   revocation and account deletion void it too), the device's presence (`device_offline`) and the
-   owner's policy (`not_opted_in`, `excluded_by_owner`), and answers every refusal that applies. A
-   grant of another client, session or owner is `not_found`. `EXECUTION_ENABLED` is false, so every
+   before dispatching. It needs `subscriptions:schedule` **and** `subscriptions:read`, as a
+   recommendation does. It re-reads the account (`account_missing`) and the caller's `read` grant
+   (`read_grant_missing`: execution never outlives the client's access). When either is gone it
+   answers only that, with `execution_not_enabled`, and evaluates nothing else, so a client that
+   lost access cannot poll the account's device presence or the owner's policy. Otherwise it
+   re-reads the grant (`execution_revoked`, `execution_expired`), the binding at the granted
+   generation (`binding_changed`), the device's presence (`device_offline`) and the owner's policy
+   (`not_opted_in`, `excluded_by_owner`), and answers every refusal that applies. At most three
+   reads plus a best-effort audit record. A grant of another client, session or owner is
+   `not_found`. `EXECUTION_ENABLED` is false, so every
    answer also carries `execution_not_enabled` and `allowed` is never true; every recommendation is
    `mode: advisory`, `dispatch: not_enabled`.
 6. **Surfaces.** The MCP tool `subscription_schedule` (registered only with both flags for a caller
@@ -95,7 +114,8 @@ dispatching to a device needs authority that a read grant must never imply.
    answer `404 scheduling_disabled` without recording anything. No route writes or uses an execution
    grant yet.
 7. **Bounds.** A recommendation is at most seven queries whatever it covers: the policy, the
-   accounts, the samples of all of them (one statement, at most 4096 rows), their devices, the
+   accounts, the samples of all of them (one statement, at most 204 rows per account, 4096 in all,
+   so one account never crowds out another), their devices, the
    caller's execution grants and one best-effort audit record (counts only, never a figure). Lists
    travel as one JSON parameter through `json_each`; no statement binds more than 13 values.
    A full REST call stays under the 50 D1 queries of one Workers Free invocation (tested). Nothing
@@ -129,8 +149,10 @@ existing one, so an older build ignores them. Turning the feature off is unsetti
 ## Gaps and follow-ups
 
 - The authorization server does not issue `subscriptions:schedule` yet:
-  [bestagentkits/ak-web#989](https://github.com/bestagentkits/ak-web/issues/989) (auth contract open
-  item 12). Keep `SUBSCRIPTION_SCHEDULING_ENABLED` off until it ships.
+  [bestagentkits/ak-web#989](https://github.com/bestagentkits/ak-web/issues/989), registered by
+  [bestagentkits/ak-web#990](https://github.com/bestagentkits/ak-web/pull/990) for `user` or
+  `delegated` principals (auth contract open item 12). Keep `SUBSCRIPTION_SCHEDULING_ENABLED` off
+  until it ships.
 - No surface writes an execution grant: the console page and consent flow for it ship with the
   runtime approval that enables execution, together with the runtime's own dispatch contract
   (host-side leases and receipts stay with the Mesh and Project Tasks epics).
@@ -139,8 +161,9 @@ existing one, so an older build ignores them. Turning the feature off is unsetti
   `default_group` matches.
 
 Tests: [`scheduling.test.ts`](../../packages/core/test/subscriptions/scheduling.test.ts) (shared
-pools, stale data, offline devices, policy exclusions, explanation contents, revoked, expired and
-voided execution grants, storage bounds),
+pools, stale data, offline devices, per-pool devices across workspaces, cut samples, policy
+exclusions, explanation contents, revoked, expired and voided execution grants, a recheck after lost
+access, storage bounds),
 [`gateway-subscription-schedule.test.ts`](../../packages/core/test/gateway/gateway-subscription-schedule.test.ts),
 [`openapi.test.ts`](../../packages/core/test/openapi.test.ts),
 [`modules.test.ts`](../../packages/core/test/modules.test.ts).
