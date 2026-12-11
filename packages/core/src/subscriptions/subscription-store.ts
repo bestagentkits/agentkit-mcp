@@ -61,6 +61,14 @@ function check(value: string, pattern: RegExp, field: string): string {
   return value;
 }
 
+/**
+ * The device-id prefix of the bindings the gateway itself writes for a gateway-managed source
+ * (ADR 0029, `gw-<source id>`). Reserved: a device may never register, pair or plan a binding under
+ * it, so no device can take over (or change the source kind of) a gateway binding.
+ */
+export const GATEWAY_DEVICE_ID_PREFIX = 'gw-';
+export const isReservedDeviceId = (deviceId: string): boolean => deviceId.startsWith(GATEWAY_DEVICE_ID_PREFIX);
+
 /** A gateway-assigned id: a short kind prefix and 128 random bits, base64url. Carries nothing else. */
 export function newSubscriptionId(prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si' | 'sd' | 'sr' | 'ss' | 'sc'): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -434,6 +442,7 @@ export async function registerBinding(
   const integration = check(input.integration, SLUG, 'integration');
   if (input.sourceKind !== 'device' && input.sourceKind !== 'gateway')
     throw new SubscriptionStoreInputError('sourceKind');
+  if (input.sourceKind !== 'gateway' && isReservedDeviceId(deviceId)) throw new SubscriptionStoreInputError('deviceId');
   const identityKey = input.identityKey === null ? null : check(input.identityKey, ACCOUNT_KEY, 'identityKey');
 
   const existing = await db
@@ -660,6 +669,7 @@ export async function planDeviceLink(
   now: number,
 ): Promise<DeviceLinkPlan> {
   const deviceId = check(input.deviceId, OPAQUE_REF, 'deviceId');
+  if (isReservedDeviceId(deviceId)) throw new SubscriptionStoreInputError('deviceId');
   const provider = check(input.provider, SLUG, 'provider');
   const integration = check(input.integration, SLUG, 'integration');
   const identityKey = input.identityKey === null ? null : check(input.identityKey, ACCOUNT_KEY, 'identityKey');
@@ -1261,9 +1271,10 @@ export async function revokeClientGrants(
  * generation grows, so a late write is refused, and it stays unlinked until the owner links it
  * again), its window samples and pools go, every grant on it is revoked (the rows stay with their
  * revocation time), pending consent intents that name it are denied, and every gateway-managed
- * credential whose binding reports it is deleted with its sealed key (ADR 0029: removing the last
- * managed credential binding removes the reference). False when the account is not the owner's.
- * Seven statements, a constant number of bound values.
+ * credential stored for it is deleted with its sealed key, its `gw-` binding and that binding's
+ * samples, whether or not the binding is still linked (ADR 0029: removing the last managed
+ * credential binding removes the reference). False when the account is not the owner's. Nine
+ * statements, a constant number of bound values.
  */
 export async function deleteAccount(
   db: SqlDatabase,
@@ -1274,13 +1285,24 @@ export async function deleteAccount(
 ): Promise<boolean> {
   const results = await commit(
     [
-      // First, while the bindings still name the account: the gateway credentials reporting it.
+      // First, while the credential rows still name their bindings: the gateway-managed sources
+      // stored for the account, linked or not, with their own `gw-` bindings and those bindings'
+      // samples, so no binding is left behind without a writer.
       db
         .prepare(
-          `DELETE FROM subscription_gateway_credentials WHERE owner = ? AND binding_id IN (
-             SELECT b.id FROM subscription_bindings b WHERE b.owner = ? AND b.account_id = ?)`,
+          `DELETE FROM subscription_window_samples WHERE owner = ? AND binding_id IN (
+             SELECT c.binding_id FROM subscription_gateway_credentials c WHERE c.owner = ? AND c.account_id = ?)`,
         )
         .bind(owner, owner, accountId),
+      db
+        .prepare(
+          `DELETE FROM subscription_bindings WHERE owner = ? AND source_kind = 'gateway' AND id IN (
+             SELECT c.binding_id FROM subscription_gateway_credentials c WHERE c.owner = ? AND c.account_id = ?)`,
+        )
+        .bind(owner, owner, accountId),
+      db
+        .prepare('DELETE FROM subscription_gateway_credentials WHERE owner = ? AND account_id = ?')
+        .bind(owner, accountId),
       db
         .prepare(
           `DELETE FROM subscription_window_samples WHERE owner = ? AND pool_id IN (
@@ -1318,10 +1340,10 @@ export async function deleteAccount(
         params: [owner, accountId],
       },
       before: true,
-      applied: (batch) => batchChanges(batch[6]) > 0,
+      applied: (batch) => batchChanges(batch[8]) > 0,
     },
   );
-  return batchChanges(results[6]) > 0;
+  return batchChanges(results[8]) > 0;
 }
 
 /**

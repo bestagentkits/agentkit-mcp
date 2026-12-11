@@ -3,8 +3,14 @@ import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
 import { createGatewayModule } from '../../src/modules/gateway/index.js';
 import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
-import { OPENCODE_GO_USAGE_URL, openCodeGoSnapshot } from '../../src/subscriptions/opencode-go.js';
+import {
+  OPENCODE_GO_TIMEOUT_MS,
+  OPENCODE_GO_USAGE_URL,
+  openCodeGoSnapshot,
+  parseRfc3339,
+} from '../../src/subscriptions/opencode-go.js';
 import { createAccount, recordSnapshot } from '../../src/subscriptions/subscription-store.js';
+import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
 import {
   auditRows,
   CONSOLE_CLIENT_ID,
@@ -520,5 +526,310 @@ describe('OpenCode Go window mapping', () => {
       expect(empty.status).toBe('error');
       expect(empty.pools).toEqual([]);
     }
+  });
+});
+
+/** A keyring of two keys, `k1` current; `k0` is the retired one an older deployment sealed with. */
+const encodeKey = (fill: number) => btoa(String.fromCharCode(...new Uint8Array(32).fill(fill)));
+const RING = { k0: encodeKey(9), k1: encodeKey(7) };
+const ROTATED_RING = { ...GATEWAY_ON, DATA_ENCRYPTION_KEYS: JSON.stringify(RING), DATA_ENCRYPTION_KEY_ID: 'k1' };
+const SEAL_PURPOSE = 'subscription-gateway-credential';
+
+/** Store `apiKey` on the row as the retired key `k0` sealed it, so the next read must re-seal it. */
+async function sealUnderRetiredKey(h: Setup, id: string, apiKey: string) {
+  const retired = createCredentialVault(await parseKeyring(RING, 'k0'));
+  const old = await retired.sealData({ apiKey }, { owner: OWNER, connectionId: id }, SEAL_PURPOSE);
+  await h.db
+    .prepare(
+      'UPDATE subscription_gateway_credentials SET key_id = ?, iv = ?, ciphertext = ? WHERE owner = ? AND id = ?',
+    )
+    .bind(old.keyId, old.iv, old.ciphertext, OWNER, id)
+    .run();
+  return old;
+}
+
+/** The key the row holds, opened with the full keyring. */
+async function storedKey(h: Setup, id: string): Promise<string> {
+  const row = await storedRow(h, id);
+  const vault = createCredentialVault(await parseKeyring(RING, 'k1'));
+  const opened = (await vault.openData(
+    { keyId: row?.key_id as string, iv: row?.iv as string, ciphertext: row?.ciphertext as string },
+    { owner: OWNER, connectionId: id },
+    SEAL_PURPOSE,
+  )) as { apiKey: string };
+  return opened.apiKey;
+}
+
+describe('gateway-managed OpenCode Go: keyring rotation', () => {
+  it('opens a key sealed under the retired data key and re-seals it under the current one on refresh', async () => {
+    const h = await setup(ROTATED_RING);
+    const id = (await create(h)).json.source.id;
+    const old = await sealUnderRetiredKey(h, id, KEY);
+    h.clock.now += 61_000;
+    const refreshed = await h.api('POST', `/subscriptions/owner/gateway-sources/${id}/refresh`, h.decider, {});
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.json.result).toBe('ok');
+    expect(h.provider.state.calls.at(-1)?.headers.get('authorization')).toBe(`Bearer ${KEY}`);
+    const row = await storedRow(h, id);
+    expect(row?.key_id).toBe('k1');
+    expect(row?.ciphertext).not.toBe(old.ciphertext);
+    expect(await storedKey(h, id)).toBe(KEY);
+    // The re-sealed key still opens on the next refresh.
+    h.clock.now += 61_000;
+    expect((await h.api('POST', `/subscriptions/owner/gateway-sources/${id}/refresh`, h.decider, {})).status).toBe(200);
+    expect(h.provider.state.calls.at(-1)?.headers.get('authorization')).toBe(`Bearer ${KEY}`);
+  });
+
+  it('never puts the old key back when a rotation commits while a re-sealing refresh waits on OpenCode', async () => {
+    const h = await setup(ROTATED_RING);
+    const id = (await create(h)).json.source.id;
+    await sealUnderRetiredKey(h, id, KEY);
+    h.clock.now += 61_000;
+    const seen: { afterRotation: Record<string, unknown> | null } = { afterRotation: null };
+    h.provider.state.answer = async () => {
+      // The owner replaces the key while the refresh holds the old one.
+      h.provider.state.answer = () => Response.json(USAGE);
+      const rotated = await h.api('POST', `/subscriptions/owner/gateway-sources/${id}/rotate`, h.decider, {
+        apiKey: NEW_KEY,
+      });
+      expect(rotated.status).toBe(200);
+      seen.afterRotation = await storedRow(h, id);
+      return Response.json(USAGE);
+    };
+    const refreshed = await h.api('POST', `/subscriptions/owner/gateway-sources/${id}/refresh`, h.decider, {});
+    // The old key's reading is refused at the renewed generation, and the row keeps the new key.
+    expect(refreshed.json.result).toBe('conflict');
+    const row = await storedRow(h, id);
+    const { afterRotation } = seen;
+    expect(afterRotation).not.toBeNull();
+    expect([row?.key_id, row?.iv, row?.ciphertext]).toEqual([
+      afterRotation?.key_id,
+      afterRotation?.iv,
+      afterRotation?.ciphertext,
+    ]);
+    expect(row?.last_result).toBe('ok');
+    expect(await storedKey(h, id)).toBe(NEW_KEY);
+  });
+});
+
+describe('gateway-managed OpenCode Go: a key that no longer opens', () => {
+  it('records provider_unavailable on the row instead of keeping the previous outcome', async () => {
+    const h = await setup();
+    const id = (await create(h)).json.source.id;
+    expect((await storedRow(h, id))?.last_result).toBe('ok');
+    // A ciphertext the keyring cannot open (as after losing the keyring key it was sealed with).
+    await h.db
+      .prepare("UPDATE subscription_gateway_credentials SET key_id = 'lost' WHERE owner = ? AND id = ?")
+      .bind(OWNER, id)
+      .run();
+    h.clock.now += 61_000;
+    const calls = h.provider.state.calls.length;
+    const res = await h.api('POST', `/subscriptions/owner/gateway-sources/${id}/refresh`, h.decider, {});
+    expect(res.json.error).toBe('provider_unavailable');
+    expect(h.provider.state.calls).toHaveLength(calls);
+    const listed = await h.api('GET', '/subscriptions/owner/gateway-sources', h.decider);
+    expect(listed.json.sources[0].lastResult).toBe('provider_unavailable');
+  });
+});
+
+describe('gateway-managed OpenCode Go: provider answers it refuses', () => {
+  const big = JSON.stringify({ ...USAGE, padding: 'x'.repeat(20_000) });
+
+  it('maps an oversized answer, with or without Content-Length, to provider_unavailable', async () => {
+    const h = await setup();
+    h.provider.state.answer = () =>
+      new Response(big, { headers: { 'content-type': 'application/json', 'content-length': String(big.length) } });
+    const declared = await create(h);
+    expect(declared.status).toBe(502);
+    expect(declared.json.error).toBe('provider_unavailable');
+
+    h.provider.state.answer = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            const bytes = new TextEncoder().encode(big);
+            for (let at = 0; at < bytes.length; at += 4096) controller.enqueue(bytes.slice(at, at + 4096));
+            controller.close();
+          },
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    const streamed = await create(h);
+    expect(streamed.json.error).toBe('provider_unavailable');
+    expect((await h.api('GET', '/subscriptions/owner/gateway-sources', h.decider)).json.sources).toEqual([]);
+  });
+
+  it('maps a provider that does not answer before the timeout to provider_unavailable', async () => {
+    const h = await setup();
+    const timeout = new AbortController();
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === OPENCODE_GO_TIMEOUT_MS ? timeout.signal : original(ms),
+    );
+    h.provider.state.answer = (request) =>
+      new Promise((_, reject) => {
+        request.signal.addEventListener('abort', () => reject(request.signal.reason));
+        // OpenCode hangs; the adapter's deadline then passes.
+        timeout.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+      });
+    const res = await create(h);
+    expect(res.status).toBe(502);
+    expect(res.json.error).toBe('provider_unavailable');
+    expect(h.provider.state.calls).toHaveLength(1);
+  });
+});
+
+describe('gateway-managed OpenCode Go: another owner', () => {
+  it('answers 404 to rotate, refresh and delete of another owner’s source and leaves it untouched', async () => {
+    const h = await setup();
+    const id = (await create(h)).json.source.id;
+    const before = await storedRow(h, id);
+    const calls = h.provider.state.calls.length;
+    h.clock.now += 61_000;
+    const stranger = await h.token(CONSOLE_SCOPES, 'user-2', CONSOLE_CLIENT_ID, { grant_id: 'other-session' });
+    const base = `/subscriptions/owner/gateway-sources/${id}`;
+    for (const [step, body] of [
+      ['rotate', { apiKey: NEW_KEY }],
+      ['refresh', {}],
+      ['delete', {}],
+    ] as const) {
+      const res = await h.api('POST', `${base}/${step}`, stranger, body);
+      expect(res.status, step).toBe(404);
+    }
+    expect(await storedRow(h, id)).toEqual(before);
+    expect(h.provider.state.calls).toHaveLength(calls);
+    const bindings = await h.db.prepare('SELECT owner FROM subscription_bindings').all<{ owner: string }>();
+    expect(bindings.results.map((row) => row.owner)).toEqual([OWNER]);
+  });
+});
+
+describe('gateway-managed OpenCode Go: an unlinked source', () => {
+  it('stays listed for its account, still counts as its source, refreshes as not linked and deletes', async () => {
+    const h = await setup();
+    const created = (await create(h)).json.source;
+    const unlinked = await h.api('POST', `/subscriptions/owner/bindings/${created.bindingId}/unlink`, h.decider, {});
+    expect(unlinked.status).toBe(200);
+
+    const listed = await h.api('GET', '/subscriptions/owner/gateway-sources', h.decider);
+    expect(listed.json.sources).toHaveLength(1);
+    expect(listed.json.sources[0]).toMatchObject({
+      id: created.id,
+      accountId: h.accountId,
+      bindingStatus: 'unlinked',
+    });
+    // The account already has its source: no second key is stored for it.
+    expect((await create(h, NEW_KEY)).json.error).toBe('source_exists');
+
+    h.clock.now += 61_000;
+    const calls = h.provider.state.calls.length;
+    const refresh = await h.api('POST', `/subscriptions/owner/gateway-sources/${created.id}/refresh`, h.decider, {});
+    expect(refresh.json.error).toBe('device_not_linked');
+    expect(h.provider.state.calls).toHaveLength(calls);
+
+    const deleted = await h.api('POST', `/subscriptions/owner/gateway-sources/${created.id}/delete`, h.decider, {});
+    expect(deleted.json).toEqual({ deleted: true, providerRevoked: false });
+    expect(await storedRow(h, created.id)).toBeNull();
+    expect((await h.api('GET', '/subscriptions/owner/gateway-sources', h.decider)).json.sources).toEqual([]);
+    expect((await create(h, NEW_KEY)).status).toBe(201);
+  });
+
+  it('records nothing for another account when its binding is linked there by hand', async () => {
+    const h = await setup();
+    const created = (await create(h)).json.source;
+    const other = await createAccount(h.db, OWNER, { provider: 'opencode_go', alias: 'Other' }, T0);
+    const moved = await h.api('POST', `/subscriptions/owner/bindings/${created.bindingId}/link`, h.decider, {
+      accountId: other.id,
+    });
+    expect(moved.status).toBe(200);
+    const listed = await h.api('GET', '/subscriptions/owner/gateway-sources', h.decider);
+    expect(listed.json.sources[0]).toMatchObject({ accountId: h.accountId, bindingStatus: 'unlinked' });
+    h.clock.now += 61_000;
+    const refresh = await h.api('POST', `/subscriptions/owner/gateway-sources/${created.id}/refresh`, h.decider, {});
+    expect(refresh.json.error).toBe('device_not_linked');
+  });
+
+  it('deleting the account removes an unlinked source, its sealed key and its gw- binding', async () => {
+    const h = await setup();
+    const created = (await create(h)).json.source;
+    await h.api('POST', `/subscriptions/owner/bindings/${created.bindingId}/unlink`, h.decider, {});
+    const res = await h.api('POST', `/subscriptions/owner/accounts/${h.accountId}/delete`, h.decider, {});
+    expect(res.status).toBe(200);
+    expect(await storedRow(h, created.id)).toBeNull();
+    const binding = await h.db
+      .prepare('SELECT id FROM subscription_bindings WHERE owner = ? AND id = ?')
+      .bind(OWNER, created.bindingId)
+      .first();
+    expect(binding).toBeNull();
+  });
+});
+
+describe('gateway-managed OpenCode Go: concurrent creates', () => {
+  it('stores one key for an account when two creates race, and leaves no second binding', async () => {
+    const h = await setup();
+    const [first, second] = await Promise.all([create(h), create(h, NEW_KEY)]);
+    expect([first.status, second.status].sort()).toEqual([201, 409]);
+    expect([first.json.error, second.json.error]).toContain('source_exists');
+    const rows = await h.db.prepare('SELECT id FROM subscription_gateway_credentials').all();
+    expect(rows.results).toHaveLength(1);
+    const bindings = await h.db
+      .prepare("SELECT id FROM subscription_bindings WHERE owner = ? AND source_kind = 'gateway'")
+      .bind(OWNER)
+      .all();
+    expect(bindings.results).toHaveLength(1);
+  });
+});
+
+describe('gateway-managed OpenCode Go: the gw- device id prefix', () => {
+  it('refuses a device pairing that names a gateway binding device id', async () => {
+    const h = await setup();
+    const created = (await create(h)).json.source;
+    const device = await h.token('subscriptions:report', OWNER, 'ak-cli', { grant_id: 'cli-session' });
+    const asked = await h.api('POST', '/subscriptions/devices/pairings', device, {
+      deviceId: `gw-${created.id}`,
+      provider: 'opencode_go',
+      integration: 'opencode_go_usage',
+      accountKey: null,
+    });
+    expect(asked.status).toBe(400);
+    expect(asked.json.error).toBe('invalid_request');
+    expect(JSON.stringify(asked.json)).toContain('deviceId');
+    const binding = await h.db
+      .prepare('SELECT source_kind FROM subscription_bindings WHERE owner = ? AND id = ?')
+      .bind(OWNER, created.bindingId)
+      .first<{ source_kind: string }>();
+    expect(binding?.source_kind).toBe('gateway');
+  });
+});
+
+describe('OpenCode Go reset times', () => {
+  it('reads only what the CLI reads with RFC 3339 rules', () => {
+    expect(parseRfc3339('2026-12-11T15:00:00Z')).toBe(Date.parse('2026-12-11T15:00:00Z'));
+    expect(parseRfc3339('2026-12-11T15:00:00.123456789Z')).toBe(Date.parse('2026-12-11T15:00:00.123Z'));
+    expect(parseRfc3339('2026-12-11T17:30:00+02:30')).toBe(Date.parse('2026-12-11T15:00:00Z'));
+    expect(parseRfc3339('2024-02-29T00:00:00Z')).toBe(Date.parse('2024-02-29T00:00:00Z'));
+    for (const odd of [
+      '2026-12-11',
+      '2026-12-11 15:00:00Z',
+      '2026-12-11t15:00:00z',
+      '2026-12-11T15:00Z',
+      '2026-12-11T15:00:00',
+      '2026-12-11T15:00:00+0200',
+      '2026-02-30T00:00:00Z',
+      '2025-02-29T00:00:00Z',
+      '2026-13-01T00:00:00Z',
+      '2026-12-11T24:00:00Z',
+      '2026-12-11T15:60:00Z',
+      '2026-12-11T15:00:60Z',
+      '2026-12-11T15:00:00+24:00',
+      'Fri, 11 Dec 2026 15:00:00 GMT',
+      '1765465200',
+    ]) {
+      expect(parseRfc3339(odd), odd).toBeNull();
+    }
+    const snapshot = openCodeGoSnapshot(
+      { usage: { rolling: { status: 'ok', percent: 1, resetsAt: 'Fri, 11 Dec 2026 15:00:00 GMT' } } },
+      T0,
+    );
+    expect(snapshot.pools[0]?.windows[0]?.resetAt).toBeNull();
   });
 });

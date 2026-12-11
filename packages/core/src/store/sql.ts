@@ -1235,7 +1235,9 @@ export const MIGRATIONS: readonly Migration[] = [
     id: '0035_subscription_gateway_credentials',
     // Gateway-managed provider credentials for subscription quota (ADR 0029, #79): the owner's
     // OpenCode Go API key, sealed with the data keyring (`key_id`, `iv`, `ciphertext`, AES-256-GCM
-    // bound to the owner and the row id) and never stored in the clear. Each row owns one binding
+    // bound to the owner and the row id) and never stored in the clear. `account_id` is the account
+    // the key was stored for, unique per owner, so the source stays listed (and counted) for that
+    // account even after its binding is unlinked. Each row owns one binding
     // (`binding_id`, source kind `gateway`) that its readings are recorded under. `state` is
     // `active`, or `deleting` once the owner deleted it: the sealed key is wiped in the same
     // statement, and a retry finishes the binding cleanup and removes the row. `last_refresh_at`
@@ -1247,6 +1249,7 @@ export const MIGRATIONS: readonly Migration[] = [
         owner TEXT NOT NULL,
         id TEXT NOT NULL,
         provider TEXT NOT NULL,
+        account_id TEXT NOT NULL,
         binding_id TEXT NOT NULL,
         state TEXT NOT NULL,
         key_id TEXT,
@@ -1261,6 +1264,8 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
       `CREATE UNIQUE INDEX IF NOT EXISTS subscription_gateway_credentials_binding
         ON subscription_gateway_credentials (owner, binding_id)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_gateway_credentials_account
+        ON subscription_gateway_credentials (owner, account_id)`,
     ],
   },
 ];

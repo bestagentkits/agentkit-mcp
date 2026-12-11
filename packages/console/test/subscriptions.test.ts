@@ -4,7 +4,12 @@ import type { ConsoleClient } from '../src/app/api.js';
 import { NAV, navLock, TITLES } from '../src/app/app.js';
 import { refreshMessage } from '../src/app/pages/subscription-account.js';
 import { allAccounts } from '../src/app/pages/subscription-decision.js';
-import { apiKeyProblem, readResultMessage, readResultTone } from '../src/app/pages/subscription-gateway-source.js';
+import {
+  apiKeyProblem,
+  bindingMessage,
+  readResultMessage,
+  readResultTone,
+} from '../src/app/pages/subscription-gateway-source.js';
 import { parseRoute } from '../src/app/router.js';
 import { loginHref } from '../src/app/sign-in.js';
 import {
@@ -272,5 +277,12 @@ describe('gateway-managed OpenCode Go panel helpers', () => {
     expect(readResultTone('ok')).toBe('ok');
     expect(readResultTone('credential_rejected')).toBe('warn');
     expect(readResultTone(null)).toBe('unknown');
+  });
+
+  it('says when an unlinked source stores no readings and how to fix or delete it', () => {
+    expect(bindingMessage('linked')).toMatch(/recorded for this account/);
+    for (const status of ['unlinked', 'pending', null] as const) {
+      expect(bindingMessage(status), String(status)).toMatch(/not stored.*delete the stored key/);
+    }
   });
 });

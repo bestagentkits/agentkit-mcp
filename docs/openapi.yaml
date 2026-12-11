@@ -23724,10 +23724,8 @@ components:
                 type: string
                 description: "The binding its readings are recorded under (source kind `gateway`)"
               accountId:
-                description: "The account the binding reports for now, or null when not linked"
-                type:
-                  - string
-                  - "null"
+                type: string
+                description: "The account the key was stored for; it stays the same when the binding is unlinked, so the source stays listed and deletable"
               bindingStatus:
                 anyOf:
                   - type: string
@@ -23736,6 +23734,7 @@ components:
                       - linked
                       - unlinked
                   - type: "null"
+                description: "`linked` while readings are recorded for `accountId`; otherwise a refresh answers `device_not_linked`"
               state:
                 type: string
                 enum:
@@ -23812,10 +23811,8 @@ components:
               type: string
               description: "The binding its readings are recorded under (source kind `gateway`)"
             accountId:
-              description: "The account the binding reports for now, or null when not linked"
-              type:
-                - string
-                - "null"
+              type: string
+              description: "The account the key was stored for; it stays the same when the binding is unlinked, so the source stays listed and deletable"
             bindingStatus:
               anyOf:
                 - type: string
@@ -23824,6 +23821,7 @@ components:
                     - linked
                     - unlinked
                 - type: "null"
+              description: "`linked` while readings are recorded for `accountId`; otherwise a refresh answers `device_not_linked`"
             state:
               type: string
               enum:
@@ -25473,6 +25471,7 @@ components:
           maxLength: 512
           pattern: "^[\\x21-\\x7e]+$"
           description: "The OpenCode Go API key (from the OpenCode console). Write-only: sealed at rest and never returned, logged or audited"
+          writeOnly: true
       required:
         - provider
         - accountId
@@ -25487,6 +25486,7 @@ components:
           maxLength: 512
           pattern: "^[\\x21-\\x7e]+$"
           description: "The OpenCode Go API key (from the OpenCode console). Write-only: sealed at rest and never returned, logged or audited"
+          writeOnly: true
       required:
         - apiKey
       additionalProperties: false

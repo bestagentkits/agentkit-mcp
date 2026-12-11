@@ -66,11 +66,47 @@ function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
-/** RFC 3339 UTC with `Z` and at most milliseconds, as the contract wants, or null. */
+/**
+ * `YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)`, the only shape Go's `time.Parse(time.RFC3339Nano, …)`
+ * accepts, which the `ak` CLI's reader uses: an uppercase `T` and `Z`, a fraction of any length
+ * (read to the millisecond here) and a numeric offset with a colon.
+ */
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+/** Milliseconds since the epoch of a strict RFC 3339 time with Go's range checks, or null. */
+export function parseRfc3339(value: string): number | null {
+  const match = RFC3339.exec(value);
+  if (!match) return null;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const daysInMonth = new Date(Date.UTC(2000, month, 0)).getUTCDate() - (month === 2 && !leap(year) ? 1 : 0);
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth || hour > 23 || minute > 59 || second > 59) return null;
+  const offsetHours = match[9] === undefined ? 0 : Number(match[9]);
+  const offsetMinutes = match[10] === undefined ? 0 : Number(match[10]);
+  if (offsetHours > 23 || offsetMinutes > 59) return null;
+  const sign = match[8] === '-' ? -1 : 1;
+  const millis = Number((match[7] ?? '').padEnd(3, '0').slice(0, 3));
+  const utc = new Date(0);
+  utc.setUTCFullYear(year, month - 1, day);
+  utc.setUTCHours(hour, minute, second, millis);
+  return utc.getTime() - sign * (offsetHours * 60 + offsetMinutes) * 60_000;
+}
+
+function leap(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+/** A reset time the CLI also reads, as RFC 3339 UTC with `Z` and at most milliseconds, or null. */
 function resetOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const ms = Date.parse(value.trim());
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  const ms = parseRfc3339(value.trim());
+  return ms === null ? null : new Date(ms).toISOString();
 }
 
 function windowOf(meter: unknown, kind: QuotaWindow['kind'], durationSeconds: number | null): QuotaWindow | null {

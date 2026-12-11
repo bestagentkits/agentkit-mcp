@@ -33,17 +33,28 @@ const ApiKey = z
   .min(16)
   .max(512)
   .regex(/^[\x21-\x7e]+$/)
-  .describe(
-    'The OpenCode Go API key (from the OpenCode console). Write-only: sealed at rest and never returned, logged or audited',
-  );
+  .meta({
+    description:
+      'The OpenCode Go API key (from the OpenCode console). Write-only: sealed at rest and never returned, logged or audited',
+    writeOnly: true,
+  });
 
 export const GatewaySourceView = z
   .object({
     id: z.string(),
     provider: z.enum(GATEWAY_SOURCE_PROVIDERS),
     bindingId: z.string().describe('The binding its readings are recorded under (source kind `gateway`)'),
-    accountId: z.string().nullable().describe('The account the binding reports for now, or null when not linked'),
-    bindingStatus: z.enum(['pending', 'linked', 'unlinked']).nullable(),
+    accountId: z
+      .string()
+      .describe(
+        'The account the key was stored for; it stays the same when the binding is unlinked, so the source stays listed and deletable',
+      ),
+    bindingStatus: z
+      .enum(['pending', 'linked', 'unlinked'])
+      .nullable()
+      .describe(
+        '`linked` while readings are recorded for `accountId`; otherwise a refresh answers `device_not_linked`',
+      ),
     state: z
       .enum(['active', 'deleting'])
       .describe('`deleting`: the key is already wiped but its cleanup did not finish; delete again to finish it'),

@@ -21,6 +21,7 @@ import {
   type SubscriptionAccessError,
 } from './subscription-access.js';
 import {
+  GATEWAY_DEVICE_ID_PREFIX,
   getAccount,
   getBinding,
   linkBinding,
@@ -59,8 +60,8 @@ export const MAX_GATEWAY_SOURCES_PER_OWNER = 10;
 export const GATEWAY_REFRESH_INTERVAL_SECONDS = 60;
 /** The keyring purpose the sealed key is bound to, besides the owner and the row id. */
 const SEAL_PURPOSE = 'subscription-gateway-credential';
-/** The device id of a source's binding: fixed per source. */
-export const gatewayBindingDeviceId = (sourceId: string) => `gw-${sourceId}`;
+/** The device id of a source's binding: fixed per source, under a prefix no device may use. */
+export const gatewayBindingDeviceId = (sourceId: string) => `${GATEWAY_DEVICE_ID_PREFIX}${sourceId}`;
 
 export const GATEWAY_SOURCE_PROVIDERS = [OPENCODE_GO_PROVIDER] as const;
 export type GatewaySourceProvider = (typeof GATEWAY_SOURCE_PROVIDERS)[number];
@@ -110,8 +111,12 @@ export interface GatewaySourceView {
   id: string;
   provider: GatewaySourceProvider;
   bindingId: string;
-  /** The account the binding reports for now, or null when it is not linked. */
-  accountId: string | null;
+  /**
+   * The account the key was stored for. It stays the source's account when its binding is
+   * unlinked, so the source stays listed for it and can always be deleted.
+   */
+  accountId: string;
+  /** `linked` while readings are recorded for `accountId`; anything else and a refresh answers `device_not_linked`. */
   bindingStatus: 'pending' | 'linked' | 'unlinked' | null;
   /** `deleting`: the key is already wiped and its cleanup did not finish; delete again. */
   state: 'active' | 'deleting';
@@ -141,14 +146,24 @@ interface SourceRow {
   created_at: number;
   rotated_at: number | null;
   updated_at: number;
-  account_id: string | null;
+  account_id: string;
+  binding_account_id: string | null;
   binding_status: 'pending' | 'linked' | 'unlinked' | null;
 }
 
-const COLUMNS = `c.id, c.provider, c.binding_id, c.state, c.key_id, c.iv, c.ciphertext, c.last_refresh_at,
-  c.last_result, c.created_at, c.rotated_at, c.updated_at, b.account_id, b.status AS binding_status`;
+const COLUMNS = `c.id, c.provider, c.account_id, c.binding_id, c.state, c.key_id, c.iv, c.ciphertext,
+  c.last_refresh_at, c.last_result, c.created_at, c.rotated_at, c.updated_at, b.account_id AS binding_account_id,
+  b.status AS binding_status`;
 const FROM = `subscription_gateway_credentials c
   LEFT JOIN subscription_bindings b ON b.owner = c.owner AND b.id = c.binding_id`;
+
+/**
+ * The binding's status as the source sees it: a binding the owner moved to another account reports
+ * nothing for the source's own account, so it counts as unlinked.
+ */
+function bindingStatusOf(row: SourceRow): SourceRow['binding_status'] {
+  return row.binding_status === 'linked' && row.binding_account_id !== row.account_id ? 'unlinked' : row.binding_status;
+}
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms));
@@ -159,7 +174,7 @@ function viewOf(row: SourceRow): GatewaySourceView {
     provider: row.provider,
     bindingId: row.binding_id,
     accountId: row.account_id,
-    bindingStatus: row.binding_status,
+    bindingStatus: bindingStatusOf(row),
     state: row.state,
     lastRefreshAt: isoOrNull(row.last_refresh_at),
     lastResult: row.last_result,
@@ -274,10 +289,11 @@ export async function createGatewaySource(
   if (account.provider !== input.provider) {
     return refuse(ctx.access, principal, action(name), deny('provider_mismatch'), input.accountId);
   }
+  // Counted on the credential rows themselves, so a source whose binding was unlinked still counts.
   const held = await db
     .prepare(
-      `SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN b.account_id = ? THEN 1 ELSE 0 END), 0) AS here
-       FROM ${FROM} WHERE c.owner = ?`,
+      `SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN account_id = ? THEN 1 ELSE 0 END), 0) AS here
+       FROM subscription_gateway_credentials WHERE owner = ?`,
     )
     .bind(input.accountId, owner)
     .first<{ total: number; here: number }>();
@@ -314,20 +330,41 @@ export async function createGatewaySource(
     }),
   });
   if (!linked.ok) return refuse(ctx.access, principal, action(name), deny(linked.error), input.accountId);
-  await durableCommit(db, ctx.access.audit, principal, {
+  // Insert-if-absent on the unique (owner, account_id) index: of two creates for one account that
+  // both passed the count above, one stores its key and the other removes its own binding again.
+  const inserted = await durableCommit(db, ctx.access.audit, principal, {
     action: `gateway.subscription.${action(name)}`,
     outcome: 'success',
     target: id,
     detail: { provider: input.provider, accountId: input.accountId, bindingId: registered.id },
-  })([
-    db
-      .prepare(
-        `INSERT INTO subscription_gateway_credentials (owner, id, provider, binding_id, state, key_id, iv, ciphertext,
-           last_refresh_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(owner, id, input.provider, registered.id, sealed.keyId, sealed.iv, sealed.ciphertext, now, now, now),
-  ]);
+  })(
+    [
+      db
+        .prepare(
+          `INSERT INTO subscription_gateway_credentials (owner, id, provider, account_id, binding_id, state, key_id, iv,
+             ciphertext, last_refresh_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        )
+        .bind(
+          owner,
+          id,
+          input.provider,
+          input.accountId,
+          registered.id,
+          sealed.keyId,
+          sealed.iv,
+          sealed.ciphertext,
+          now,
+          now,
+          now,
+        ),
+    ],
+    { applied: (batch) => batchChanges(batch[0]) > 0 },
+  );
+  if (batchChanges(inserted[0]) === 0) {
+    await removeBinding(db, owner, id, registered.id);
+    return failed(ctx, principal, name, 'source_exists', input.accountId);
+  }
   const result = await storeReading(
     ctx,
     owner,
@@ -346,6 +383,10 @@ export async function createGatewaySource(
  * Record a reading for the source's binding at `generation` and keep its outcome on the row (with
  * the key sealed again under the current keyring key, when it was not). A reading the store refuses
  * (the binding unlinked, deleted or renewed meanwhile) changes no figure.
+ *
+ * With `opened`, the envelope the reading's key came from, the row changes only while it still
+ * holds that envelope (compare-and-swap): a rotation that committed during the provider call keeps
+ * its new key and its own outcome, and a re-seal of the old key can never put the old key back.
  */
 async function storeReading(
   ctx: GatewaySourceContext,
@@ -356,7 +397,7 @@ async function storeReading(
   snapshot: SubscriptionSnapshot,
   now: number,
   readResult: GatewayReadResult = 'ok',
-  resealed?: EncryptedCredential,
+  key: { opened?: EncryptedCredential; resealed?: EncryptedCredential | undefined } = {},
 ): Promise<GatewayReadResult> {
   const { db } = ctx.access;
   const recorded = await recordSnapshot(db, owner, bindingId, generation, snapshot, now);
@@ -364,15 +405,36 @@ async function storeReading(
   if (!recorded.ok && readResult === 'ok') {
     result = recorded.error === 'not_linked' || recorded.error === 'not_found' ? 'not_linked' : 'conflict';
   }
+  await setLastResult(db, owner, id, result, now, key);
+  return result;
+}
+
+/** Keep a read's outcome on the row (and a re-sealed key), only while it holds `key.opened` when given. */
+async function setLastResult(
+  db: SqlDatabase,
+  owner: string,
+  id: string,
+  result: GatewayReadResult,
+  now: number,
+  key: { opened?: EncryptedCredential; resealed?: EncryptedCredential | undefined } = {},
+): Promise<void> {
+  const { opened, resealed } = key;
   const rekey = resealed ? ', key_id = ?, iv = ?, ciphertext = ?' : '';
+  const same = opened ? ' AND key_id = ? AND iv = ? AND ciphertext = ?' : '';
   await db
     .prepare(
       `UPDATE subscription_gateway_credentials SET last_result = ?, updated_at = ?${rekey}
-       WHERE owner = ? AND id = ? AND state = 'active'`,
+       WHERE owner = ? AND id = ? AND state = 'active'${same}`,
     )
-    .bind(result, now, ...(resealed ? [resealed.keyId, resealed.iv, resealed.ciphertext] : []), owner, id)
+    .bind(
+      result,
+      now,
+      ...(resealed ? [resealed.keyId, resealed.iv, resealed.ciphertext] : []),
+      owner,
+      id,
+      ...(opened ? [opened.keyId, opened.iv, opened.ciphertext] : []),
+    )
     .run();
-  return result;
 }
 
 /**
@@ -423,9 +485,13 @@ export async function rotateGatewaySource(
   if (batchChanges(results[0]) === 0) return refuse(ctx.access, principal, action(name), deny('not_found'), id);
   // After the key changed: a reading taken with the old key, still in flight, is refused from here.
   const renewed = await renewBinding(db, owner, row.binding_id, now);
-  const result = renewed
-    ? await storeReading(ctx, owner, id, renewed.id, renewed.generation, reading.snapshot, now)
-    : 'conflict';
+  let result: GatewayReadResult = 'conflict';
+  if (renewed && renewed.status === 'linked' && renewed.accountId === row.account_id) {
+    result = await storeReading(ctx, owner, id, renewed.id, renewed.generation, reading.snapshot, now);
+  } else if (renewed) {
+    result = 'not_linked';
+    await setLastResult(db, owner, id, result, now);
+  }
   const updated = await readRow(db, owner, id);
   if (!updated) return { ok: false, error: 'conflict' };
   return { ok: true, value: { source: viewOf(updated), result } };
@@ -466,14 +532,9 @@ export async function refreshGatewaySource(
     return failed(ctx, principal, name, 'rate_limited', id, { retryAfterSeconds: wait });
   }
   const binding = await getBinding(db, owner, row.binding_id);
-  if (binding?.status !== 'linked') {
-    await db
-      .prepare(
-        `UPDATE subscription_gateway_credentials SET last_result = 'not_linked', updated_at = ?
-         WHERE owner = ? AND id = ? AND state = 'active'`,
-      )
-      .bind(now, owner, id)
-      .run();
+  // Readings are recorded only for the account the key was stored for.
+  if (binding?.status !== 'linked' || binding.accountId !== row.account_id) {
+    await setLastResult(db, owner, id, 'not_linked', now, { opened: envelope });
     return failed(ctx, principal, name, 'device_not_linked', id);
   }
 
@@ -483,7 +544,9 @@ export async function refreshGatewaySource(
     if (typeof opened?.apiKey !== 'string') throw new Error('sealed source holds no key');
     apiKey = opened.apiKey;
   } catch {
-    // A key that no longer opens (the keyring lost its key) is the operator's to fix; it names nothing.
+    // A key that no longer opens (the keyring lost its key) is the operator's to fix; it names
+    // nothing. The row says so, so the console no longer shows the previous outcome.
+    await setLastResult(db, owner, id, 'provider_unavailable', now, { opened: envelope });
     return failed(ctx, principal, name, 'provider_unavailable', id);
   }
   const resealed = ctx.vault.needsRotation(envelope)
@@ -500,7 +563,7 @@ export async function refreshGatewaySource(
     reading.ok ? reading.snapshot : openCodeGoErrorSnapshot(observed),
     observed,
     reading.ok ? 'ok' : reading.reason,
-    resealed,
+    { opened: envelope, resealed },
   );
   if (!reading.ok) return failed(ctx, principal, name, reading.reason, id, { status: reading.status });
   await note(ctx.access, principal, action(name), result === 'ok' ? 'allowed' : 'denied', id, { result });
@@ -559,6 +622,22 @@ export async function deleteGatewaySource(
   return { ok: true, value: { deleted: true, providerRevoked: false } };
 }
 
+/** Remove a source's own `gw-` binding and its samples (a create that lost the race for its account). */
+async function removeBinding(db: SqlDatabase, owner: string, id: string, bindingId: string): Promise<void> {
+  await db.batch(bindingCleanup(db, owner, id, bindingId));
+}
+
+function bindingCleanup(db: SqlDatabase, owner: string, id: string, bindingId: string) {
+  return [
+    db.prepare('DELETE FROM subscription_window_samples WHERE owner = ? AND binding_id = ?').bind(owner, bindingId),
+    db
+      .prepare(
+        "DELETE FROM subscription_bindings WHERE owner = ? AND id = ? AND source_kind = 'gateway' AND device_id = ?",
+      )
+      .bind(owner, bindingId, gatewayBindingDeviceId(id)),
+  ];
+}
+
 /**
  * The cleanup of a deleted source, in one batch: its binding's readings, the binding (only the
  * gateway binding this source created) and the row (only once its key was wiped). A reading still in
@@ -566,12 +645,7 @@ export async function deleteGatewaySource(
  */
 async function finishDeletion(db: SqlDatabase, owner: string, id: string, bindingId: string): Promise<void> {
   await db.batch([
-    db.prepare('DELETE FROM subscription_window_samples WHERE owner = ? AND binding_id = ?').bind(owner, bindingId),
-    db
-      .prepare(
-        "DELETE FROM subscription_bindings WHERE owner = ? AND id = ? AND source_kind = 'gateway' AND device_id = ?",
-      )
-      .bind(owner, bindingId, gatewayBindingDeviceId(id)),
+    ...bindingCleanup(db, owner, id, bindingId),
     db
       .prepare("DELETE FROM subscription_gateway_credentials WHERE owner = ? AND id = ? AND state = 'deleting'")
       .bind(owner, id),

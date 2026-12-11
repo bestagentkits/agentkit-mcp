@@ -40,6 +40,16 @@ export function readResultMessage(result: string | null): string {
   }
 }
 
+/**
+ * Whether the source's readings reach this account. A source stays listed for the account it was
+ * stored for even after its `gw-` binding is unlinked, so the key can still be deleted here.
+ */
+export function bindingMessage(status: GatewaySourceView['bindingStatus']): string {
+  return status === 'linked'
+    ? 'Readings are recorded for this account.'
+    : 'Its gateway binding is not linked to this account, so readings are not stored. Reconnect it on the Subscriptions page, or delete the stored key.';
+}
+
 export function readResultTone(result: string | null): Tone {
   if (result === null) return 'unknown';
   return result === 'ok' ? 'ok' : 'warn';
@@ -115,6 +125,12 @@ export function GatewaySourcePanel({
                         'State',
                         <Status key="state" tone={source.state === 'active' ? 'ok' : 'warn'}>
                           {source.state === 'active' ? 'active' : 'deleting: delete again to finish'}
+                        </Status>,
+                      ],
+                      [
+                        'Reporting',
+                        <Status key="binding" tone={source.bindingStatus === 'linked' ? 'ok' : 'warn'}>
+                          {bindingMessage(source.bindingStatus)}
                         </Status>,
                       ],
                       ['Last reading', <Time key="read" value={source.lastRefreshAt} now={now} />],
