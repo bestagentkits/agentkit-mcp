@@ -823,29 +823,39 @@ export async function readUsage(
 }
 
 /**
- * Grant `clientId` one kind of access to one of the owner's accounts. Granting an access the client
- * already holds returns the existing grant. Null when the account is not the owner's. Records the
- * grant only: enforcing it on reads is the caller's job.
+ * A grant's session key: the authorization-server grant (`grant_id`) of the session the owner
+ * approved, or `''` for a token that names none. Grants are bound to client **and** session, so a
+ * session revoked at the authorization server never regains access by signing in again.
+ */
+const sessionKey = (sessionId: string | null | undefined) => sessionId ?? '';
+
+/**
+ * Grant `clientId` one kind of access to one of the owner's accounts, for one session of that
+ * client (`sessionId`, the token's grant id; none means tokens naming no grant). Granting an access
+ * the session already holds returns the existing grant. Null when the account is not the owner's.
+ * Records the grant only: enforcing it on reads is the caller's job.
  */
 export async function grantAccess(
   db: SqlDatabase,
   owner: string,
-  input: { accountId: string; clientId: string; access: GrantAccess },
+  input: { accountId: string; clientId: string; access: GrantAccess; sessionId?: string | null },
   now: number,
   commit: ChangeCommit = plainCommit(db),
 ): Promise<SubscriptionGrant | null> {
   const clientId = check(input.clientId, CLIENT_ID, 'clientId');
   if (!GRANT_ACCESS.includes(input.access)) throw new SubscriptionStoreInputError('access');
   const id = newSubscriptionId('sg');
+  const session = sessionKey(input.sessionId);
   await commit(
     [
       db
         .prepare(
-          `INSERT OR IGNORE INTO subscription_grants (owner, id, account_id, client_id, access, created_at, revoked_at)
-           SELECT ?, ?, ?, ?, ?, ?, NULL
+          `INSERT OR IGNORE INTO subscription_grants (owner, id, account_id, client_id, session_id, access, created_at,
+             revoked_at)
+           SELECT ?, ?, ?, ?, ?, ?, ?, NULL
            WHERE EXISTS (SELECT 1 FROM subscription_accounts WHERE owner = ? AND id = ?)`,
         )
-        .bind(owner, id, input.accountId, clientId, input.access, now, owner, input.accountId),
+        .bind(owner, id, input.accountId, clientId, session, input.access, now, owner, input.accountId),
     ],
     {
       detail: { grantId: id, accountId: input.accountId, access: input.access },
@@ -856,9 +866,9 @@ export async function grantAccess(
   const row = await db
     .prepare(
       `SELECT ${GRANT_COLUMNS} FROM subscription_grants
-       WHERE owner = ? AND account_id = ? AND client_id = ? AND access = ? AND revoked_at IS NULL`,
+       WHERE owner = ? AND account_id = ? AND client_id = ? AND session_id = ? AND access = ? AND revoked_at IS NULL`,
     )
-    .bind(owner, input.accountId, clientId, input.access)
+    .bind(owner, input.accountId, clientId, session, input.access)
     .first<GrantRow>();
   return row ? grantOf(row) : null;
 }
@@ -925,34 +935,36 @@ export async function getActiveGrant(
 }
 
 /**
- * Whether `clientId` holds an active `access` grant on one of the owner's accounts. The account
- * must still exist, so a grant left behind by anything never answers yes for a missing account.
- * One query.
+ * Whether `clientId`, in session `sessionId`, holds an active `access` grant on one of the owner's
+ * accounts. The account must still exist, so a grant left behind by anything never answers yes for
+ * a missing account. One query.
  */
 export async function hasActiveGrant(
   db: SqlDatabase,
   owner: string,
-  input: { accountId: string; clientId: string; access: GrantAccess },
+  input: { accountId: string; clientId: string; sessionId?: string | null; access: GrantAccess },
 ): Promise<boolean> {
   const row = await db
     .prepare(
       `SELECT 1 AS granted FROM subscription_grants g
        JOIN subscription_accounts a ON a.owner = g.owner AND a.id = g.account_id
-       WHERE g.owner = ? AND g.account_id = ? AND g.client_id = ? AND g.access = ? AND g.revoked_at IS NULL`,
+       WHERE g.owner = ? AND g.account_id = ? AND g.client_id = ? AND g.session_id = ? AND g.access = ?
+         AND g.revoked_at IS NULL`,
     )
-    .bind(owner, input.accountId, input.clientId, input.access)
+    .bind(owner, input.accountId, input.clientId, sessionKey(input.sessionId), input.access)
     .first<{ granted: number }>();
   return row !== null;
 }
 
 /**
- * A page of the owner's accounts that `clientId` holds an active `access` grant on, oldest first.
- * Accounts without one are left out entirely, so the page says nothing about them. One query.
+ * A page of the owner's accounts that `clientId`, in session `sessionId`, holds an active `access`
+ * grant on, oldest first. Accounts without one are left out entirely, so the page says nothing
+ * about them. One query.
  */
 export async function listGrantedAccounts(
   db: SqlDatabase,
   owner: string,
-  input: { clientId: string; access: GrantAccess; limit?: number; offset?: number },
+  input: { clientId: string; sessionId?: string | null; access: GrantAccess; limit?: number; offset?: number },
 ): Promise<Page<SubscriptionAccount>> {
   const { limit, offset } = bounds(input);
   const { results } = await db
@@ -962,17 +974,17 @@ export async function listGrantedAccounts(
         .join(', ')}
        FROM subscription_accounts a
        JOIN subscription_grants g ON g.owner = a.owner AND g.account_id = a.id
-       WHERE a.owner = ? AND g.client_id = ? AND g.access = ? AND g.revoked_at IS NULL
+       WHERE a.owner = ? AND g.client_id = ? AND g.session_id = ? AND g.access = ? AND g.revoked_at IS NULL
        ORDER BY a.created_at, a.id LIMIT ? OFFSET ?`,
     )
-    .bind(owner, input.clientId, input.access, limit + 1, offset)
+    .bind(owner, input.clientId, sessionKey(input.sessionId), input.access, limit + 1, offset)
     .all<AccountRow>();
   return page(results.map(accountOf), limit, offset);
 }
 
 /**
- * Revoke every active grant the owner gave `clientId`, on every account: the client loses all
- * subscription access at once. Other clients' grants stay. Returns how many were revoked.
+ * Revoke every active grant the owner gave `clientId`, on every account and in every session: the
+ * client loses all subscription access at once. Other clients' grants stay. Returns how many were revoked.
  */
 export async function revokeClientGrants(
   db: SqlDatabase,
@@ -1062,18 +1074,22 @@ export async function deleteAccount(
   return batchChanges(results[5]) > 0;
 }
 
-/** The owner's active grants to `clientId` on one account, oldest first (at most one per access). One query. */
+/**
+ * The owner's active grants to `clientId` in session `sessionId` on one account, oldest first (at
+ * most one per access). One query.
+ */
 export async function listClientGrants(
   db: SqlDatabase,
   owner: string,
-  input: { accountId: string; clientId: string },
+  input: { accountId: string; clientId: string; sessionId?: string | null },
 ): Promise<SubscriptionGrant[]> {
   const { results } = await db
     .prepare(
       `SELECT ${GRANT_COLUMNS} FROM subscription_grants
-       WHERE owner = ? AND account_id = ? AND client_id = ? AND revoked_at IS NULL ORDER BY created_at, id`,
+       WHERE owner = ? AND account_id = ? AND client_id = ? AND session_id = ? AND revoked_at IS NULL
+       ORDER BY created_at, id`,
     )
-    .bind(owner, input.accountId, input.clientId)
+    .bind(owner, input.accountId, input.clientId, sessionKey(input.sessionId))
     .all<GrantRow>();
   return results.map(grantOf);
 }

@@ -22,6 +22,11 @@ import {
 export const INTENT_TTL_SECONDS = 600;
 /** Most undecided, unexpired intents one owner may hold at once. */
 export const MAX_PENDING_INTENTS = 20;
+/**
+ * Most undecided, unexpired intents one client may hold for one owner, within
+ * {@link MAX_PENDING_INTENTS}: one client cannot fill every slot and block the others' requests.
+ */
+export const MAX_PENDING_INTENTS_PER_CLIENT = 5;
 /** How long a decided or expired intent stays readable to its requester before it is deleted. */
 export const INTENT_RETENTION_SECONDS = 24 * 60 * 60;
 /** Longest redirect target an intent stores. */
@@ -46,7 +51,10 @@ export interface SubscriptionIntent {
   access: GrantAccess[];
   /** The device whose binding must be linked to the chosen account before the intent can be approved. */
   deviceId: string | null;
-  /** Where the requester continues after the decision; never changed by the decision. */
+  /**
+   * Where the requester continues after the decision; never changed by the decision. Only a
+   * loopback URL or one of the gateway's own origins ({@link validRedirectUri}).
+   */
   redirectUri: string | null;
   status: IntentStatus;
   createdAt: string;
@@ -104,12 +112,19 @@ export function publicIntent(intent: StoredIntent): SubscriptionIntent {
   return visible;
 }
 
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
 /**
- * A redirect target an intent may carry: an absolute `https` URL, or `http` on a loopback host (a
- * native client's local listener), with no user info or fragment. Anything else is refused, so an
- * intent cannot send its requester to a credential-bearing or script URL.
+ * A redirect target an intent may carry, with no user info or fragment: an `http` or `https` URL on
+ * a loopback host (a native client's local listener, which only that machine can serve), or an
+ * `https` URL on one of `gatewayOrigins` (the gateway's own console or dashboard). The gateway
+ * cannot see the redirect URIs a client registered at the authorization server, so it accepts no
+ * other host: the requesting client chooses the target, and a trusted surface that sent the person
+ * to an arbitrary host after the decision would be an open redirect the agent controls. A surface
+ * that redirects after the decision checks the stored target with this function again; a hosted
+ * client that has neither follows its intent instead ({@link getIntent}).
  */
-export function validRedirectUri(value: string): boolean {
+export function validRedirectUri(value: string, gatewayOrigins: readonly string[] = []): boolean {
   if (value.length > MAX_REDIRECT_LENGTH) return false;
   let url: URL;
   try {
@@ -118,8 +133,9 @@ export function validRedirectUri(value: string): boolean {
     return false;
   }
   if (url.username || url.password || url.hash) return false;
-  if (url.protocol === 'https:') return true;
-  return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (LOOPBACK_HOSTS.includes(url.hostname)) return true;
+  return url.protocol === 'https:' && gatewayOrigins.includes(url.origin);
 }
 
 export interface IntentRequest {
@@ -148,9 +164,11 @@ export type CreateIntentResult =
 
 /**
  * Record a client's request for access. A named account must be the owner's and of the same
- * provider. The owner's intents that expired more than {@link INTENT_RETENTION_SECONDS} ago are
- * deleted in the same batch, and the insert is refused once the owner holds
- * {@link MAX_PENDING_INTENTS} undecided ones. Two queries at most: the account read and one batch.
+ * provider, and a redirect target must pass {@link validRedirectUri} against `gatewayOrigins`. The
+ * owner's intents that expired more than {@link INTENT_RETENTION_SECONDS} ago are deleted in the
+ * same batch, and the insert is refused once the owner holds {@link MAX_PENDING_INTENTS} undecided
+ * ones or the client {@link MAX_PENDING_INTENTS_PER_CLIENT}. Two queries at most: the account read
+ * and one batch.
  */
 export async function createIntent(
   db: SqlDatabase,
@@ -158,6 +176,7 @@ export async function createIntent(
   input: IntentRequest,
   now: number,
   commit: ChangeCommit = plainCommit(db),
+  gatewayOrigins: readonly string[] = [],
 ): Promise<CreateIntentResult> {
   if (!INTENT_KINDS.includes(input.kind)) throw new SubscriptionStoreInputError('kind');
   if (!CLIENT_ID.test(input.clientId)) throw new SubscriptionStoreInputError('clientId');
@@ -165,7 +184,7 @@ export async function createIntent(
   if (!SLUG.test(input.provider)) throw new SubscriptionStoreInputError('provider');
   if (input.accountId !== null && !OPAQUE_REF.test(input.accountId)) throw new SubscriptionStoreInputError('accountId');
   if (input.deviceId !== null && !OPAQUE_REF.test(input.deviceId)) throw new SubscriptionStoreInputError('deviceId');
-  if (input.redirectUri !== null && !validRedirectUri(input.redirectUri)) {
+  if (input.redirectUri !== null && !validRedirectUri(input.redirectUri, gatewayOrigins)) {
     throw new SubscriptionStoreInputError('redirectUri');
   }
   const access = canonicalAccess(input.access);
@@ -189,7 +208,8 @@ export async function createIntent(
              device_id, redirect_uri, status, decision_token, created_at, expires_at, decided_at)
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, NULL
            WHERE (SELECT COUNT(*) FROM subscription_intents WHERE owner = ? AND status = 'pending' AND expires_at > ?) < ?
-`,
+             AND (SELECT COUNT(*) FROM subscription_intents
+                  WHERE owner = ? AND client_id = ? AND status = 'pending' AND expires_at > ?) < ?`,
         )
         .bind(
           owner,
@@ -207,6 +227,10 @@ export async function createIntent(
           owner,
           now,
           MAX_PENDING_INTENTS,
+          owner,
+          input.clientId,
+          now,
+          MAX_PENDING_INTENTS_PER_CLIENT,
         ),
     ],
     {
@@ -260,7 +284,8 @@ export type DecideIntentResult =
  * while it is still pending, unexpired (and, for an approval, while the account and the device's
  * link still hold), and the grants are written only when that update carries this decision's token.
  * A replay therefore answers `already_decided`, an expired intent `expired`, and neither grants
- * anything. An access the client already holds keeps its existing grant.
+ * anything. The grants name the requesting client and the session the intent is bound to, so they
+ * serve only that session's tokens. An access the session already holds keeps its existing grant.
  */
 export async function decideIntent(
   db: SqlDatabase,
@@ -340,11 +365,12 @@ export async function decideIntent(
         ),
       db
         .prepare(
-          `INSERT OR IGNORE INTO subscription_grants (owner, id, account_id, client_id, access, created_at, revoked_at)
-           SELECT ?, json_extract(value, '$.id'), ?, ?, json_extract(value, '$.access'), ?, NULL
+          `INSERT OR IGNORE INTO subscription_grants (owner, id, account_id, client_id, session_id, access, created_at,
+             revoked_at)
+           SELECT ?, json_extract(value, '$.id'), ?, ?, ?, json_extract(value, '$.access'), ?, NULL
            FROM json_each(?) WHERE ${decided}`,
         )
-        .bind(owner, accountId, intent.clientId, now, grants, owner, id, token),
+        .bind(owner, accountId, intent.clientId, intent.sessionId ?? '', now, grants, owner, id, token),
     ],
     {
       detail: {
@@ -368,6 +394,10 @@ export async function decideIntent(
   const stored = await getIntent(db, owner, id, now);
   if (!stored) return { ok: false, error: 'conflict' };
   if (!decision.approve || accountId === null) return { ok: true, intent: stored, grants: [] };
-  const granted = await listClientGrants(db, owner, { accountId, clientId: intent.clientId });
+  const granted = await listClientGrants(db, owner, {
+    accountId,
+    clientId: intent.clientId,
+    sessionId: intent.sessionId,
+  });
   return { ok: true, intent: stored, grants: granted.filter((grant) => intent.access.includes(grant.access)) };
 }

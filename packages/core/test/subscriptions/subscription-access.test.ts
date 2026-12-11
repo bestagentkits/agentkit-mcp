@@ -12,7 +12,7 @@ import { SCOPES, SUBSCRIPTION_SCOPES } from '../../src/auth/scopes.js';
 import { parseConfig } from '../../src/config.js';
 import { createGatewayModule } from '../../src/modules/gateway/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, MIGRATIONS, type SqlDatabase } from '../../src/store/sql.js';
+import { type ChangeCommit, ensureSchema, MIGRATIONS, plainCommit, type SqlDatabase } from '../../src/store/sql.js';
 import { ACCOUNT_KEY_PREFIX, validateSnapshot } from '../../src/subscriptions/snapshot.js';
 import {
   authorizeAccount,
@@ -29,13 +29,21 @@ import {
   type SubscriptionAccessContext,
   unlinkSubscriptionBinding,
 } from '../../src/subscriptions/subscription-access.js';
-import { INTENT_TTL_SECONDS, MAX_PENDING_INTENTS } from '../../src/subscriptions/subscription-intents.js';
+import {
+  createIntent,
+  decideIntent,
+  INTENT_TTL_SECONDS,
+  MAX_PENDING_INTENTS,
+  MAX_PENDING_INTENTS_PER_CLIENT,
+} from '../../src/subscriptions/subscription-intents.js';
 import {
   createAccount,
+  deleteAccount,
   getBinding,
   listGrants,
   recordSnapshot,
   registerBinding,
+  unlinkBinding,
 } from '../../src/subscriptions/subscription-store.js';
 import { KEYRING } from '../gateway/gateway-harness.js';
 import { connectClient, createTestApp } from '../helpers.js';
@@ -74,11 +82,21 @@ const agent = (overrides: Partial<Principal> = {}) => person('agent-client', AGE
 const consoleUser = (overrides: Partial<Principal> = {}) =>
   person('console-client', [SCOPES.subscriptionsManage, SCOPES.mcpManage], overrides);
 
-async function setup(enabled = true) {
+/** The gateway's own origin, where its console and dashboard are served. */
+const GATEWAY_ORIGIN = 'https://gw.test';
+
+async function setup(enabled = true, extra: Partial<SubscriptionAccessContext> = {}) {
   const db = openNodeSqlite();
   await ensureSchema(db);
   const clock = { now: T0 };
-  const ctx: SubscriptionAccessContext = { db, audit: sqlAuditSink(db), enabled, now: () => clock.now };
+  const ctx: SubscriptionAccessContext = {
+    db,
+    audit: sqlAuditSink(db),
+    enabled,
+    now: () => clock.now,
+    gatewayOrigins: [GATEWAY_ORIGIN],
+    ...extra,
+  };
   return { db, ctx, clock };
 }
 
@@ -202,6 +220,11 @@ describe('subscription access', () => {
     const { accountId } = await reportedAccount(db);
     expect(await listGrantedSubscriptions(ctx, agent())).toEqual({ ok: false, error: 'disabled' });
     expect(await readGrantedUsage(ctx, agent(), accountId)).toEqual({ ok: false, error: 'disabled' });
+    // The gate answers before the input is validated, as for every other operation.
+    expect(await readGrantedUsage(ctx, agent(), accountId, { maxAgeSeconds: 0 })).toEqual({
+      ok: false,
+      error: 'disabled',
+    });
     expect(
       await requestAccess(ctx, agent(), { kind: 'grant', provider: 'codex', accountId, access: ['read'] }),
     ).toEqual({ ok: false, error: 'disabled' });
@@ -231,6 +254,10 @@ describe('subscription access', () => {
       const machine: Principal = { ...agent(), kind, scopes: ALL };
       expect(await readGrantedUsage(ctx, machine, accountId)).toEqual({ ok: false, error: 'principal_not_allowed' });
       expect(await listGrantedSubscriptions(ctx, machine)).toEqual({ ok: false, error: 'principal_not_allowed' });
+      expect(await readGrantedUsage(ctx, machine, accountId, { maxAgeSeconds: 0 })).toEqual({
+        ok: false,
+        error: 'principal_not_allowed',
+      });
     }
     expect(await readGrantedUsage(ctx, undefined, accountId)).toEqual({ ok: false, error: 'principal_not_allowed' });
     expect(await readGrantedUsage(ctx, person('agent-client', [SCOPES.mcpManage]), accountId)).toEqual({
@@ -361,16 +388,29 @@ describe('subscription access', () => {
     expect(await ask({ access: [] })).toEqual({ ok: false, error: 'invalid_request', field: 'access' });
     expect(await ask({ access: ['manage'] })).toEqual({ ok: false, error: 'invalid_request', field: 'access' });
     expect(await ask({ access: ['constructor'] })).toEqual({ ok: false, error: 'invalid_request', field: 'access' });
+    // Only a loopback listener or the gateway's own origin: the gateway cannot see the redirect URIs
+    // a client registered, so any other host would make the decision page an open redirect.
     for (const redirectUri of [
       'javascript:alert(1)',
       'http://example.com/cb',
-      'https://user:pw@example.com/cb',
-      'https://example.com/cb#frag',
-      `https://example.com/${'a'.repeat(2048)}`,
+      'https://example.com/cb',
+      'https://gw.test.example.com/cb',
+      'http://gw.test/console',
+      'https://user:pw@127.0.0.1/cb',
+      'http://127.0.0.1:8765/cb#frag',
+      `http://127.0.0.1/${'a'.repeat(2048)}`,
+      'ftp://127.0.0.1/cb',
     ]) {
       expect(await ask({ redirectUri })).toEqual({ ok: false, error: 'invalid_request', field: 'redirectUri' });
     }
-    expect(await ask({ redirectUri: 'http://127.0.0.1:8765/cb' })).toMatchObject({ ok: true });
+    for (const redirectUri of [
+      'http://127.0.0.1:8765/cb',
+      'http://localhost:3000/done',
+      'https://[::1]:8443/cb',
+      'https://gw.test/console/subscriptions?from=intent',
+    ]) {
+      expect(await ask({ redirectUri })).toMatchObject({ ok: true });
+    }
   });
 
   it('binds an intent to the owner, client and session, uses it once and lets it expire', async () => {
@@ -441,12 +481,31 @@ describe('subscription access', () => {
     expect(await authorizeAccount(ctx, agent(), accountId, 'refresh')).toMatchObject({ ok: false, error: 'not_found' });
   });
 
-  it('caps undecided intents per owner', async () => {
-    const { db, ctx } = await setup();
+  it('caps undecided intents per client within the cap per owner', async () => {
+    const { db, ctx, clock } = await setup();
     const { accountId } = await reportedAccount(db);
-    const ask = () => requestAccess(ctx, agent(), { kind: 'grant', provider: 'codex', accountId, access: ['read'] });
-    for (let index = 0; index < MAX_PENDING_INTENTS; index++) expect((await ask()).ok).toBe(true);
-    expect(await ask()).toEqual({ ok: false, error: 'too_many_intents' });
+    const ask = (clientId: string) =>
+      requestAccess(ctx, person(clientId, AGENT_SCOPES), {
+        kind: 'grant',
+        provider: 'codex',
+        accountId,
+        access: ['read'],
+      });
+    // One client fills its own slots only; the others, and the owner's connect, still get theirs.
+    for (let index = 0; index < MAX_PENDING_INTENTS_PER_CLIENT; index++)
+      expect((await ask('agent-client')).ok).toBe(true);
+    expect(await ask('agent-client')).toEqual({ ok: false, error: 'too_many_intents' });
+    const clients = MAX_PENDING_INTENTS / MAX_PENDING_INTENTS_PER_CLIENT;
+    for (let client = 1; client < clients; client++) {
+      for (let index = 0; index < MAX_PENDING_INTENTS_PER_CLIENT; index++) {
+        expect((await ask(`client-${client}`)).ok).toBe(true);
+      }
+    }
+    // The owner's cap still holds across clients.
+    expect(await ask('late-client')).toEqual({ ok: false, error: 'too_many_intents' });
+    // Expired intents stop counting.
+    clock.now = T0 + INTENT_TTL_SECONDS * 1000;
+    expect((await ask('agent-client')).ok).toBe(true);
   });
 
   it('lets the owner choose the account for an open request, and checks the device the intent names', async () => {
@@ -497,7 +556,11 @@ describe('subscription access', () => {
 
     // Another client cannot revoke (or learn about) the agent's grant.
     expect(await revokeSubscriptionGrant(ctx, other, grantId)).toEqual({ ok: false, error: 'not_found' });
-    expect(await revokeSubscriptionClient(ctx, other, 'agent-client')).toEqual({ ok: false, error: 'not_found' });
+    expect(await revokeSubscriptionClient(ctx, other, 'agent-client')).toEqual({
+      ok: false,
+      error: 'insufficient_scope',
+      scopes: ['subscriptions:manage'],
+    });
     // A client gives up its own grant; the next read is refused.
     expect(await revokeSubscriptionGrant(ctx, agent(), grantId)).toEqual({ ok: true, value: { revoked: true } });
     expect(await readGrantedUsage(ctx, agent(), accountId)).toEqual({ ok: false, error: 'not_found' });
@@ -518,6 +581,92 @@ describe('subscription access', () => {
       value: { revoked: 0 },
     });
     expect(await readGrantedUsage(ctx, agent(), accountId)).toMatchObject({ ok: true });
+  });
+
+  it('lets only the decision surface revoke another client’s grants, and leaks no grant count to anyone else', async () => {
+    const { db, ctx } = await setup();
+    const { accountId } = await reportedAccount(db);
+    const other = person('other-client', AGENT_SCOPES);
+    const { grants } = await grantRead(ctx, accountId, other);
+    const otherGrant = grants[0]?.id ?? '';
+    // An agent's token holding every subscription scope and tool invocation: `connect` makes this shape ordinary.
+    const loaded = person('agent-client', [...ALL, SCOPES.mcpInvoke]);
+    const forbidden = { ok: false, error: 'separation_of_duties', scopes: [...AGENT_SCOPES, SCOPES.mcpInvoke] };
+    // A foreign grant and a missing id answer alike, so the grant id says nothing about who holds it.
+    expect(await revokeSubscriptionGrant(ctx, loaded, otherGrant)).toEqual({ ok: false, error: 'not_found' });
+    expect(await revokeSubscriptionGrant(ctx, loaded, 'sg_missing')).toEqual({ ok: false, error: 'not_found' });
+    // Naming a client with grants and one without answers the same refusal, never a count.
+    expect(await revokeSubscriptionClient(ctx, loaded, 'other-client')).toEqual(forbidden);
+    expect(await revokeSubscriptionClient(ctx, loaded, 'nobody-client')).toEqual(forbidden);
+    // A person's manage-only token passes the token-shape rule; pinning the decider clients is what
+    // narrows it further (next test, and the residual risk ADR 0005 records).
+    expect(await revokeSubscriptionClient(ctx, consoleUser(), 'other-client')).toEqual({
+      ok: true,
+      value: { revoked: 1 },
+    });
+    await grantRead(ctx, accountId, other);
+    expect(await readGrantedUsage(ctx, other, accountId)).toMatchObject({ ok: true });
+    // The agent still gives up its own grants, with any subscription scope.
+    await grantRead(ctx, accountId);
+    expect(await revokeSubscriptionClient(ctx, loaded, 'agent-client')).toEqual({ ok: true, value: { revoked: 1 } });
+    expect(await readGrantedUsage(ctx, other, accountId)).toMatchObject({ ok: true });
+    const audit = (await auditRows(db)).filter((row) => row.action === 'gateway.subscription.client.revoke');
+    expect(audit.filter((row) => row.outcome === 'denied')).toHaveLength(2);
+  });
+
+  it('pins the decision surface to the configured decider clients', async () => {
+    const { db, ctx } = await setup(true, { deciderClientIds: ['console-client'] });
+    const { accountId } = await reportedAccount(db);
+    const { grants } = await grantRead(ctx, accountId);
+    // A second client the agent controls, holding only `subscriptions:manage`, is refused once pinned.
+    const second = person('second-agent-client', [SCOPES.subscriptionsManage]);
+    const requested = await requestAccess(ctx, agent(), {
+      kind: 'grant',
+      provider: 'codex',
+      accountId,
+      access: ['diagnose'],
+    });
+    if (!requested.ok) throw new Error(requested.error);
+    for (const result of [
+      await reviewAccessRequest(ctx, second, requested.value.id),
+      await decideAccessRequest(ctx, second, requested.value.id, { approve: true }),
+      await revokeSubscriptionClient(ctx, second, 'agent-client'),
+      await deleteSubscriptionAccount(ctx, second, accountId),
+    ]) {
+      expect(result).toEqual({ ok: false, error: 'separation_of_duties' });
+    }
+    expect(await revokeSubscriptionGrant(ctx, second, grants[0]?.id ?? '')).toEqual({ ok: false, error: 'not_found' });
+    expect(await authorizeAccount(ctx, agent(), accountId, 'diagnose')).toMatchObject({ ok: false });
+    expect(await decideAccessRequest(ctx, consoleUser(), requested.value.id, { approve: true })).toMatchObject({
+      ok: true,
+    });
+    expect(await authorizeAccount(ctx, agent(), accountId, 'diagnose')).toMatchObject({ ok: true });
+  });
+
+  it('binds grants to the approved session: a revoked session regains nothing by signing in again', async () => {
+    const { db, ctx } = await setup();
+    const { accountId } = await reportedAccount(db);
+    await grantRead(ctx, accountId);
+    expect(await readGrantedUsage(ctx, agent(), accountId)).toMatchObject({ ok: true });
+    // The person revokes the session at the authorization server; the client signs in again and its
+    // tokens name a new grant. Tokens of the old session stop at their expiry (offline verification).
+    const signedInAgain = agent({ grantId: 'grant-agent-client-2' });
+    for (const caller of [signedInAgain, agent({ grantId: undefined })]) {
+      expect(await readGrantedUsage(ctx, caller, accountId)).toEqual({ ok: false, error: 'not_found' });
+      expect(await listGrantedSubscriptions(ctx, caller)).toMatchObject({ ok: true, value: { items: [] } });
+      expect(await authorizeAccount(ctx, caller, accountId, 'read')).toEqual({ ok: false, error: 'not_found' });
+    }
+    // The new session gets access only through a new decision, without disturbing the other session's.
+    await grantRead(ctx, accountId, signedInAgain);
+    expect(await readGrantedUsage(ctx, signedInAgain, accountId)).toMatchObject({ ok: true });
+    expect(await readGrantedUsage(ctx, agent(), accountId)).toMatchObject({ ok: true });
+    expect((await listGrants(db, OWNER)).items).toHaveLength(2);
+    // Client revocation ends every session of that client at once.
+    expect(await revokeSubscriptionClient(ctx, consoleUser(), 'agent-client')).toEqual({
+      ok: true,
+      value: { revoked: 2 },
+    });
+    expect(await readGrantedUsage(ctx, signedInAgain, accountId)).toEqual({ ok: false, error: 'not_found' });
   });
 
   it('refuses late device writes after an unlink, and deletes an account with everything on it', async () => {
@@ -599,7 +748,7 @@ describe('subscription access', () => {
       provider: 'codex',
       accountId,
       access: ['read'],
-      redirectUri: `https://client.example/cb?state=${marker}`,
+      redirectUri: `http://127.0.0.1:8765/cb?state=${marker}`,
     });
     if (!requested.ok) throw new Error(requested.error);
     const decided = await decideAccessRequest(ctx, consoleUser(), requested.value.id, { approve: true });
@@ -677,14 +826,21 @@ describe('subscription access', () => {
       },
       batch: (list) => shaped.batch(list),
     };
-    const ctx: SubscriptionAccessContext = { db, audit: sqlAuditSink(db), enabled: true, now: () => T0 };
+    const ctx: SubscriptionAccessContext = {
+      db,
+      audit: sqlAuditSink(db),
+      enabled: true,
+      now: () => T0,
+      gatewayOrigins: [GATEWAY_ORIGIN],
+      deciderClientIds: ['console-client'],
+    };
     const { accountId, binding } = await reportedAccount(db);
     const requested = await requestAccess(ctx, person('agent-client', ALL), {
       kind: 'connect',
       provider: 'codex',
       access: ['read', 'refresh', 'diagnose'],
       deviceId: 'dev-a',
-      redirectUri: 'https://client.example/cb',
+      redirectUri: `${GATEWAY_ORIGIN}/console/subscriptions`,
     });
     if (!requested.ok) throw new Error(requested.error);
     await reviewAccessRequest(ctx, consoleUser(), requested.value.id);
@@ -709,11 +865,132 @@ describe('subscription access', () => {
   });
 });
 
+describe('consent decision races', () => {
+  /** A commit that lets `race` change the database between the decision's reads and its batch. */
+  const racing =
+    (db: SqlDatabase, race: () => Promise<unknown>): ChangeCommit =>
+    async (statements, facts) => {
+      await race();
+      return plainCommit(db)(statements, facts);
+    };
+
+  async function pendingIntent(db: SqlDatabase, accountId: string, deviceId: string | null = null) {
+    const created = await createIntent(
+      db,
+      OWNER,
+      {
+        kind: 'grant',
+        clientId: 'agent-client',
+        sessionId: 'grant-agent-client',
+        provider: 'codex',
+        accountId,
+        access: ['read', 'diagnose'],
+        deviceId,
+        redirectUri: null,
+      },
+      T0,
+    );
+    if (!created.ok) throw new Error(created.error);
+    return created.intent.id;
+  }
+
+  it('grants nothing when the account is deleted between the checks and the batch', async () => {
+    const { db } = await setup();
+    const { accountId } = await reportedAccount(db);
+    const id = await pendingIntent(db, accountId);
+    const removeRow = () =>
+      db.prepare('DELETE FROM subscription_accounts WHERE owner = ? AND id = ?').bind(OWNER, accountId).run();
+    expect(await decideIntent(db, OWNER, id, { approve: true }, T0, racing(db, removeRow))).toEqual({
+      ok: false,
+      error: 'conflict',
+    });
+    expect((await listGrants(db, OWNER)).items).toEqual([]);
+  });
+
+  it('grants nothing when the account deletion denies the intent in between', async () => {
+    const { db } = await setup();
+    const { accountId } = await reportedAccount(db);
+    const id = await pendingIntent(db, accountId);
+    const remove = () => deleteAccount(db, OWNER, accountId, T0);
+    expect(await decideIntent(db, OWNER, id, { approve: true }, T0, racing(db, remove))).toEqual({
+      ok: false,
+      error: 'already_decided',
+    });
+    expect((await listGrants(db, OWNER)).items).toEqual([]);
+  });
+
+  it('grants nothing when the named device is unlinked in between', async () => {
+    const { db } = await setup();
+    const { accountId, binding } = await reportedAccount(db);
+    const id = await pendingIntent(db, accountId, 'dev-a');
+    const unlink = () => unlinkBinding(db, OWNER, binding.id, T0);
+    expect(await decideIntent(db, OWNER, id, { approve: true }, T0, racing(db, unlink))).toEqual({
+      ok: false,
+      error: 'conflict',
+    });
+    expect((await listGrants(db, OWNER)).items).toEqual([]);
+  });
+
+  it('grants nothing when another decision lands in between', async () => {
+    const { db } = await setup();
+    const { accountId } = await reportedAccount(db);
+    const id = await pendingIntent(db, accountId);
+    const deny = () => decideIntent(db, OWNER, id, { approve: false }, T0);
+    expect(await decideIntent(db, OWNER, id, { approve: true }, T0, racing(db, deny))).toEqual({
+      ok: false,
+      error: 'already_decided',
+    });
+    expect((await listGrants(db, OWNER)).items).toEqual([]);
+    // The concurrent denial is the decision that stands.
+    const stored = await db
+      .prepare('SELECT status FROM subscription_intents WHERE owner = ? AND id = ?')
+      .bind(OWNER, id)
+      .first<{ status: string }>();
+    expect(stored).toEqual({ status: 'denied' });
+  });
+
+  it('grants nothing when a concurrent approval wins, and writes its grants once', async () => {
+    const { db } = await setup();
+    const { accountId } = await reportedAccount(db);
+    const id = await pendingIntent(db, accountId);
+    const approve = () => decideIntent(db, OWNER, id, { approve: true }, T0);
+    expect(await decideIntent(db, OWNER, id, { approve: true }, T0, racing(db, approve))).toEqual({
+      ok: false,
+      error: 'already_decided',
+    });
+    expect((await listGrants(db, OWNER)).items.map((grant) => grant.access).sort()).toEqual(['diagnose', 'read']);
+  });
+});
+
 describe('migration 0031_subscription_intents', () => {
-  it('only creates a table and an index, so a rollback to an older build keeps working', () => {
+  it('only adds a table, a defaulted column and indexes, so a rollback to an older build keeps working', () => {
     const migration = MIGRATIONS.find((candidate) => candidate.id === '0031_subscription_intents');
     expect(migration).toBeDefined();
     expect(migration?.statements.join('\n')).not.toMatch(/\b(ALTER|DROP|DELETE|UPDATE)\b/i);
-    expect(migration?.columns ?? []).toEqual([]);
+    expect(migration?.columns).toEqual([
+      { table: 'subscription_grants', column: 'session_id', definition: "TEXT NOT NULL DEFAULT ''" },
+    ]);
+    // The only removal is the grants' old uniqueness index, replaced by one that adds the session.
+    const after = migration?.after ?? [];
+    expect(after.filter((sql) => /\b(ALTER|DROP|DELETE|UPDATE)\b/i.test(sql))).toEqual([
+      'DROP INDEX IF EXISTS subscription_grants_active',
+    ]);
+  });
+
+  it('deduplicates a grant written without a session, as an older build writes it, exactly as before', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const account = await createAccount(db, OWNER, { provider: 'codex' }, T0);
+    const insert = (id: string) =>
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO subscription_grants (owner, id, account_id, client_id, access, created_at, revoked_at)
+           VALUES (?, ?, ?, 'client-a', 'read', ?, NULL)`,
+        )
+        .bind(OWNER, id, account.id, T0)
+        .run();
+    await insert('sg_first');
+    await insert('sg_second');
+    expect((await listGrants(db, OWNER)).items.map((grant) => grant.id)).toEqual(['sg_first']);
   });
 });

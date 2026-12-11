@@ -40,11 +40,16 @@ import {
  * - Only a person (`user`) or an agent acting for one (`delegated`) is served; service and
  *   enterprise principals are refused (`principal_not_allowed`), whatever their token says.
  * - A read, refresh or diagnosis of an account needs the operation's scope **and** an active grant
- *   of that access to the caller's client on that account. Anything else, another owner's id
- *   included, is `not_found`: a denial says nothing about the account.
+ *   of that access to the caller's client and session (the token's `grant_id`) on that account.
+ *   Anything else, another owner's id included, is `not_found`: a denial says nothing about the
+ *   account. A session revoked at the authorization server loses access when its last token
+ *   expires, and signing in again starts a new session that holds no grant until the owner
+ *   approves one.
  * - Grants are written only by the owner deciding a client's consent intent from a trusted surface:
  *   a person holding `subscriptions:manage` and no scope that reads, refreshes or diagnoses quota
- *   or invokes tools, from another client than the one that asked. A client never grants itself.
+ *   or invokes tools, from another client than the one that asked (and, when the deployment pins
+ *   them, one of its decider clients). A client never grants itself. The same surface revokes
+ *   another client's grants; a client only gives up its own.
  * - Revocation, unlinking and account deletion commit with their audit evidence and take effect on
  *   the next call: there is no cache between a grant and a read.
  *
@@ -59,6 +64,18 @@ export interface SubscriptionAccessContext {
   /** `SUBSCRIPTIONS_ENABLED`. */
   enabled: boolean;
   now(): number;
+  /**
+   * The OAuth clients a trusted decision surface signs in with (the console's
+   * `CONSOLE_OAUTH_CLIENT_ID`, the dashboard's client). When non-empty, deciding, linking,
+   * unlinking, deleting and revoking another client's grants also need the token's `client_id` to
+   * be one of them; empty keeps the token-shape rule alone.
+   */
+  deciderClientIds?: readonly string[];
+  /**
+   * The gateway's own origins (its console and dashboard), which an intent's redirect target may
+   * name besides a loopback address (`validRedirectUri` in `subscription-intents.ts`).
+   */
+  gatewayOrigins?: readonly string[];
 }
 
 export type SubscriptionAccessError =
@@ -177,15 +194,22 @@ function gate(
 }
 
 /**
- * The gate of a trusted decision surface (consent, link, unlink, account deletion): a person signed
- * in directly with `subscriptions:manage` and none of {@link DECIDER_FORBIDDEN_SCOPES}.
+ * The gate of a trusted decision surface (consent, link, unlink, account deletion, revoking another
+ * client's grants): a person signed in directly with `subscriptions:manage` and none of
+ * {@link DECIDER_FORBIDDEN_SCOPES}, through one of {@link SubscriptionAccessContext.deciderClientIds}
+ * when the deployment pins them.
  */
 function deciderGate(ctx: SubscriptionAccessContext, principal: Principal | undefined): Denial | null {
   const denied = gate(ctx, principal, [SCOPES.subscriptionsManage], true);
-  if (denied) return denied;
+  if (denied || !principal) return denied ?? deny('principal_not_allowed');
   const forbidden = DECIDER_FORBIDDEN_SCOPES.filter((scope) => hasScope(principal, scope));
-  return forbidden.length > 0 ? deny('separation_of_duties', { scopes: forbidden }) : null;
+  if (forbidden.length > 0) return deny('separation_of_duties', { scopes: forbidden });
+  const pinned = ctx.deciderClientIds ?? [];
+  return pinned.length > 0 && !pinned.includes(principal.clientId) ? deny('separation_of_duties') : null;
 }
+
+/** The session a principal's grants are bound to: its token's grant id, or none. */
+const sessionOf = (principal: Principal) => principal.grantId ?? null;
 
 function invalid(error: unknown): Denial {
   if (error instanceof SubscriptionStoreInputError) return deny('invalid_request', { field: error.field });
@@ -208,7 +232,12 @@ export async function authorizeAccount(
   const denied = gate(ctx, principal, [ACCESS_SCOPES[access]]);
   if (denied || !principal) return refuse(ctx, principal, action, denied ?? deny('principal_not_allowed'), accountId);
   const owner = principal.subject;
-  const granted = await hasActiveGrant(ctx.db, owner, { accountId, clientId: principal.clientId, access });
+  const granted = await hasActiveGrant(ctx.db, owner, {
+    accountId,
+    clientId: principal.clientId,
+    sessionId: sessionOf(principal),
+    access,
+  });
   const account = granted ? await getAccount(ctx.db, owner, accountId) : null;
   if (!account) return refuse(ctx, principal, action, deny('not_found'), accountId);
   await note(ctx, principal, action, 'allowed', accountId, { access });
@@ -225,6 +254,7 @@ export async function listGrantedSubscriptions(
   if (denied || !principal) return refuse(ctx, principal, 'list', denied ?? deny('principal_not_allowed'));
   const page = await listGrantedAccounts(ctx.db, principal.subject, {
     clientId: principal.clientId,
+    sessionId: sessionOf(principal),
     access: 'read',
     ...options,
   });
@@ -242,15 +272,20 @@ export async function readGrantedUsage(
   accountId: string,
   options: { maxAgeSeconds?: number } = {},
 ): Promise<AccessResult<AccountUsage>> {
+  const denied = gate(ctx, principal, [SCOPES.subscriptionsRead]);
+  if (denied || !principal) return refuse(ctx, principal, 'read', denied ?? deny('principal_not_allowed'), accountId);
   const maxAge = options.maxAgeSeconds ?? DEFAULT_FRESH_SECONDS;
   if (!Number.isInteger(maxAge) || maxAge < 1 || maxAge > MAX_AGE_SECONDS_LIMIT) {
     return deny('invalid_request', { field: 'maxAgeSeconds' });
   }
-  const denied = gate(ctx, principal, [SCOPES.subscriptionsRead]);
-  if (denied || !principal) return refuse(ctx, principal, 'read', denied ?? deny('principal_not_allowed'), accountId);
   const owner = principal.subject;
   const now = ctx.now();
-  const granted = await hasActiveGrant(ctx.db, owner, { accountId, clientId: principal.clientId, access: 'read' });
+  const granted = await hasActiveGrant(ctx.db, owner, {
+    accountId,
+    clientId: principal.clientId,
+    sessionId: sessionOf(principal),
+    access: 'read',
+  });
   const usage = granted ? await readUsage(ctx.db, owner, accountId, now, maxAge * 1000) : null;
   if (!usage) return refuse(ctx, principal, 'read', deny('not_found'), accountId);
   await note(ctx, principal, 'read', 'allowed', accountId, { pools: usage.pools.length, truncated: usage.truncated });
@@ -298,7 +333,7 @@ export async function requestAccess(
       {
         kind: request.kind,
         clientId: principal.clientId,
-        sessionId: principal.grantId ?? null,
+        sessionId: sessionOf(principal),
         provider: request.provider,
         accountId: request.accountId ?? null,
         access: request.access,
@@ -307,6 +342,7 @@ export async function requestAccess(
       },
       ctx.now(),
       durableCommit(ctx.db, ctx.audit, principal, { action: `gateway.subscription.${action}`, outcome: 'success' }),
+      ctx.gatewayOrigins ?? [],
     );
     if (!created.ok) return refuse(ctx, principal, action, deny(created.error), request.accountId ?? undefined);
     return { ok: true, value: publicIntent(created.intent) };
@@ -327,7 +363,7 @@ export async function getAccessRequest(
   const denied = gate(ctx, principal, []);
   if (denied || !principal) return refuse(ctx, principal, 'intent.read', denied ?? deny('principal_not_allowed'));
   const intent = await getIntent(ctx.db, principal.subject, intentId, ctx.now());
-  if (!intent || intent.clientId !== principal.clientId || intent.sessionId !== (principal.grantId ?? null)) {
+  if (!intent || intent.clientId !== principal.clientId || intent.sessionId !== sessionOf(principal)) {
     return refuse(ctx, principal, 'intent.read', deny('not_found'), intentId);
   }
   const missing = intent.access.map((item) => ACCESS_SCOPES[item]).filter((scope) => !hasScope(principal, scope));
@@ -387,9 +423,10 @@ export async function decideAccessRequest(
 }
 
 /**
- * Revoke one grant. The owner revokes any of theirs from a person's `subscriptions:manage` token;
- * a client gives up its own grant with any subscription scope. Anything else is `not_found`.
- * Effective for the next call.
+ * Revoke one grant. A client gives up a grant of its own with any subscription scope; any other
+ * grant needs the trusted decision surface ({@link deciderGate}). Anything else, a missing id
+ * included, is `not_found`, so a grant id says nothing about which client holds it. Effective for
+ * the next call.
  */
 export async function revokeSubscriptionGrant(
   ctx: SubscriptionAccessContext,
@@ -401,7 +438,7 @@ export async function revokeSubscriptionGrant(
   if (denied || !principal) return refuse(ctx, principal, action, denied ?? deny('principal_not_allowed'), grantId);
   const owner = principal.subject;
   const grant = await getActiveGrant(ctx.db, owner, grantId);
-  if (!grant || !mayRevokeFor(principal, grant.clientId)) {
+  if (!grant || !mayRevokeFor(ctx, principal, grant.clientId)) {
     return refuse(ctx, principal, action, deny('not_found'), grantId);
   }
   const revoked = await revokeGrant(
@@ -420,8 +457,10 @@ export async function revokeSubscriptionGrant(
 }
 
 /**
- * Revoke every grant the owner gave one client (client revocation, apart from device removal and
- * account deletion). The owner's manage token may name any client; a client may name itself.
+ * Revoke every grant the owner gave one client, in every session (client revocation, apart from
+ * device removal and account deletion). A client may name itself with any subscription scope; any
+ * other client needs the trusted decision surface ({@link deciderGate}), whose refusal does not
+ * depend on the client named, so no caller but that surface learns how many grants a client holds.
  */
 export async function revokeSubscriptionClient(
   ctx: SubscriptionAccessContext,
@@ -431,7 +470,10 @@ export async function revokeSubscriptionClient(
   const action = 'client.revoke';
   const denied = gate(ctx, principal, []);
   if (denied || !principal) return refuse(ctx, principal, action, denied ?? deny('principal_not_allowed'));
-  if (!mayRevokeFor(principal, clientId)) return refuse(ctx, principal, action, deny('not_found'));
+  if (!ownClient(principal, clientId)) {
+    const notDecider = deciderGate(ctx, principal);
+    if (notDecider) return refuse(ctx, principal, action, notDecider);
+  }
   try {
     const revoked = await revokeClientGrants(
       ctx.db,
@@ -446,10 +488,14 @@ export async function revokeSubscriptionClient(
   }
 }
 
-/** A person with `subscriptions:manage` revokes for any client; any subscription caller for itself. */
-function mayRevokeFor(principal: Principal, clientId: string): boolean {
-  if (principal.kind === 'user' && hasScope(principal, SCOPES.subscriptionsManage)) return true;
+/** A client giving up its own grants: the same client, holding any subscription scope. */
+function ownClient(principal: Principal, clientId: string): boolean {
   return clientId === principal.clientId && SUBSCRIPTION_SCOPES.some((scope) => hasScope(principal, scope));
+}
+
+/** Its own client's grants for any subscription caller; another client's only for the decision surface. */
+function mayRevokeFor(ctx: SubscriptionAccessContext, principal: Principal, clientId: string): boolean {
+  return ownClient(principal, clientId) || deciderGate(ctx, principal) === null;
 }
 
 /** The owner links one of their bindings to one of their accounts on a trusted surface. */

@@ -1104,7 +1104,11 @@ export const MIGRATIONS: readonly Migration[] = [
     // optionally a device and a redirect target; `decision_token` names the decision that consumed
     // it and guards the grants that decision writes in the same batch. Keyed by owner, written only
     // behind `SUBSCRIPTIONS_ENABLED` and never on the scheduled path (expired intents of an owner
-    // are deleted when that owner asks for a new one). Additive and idempotent.
+    // are deleted when that owner asks for a new one). Grants gain the session they were approved
+    // for (`session_id`, the token's grant id, `''` for a token naming none), and their uniqueness
+    // index moves to include it, so a session revoked at the authorization server never regains
+    // access by signing in again. Rows written before keep `''`, so an older build that inserts
+    // without the column is deduplicated exactly as before. Additive and idempotent.
     statements: [
       `CREATE TABLE IF NOT EXISTS subscription_intents (
         owner TEXT NOT NULL,
@@ -1125,6 +1129,12 @@ export const MIGRATIONS: readonly Migration[] = [
         PRIMARY KEY (owner, id)
       )`,
       'CREATE INDEX IF NOT EXISTS subscription_intents_expiry ON subscription_intents (owner, expires_at)',
+    ],
+    columns: [{ table: 'subscription_grants', column: 'session_id', definition: "TEXT NOT NULL DEFAULT ''" }],
+    after: [
+      'DROP INDEX IF EXISTS subscription_grants_active',
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_grants_session_active
+        ON subscription_grants (owner, account_id, client_id, session_id, access) WHERE revoked_at IS NULL`,
     ],
   },
 ];
