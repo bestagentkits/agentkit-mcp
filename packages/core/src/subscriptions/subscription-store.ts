@@ -62,7 +62,7 @@ function check(value: string, pattern: RegExp, field: string): string {
 }
 
 /** A gateway-assigned id: a short kind prefix and 128 random bits, base64url. Carries nothing else. */
-export function newSubscriptionId(prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si' | 'sd' | 'sr' | 'ss'): string {
+export function newSubscriptionId(prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si' | 'sd' | 'sr' | 'ss' | 'sx'): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   const encoded = btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, '-')

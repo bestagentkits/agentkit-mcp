@@ -183,8 +183,9 @@ describe('OpenAPI contract', () => {
     const subscriptions = documentedOperations().filter(
       (op) => / \/subscriptions(\/|$)/.test(op) && !op.includes(' /subscriptions/devices/'),
     );
-    // The six tools' REST twins and the follow route, plus the owner's fourteen decision routes.
-    expect(subscriptions.length).toBe(21);
+    // The six tools' REST twins and the follow route, the scheduling twin, plus the owner's sixteen
+    // decision routes (two of them the scheduling policy).
+    expect(subscriptions.length).toBe(24);
     expect(subscriptions.filter((op) => mounted.has(op))).toEqual([]);
   });
 
@@ -250,6 +251,7 @@ describe('OpenAPI contract', () => {
                   'subscriptions:refresh',
                   'subscriptions:diagnose',
                   'subscriptions:report',
+                  'subscriptions:schedule',
                   'mcp:invoke',
                 ]
               : undefined,
@@ -265,6 +267,7 @@ describe('OpenAPI contract', () => {
             'subscriptions:refresh',
             'subscriptions:diagnose',
             'subscriptions:report',
+            'subscriptions:schedule',
             'mcp:invoke',
           ]);
           if (method !== 'get') expect(op['x-rate-limit-buckets'], `${method} ${path}`).toEqual(['api_mutation']);

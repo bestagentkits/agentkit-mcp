@@ -66,6 +66,11 @@ export interface SubscriptionAccessContext {
   audit: AuditSink;
   /** `SUBSCRIPTIONS_ENABLED`. */
   enabled: boolean;
+  /**
+   * `SUBSCRIPTION_SCHEDULING_ENABLED`: the advisory scheduling operations of `scheduling-access.ts`
+   * (ADR 0028). Absent means off; it never affects the other operations.
+   */
+  schedulingEnabled?: boolean;
   now(): number;
   /**
    * The OAuth clients a trusted decision surface signs in with (the console's
@@ -89,6 +94,7 @@ export interface SubscriptionAccessContext {
 
 export type SubscriptionAccessError =
   | 'disabled'
+  | 'scheduling_disabled'
   | 'principal_not_allowed'
   | 'insufficient_scope'
   | 'separation_of_duties'
@@ -133,6 +139,7 @@ export const DECIDER_FORBIDDEN_SCOPES: readonly Scope[] = [
   SCOPES.subscriptionsRefresh,
   SCOPES.subscriptionsDiagnose,
   SCOPES.subscriptionsReport,
+  SCOPES.subscriptionsSchedule,
   SCOPES.mcpInvoke,
 ];
 
@@ -175,8 +182,9 @@ export async function refuse<T>(
   denial: Denial,
   target?: string,
 ): Promise<AccessResult<T>> {
-  // `disabled` is the feature being off, not a decision about the caller: nothing to record.
-  if (denial.error !== 'disabled') {
+  // `disabled` (and `scheduling_disabled`) is a feature being off, not a decision about the
+  // caller: nothing to record.
+  if (denial.error !== 'disabled' && denial.error !== 'scheduling_disabled') {
     await note(ctx, principal, action, 'denied', target, {
       reason: denial.error,
       ...(denial.scopes ? { scopes: denial.scopes.join(' ') } : {}),

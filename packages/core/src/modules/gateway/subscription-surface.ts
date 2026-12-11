@@ -79,6 +79,7 @@ export function subscriptionAccessFor(ctx: GatewayContext): SubscriptionAccessCo
     db: ctx.db,
     audit: ctx.audit,
     enabled: config.subscriptionsEnabled,
+    schedulingEnabled: config.subscriptionSchedulingEnabled,
     now: ctx.now,
     // The console is the only trusted decision surface (#78): `parseConfig` refuses
     // SUBSCRIPTIONS_ENABLED without CONSOLE_OAUTH_CLIENT_ID, so every decision is pinned to it.
@@ -117,6 +118,12 @@ export const SUBSCRIPTION_ERRORS: Readonly<Record<SurfaceErrorCode, ErrorInfo>> 
     status: 404,
     message: 'Subscriptions are not enabled on this instance',
     remediation: 'Ask the operator to set SUBSCRIPTIONS_ENABLED=true.',
+  },
+  scheduling_disabled: {
+    status: 404,
+    message: 'Subscription scheduling is not enabled on this instance',
+    remediation:
+      'Ask the operator to set SUBSCRIPTION_SCHEDULING_ENABLED=true; read quota with subscription_usage meanwhile.',
   },
   principal_not_allowed: {
     status: 403,
@@ -243,6 +250,7 @@ export function failureMessage(failed: SurfaceFailure): string {
  */
 const CALLER_REFUSALS: ReadonlySet<SurfaceErrorCode> = new Set([
   'subscriptions_disabled',
+  'scheduling_disabled',
   'principal_not_allowed',
   'insufficient_scope',
   'invalid_request',

@@ -95,6 +95,14 @@ export const SCOPES = {
    * reaches no tool.
    */
   subscriptionsReport: 'subscriptions:report',
+  /**
+   * Ask for advisory scheduling recommendations: rank the pools of the accounts the owner granted
+   * this client `read` access to by device availability, model, freshness, remaining quota and the
+   * owner's scheduling policy. Advisory only: it never dispatches work, and execution on a device
+   * needs a separate device execution grant from the owner (ADR 0028). Served only with
+   * `SUBSCRIPTION_SCHEDULING_ENABLED`.
+   */
+  subscriptionsSchedule: 'subscriptions:schedule',
 } as const;
 
 export type Scope = (typeof SCOPES)[keyof typeof SCOPES];
@@ -107,6 +115,13 @@ export const SUBSCRIPTION_SCOPES: readonly Scope[] = [
   SCOPES.subscriptionsManage,
   SCOPES.subscriptionsReport,
 ];
+
+/**
+ * The scheduling scope, served and advertised only with `SUBSCRIPTIONS_ENABLED` and
+ * `SUBSCRIPTION_SCHEDULING_ENABLED` (ADR 0028). Kept apart from {@link SUBSCRIPTION_SCOPES} because
+ * its flag is separate.
+ */
+export const SCHEDULING_SCOPES: readonly Scope[] = [SCOPES.subscriptionsSchedule];
 
 export function hasScope(principal: Principal | undefined, scope: Scope): principal is Principal {
   return principal?.scopes.includes(scope) === true;

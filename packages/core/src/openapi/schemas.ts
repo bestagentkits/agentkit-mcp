@@ -155,6 +155,7 @@ export const API_ERROR_CODES = [
     'consent_mismatch',
     // Subscriptions (SUBSCRIPTIONS_ENABLED): the access service's refusals and the surfaces' own.
     'subscriptions_disabled',
+    'scheduling_disabled',
     'too_many_intents',
     'expired',
     'already_decided',

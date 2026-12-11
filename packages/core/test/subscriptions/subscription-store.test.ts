@@ -107,11 +107,13 @@ describe('migration 0029_subscriptions', () => {
       'subscription_accounts',
       'subscription_bindings',
       'subscription_device_grants',
+      'subscription_execution_grants',
       'subscription_grants',
       'subscription_identity_salts',
       'subscription_intents',
       'subscription_pools',
       'subscription_refresh_requests',
+      'subscription_scheduling_policies',
       'subscription_window_samples',
     ]);
   });
