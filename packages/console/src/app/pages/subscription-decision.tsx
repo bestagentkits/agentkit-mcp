@@ -414,7 +414,7 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
           </p>
           {needsAccount ? (
             <Resource state={accounts} now={now} label="your accounts">
-              {() =>
+              {(data) =>
                 choices.length === 0 ? (
                   <div class="notice notice-warn" role="status">
                     This device reports no stable identity and you have no {grant.provider} account to link it to yet.
@@ -431,6 +431,12 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
                         </option>
                       ))}
                     </select>
+                    {data.nextOffset !== null ? (
+                      <span class="meta">
+                        Showing the first {data.accounts.length} accounts. Link a device that reports its identity for
+                        the rest.
+                      </span>
+                    ) : null}
                   </label>
                 )
               }

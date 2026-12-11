@@ -29,6 +29,7 @@ import {
   lowestRemaining,
   newestObservation,
 } from '../subscriptions.js';
+import { allAccounts } from './subscription-decision.js';
 import { bindingTone, ConfirmDestructive, DeciderNotice, Pager, Remaining } from './subscription-parts.js';
 
 /** Accounts per page of the overview: the gateway's own cap for a usage page. */
@@ -60,9 +61,17 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
     [allowed],
     60_000,
   );
+  const [pairedOffset, setPairedOffset] = useState(0);
   const paired = useResource(
-    allowed ? () => client.get('GET /subscriptions/devices/pairings', {}, { status: 'active', limit: 50 }) : null,
-    [allowed],
+    allowed
+      ? () =>
+          client.get(
+            'GET /subscriptions/devices/pairings',
+            {},
+            { status: 'active', limit: PAIRED_PAGE, offset: pairedOffset },
+          )
+      : null,
+    [allowed, pairedOffset],
   );
   const bindings = useResource(
     allowed ? () => client.get('GET /subscriptions/owner/bindings', {}, { limit: 100 }) : null,
@@ -131,7 +140,25 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
               )}
             </Resource>
             <Resource state={paired} now={now} label="paired devices">
-              {(data) => <ActivePairingTable pairings={data.items} now={now} onChanged={paired.reload} />}
+              {(data) => (
+                <>
+                  <ActivePairingTable pairings={data.items} now={now} onChanged={paired.reload} />
+                  {pairedOffset > 0 || data.nextOffset !== null ? (
+                    <nav class="actions" aria-label="Paired device pages">
+                      {pairedOffset > 0 ? (
+                        <button type="button" onClick={() => setPairedOffset(Math.max(0, pairedOffset - PAIRED_PAGE))}>
+                          Previous devices
+                        </button>
+                      ) : null}
+                      {data.nextOffset !== null ? (
+                        <button type="button" onClick={() => setPairedOffset(data.nextOffset ?? 0)}>
+                          More devices
+                        </button>
+                      ) : null}
+                    </nav>
+                  ) : null}
+                </>
+              )}
             </Resource>
           </Panel>
           <Panel title="Clients with access" id="grants">
@@ -352,7 +379,7 @@ function DeviceTable({
             binding.status === 'linked' ? (
               <span class="meta">linked</span>
             ) : (
-              <LinkControl binding={binding} accounts={accounts} onChanged={onChanged} />
+              <LinkControl binding={binding} onChanged={onChanged} />
             ),
         },
       ]}
@@ -363,24 +390,28 @@ function DeviceTable({
   );
 }
 
+/** Paired devices shown per page on the overview. */
+const PAIRED_PAGE = 50;
+
 /** Link (or reconnect) one binding to an account of its provider, chosen explicitly. */
-export function LinkControl({
-  binding,
-  accounts,
-  onChanged,
-}: {
-  binding: SubscriptionBindingView;
-  accounts: readonly SubscriptionAccountUsage[];
-  onChanged: () => void;
-}) {
+export function LinkControl({ binding, onChanged }: { binding: SubscriptionBindingView; onChanged: () => void }) {
   const { client } = useConsole();
   const change = useChange();
-  const choices = accounts.filter((usage) => usage.account.provider === binding.provider);
+  // Every account of the binding's provider, not only the ones on the current usage page.
+  const accounts = useResource(() => allAccounts(client, binding.provider), [binding.provider]);
+  const choices = accounts.last?.data.accounts ?? [];
   const [picked, setChosen] = useState('');
   // The only account is chosen for the person; with more, they choose before Link is enabled.
-  const chosen = picked || initialChoice(choices.map((usage) => usage.account.id));
+  const chosen = picked || initialChoice(choices.map((account) => account.id));
+  if (!accounts.last) {
+    return accounts.result && !accounts.result.ok ? (
+      <span class="meta">Could not load {binding.provider} accounts. Reload the page to try again.</span>
+    ) : (
+      <span class="meta">Loading accounts…</span>
+    );
+  }
   if (choices.length === 0) {
-    return <span class="meta">No {binding.provider} account on this page to link to.</span>;
+    return <span class="meta">No {binding.provider} account to link to.</span>;
   }
   const id = `link-${binding.id}`;
   return (
@@ -390,9 +421,9 @@ export function LinkControl({
       </label>
       <select id={id} value={chosen} onChange={(event: InputEvent) => setChosen(event.currentTarget.value)}>
         {chosen ? null : <option value="">Choose an account</option>}
-        {choices.map((usage) => (
-          <option key={usage.account.id} value={usage.account.id}>
-            {accountTitle(usage.account)}
+        {choices.map((account) => (
+          <option key={account.id} value={account.id}>
+            {accountTitle(account)}
           </option>
         ))}
       </select>
