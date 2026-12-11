@@ -1,19 +1,47 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import type { Principal } from '../../src/auth/principal.js';
+import { parseConfig } from '../../src/config.js';
 import type { GatewayContext } from '../../src/modules/gateway/context.js';
-import { SUBSCRIPTION_TOOL_NAMES, subscriptionAccessFor } from '../../src/modules/gateway/subscription-surface.js';
+import { API_MUTATIONS_PER_MINUTE } from '../../src/modules/gateway/limits.js';
+import {
+  MAX_ACCOUNTS_PER_CALL,
+  MAX_REFRESH_ACCOUNTS_PER_CALL,
+  SUBSCRIPTION_TOOL_NAMES,
+  subscriptionAccessFor,
+} from '../../src/modules/gateway/subscription-surface.js';
 import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
-import type { SubscriptionRefreshPort } from '../../src/subscriptions/refresh-port.js';
+import {
+  REFRESH_MIN_INTERVAL_SECONDS,
+  REFRESH_TTL_SECONDS,
+  type RefreshRequest,
+  refreshOutcome,
+} from '../../src/subscriptions/refresh.js';
+import type { SubscriptionRefreshOutcome, SubscriptionRefreshPort } from '../../src/subscriptions/refresh-port.js';
 import { ACCOUNT_KEY_PREFIX, validateSnapshot } from '../../src/subscriptions/snapshot.js';
 import {
   decideAccessRequest,
   requestAccess,
   type SubscriptionAccessContext,
 } from '../../src/subscriptions/subscription-access.js';
-import { grantAccess, recordSnapshot, registerBinding } from '../../src/subscriptions/subscription-store.js';
-import { RESOURCE, rpc } from '../helpers.js';
-import { auditRows, createGatewayHarness, type Payload, payload, SUBSCRIPTIONS_ON } from './gateway-harness.js';
+import {
+  createAccount,
+  grantAccess,
+  recordSnapshot,
+  registerBinding,
+} from '../../src/subscriptions/subscription-store.js';
+import { ISSUER, RESOURCE, rpc } from '../helpers.js';
+import {
+  auditRows,
+  CONSOLE_CLIENT_ID,
+  countingDatabase,
+  countRows,
+  createGatewayHarness,
+  FREE_D1_QUERIES_PER_INVOCATION,
+  type Payload,
+  payload,
+  SUBSCRIPTIONS_ON,
+} from './gateway-harness.js';
 
 const OWNER = 'user-1';
 const T0 = Date.parse('2026-12-11T10:00:00Z');
@@ -88,10 +116,7 @@ const consolePerson: Principal = {
   grantId: 'console-session',
 };
 
-async function setup(
-  env: Record<string, string> = { ...SUBSCRIPTIONS_ON },
-  refresh?: SubscriptionRefreshPort,
-) {
+async function setup(env: Record<string, string> = { ...SUBSCRIPTIONS_ON }, refresh?: SubscriptionRefreshPort) {
   const clock = { now: T0 + 5 * MINUTE };
   const h = await createGatewayHarness(env, {
     now: () => clock.now,
@@ -210,14 +235,66 @@ describe('subscription tools: discovery', () => {
   });
 });
 
+const CONFIG_BASE = { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, AUTH_MODE: 'required', MODULES: 'gateway' };
+
+/** The access context the gateway builds from its own configuration, over the harness's database. */
+function gatewayAccess(h: Harness): SubscriptionAccessContext {
+  const config = parseConfig({ ...CONFIG_BASE, ...SUBSCRIPTIONS_ON }, { version: '1' });
+  return subscriptionAccessFor({
+    db: h.db,
+    audit: sqlAuditSink(h.db),
+    now: () => h.clock.now,
+    config,
+  } as unknown as GatewayContext);
+}
+
 describe('subscription access wiring', () => {
-  it('pins the console client as decider and the public origin as the only gateway origin', () => {
+  it('pins the configured console client as the only decider and the public origin as the gateway origin', () => {
+    const config = parseConfig({ ...CONFIG_BASE, ...SUBSCRIPTIONS_ON }, { version: '1' });
     const base = { db: {}, audit: {}, now: () => T0 } as unknown as GatewayContext;
-    const config = { subscriptionsEnabled: true, resourceUrl: 'https://gw.test/mcp' };
+    expect(subscriptionAccessFor({ ...base, config } as GatewayContext)).toMatchObject({
+      enabled: true,
+      deciderClientIds: [CONSOLE_CLIENT_ID],
+      gatewayOrigins: ['https://gw.test'],
+    });
+    // There is no unpinned configuration to fall back to: the flag needs the console's client.
+    expect(() => parseConfig({ ...CONFIG_BASE, SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      /CONSOLE_OAUTH_CLIENT_ID/,
+    );
+  });
+
+  it('lets neither a device token nor a manage token of another client approve an intent subscription_connect made', async () => {
+    const h = await setup();
+    const mine = await reportedAccount(h.db, 'one');
+    const asked = await call(h, h.agent, 'subscription_connect', { provider: 'codex', accountId: mine });
+    const intentId = asked.body.intent.id as string;
+    const access = gatewayAccess(h);
+    const as = (clientId: string, scopes: string[]): Principal => ({
+      subject: OWNER,
+      clientId,
+      scopes,
+      expiresAt: 0,
+      kind: 'user',
+      grantId: `${clientId}-session`,
+    });
+    // The ak CLI's device token holds subscriptions:report alone, and a decider must not hold it.
     expect(
-      subscriptionAccessFor({ ...base, config: { ...config, consoleOAuthClientId: 'console-app' } } as GatewayContext),
-    ).toMatchObject({ enabled: true, deciderClientIds: ['console-app'], gatewayOrigins: ['https://gw.test'] });
-    expect(subscriptionAccessFor({ ...base, config } as unknown as GatewayContext).deciderClientIds).toEqual([]);
+      await decideAccessRequest(access, as('ak-cli', ['subscriptions:report']), intentId, { approve: true }),
+    ).toEqual({ ok: false, error: 'insufficient_scope', scopes: ['subscriptions:manage'] });
+    expect(
+      await decideAccessRequest(access, as('ak-cli', ['subscriptions:report', 'subscriptions:manage']), intentId, {
+        approve: true,
+      }),
+    ).toEqual({ ok: false, error: 'separation_of_duties', scopes: ['subscriptions:report'] });
+    // A person's manage-only token from any client but the pinned console is refused too.
+    for (const clientId of ['ak-cli', 'second-agent-client']) {
+      expect(
+        await decideAccessRequest(access, as(clientId, ['subscriptions:manage']), intentId, { approve: true }),
+      ).toEqual({ ok: false, error: 'separation_of_duties' });
+    }
+    expect((await call(h, h.agent, 'subscription_connect', { intentId })).body.intent.status).toBe('pending');
+    expect(await decideAccessRequest(access, consolePerson, intentId, { approve: true })).toMatchObject({ ok: true });
+    expect((await call(h, h.agent, 'subscription_connect', { intentId })).body.intent.status).toBe('approved');
   });
 });
 
@@ -341,20 +418,88 @@ describe('subscription tools: reads', () => {
 });
 
 describe('subscription tools: refresh', () => {
-  it('answers refresh_unavailable without a refresh port, after authorizing', async () => {
+  it('refreshes through the device refresh service by default, after authorizing', async () => {
     const h = await setup();
     const mine = await reportedAccount(h.db, 'one');
+    const manual = (await createAccount(h.db, OWNER, { provider: 'codex' }, T0)).id;
     await grant(h.db, mine, 'read');
+    await grant(h.db, manual, 'refresh');
     // A read grant never stands in for refresh: nothing authorized, so a partial-failure answer.
     const readOnly = await call(h, h.agent, 'subscription_refresh', { accountIds: [mine] });
     expect(readOnly.body).toEqual({ results: [], errors: [expect.objectContaining({ error: 'not_found' })] });
     await grant(h.db, mine, 'refresh');
-    const unavailable = await call(h, h.agent, 'subscription_refresh', { accountIds: [mine] });
-    expect(unavailable.isError).toBe(true);
-    expect(unavailable.body.error.code).toBe('refresh_unavailable');
+
+    // No paired device polled recently: queued, answered offline; an account no device reports
+    // for is unsupported and gets no request row.
+    const first = await call(h, h.agent, 'subscription_refresh', { accountIds: [mine, manual] });
+    expect(first.isError).toBe(false);
+    expect(first.body).toEqual({
+      results: [
+        { accountId: mine, status: 'offline', retryAfterSeconds: expect.any(Number) },
+        { accountId: manual, status: 'unsupported' },
+      ],
+      errors: [],
+    });
+    const rows = await h.db
+      .prepare('SELECT account_id FROM subscription_refresh_requests WHERE owner = ?')
+      .bind(OWNER)
+      .all<{ account_id: string }>();
+    expect(rows.results.map((row) => row.account_id)).toEqual([mine]);
+
+    // Once the request closed unanswered the backoff runs: rate limited, with the wait.
+    h.clock.now += (REFRESH_TTL_SECONDS + 1) * 1000;
     const rest = await h.api('POST', '/subscriptions/refresh', h.agent, { accountIds: [mine] });
-    expect(rest.status).toBe(503);
-    expect(rest.json.error).toBe('refresh_unavailable');
+    expect(rest.status).toBe(200);
+    expect(rest.json.results).toEqual([
+      { accountId: mine, status: 'rate_limited', retryAfterSeconds: REFRESH_MIN_INTERVAL_SECONDS - 1 },
+    ]);
+    // After the backoff a new request opens.
+    h.clock.now += REFRESH_MIN_INTERVAL_SECONDS * 1000;
+    const again = await call(h, h.agent, 'subscription_refresh', { accountIds: [mine] });
+    expect(again.body.results[0]).toMatchObject({ accountId: mine, status: 'offline' });
+  });
+
+  it('maps every answer of the refresh core to the port status', () => {
+    const base: RefreshRequest = {
+      requestId: 'sr_1',
+      accountId: 'sa_1',
+      status: 'pending',
+      coalesced: false,
+      requestedAt: null,
+      expiresAt: null,
+      retryAfterSeconds: 60,
+      devices: { linked: 1, online: 1, answered: 0 },
+    };
+    const cases: [Partial<RefreshRequest>, SubscriptionRefreshOutcome][] = [
+      [
+        {
+          status: 'unsupported',
+          requestId: null,
+          retryAfterSeconds: null,
+          devices: { linked: 0, online: 0, answered: 0 },
+        },
+        { status: 'unsupported' },
+      ],
+      [{ status: 'pending' }, { status: 'requested' }],
+      [{ status: 'offline' }, { status: 'offline', retryAfterSeconds: 60 }],
+      [
+        { status: 'offline', coalesced: true },
+        { status: 'offline', retryAfterSeconds: 60 },
+      ],
+      [
+        { status: 'pending', coalesced: true },
+        { status: 'coalesced', retryAfterSeconds: 60 },
+      ],
+      [
+        { status: 'fulfilled', coalesced: true },
+        { status: 'coalesced', retryAfterSeconds: 60 },
+      ],
+      [
+        { status: 'expired', coalesced: true, retryAfterSeconds: 42 },
+        { status: 'rate_limited', retryAfterSeconds: 42 },
+      ],
+    ];
+    for (const [request, outcome] of cases) expect(refreshOutcome({ ...base, ...request })).toEqual(outcome);
   });
 
   it('calls the port once per authorized account and reports partial failures', async () => {
@@ -480,8 +625,16 @@ describe('subscription tools: connect and disconnect', () => {
   it('asks the owner to disconnect an account and deletes it only once approved', async () => {
     const h = await setup();
     const mine = await reportedAccount(h.db, 'one');
+    const ungranted = await reportedAccount(h.db, 'two');
     await grant(h.db, mine, 'read');
-    const manager = await h.token('subscriptions:manage', OWNER, 'cli', { grant_id: 'cli-session' });
+    await grant(h.db, mine, 'read', 'cli');
+    const manager = await h.token('subscriptions:manage', OWNER, 'cli', SESSION);
+    // An account this client holds no grant on reads exactly like a missing one: no provider, no intent.
+    for (const accountId of [ungranted, 'missing']) {
+      const refused = await call(h, manager, 'subscription_disconnect', { accountId });
+      expect(refused.body.error).toMatchObject({ code: 'not_found' });
+      expect(JSON.stringify(refused.body)).not.toContain('codex');
+    }
     const asked = await call(h, manager, 'subscription_disconnect', { accountId: mine });
     expect(asked.body).toMatchObject({
       intent: { kind: 'disconnect', accountId: mine, access: [], status: 'pending' },
@@ -522,7 +675,8 @@ describe('subscription tools: connect and disconnect', () => {
     expect(followed.status).toBe(200);
     expect(followed.json.intent.status).toBe('pending');
     expect((await h.api('POST', '/subscriptions/intents', h.agent, { provider: 'codex', bogus: 1 })).status).toBe(400);
-    const manager = await h.token('subscriptions:manage', OWNER, 'cli');
+    await grant(h.db, mine, 'read', 'cli');
+    const manager = await h.token('subscriptions:manage', OWNER, 'cli', SESSION);
     const disconnect = await h.api('POST', `/subscriptions/${mine}/disconnect`, manager, {});
     expect(disconnect.status).toBe(201);
     expect(disconnect.json.intent.kind).toBe('disconnect');
@@ -572,5 +726,75 @@ describe('subscription REST API', () => {
     expect((await h.api('GET', '/subscriptions?limit=1&limit=2', h.agent)).status).toBe(400);
     expect((await h.api('GET', '/subscriptions', undefined)).status).toBe(401);
     expect((await h.api('GET', '/subscriptions/nope/diagnosis', h.agent)).status).toBe(404);
+  });
+});
+
+describe('subscription API limits', () => {
+  it("charges the POST routes to the owner's api_mutation limit", async () => {
+    const h = await setup();
+    for (let i = 0; i < API_MUTATIONS_PER_MINUTE; i += 1) {
+      expect((await h.api('POST', '/subscriptions/refresh', h.agent, { accountIds: ['missing'] })).status).toBe(200);
+    }
+    const mine = await reportedAccount(h.db, 'one');
+    for (const [path, body] of [
+      ['/subscriptions/refresh', { accountIds: ['missing'] }],
+      ['/subscriptions/intents', { provider: 'codex' }],
+      [`/subscriptions/${mine}/disconnect`, {}],
+    ] as const) {
+      const limited = await h.api('POST', path, h.agent, body);
+      expect(limited.status, path).toBe(429);
+      expect(limited.json.error).toBe('rate_limited');
+      expect(limited.headers.get('retry-after')).toMatch(/^\d+$/);
+    }
+    // Reads are not charged.
+    expect((await h.api('GET', '/subscriptions', h.agent)).status).toBe(200);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM subscription_intents')).toBe(0);
+  });
+
+  it('keeps a full usage or refresh call within the D1 queries of one Workers Free invocation', async () => {
+    let counter: ReturnType<typeof countingDatabase>['counter'] | undefined;
+    const clock = { now: T0 + 5 * MINUTE };
+    const h = await createGatewayHarness(
+      { ...SUBSCRIPTIONS_ON },
+      { now: () => clock.now },
+      {
+        wrapDb: (db) => {
+          const counted = countingDatabase(db);
+          counter = counted.counter;
+          return counted.db;
+        },
+      },
+    );
+    await ensureSchema(h.db);
+    const agent = await h.token(QUOTA, OWNER, 'agent', SESSION);
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_ACCOUNTS_PER_CALL; i += 1) {
+      const id = await reportedAccount(h.db, `acct${i}`);
+      await grant(h.db, id, 'read');
+      await grant(h.db, id, 'refresh');
+      ids.push(id);
+    }
+    // Measured cold: the token check and the gateway load count too.
+    const measure = async (method: string, path: string, body?: unknown) => {
+      if (!counter) throw new Error('no counter');
+      const before = counter.executed;
+      const res = await h.api(method, path, agent, body);
+      expect(res.status, path).toBe(200);
+      return { res, queries: counter.executed - before };
+    };
+    const usage = await measure('GET', `/subscriptions/usage?accountIds=${ids.join(',')}`);
+    expect(usage.res.json.accounts).toHaveLength(MAX_ACCOUNTS_PER_CALL);
+    const page = await measure('GET', '/subscriptions/usage');
+    expect(page.res.json.accounts).toHaveLength(MAX_ACCOUNTS_PER_CALL);
+    // Every account opens a new request: the refresh core's most expensive path.
+    const refresh = await measure('POST', '/subscriptions/refresh', {
+      accountIds: ids.slice(0, MAX_REFRESH_ACCOUNTS_PER_CALL),
+    });
+    expect(refresh.res.json.results).toHaveLength(MAX_REFRESH_ACCOUNTS_PER_CALL);
+    for (const { queries } of [usage, page, refresh]) expect(queries).toBeLessThan(FREE_D1_QUERIES_PER_INVOCATION);
+    const tooMany = await h.api('POST', '/subscriptions/refresh', agent, {
+      accountIds: ids.slice(0, MAX_REFRESH_ACCOUNTS_PER_CALL + 1),
+    });
+    expect(tooMany.status).toBe(400);
   });
 });

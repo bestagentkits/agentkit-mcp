@@ -20368,7 +20368,7 @@ components:
                 type: string
               error:
                 type: string
-                description: "not_found, refresh_unavailable or internal_error"
+                description: "Why this account was not served: `not_found` (missing, another owner's or not granted), `internal_error`, or another refusal of the service for this account such as `conflict`"
               message:
                 type: string
             required:
@@ -20422,7 +20422,7 @@ components:
                 type: string
               error:
                 type: string
-                description: "not_found, refresh_unavailable or internal_error"
+                description: "Why this account was not served: `not_found` (missing, another owner's or not granted), `internal_error`, or another refusal of the service for this account such as `conflict`"
               message:
                 type: string
             required:
@@ -22117,13 +22117,13 @@ components:
       properties:
         accountIds:
           minItems: 1
-          maxItems: 10
+          maxItems: 5
           type: array
           items:
             type: string
             pattern: "^[A-Za-z0-9_-]{1,128}$"
             description: "Opaque subscription account id from subscription_list"
-          description: "Accounts to refresh, at most 10"
+          description: "Accounts to refresh, at most 5"
       required:
         - accountIds
       additionalProperties: false

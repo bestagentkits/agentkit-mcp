@@ -21,6 +21,7 @@ import { logFailure } from '../../observability/log-line.js';
 import type { TraceStore } from '../../observability/trace-store.js';
 import { type ApprovalService, createApprovalService } from '../../policy/approvals.js';
 import { type BatchExtension, batchChanges, type SqlDatabase } from '../../store/sql.js';
+import { refreshPort } from '../../subscriptions/refresh.js';
 import type { SubscriptionRefreshPort } from '../../subscriptions/refresh-port.js';
 import type { OtlpExporter } from '../../telemetry/otlp-exporter.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
@@ -131,10 +132,9 @@ export interface GatewayModuleOptions {
    */
   background?: (work: Promise<unknown>) => void;
   /**
-   * Builds the bounded subscription refresh service (#76) over this runtime's gateway context, once
-   * per context and only with `SUBSCRIPTIONS_ENABLED`. Without it `subscription_refresh` and
-   * `POST /api/v1/subscriptions/refresh` answer `refresh_unavailable` for every authorized account.
-   * The contract is in `subscriptions/refresh-port.ts`.
+   * Builds the subscription refresh port over this runtime's gateway context, once per context and
+   * only with `SUBSCRIPTIONS_ENABLED`, in place of the default: the device refresh of #76
+   * (`refreshPort` in `subscriptions/refresh.ts`). The contract is in `subscriptions/refresh-port.ts`.
    */
   subscriptionRefresh?: (ctx: GatewayContext) => SubscriptionRefreshPort;
 }
@@ -227,7 +227,7 @@ export interface GatewayContext {
   traceStore?: TraceStore;
   /** The OTLP exporter, when export is configured (its health feeds the status). */
   telemetry?: OtlpExporter;
-  /** The subscription refresh port, present only with `SUBSCRIPTIONS_ENABLED` and a configured factory. */
+  /** The subscription refresh port, present exactly when `SUBSCRIPTIONS_ENABLED` is on. */
   subscriptionRefresh?: SubscriptionRefreshPort;
 }
 
@@ -418,8 +418,9 @@ async function build(
     ...(services.traceStore ? { traceStore: services.traceStore } : {}),
     ...(services.telemetry ? { telemetry: services.telemetry } : {}),
   };
-  if (config.subscriptionsEnabled && options.subscriptionRefresh) {
-    context.subscriptionRefresh = options.subscriptionRefresh(context);
+  if (config.subscriptionsEnabled) {
+    // The device refresh of #76 by default; a host may supply its own port.
+    context.subscriptionRefresh = options.subscriptionRefresh ? options.subscriptionRefresh(context) : refreshPort(db);
   }
   return context;
 }

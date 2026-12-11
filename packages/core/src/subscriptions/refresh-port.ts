@@ -6,7 +6,9 @@ import type { SubscriptionAccount } from './subscription-store.js';
  * the bounded refresh service (#76). The surfaces authorize first, through `authorizeAccount(...,
  * 'refresh')` in `subscription-access.ts` (the `subscriptions:refresh` scope **and** an active
  * `refresh` grant to the caller's client and session); only an authorized account reaches the
- * port. Without a port the surfaces answer `refresh_unavailable` for every authorized account.
+ * port. With `SUBSCRIPTIONS_ENABLED` the gateway context always holds one, #76's device refresh
+ * (`refreshPort` in `refresh.ts`) unless the host supplies another; without one the surfaces answer
+ * the whole call `refresh_unavailable`, never one account.
  *
  * The port asks the account's sources for a newer observation and answers at once; it never waits
  * for the observation and never returns figures. New figures arrive through ingestion and are read

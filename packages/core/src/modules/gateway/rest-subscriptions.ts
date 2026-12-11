@@ -5,7 +5,7 @@ import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
-import { apiError, auditUnavailable, readBody } from './rest-helpers.js';
+import { apiError, auditUnavailable, readBody, refuseIfMutationLimited } from './rest-helpers.js';
 import {
   AccountId,
   DisconnectBody,
@@ -77,7 +77,8 @@ function reply<T extends Record<string, unknown>>(c: Context, result: SurfaceRes
  * the token. Every route needs a bearer token for this resource and calls the subscription access
  * service, which checks the scope, the principal kind and the owner's grant on each call; reads come
  * from stored snapshots only. Asking for access or a disconnect creates an intent the owner decides
- * on the console (`confirmationUrl`); nothing here decides one.
+ * on the console (`confirmationUrl`); nothing here decides one. The POST routes count against the
+ * owner's `api_mutation` limit, as every other change route does.
  */
 export function registerSubscriptionRoutes(
   app: Hono,
@@ -134,12 +135,16 @@ export function registerSubscriptionRoutes(
   api.post('/refresh', async (c) => {
     const body = await readBody(c, SubscriptionRefreshInput);
     if (body instanceof Response) return body;
+    const limited = await refuseIfMutationLimited(c);
+    if (limited) return limited;
     return reply(c, await refreshSubscriptions(c.var.gateway, c.var.principal, body));
   });
 
   api.post('/intents', async (c) => {
     const body = await readBody(c, NewSubscriptionIntentBody);
     if (body instanceof Response) return body;
+    const limited = await refuseIfMutationLimited(c);
+    if (limited) return limited;
     return reply(c, await requestSubscriptionAccess(c.var.gateway, c.var.principal, body), 201);
   });
 
@@ -158,6 +163,8 @@ export function registerSubscriptionRoutes(
     if (body instanceof Response) return body;
     const id = AccountId.safeParse(c.req.param('accountId'));
     if (!id.success) return reply(c, { ok: false, code: 'not_found' });
+    const limited = await refuseIfMutationLimited(c);
+    if (limited) return limited;
     return reply(
       c,
       await requestSubscriptionDisconnect(c.var.gateway, c.var.principal, id.data, body.redirectUri),

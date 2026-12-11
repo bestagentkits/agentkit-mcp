@@ -58,8 +58,17 @@ export const SUBSCRIPTION_TOOL_NAMES = [
  */
 export const CONFIRMATION_PATH = '/console/subscriptions/intents';
 
-/** Most accounts one usage or refresh call covers (each costs a few queries). */
+/**
+ * Most accounts one usage call covers. Each costs four queries (grant, account, samples, audit), so a
+ * full call stays inside the 50 D1 queries of one Workers Free invocation with the token check and
+ * the gateway load (`gateway-subscriptions.test.ts` counts them).
+ */
 export const MAX_ACCOUNTS_PER_CALL = 10;
+/**
+ * Most accounts one refresh call covers. Each costs up to eight queries (the grant check, the
+ * account, its audit record and the refresh port's five), so the cap is lower than for usage.
+ */
+export const MAX_REFRESH_ACCOUNTS_PER_CALL = 5;
 /** Most group filters one usage call takes. */
 export const MAX_GROUP_FILTERS = 32;
 
@@ -71,8 +80,8 @@ export function subscriptionAccessFor(ctx: GatewayContext): SubscriptionAccessCo
     audit: ctx.audit,
     enabled: config.subscriptionsEnabled,
     now: ctx.now,
-    // The console is the trusted decision surface this instance runs (#78); pinned only when its
-    // client is configured, so a pasted-token console session decides by the token-shape rule alone.
+    // The console is the only trusted decision surface (#78): `parseConfig` refuses
+    // SUBSCRIPTIONS_ENABLED without CONSOLE_OAUTH_CLIENT_ID, so every decision is pinned to it.
     deciderClientIds: config.consoleOAuthClientId ? [config.consoleOAuthClientId] : [],
     gatewayOrigins: [new URL(config.resourceUrl).origin],
   };
@@ -302,7 +311,11 @@ export const AccountUsageView = z.object({
 export const AccountError = z
   .object({
     accountId: z.string(),
-    error: z.string().describe('not_found, refresh_unavailable or internal_error'),
+    error: z
+      .string()
+      .describe(
+        "Why this account was not served: `not_found` (missing, another owner's or not granted), `internal_error`, or another refusal of the service for this account such as `conflict`",
+      ),
     message: z.string(),
   })
   .describe('One account the call could not serve; the others are still answered');
@@ -398,8 +411,8 @@ export const SubscriptionRefreshInput = z
     accountIds: z
       .array(AccountId)
       .min(1)
-      .max(MAX_ACCOUNTS_PER_CALL)
-      .describe(`Accounts to refresh, at most ${MAX_ACCOUNTS_PER_CALL}`),
+      .max(MAX_REFRESH_ACCOUNTS_PER_CALL)
+      .describe(`Accounts to refresh, at most ${MAX_REFRESH_ACCOUNTS_PER_CALL}`),
   })
   .strict();
 
@@ -560,8 +573,9 @@ export async function readSubscriptionUsage(
 
 /**
  * Ask the refresh service for a newer observation of each authorized account. Authorization comes
- * first (`authorizeAccount(..., 'refresh')`); without a refresh port the whole call is
- * `refresh_unavailable`, after the caller-level checks.
+ * first (`authorizeAccount(..., 'refresh')`), and the port does not authorize again. Without a
+ * refresh port (a host that supplies none) the whole call is `refresh_unavailable`, after the
+ * caller-level checks: never a per-account error.
  */
 export async function refreshSubscriptions(
   ctx: GatewayContext,

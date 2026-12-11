@@ -188,12 +188,6 @@ import {
   TelemetryStatus,
 } from '../observability/views.js';
 import { LIBRARY_RETAINED_VERSIONS, MAX_LIBRARY_PACKAGES } from '../skills/library-store.js';
-import { MAX_AGE_SECONDS_LIMIT } from '../subscriptions/subscription-access.js';
-import {
-  INTENT_TTL_SECONDS,
-  MAX_PENDING_INTENTS,
-  MAX_PENDING_INTENTS_PER_CLIENT,
-} from '../subscriptions/subscription-intents.js';
 import {
   MAX_PENDING_PAIRINGS,
   MAX_PENDING_PAIRINGS_PER_CLIENT,
@@ -203,7 +197,12 @@ import {
 } from '../subscriptions/device-grants.js';
 import { DEVICE_POLL_SECONDS } from '../subscriptions/refresh.js';
 import { MAX_CLOCK_SKEW_SECONDS, MAX_SNAPSHOT_BYTES } from '../subscriptions/snapshot.js';
-import { DECIDER_FORBIDDEN_SCOPES } from '../subscriptions/subscription-access.js';
+import { DECIDER_FORBIDDEN_SCOPES, MAX_AGE_SECONDS_LIMIT } from '../subscriptions/subscription-access.js';
+import {
+  INTENT_TTL_SECONDS,
+  MAX_PENDING_INTENTS,
+  MAX_PENDING_INTENTS_PER_CLIENT,
+} from '../subscriptions/subscription-intents.js';
 import * as S from './schemas.js';
 
 /**

@@ -414,27 +414,37 @@ and [`openapi.yaml`](../openapi.yaml) (tag `subscriptions`).
    `404 subscriptions_disabled` without reading the token. With it on, each tool is registered per
    request only for a caller holding its scope (`read`: list and usage; `refresh`; `diagnose`;
    `manage`: disconnect; any of them: connect), so the capability document lists each tool with its
-   scope. The routes are mounted ahead of the management API with their own gate: a bearer token for
-   this resource, no `mcp:manage`, and holding `mcp:invoke` refuses nothing, because asking the
-   owner is how an agent reaches them and every decision stays on the trusted surface.
+   scope. The routes are mounted ahead of the management API, after the device routes of #76, with
+   their own gate: a bearer token for this resource, no `mcp:manage`, and holding `mcp:invoke`
+   refuses nothing, because asking the owner is how an agent reaches them and every decision stays
+   on the trusted surface. The POST routes (`refresh`, `intents`, `{accountId}/disconnect`) count
+   against the owner's `api_mutation` limit like every other change route.
 3. **Reads are cached reads.** `subscription_usage` reads stored snapshots only, for up to 10 named
    accounts or a page of the granted ones (`limit` 1 to 10, `offset`, `nextOffset`; not both),
    with `maxAgeSeconds` 1 to 86400 (default 600) and optional `groups` and `workspace` filters
-   applied to the service's answer. `subscription_list` pages up to 100. Each account costs the
-   service's few queries, so one call stays well inside the per-invocation D1 budget.
+   applied to the service's answer. `subscription_list` pages up to 100. Each account costs four
+   queries (grant, account, samples, audit), so a full call with the token check and the gateway
+   load stays under the 50 D1 queries of one Workers Free invocation; a statement-counting test
+   holds both usage and refresh to that budget at their caps.
 4. **Partial failures.** A multi-account call answers each account it cannot serve in `errors`
-   (`not_found`, `refresh_unavailable`, `internal_error`) next to the others' results; a refusal
-   of the caller (`subscriptions_disabled`, `principal_not_allowed`, `insufficient_scope`,
-   `invalid_request`) answers the whole call. Every service refusal maps to one public code and
+   (`not_found`, `internal_error`, or another refusal of that account alone such as `conflict`)
+   next to the others' results; a refusal of the caller (`subscriptions_disabled`,
+   `principal_not_allowed`, `insufficient_scope`, `invalid_request`) answers the whole call, as
+   does `refresh_unavailable`. Every service refusal maps to one public code and
    HTTP status (`SUBSCRIPTION_ERRORS`, listed in `API_ERROR_CODES` and the auth contract), and
    `AuditWriteError` to `503 audit_unavailable` (a tool error of that code on MCP).
-5. **Refresh goes through a port.** `subscription_refresh` authorizes each account with
-   `authorizeAccount(..., 'refresh')` and then calls `SubscriptionRefreshPort`
-   ([`refresh-port.ts`](../../packages/core/src/subscriptions/refresh-port.ts)), which the gateway
-   module builds from its `subscriptionRefresh` option once per context. Without one, a call that
-   authorized any account answers `refresh_unavailable`. The port answers at once with
-   `requested`, `coalesced`, `rate_limited` (with `retryAfterSeconds`), `offline` or
-   `unsupported`, never figures; #76's service is wired into it.
+5. **Refresh goes through a port.** `subscription_refresh` covers at most 5 accounts, authorizes
+   each with `authorizeAccount(..., 'refresh')` and then calls `SubscriptionRefreshPort`
+   ([`refresh-port.ts`](../../packages/core/src/subscriptions/refresh-port.ts)). With the flag on
+   the gateway context always holds one: #76's device refresh (`refreshPort` in
+   [`refresh.ts`](../../packages/core/src/subscriptions/refresh.ts)) unless the host's
+   `subscriptionRefresh` option supplies another. It calls the core `openRefreshRequest`, which
+   authorizes nothing again, and maps its answer: no linked binding is `unsupported` with no row
+   written; a new request is `requested`, or `offline` (with `retryAfterSeconds`) when no paired
+   device polled recently; an open or answered request returned again is `coalesced`; one that
+   closed unanswered while its backoff runs is `rate_limited` (with `retryAfterSeconds`); a
+   `conflict` throws and becomes that account's `internal_error`. A host without a port answers
+   the whole call `refresh_unavailable`. Never figures, never a wait for a device.
 6. **Manage calls only ask.** `subscription_connect` creates a `grant` intent (or `connect`, with
    `subscriptions:manage`) and `subscription_disconnect` a new `disconnect` intent; neither changes
    anything until the owner decides on the trusted page `{origin}/console/subscriptions/intents/{intentId}`
@@ -447,15 +457,23 @@ and [`openapi.yaml`](../openapi.yaml) (tag `subscriptions`).
    `GET /subscriptions/intents/{intentId}`). `confirmationUrl` is null once the intent is decided.
 7. **Disconnect is a consent intent too.** `requestDisconnect` creates a `disconnect` intent that
    names one of the owner's accounts, asks for no access and has the same expiry, caps and
-   binding as any intent (`requestAccess` refuses that kind). Approving it on the trusted surface
-   commits the decision and then deletes the account as `deleteSubscriptionAccount` does, each
-   batch with its own durable record (`consent.approve`, then `account.delete` naming the intent);
-   it writes no grant. If the deletion's batch fails, the intent stays approved and the account
-   stays, and the surface deletes it again. A delegated agent never holds `subscriptions:manage`,
-   so only a person's client can ask.
-8. **Wiring.** `deciderClientIds` is `CONSOLE_OAUTH_CLIENT_ID` when configured (no separate
-   dashboard client exists yet), and `gatewayOrigins` the origin of `MCP_RESOURCE_URL`, so an
-   intent may carry a redirect target on this gateway's own `https` origin or a loopback address.
+   binding as any intent (`requestAccess` refuses that kind). Only a person (`user`) asks, and only
+   for an account on which its client and session hold a grant of any access: any other id is the
+   same `not_found` as a missing one, so the request reveals nothing, not even the provider, about
+   an account the client was never granted. Approving it on the trusted surface commits the
+   decision and then deletes the account as `deleteSubscriptionAccount` does, each batch with its
+   own durable record (`consent.approve`, then `account.delete` naming the intent); it writes no
+   grant. If the deletion's batch fails, the decision stands and the service throws
+   `DisconnectIncompleteError` (an `AuditWriteError` with `applied` true); approving the same
+   intent again finds it approved with its account in place and finishes the deletion, and once
+   the account is gone a repeat answers `already_decided`. Rejected: one batch for the decision and
+   the deletion, which would fold the deletion's own record into the decision's.
+8. **Wiring.** `deciderClientIds` is `CONSOLE_OAUTH_CLIENT_ID`, which `SUBSCRIPTIONS_ENABLED`
+   requires at startup (#76), so no deployment with the flag on decides by the token-shape rule
+   alone: a manage-only token of any other client, the `ak` CLI's included, is
+   `separation_of_duties`. No separate dashboard client exists yet. `gatewayOrigins` is the origin
+   of `MCP_RESOURCE_URL`, so an intent may carry a redirect target on this gateway's own `https`
+   origin or a loopback address.
 
 What #78 builds on this: the console page at `/console/subscriptions/intents/{intentId}`, which
 reviews (`reviewAccessRequest`) and decides (`decideAccessRequest`) an intent of any kind, shows
@@ -463,6 +481,12 @@ the requesting client, the access asked for and, for `disconnect`, what deletion
 redirects only to a stored target that passes `validRedirectUri` again; plus the decider REST
 routes the console proxies (review, decide, link, unlink, delete, revoke) and their entries in
 `CONSOLE_CHANGES`.
+
+Gaps: until #78 serves the console page at `confirmationUrl` and the decider routes, nothing can
+decide an intent, so `subscription_connect` and `subscription_disconnect` (and their REST twins)
+create intents that expire undecided; turn the flag on only with #78. The MCP tools are not charged
+to a per-owner rate limit yet (the REST routes are); the refresh backoff and the intent caps bound
+what they store.
 
 Rollback: nothing migrates. Turning the flag off removes every tool and route. An older build reads
 a stored `disconnect` intent as an intent asking for no access: deciding it there grants nothing and

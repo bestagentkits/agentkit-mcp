@@ -247,7 +247,7 @@ export function registerSubscriptionTools(
       {
         title: 'Ask for fresh subscription quota',
         description:
-          'Ask the sources of up to 10 granted accounts (the owner gave this client refresh access) for a newer ' +
+          'Ask the sources of up to 5 granted accounts (the owner gave this client refresh access) for a newer ' +
           "observation. Answers at once with each account's status (requested, coalesced, rate_limited, offline, " +
           'unsupported); read the figures afterwards with subscription_usage. Never returns figures.',
         inputSchema: SubscriptionRefreshInput,
@@ -307,7 +307,8 @@ export function registerSubscriptionTools(
         title: 'Ask to disconnect a subscription',
         description:
           'Ask the owner to disconnect (delete) one of their subscription accounts: its devices are unlinked, its ' +
-          "figures deleted and every client's grant on it revoked. Nothing changes until the owner approves on the " +
+          "figures deleted and every client's grant on it revoked. Only an account this client holds a grant on can " +
+          'be named. Nothing changes until the owner approves on the ' +
           'trusted page: a client with URL elicitation is sent there in-band; otherwise open confirmationUrl in a ' +
           'browser, then call again with intentId to read the decision.',
         inputSchema: SubscriptionDisconnectInput,
