@@ -78,6 +78,7 @@ import {
   SERVICE_TENANT_WORK_COST,
   touchServiceTenant,
 } from './service-tenants.js';
+import { registerSubscriptionTools } from './subscription-tools.js';
 
 export {
   type CheckEntitlement,
@@ -639,6 +640,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       if (viewServed(services.config, 'operator') && hasScope(principal, SCOPES.observabilityOperator)) {
         registerOperatorViewTools(server, principal, context, retentionOf(services.config));
       }
+      // Subscription quota (ADR 0027): each tool only for a caller holding its scope, and only with the
+      // flag on; service and enterprise principals never hold the scopes.
+      if (services.config.subscriptionsEnabled) registerSubscriptionTools(server, principal, context);
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
       // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.

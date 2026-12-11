@@ -16,6 +16,7 @@ import type {
   policyView,
 } from '../src/modules/gateway/rest-ema.js';
 import type { jobView } from '../src/modules/gateway/rest-jobs.js';
+import { SUBSCRIPTION_ERRORS } from '../src/modules/gateway/subscription-surface.js';
 import type { approvalView, connectionView, toolDetail } from '../src/modules/gateway/views.js';
 import { buildOpenApiDocument, documentedOperations } from '../src/openapi/document.js';
 import type * as S from '../src/openapi/schemas.js';
@@ -134,6 +135,7 @@ describe('OpenAPI contract', () => {
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
+      SUBSCRIPTIONS_ENABLED: 'true',
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
   });
@@ -156,12 +158,25 @@ describe('OpenAPI contract', () => {
     expect(observability.filter((op) => mounted.has(op))).toEqual([]);
   });
 
+  it('mounts no subscription route with SUBSCRIPTIONS_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const subscriptions = documentedOperations().filter((op) => / \/subscriptions(\/|$)/.test(op));
+    expect(subscriptions.length).toBe(7);
+    expect(subscriptions.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('lists every refusal of the subscription surfaces in the ErrorCode enum', () => {
+    const codes = Object.keys(SUBSCRIPTION_ERRORS);
+    expect(codes.filter((code) => !API_ERROR_CODES.includes(code))).toEqual([]);
+  });
+
   it('mounts no enterprise route with Enterprise-Managed Authorization off', async () => {
     // MCP Events and observability stay on, so the enterprise routes are the only difference.
     const mounted = await mountedRoutes({
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
+      SUBSCRIPTIONS_ENABLED: 'true',
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
     expect(enterprise.length).toBeGreaterThan(10);
@@ -185,6 +200,15 @@ describe('OpenAPI contract', () => {
           tags.includes('artifact-transfers')
         ) {
           expect(op.security, `${method} ${path}`).toEqual([]);
+          continue;
+        }
+        // The subscription routes name their own scopes; the access service checks them and the
+        // owner's grant per call, and asking the owner for access is not a management change.
+        if (tags.includes('subscriptions')) {
+          const scopes = op['x-required-scopes'] as string[];
+          expect(Array.isArray(scopes), `${method} ${path}`).toBe(true);
+          expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: scopes }]);
+          expect(op['x-forbidden-scopes'], `${method} ${path}`).toBeUndefined();
           continue;
         }
         // The diagnostics routes have their own read-only gate and change nothing; exporting and

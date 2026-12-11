@@ -32,8 +32,13 @@ export const INTENT_RETENTION_SECONDS = 24 * 60 * 60;
 /** Longest redirect target an intent stores. */
 export const MAX_REDIRECT_LENGTH = 2048;
 
-/** `connect`: a new subscription is being connected; `grant`: access to an account the owner has. */
-export const INTENT_KINDS = ['connect', 'grant'] as const;
+/**
+ * `connect`: a new subscription is being connected; `grant`: access to an account the owner has;
+ * `disconnect`: the client asks the owner to disconnect (delete) one of their accounts. A
+ * `disconnect` intent names its account, asks for no access and grants none: approving it deletes
+ * the account (`decideAccessRequest` in `subscription-access.ts`).
+ */
+export const INTENT_KINDS = ['connect', 'grant', 'disconnect'] as const;
 export type IntentKind = (typeof INTENT_KINDS)[number];
 export type IntentStatus = 'pending' | 'approved' | 'denied' | 'expired';
 
@@ -160,9 +165,13 @@ export interface IntentRequest {
   redirectUri: string | null;
 }
 
-/** The access list, de-duplicated in the canonical order, or a refusal of an empty or unknown one. */
-function canonicalAccess(access: readonly GrantAccess[]): GrantAccess[] {
-  if (access.length === 0 || access.some((item) => !GRANT_ACCESS.includes(item))) {
+/**
+ * The access list, de-duplicated in the canonical order, or a refusal of an unknown one, of an empty
+ * one (`connect`, `grant`) or of a non-empty one (`disconnect`, which grants nothing).
+ */
+function canonicalAccess(kind: IntentKind, access: readonly GrantAccess[]): GrantAccess[] {
+  const empty = access.length === 0;
+  if (empty !== (kind === 'disconnect') || access.some((item) => !GRANT_ACCESS.includes(item))) {
     throw new SubscriptionStoreInputError('access');
   }
   return GRANT_ACCESS.filter((item) => access.includes(item));
@@ -197,7 +206,10 @@ export async function createIntent(
   if (input.redirectUri !== null && !validRedirectUri(input.redirectUri, gatewayOrigins)) {
     throw new SubscriptionStoreInputError('redirectUri');
   }
-  const access = canonicalAccess(input.access);
+  const access = canonicalAccess(input.kind, input.access);
+  if (input.kind === 'disconnect' && (input.accountId === null || input.deviceId !== null)) {
+    throw new SubscriptionStoreInputError(input.accountId === null ? 'accountId' : 'deviceId');
+  }
   if (input.accountId !== null) {
     const account = await db
       .prepare('SELECT provider FROM subscription_accounts WHERE owner = ? AND id = ?')
@@ -403,7 +415,10 @@ export async function decideIntent(
   }
   const stored = await getIntent(db, owner, id, now);
   if (!stored) return { ok: false, error: 'conflict' };
-  if (!decision.approve || accountId === null) return { ok: true, intent: stored, grants: [] };
+  // A denial, or a `disconnect` intent (which asks for no access), writes no grant.
+  if (!decision.approve || accountId === null || intent.access.length === 0) {
+    return { ok: true, intent: stored, grants: [] };
+  }
   const granted = await listClientGrants(db, owner, {
     accountId,
     clientId: intent.clientId,
