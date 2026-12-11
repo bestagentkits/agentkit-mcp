@@ -18,3 +18,5 @@ ce971289963f366539d9cadbd2787b8e94a41026:packages/core/test/events/webhook-signa
 1396753c60f2fb785e9160dafbec0cbd84101cfb:packages/core/test/observability/audit-explorer.test.ts:jwt:299
 # The staging console OAuth client id: a public client identifier (PKCE, no secret), not a credential.
 558dd255f1c301fe46389039cf72cfa12be90083:apps/worker/wrangler.jsonc:generic-api-key:66
+# A synthetic UUID in an invalid subscriptions/v1 fixture (an account key that must be refused), never a credential.
+a66e9a89810701d79c4991bfcf82bcdfba90b58f:docs/conformance/subscriptions/v1/snapshots.json:generic-api-key:2016

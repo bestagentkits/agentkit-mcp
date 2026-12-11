@@ -9,6 +9,7 @@ point to the owning source. Start with the root [README](../README.md) for what 
 | Which token and scope does an operation need?             | [Auth contract and scope registry](auth-contract.md)          |
 | What does the management API accept and answer?           | [OpenAPI 3.1 contract](openapi.yaml)                          |
 | What does each usage figure count, in which unit?         | [Usage data dictionary](usage-data-dictionary.md)             |
+| What is in a `subscriptions/v1` quota snapshot?           | [Subscriptions fixtures](conformance/subscriptions/v1/)       |
 | How is the web console built, served and themed?          | [Web console](console.md)                                     |
 | Which hosts and clients are known to work?                | [Support matrix](support-matrix.md)                           |
 | Which extensions and protocol eras are bridged, tested?   | [Compatibility matrix](conformance/compatibility-matrix.json) |

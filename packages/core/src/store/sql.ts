@@ -1007,6 +1007,96 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
+    id: '0029_subscriptions',
+    // Subscription quota storage (ADR 0027): provider accounts, the device or gateway bindings that
+    // report them, their pools (account, workspace and group), the latest window sample each binding
+    // reported per pool, and the client grants a later slice enforces. Every row is keyed by owner
+    // and every id is random and gateway-assigned; `identity_key` is a reporter-derived keyed digest,
+    // never a provider account id, email or path. A binding's `generation` grows on every link,
+    // relink and unlink, so a late write from before the change is refused; `last_write` names the
+    // snapshot write that last applied, which guards the rest of that write's batch. Written only by
+    // owner-initiated changes and snapshot submissions behind `SUBSCRIPTIONS_ENABLED`, never on the
+    // scheduled path. Additive and idempotent: an older build ignores these tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_accounts (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        identity_key TEXT,
+        alias TEXT,
+        plan TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_accounts_identity
+        ON subscription_accounts (owner, provider, identity_key) WHERE identity_key IS NOT NULL`,
+      `CREATE TABLE IF NOT EXISTS subscription_bindings (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        integration TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        identity_key TEXT,
+        account_id TEXT,
+        status TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        last_status TEXT,
+        last_observed_at INTEGER,
+        last_received_at INTEGER,
+        plan_observed_at INTEGER,
+        last_write TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id),
+        UNIQUE (owner, device_id, provider)
+      )`,
+      'CREATE INDEX IF NOT EXISTS subscription_bindings_account ON subscription_bindings (owner, account_id)',
+      `CREATE TABLE IF NOT EXISTS subscription_pools (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        quota_group TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id),
+        UNIQUE (owner, account_id, workspace, quota_group)
+      )`,
+      `CREATE TABLE IF NOT EXISTS subscription_window_samples (
+        owner TEXT NOT NULL,
+        pool_id TEXT NOT NULL,
+        binding_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        duration_seconds INTEGER NOT NULL,
+        used_percent REAL,
+        remaining_percent REAL,
+        reset_at INTEGER,
+        status TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        integration TEXT NOT NULL,
+        observed_at INTEGER NOT NULL,
+        received_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, pool_id, binding_id, kind, duration_seconds)
+      )`,
+      `CREATE INDEX IF NOT EXISTS subscription_window_samples_binding
+        ON subscription_window_samples (owner, binding_id)`,
+      `CREATE TABLE IF NOT EXISTS subscription_grants (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        access TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_grants_active
+        ON subscription_grants (owner, account_id, client_id, access) WHERE revoked_at IS NULL`,
+      'CREATE INDEX IF NOT EXISTS subscription_grants_client ON subscription_grants (owner, client_id)',
+    ],
+  },
+  {
     id: '0030_upstream_app_views',
     // The allowlisted MCP Apps view link of an upstream tool (`{resourceUri?, visibility?}` JSON),
     // written by the catalog refresh only while MCP_APPS_FEDERATION_ENABLED is on and the owner
