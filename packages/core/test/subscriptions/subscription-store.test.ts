@@ -105,9 +105,13 @@ describe('migration 0029_subscriptions', () => {
       .all<{ name: string }>();
     expect(results.map((row) => row.name)).toEqual([
       'subscription_accounts',
+      'subscription_alerts',
       'subscription_bindings',
+      'subscription_costs',
       'subscription_device_grants',
       'subscription_grants',
+      'subscription_history_samples',
+      'subscription_history_settings',
       'subscription_identity_salts',
       'subscription_intents',
       'subscription_pools',

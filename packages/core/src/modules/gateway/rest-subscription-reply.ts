@@ -12,7 +12,7 @@ export interface SubscriptionEnv {
 }
 
 /** Query parameters that are integers on the wire, and those that are comma-separated lists. */
-const NUMERIC = new Set(['limit', 'offset', 'maxAgeSeconds']);
+const NUMERIC = new Set(['limit', 'offset', 'maxAgeSeconds', 'days']);
 const LISTS = new Set(['accountIds', 'groups']);
 
 /**

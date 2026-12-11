@@ -29,6 +29,7 @@ import {
 import { validRedirectUri } from '../../subscriptions/subscription-intents.js';
 import { GRANT_ACCESS, MAX_PAGE } from '../../subscriptions/subscription-store.js';
 import { apiError, readBody, refuseIfMutationLimited } from './rest-helpers.js';
+import { registerOwnerHistoryRoutes } from './rest-subscription-history.js';
 import { parseQuery, reply, type SubscriptionEnv } from './rest-subscription-reply.js';
 import {
   AccountId,
@@ -371,4 +372,6 @@ export function registerOwnerSubscriptionRoutes(api: Hono<SubscriptionEnv>): voi
       ...value,
     }));
   });
+
+  registerOwnerHistoryRoutes(api);
 }
