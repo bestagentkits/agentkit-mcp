@@ -438,16 +438,18 @@ export async function resolveExposure(
   if (profile.mode === 'on_demand') return { profile, direct: [] };
   const [connections, rules] = await Promise.all([
     ctx.db
-      .prepare('SELECT id, name, enabled, trust_annotations FROM upstream_connections WHERE owner = ?')
+      .prepare('SELECT id, name, enabled, trust_annotations, apps_federation FROM upstream_connections WHERE owner = ?')
       .bind(owner)
-      .all<{ id: string; name: string; enabled: number; trust_annotations: number }>(),
+      .all<{ id: string; name: string; enabled: number; trust_annotations: number; apps_federation: number }>(),
     loadOwnerPolicies(ctx.db, owner),
   ]);
   const names = new Map<string, string>();
   const trusted: string[] = [];
   const untrusted: string[] = [];
-  for (const { id, name, enabled, trust_annotations } of connections.results) {
+  const federated = new Set<string>();
+  for (const { id, name, enabled, trust_annotations, apps_federation } of connections.results) {
     if (enabled !== 1 || !profileAllowsConnection(profile, id)) continue;
+    if (apps_federation === 1) federated.add(id);
     const verdict = connectionVerdict(owner, id, rules);
     if (verdict.exposable) names.set(id, name);
     if (verdict.fillable) (trust_annotations === 1 ? trusted : untrusted).push(id);
@@ -482,7 +484,11 @@ export async function resolveExposure(
     const vouched = new Set(trusted);
     rest = rest.filter((tool) => autoFillable(owner, rules, vouched, tool));
   } else if (profile.tools !== null) rest.sort(byConnectionAndName);
-  const selected = [...pinned, ...rest].slice(0, limit);
+  // A view link is listed only while its connection is opted in now: a refresh that loaded the
+  // connection before an opt-out may still have catalogued one (ADR 0026).
+  const selected = [...pinned, ...rest]
+    .slice(0, limit)
+    .map((tool) => (tool.view && !federated.has(tool.connectionId) ? { ...tool, view: null } : tool));
   return { profile, direct: await withAliases(ctx.db, owner, selected, names, reserved, keep) };
 }
 

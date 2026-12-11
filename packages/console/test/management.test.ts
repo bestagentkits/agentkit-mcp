@@ -165,7 +165,23 @@ describe('catalog review', () => {
   });
 
   it('announces a hold that comes only from an MCP Apps view link', () => {
-    expect(holdReason({ hold: null, approvedFingerprint: 'f1', viewLinkChanged: true })).toMatch(/MCP Apps view link/);
+    expect(
+      holdReason({
+        hold: null,
+        approvedFingerprint: 'f1',
+        viewLinkChanged: true,
+        view: { resourceUri: 'ui://app/main' },
+      }),
+    ).toMatch(/MCP Apps view link/);
+    // A model-only tool links no view: its hold comes from its visibility alone.
+    const modelOnly = holdReason({
+      hold: null,
+      approvedFingerprint: 'f1',
+      viewLinkChanged: true,
+      view: { visibility: ['model'] },
+    });
+    expect(modelOnly).toMatch(/model-only visibility/);
+    expect(modelOnly).not.toMatch(/view link/);
     // A manager's quarantine still names itself first.
     expect(holdReason({ hold: 'tool', approvedFingerprint: null, viewLinkChanged: true })).toMatch(/by a manager/);
     expect(

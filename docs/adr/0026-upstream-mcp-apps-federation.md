@@ -429,17 +429,19 @@ Deviations from the contract as proposed, each a deliberate choice:
    therefore changes once when its connection is opted in. Tools whose visibility is absent or
    includes `"app"` keep theirs. To be confirmed by the owner on #84.
 6. **Host SDK pin.** The owner's decision names `@modelcontextprotocol/ext-apps` 2.0.4, which the
-   npm `latest` tag named that day. The repository pins 2.1.0, published after 2.0.4 the same day
-   and not deprecated (the `latest` tag lags behind it). To be confirmed by the owner on #84; until
-   then the decision row stays as the owner wrote it.
+   npm `latest` tag names. The repository pins 2.1.0, and that pin predates this change: `dev` has
+   pinned and tested 2.1.0 since #96. Observed on the npm registry on 2026-12-11: `latest` is 2.0.4
+   and `release-2.0` is 2.0.3; 2.1.0 was published on 2026-10-27, 75 minutes after 2.0.4, and is not
+   deprecated, but no dist-tag names it. To be confirmed by the owner on #84; until then the
+   decision row stays as the owner wrote it.
 
 Pinned versions, rechecked on 2026-12-11:
 
 - Specification: MCP Apps stable `2026-01-26`, at
   [`87bcdc8`](https://github.com/modelcontextprotocol/ext-apps/blob/87bcdc8cb626d214917f7485595169d1540db61d/specification/2026-01-26/apps.mdx).
-- Host SDK: `@modelcontextprotocol/ext-apps` 2.1.0, as the repository already pins for the reference
-  host ([deviation 6](#implementation): the owner's decision names 2.0.4, the npm `latest` tag that
-  day; 2.1.0 was published after it the same day and is not deprecated).
+- Host SDK: `@modelcontextprotocol/ext-apps` 2.1.0, as `dev` has pinned for the reference host
+  since #96 ([deviation 6](#implementation): the owner's decision names 2.0.4, which npm `latest`
+  still names; 2.1.0 was published on 2026-10-27 and is not deprecated).
 - Gateway SDK: `@modelcontextprotocol/server` and `client` 2.5.0, the latest release, upgraded in a
   separate change after the whole typecheck and test suite passed unchanged. 2.5.0, like 2.4.0, has
   no MCP Apps helper; the implementation needs none.

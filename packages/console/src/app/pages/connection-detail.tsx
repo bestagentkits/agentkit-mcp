@@ -29,15 +29,20 @@ export function pinState(profile: ProfileView | undefined, ref: string): { pinne
 }
 
 /**
- * Why a tool is held back, in words: a manager's quarantine of the tool or its connection, an MCP
- * Apps view link the catalog now keeps (and nothing else changed), or a definition change.
+ * Why a tool is held back, in words: a manager's quarantine of the tool or its connection, the MCP
+ * Apps metadata the catalog now keeps (a view link, or the visibility alone of a model-only tool that
+ * links no view), with nothing else changed, or a definition change.
  */
 export function holdReason(
-  tool: Pick<ToolDetail, 'hold' | 'approvedFingerprint'> & Partial<Pick<ToolDetail, 'viewLinkChanged'>>,
+  tool: Pick<ToolDetail, 'hold' | 'approvedFingerprint'> & Partial<Pick<ToolDetail, 'viewLinkChanged' | 'view'>>,
 ): string {
   if (tool.hold === 'tool') return 'quarantined by a manager';
   if (tool.hold === 'connection') return 'quarantined with its connection';
-  if (tool.viewLinkChanged) return 'MCP Apps view link added since approval';
+  if (tool.viewLinkChanged) {
+    return tool.view?.resourceUri
+      ? 'MCP Apps view link added since approval'
+      : 'MCP Apps model-only visibility added since approval';
+  }
   return tool.approvedFingerprint ? 'changed since approval' : 'definition not approved';
 }
 
@@ -385,9 +390,9 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
                 <section class="notice notice-warn" aria-label="Tools waiting because of their MCP Apps view">
                   <p>
                     {viewLinkHolds(data.items).length} of these tools ({viewLinkHolds(data.items).join(', ')}) wait for
-                    approval only because their MCP Apps view link joined their fingerprint when MCP Apps views were
-                    turned on. Nothing else in their definitions changed since you approved them. Review each one and
-                    approve it once to let agents call it again.
+                    approval only because their MCP Apps view link or model-only visibility joined their fingerprint
+                    when MCP Apps views were turned on. Nothing else in their definitions changed since you approved
+                    them. Review each one and approve it once to let agents call it again.
                   </p>
                 </section>
               ) : null}
@@ -539,7 +544,9 @@ function ToolView({
               : tool.hold === 'connection'
                 ? 'This tool is quarantined with its connection, so agents can neither find nor call it until a person approves its current definition. '
                 : tool.viewLinkChanged
-                  ? 'Only the MCP Apps view link changed: MCP Apps views are on for this connection, so the link joined the fingerprint and agents cannot call the tool until a person approves it once. The rest of the definition is the one you approved. '
+                  ? tool.view?.resourceUri
+                    ? 'Only the MCP Apps view link changed: MCP Apps views are on for this connection, so the link joined the fingerprint and agents cannot call the tool until a person approves it once. The rest of the definition is the one you approved. '
+                    : 'Only the MCP Apps visibility changed: MCP Apps views are on for this connection, so this model-only tool (it links no view) has its visibility in the fingerprint, and agents cannot call it until a person approves it once. The rest of the definition is the one you approved. '
                   : tool.approvedFingerprint
                     ? 'The upstream changed this tool since it was approved, so agents cannot call it until a person approves the new definition. '
                     : 'This definition was never approved. '}

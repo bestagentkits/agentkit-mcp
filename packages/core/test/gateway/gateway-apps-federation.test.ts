@@ -640,6 +640,46 @@ describe('upstream MCP Apps federation: the owner opt-in per connection', () => 
     expect(h.readsA).toEqual([]);
   });
 
+  it('lists no view metadata for a connection opted out after its links were catalogued', async () => {
+    const h = await setup();
+    expect(Object.keys(await links(h.host)).some((alias) => alias.startsWith('alpha__'))).toBe(true);
+    // The opt-out as a refresh that loaded the connection earlier leaves it: links still catalogued.
+    await h.db.prepare('UPDATE upstream_connections SET apps_federation = 0 WHERE id = ?').bind(h.alphaId).run();
+    const listed = (await h.host.listTools()).tools;
+    const alpha = listed.filter((tool) => tool.name.startsWith('alpha__'));
+    expect(alpha.length).toBeGreaterThan(0);
+    expect(alpha.every((tool) => (tool._meta as { ui?: unknown } | undefined)?.ui === undefined)).toBe(true);
+    const beta = listed.find((tool) => tool.name === 'beta__model_only');
+    expect((beta?._meta as { ui?: unknown } | undefined)?.ui).toEqual({ visibility: ['model'] });
+  });
+
+  it('writes no view link back when the opt-out commits while a refresh is running', async () => {
+    const h = await setup();
+    // The refresh loads the connection (opted in) first; the owner opts out before it writes.
+    Object.defineProperty(h.tools, 'current', {
+      configurable: true,
+      get: () => {
+        void h.db.prepare('UPDATE upstream_connections SET apps_federation = 0 WHERE id = ?').bind(h.alphaId).run();
+        void h.db
+          .prepare('UPDATE catalog_tools SET ui_view = NULL, ui_base_fingerprint = NULL WHERE connection_id = ?')
+          .bind(h.alphaId)
+          .run();
+        return upstreamTools();
+      },
+    });
+    expect((await h.api('POST', `/connections/${h.alphaId}/refresh`, h.manager)).status).toBe(200);
+    const { results } = await h.db
+      .prepare('SELECT ui_view, ui_base_fingerprint FROM catalog_tools WHERE connection_id = ?')
+      .bind(h.alphaId)
+      .all<{ ui_view: string | null; ui_base_fingerprint: string | null }>();
+    expect(results.length).toBeGreaterThan(0);
+    expect(results.every((row) => row.ui_view === null && row.ui_base_fingerprint === null)).toBe(true);
+    expect(Object.keys(await links(h.host)).some((alias) => alias.startsWith('alpha__'))).toBe(false);
+    // Beta, still opted in, keeps its links through its own refresh.
+    expect((await h.api('POST', `/connections/${h.betaId}/refresh`, h.manager)).status).toBe(200);
+    expect(Object.keys(await links(h.host)).some((alias) => alias.startsWith('beta__'))).toBe(true);
+  });
+
   it('revokes handles on opt-out even when the refresh cannot reach the upstream', async () => {
     const h = await setup();
     const linked = await links(h.host);

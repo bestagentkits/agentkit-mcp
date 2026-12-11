@@ -278,6 +278,21 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         );
       }
       summary.total = seen.size;
+      // The caller decided `views` from the connection it loaded before contacting the upstream; an
+      // opt-out committed since then must not see its view links written back. Same batch, so the
+      // check reads the connection as of this write, and it clears exactly what the opt-out clears.
+      if (options.views) {
+        statements.push(
+          db
+            .prepare(
+              `UPDATE catalog_tools SET ui_view = NULL, ui_base_fingerprint = NULL
+               WHERE owner = ? AND connection_id = ? AND ui_view IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM upstream_connections
+                                 WHERE owner = ? AND id = ? AND apps_federation = 1)`,
+            )
+            .bind(owner, connectionId, owner, connectionId),
+        );
+      }
       statements.push(...(options.alsoRun ?? []));
       const also =
         changes.length > 0 && catalogOptions.onSchemaChanged
