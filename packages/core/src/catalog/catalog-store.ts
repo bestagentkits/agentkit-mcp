@@ -24,6 +24,7 @@ import {
   type UpstreamToolDefinition,
 } from './catalog-model.js';
 import { toolFingerprint, toolNameHash } from './fingerprint.js';
+import { storedView, upstreamToolView } from './upstream-view.js';
 
 export interface RefreshOptions {
   /** New tools start quarantined (no approved fingerprint) until a manager approves them. */
@@ -80,7 +81,7 @@ export interface Page {
 /** On a primary-key conflict: take the new definition, keep the stored approval, recompute the state. */
 const UPSERT_ASSIGNMENTS = `title = excluded.title, description = excluded.description,
   input_schema = excluded.input_schema, output_schema = excluded.output_schema, annotations = excluded.annotations,
-  revision = catalog_tools.revision + (CASE WHEN catalog_tools.fingerprint = excluded.fingerprint THEN 0 ELSE 1 END),
+  ui_view = excluded.ui_view, revision = catalog_tools.revision + (CASE WHEN catalog_tools.fingerprint = excluded.fingerprint THEN 0 ELSE 1 END),
   fingerprint = excluded.fingerprint, risk = excluded.risk,
   state = CASE WHEN catalog_tools.approved_fingerprint IS excluded.fingerprint THEN 'active' ELSE 'quarantined' END,
   discovered_at = excluded.discovered_at, name_hash = excluded.name_hash`;
@@ -115,6 +116,13 @@ export interface SchemaChange {
  * overwritten with a stale read.
  */
 export interface CatalogOptions {
+  /**
+   * Catalog the allowlisted MCP Apps view link of each tool (upstream Apps federation, ADR 0026):
+   * it is stored and joins the fingerprint. Off, no link is stored and fingerprints are exactly
+   * those of a gateway without federation, so turning it on or off changes the fingerprint (and so
+   * needs a re-approval) only of tools whose upstream links a view.
+   */
+  views?: boolean;
   /**
    * Statements appended to a refresh's batch when it redefines existing tools (the MCP Events
    * outbox). Not called when no existing tool's fingerprint changed; `afterCommit` runs once the
@@ -182,7 +190,8 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
           continue;
         }
         seen.add(tool.name);
-        const fingerprint = await toolFingerprint(tool);
+        const view = catalogOptions.views ? upstreamToolView(tool) : null;
+        const fingerprint = await toolFingerprint({ ...tool, view });
         const nameHash = await toolNameHash(tool.name);
         const metadata = [
           capText(toolTitle(tool), MAX_TITLE_CHARS),
@@ -190,6 +199,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
           json(tool.inputSchema) ?? '{}',
           json(tool.outputSchema),
           json(tool.annotations),
+          storedView(view),
           fingerprint,
           classifyToolRisk(tool.annotations ?? null).risk,
         ] as const;
@@ -210,9 +220,9 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
             db
               .prepare(
                 `INSERT INTO catalog_tools (connection_id, owner, name, revision, title, description, input_schema,
-                   output_schema, annotations, fingerprint, risk, approved_fingerprint, state, enabled, pinned, discovered_at,
-                   name_hash)
-                 VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
+                   output_schema, annotations, ui_view, fingerprint, risk, approved_fingerprint, state, enabled, pinned,
+                   discovered_at, name_hash)
+                 VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
                  ON CONFLICT (connection_id, name) DO UPDATE SET ${UPSERT_ASSIGNMENTS}
                  WHERE catalog_tools.owner = excluded.owner`,
               )
@@ -233,7 +243,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
           db
             .prepare(
               `UPDATE catalog_tools SET title = ?, description = ?, input_schema = ?, output_schema = ?, annotations = ?,
-                 fingerprint = ?, risk = ?, revision = revision + (CASE WHEN fingerprint = ? THEN 0 ELSE 1 END),
+                 ui_view = ?, fingerprint = ?, risk = ?, revision = revision + (CASE WHEN fingerprint = ? THEN 0 ELSE 1 END),
                  state = CASE WHEN approved_fingerprint IS ? THEN 'active' ELSE 'quarantined' END, discovered_at = ?,
                  name_hash = ?
                WHERE owner = ? AND connection_id = ? AND name = ?`,

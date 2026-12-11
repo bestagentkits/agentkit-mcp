@@ -326,7 +326,7 @@ export function promptEntry({ alias, item }: AliasedPrompt): Prompt {
 }
 
 /** The audit action of each federated operation. */
-type FederatedAction = 'gateway.resource.read' | 'gateway.prompt.get' | 'gateway.completion.complete';
+export type FederatedAction = 'gateway.resource.read' | 'gateway.prompt.get' | 'gateway.completion.complete';
 
 /** The upstream span operation of each federated action. */
 const SPAN_OPERATION = {
@@ -335,8 +335,25 @@ const SPAN_OPERATION = {
   'gateway.completion.complete': 'complete',
 } as const satisfies Record<FederatedAction, UpstreamSpanInfo['operation']>;
 
-interface FederatedOperation<T, R> {
+/**
+ * A refusal of what an upstream answered, raised by an operation's `present`: the operation is
+ * audited as an error with this code and the caller gets it as a typed gateway error.
+ */
+export class PresentRefusal extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly remediation: string,
+  ) {
+    super(message);
+    this.name = 'PresentRefusal';
+  }
+}
+
+export interface FederatedOperation<T, R> {
   action: FederatedAction;
+  /** A lower result byte cap than the configured one, for an operation with its own bound. */
+  maxResultBytes?: number;
   connection: UpstreamConnection;
   rules: readonly PolicyRule[];
   /** The catalog item the operation is on (its kind and key), recorded with the audit event. */
@@ -378,7 +395,7 @@ async function consumeLimit(
  * of upstream requests sent (`upstreamRequests`, as a tool call records), never with argument values
  * or content.
  */
-async function governed<T, R>(
+export async function governed<T, R>(
   ctx: GatewayContext,
   principal: Principal,
   request: ServerContext,
@@ -433,7 +450,7 @@ async function governed<T, R>(
       { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
       {
         signal: request.mcpReq.signal,
-        maxResultBytes: ctx.config.upstreamMaxResultBytes,
+        maxResultBytes: Math.min(ctx.config.upstreamMaxResultBytes, op.maxResultBytes ?? Number.POSITIVE_INFINITY),
         // The allowance never refills, so a refused resume would leave the read waiting out its deadline.
         resumeFailureIsFinal: (error) => budget.caused(error),
         ...era.options,
@@ -454,6 +471,13 @@ async function governed<T, R>(
     });
     return presented;
   } catch (error) {
+    if (error instanceof PresentRefusal) {
+      await audit({
+        outcome: 'error',
+        detail: { code: error.code, durationMs: Date.now() - startedAt, upstreamRequests: budget.used() },
+      });
+      throw gatewayError(error.code, error.message, error.remediation);
+    }
     const failure = budget.caused(error) ? CALL_BUDGET_EXCEEDED : describeFailure(error);
     if (!answered) span.end(failure.code);
     if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);

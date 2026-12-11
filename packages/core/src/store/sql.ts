@@ -1006,6 +1006,16 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0030_upstream_app_views',
+    // The allowlisted MCP Apps view link of an upstream tool (`{resourceUri, visibility?}` JSON),
+    // written by the catalog refresh only while MCP_APPS_FEDERATION_ENABLED is on (ADR 0026) and
+    // NULL otherwise. It joins the tool's fingerprint, whose trigger already bumps the tools
+    // revision, so no trigger changes. Read with the tool's row; never on the scheduled path.
+    // Idempotent: the column is added only when missing.
+    statements: [],
+    columns: [{ table: 'catalog_tools', column: 'ui_view', definition: 'TEXT' }],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

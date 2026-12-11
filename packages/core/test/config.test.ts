@@ -449,6 +449,35 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
+  it('keeps upstream MCP Apps federation off with no qualified client by default, and needs MCP Apps', () => {
+    const off = parseConfig(base, { version: '1' });
+    expect([off.mcpAppsFederationEnabled, off.mcpAppsFederationClients]).toEqual([false, []]);
+    const apps = { ...base, MODULES: 'gateway', MCP_APPS_ENABLED: 'true' };
+    const on = parseConfig(
+      { ...apps, MCP_APPS_FEDERATION_ENABLED: 'true', MCP_APPS_FEDERATION_CLIENTS: ' ade-host, other ,ade-host' },
+      { version: '1' },
+    );
+    expect([on.mcpAppsFederationEnabled, on.mcpAppsFederationClients]).toEqual([true, ['ade-host', 'other']]);
+    // On with an empty allowlist serves upstream views to nobody.
+    expect(
+      parseConfig({ ...apps, MCP_APPS_FEDERATION_ENABLED: 'true' }, { version: '1' }).mcpAppsFederationClients,
+    ).toEqual([]);
+    expect(() =>
+      parseConfig({ ...base, MODULES: 'gateway', MCP_APPS_FEDERATION_ENABLED: 'true' }, { version: '1' }),
+    ).toThrow('MCP_APPS_FEDERATION_ENABLED needs MCP_APPS_ENABLED=true');
+    expect(() => parseConfig({ ...apps, MCP_APPS_FEDERATION_CLIENTS: 'ade-host' }, { version: '1' })).toThrow(
+      'MCP_APPS_FEDERATION_CLIENTS needs MCP_APPS_FEDERATION_ENABLED=true',
+    );
+    const enabled = { ...apps, MCP_APPS_FEDERATION_ENABLED: 'true' };
+    expect(() => parseConfig({ ...enabled, MCP_APPS_FEDERATION_CLIENTS: 'bad\u0001id' }, { version: '1' })).toThrow(
+      'printable characters',
+    );
+    const many = Array.from({ length: 33 }, (_, index) => `client-${index}`).join(',');
+    expect(() => parseConfig({ ...enabled, MCP_APPS_FEDERATION_CLIENTS: many }, { version: '1' })).toThrow(
+      'at most 32 client ids',
+    );
+  });
+
   it('keeps the decision rerank off by default and refuses it without the gateway module', () => {
     expect(parseConfig(base, { version: '1' }).decisionRerankEnabled).toBe(false);
     expect(

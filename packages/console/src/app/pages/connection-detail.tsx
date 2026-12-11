@@ -428,6 +428,10 @@ function ToolView({
           ['Risk', tool.risk],
           ['Revision', String(tool.revision)],
           ['Fingerprint', <code>{tool.fingerprint}</code>],
+          // An upstream MCP Apps view the fingerprint covers; served only to qualified hosts (ADR 0026).
+          ...(tool.view
+            ? [['MCP Apps view', <code>{tool.view.resourceUri}</code>] as [string, ComponentChildren]]
+            : []),
           [
             'Approved fingerprint',
             tool.hold ? (

@@ -286,6 +286,15 @@ export const ToolDetail = z.object({
   inputSchema: objectRecord(),
   outputSchema: objectRecord().nullable(),
   annotations: objectRecord().nullable(),
+  view: z
+    .object({
+      resourceUri: z.string(),
+      visibility: z.array(z.enum(['model', 'app'])).optional(),
+    })
+    .nullable()
+    .describe(
+      "The upstream's MCP Apps view link, catalogued only while MCP_APPS_FEDERATION_ENABLED is on; the fingerprint covers it",
+    ),
   fingerprint: z.string(),
   approvedFingerprint: z
     .string()

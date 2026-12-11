@@ -10730,6 +10730,24 @@ components:
                 type: string
               additionalProperties: {}
             - type: "null"
+        view:
+          anyOf:
+            - type: object
+              properties:
+                resourceUri:
+                  type: string
+                visibility:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - model
+                      - app
+              required:
+                - resourceUri
+              additionalProperties: false
+            - type: "null"
+          description: "The upstream's MCP Apps view link, catalogued only while MCP_APPS_FEDERATION_ENABLED is on; the fingerprint covers it"
         fingerprint:
           type: string
         approvedFingerprint:
@@ -10764,6 +10782,7 @@ components:
         - inputSchema
         - outputSchema
         - annotations
+        - view
         - fingerprint
         - approvedFingerprint
         - hold

@@ -1,9 +1,12 @@
 # ADR 0026: Upstream MCP Apps federation through the gateway
 
-Status: proposed. A planning record for #84 (step G0), written before any code. Nothing in it is
-implemented, and no flag, tool, resource or setting it names exists yet. It is the gateway half of a
-joint decision with the AgentKit client host work. The owner decides
-whether the work goes ahead, and accepts, revises or rejects this record.
+Status: accepted for Option C; Option D deferred. The owner decided go for Option C and no-go for
+Option D on 2026-12-08, and the open questions were answered on 2026-12-11
+([decisions on #84](https://github.com/bestagentkits/agentkit-mcp/issues/84), recorded below).
+Option C is implemented on the gateway side behind `MCP_APPS_FEDERATION_ENABLED`, off by default,
+with an empty client allowlist (see [Implementation](#implementation)). The flag is turned on
+anywhere only once the [go/no-go criteria](#gono-go-criteria) are met with an exact commit. This is
+the gateway half of a joint decision with the AgentKit client host work.
 
 ## Context
 
@@ -55,6 +58,12 @@ Two consequences of the current state matter even if this record is rejected:
 2. Nothing in the resource federation path treats the `ui://` scheme specially. An upstream that
    lists its view in `resources/list` has it federated as an ordinary wrapped resource, which a host
    could read into model context as text.
+
+Both consequences were fixed as a separate defect in #96, independent of this record: a tool its
+upstream marks app-only is never catalogued
+([`isAppOnlyTool`](../../packages/core/src/catalog/catalog-model.ts)), and `ui:` resources and
+templates are not federated as ordinary resources
+([`isViewUri`](../../packages/core/src/catalog/catalog-items.ts)).
 
 The gateway is one MCP server connection from the host's point of view. A host that enforces "same
 server connection" therefore sees every federated upstream as the same server. Forwarding upstream
@@ -131,9 +140,9 @@ client capabilities:
 
 - `io.modelcontextprotocol/ui` with the `text/html;profile=mcp-app` MIME type, exactly as
   [ADR 0024](0024-gateway-owned-mcp-apps.md) requires today;
-- a gateway federation extension (working name `best.agentkit/apps-federation`, revision pinned in
-  the extension registry). By declaring it, the host promises the obligations listed below. The name
-  and its shape are an open question for the owner.
+- the gateway federation extension `best.agentkit/apps-federation` (revision `2026-12-11`, pinned in
+  the extension registry; settings without a revision are accepted). By declaring it, the host
+  promises the obligations listed below. Only an OAuth client the operator allowlisted is served.
 
 A request without both gets no upstream view links and no upstream view reads, and the gateway
 answers as it does today. The 2025-11-25 era is not served, for the reason ADR 0024 records.
@@ -205,6 +214,8 @@ answers as it does today. The 2025-11-25 era is not served, for the reason ADR 0
 6. Show the view's origin (connection name) in host chrome the view cannot draw over.
 7. Fall back to the tool's text and structured result whenever a view cannot be shown, and never
    claim to render HTML in a terminal or headless client.
+8. Mark every `tools/call` a view originates with `_meta["best.agentkit/view"]` set to the view's
+   handle, so the gateway can refuse a marked call outside the view's connection as well.
 
 Option D adds: the host keeps each view's app binding outside the view and outside model context,
 attaches it only to calls that view originates, and discards it when the view closes.
@@ -218,10 +229,10 @@ governed path. A replayed binding after expiry, revocation or a fingerprint chan
 
 ## Security and threat-model impact
 
-This record changes no threat model entry, because nothing is implemented. If Option C goes ahead, a
-new boundary "upstream MCP App view in the host to gateway" is added beside
-[B16](../threat-model.md#b16-mcp-apps-view-in-the-host-to-gateway), with these threats and their
-planned mitigations:
+Option C adds the boundary
+[B18](../threat-model.md#b18-upstream-mcp-apps-view-in-the-host-to-gateway) beside
+[B16](../threat-model.md#b16-mcp-apps-view-in-the-host-to-gateway). The threats and the mitigations
+planned for them were:
 
 | Threat                                                 | Planned mitigation                                                                                             |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
@@ -246,14 +257,15 @@ one connection's app-only tools for minutes.
 
 ## Rollout behind a flag
 
-1. A new flag (working name `MCP_APPS_FEDERATION_ENABLED`), off by default, needs the gateway module
-   and `MCP_APPS_ENABLED`, and is refused at startup otherwise. With it off, behavior is exactly
+1. The flag `MCP_APPS_FEDERATION_ENABLED`, off by default, needs the gateway module and
+   `MCP_APPS_ENABLED`, and is refused at startup otherwise. With it off, behavior is exactly
    today's, apart from the separate defect fix recommended above.
-2. A per-connection owner setting, off by default, opts each upstream into view federation.
-3. The registry entry's upstream treatment changes from `not-forwarded` to `translated` only on the
-   2026-07-28 era and only while the flag is on, and the compatibility matrix and support matrix
-   say exactly which host qualification it depends on. The entry stays `verified: false` until a
-   live host run is recorded.
+2. A per-connection owner setting, off by default, opts each upstream into view federation. Not
+   implemented yet (see [Implementation](#implementation)).
+3. The federation extension's registry entry is `translated` upstream on the 2026-07-28 era and is
+   served only while the flag is on, to an allowlisted client; the MCP Apps entry stays
+   `not-forwarded`. The compatibility matrix and support matrix say which host qualification it
+   depends on. The entry stays `verified: false` until a live host run is recorded.
 4. Order of evidence: a controlled fixture upstream with a direct host fixture; then one authorized
    real upstream App in the qualified AgentKit host; then, separately, Option D. Gateway-owned views
    (#65) keep their own evidence. AK Render (bestagentkits/ak-render#131) is one candidate producer
@@ -275,24 +287,107 @@ one connection's app-only tools for minutes.
 - Making the gateway depend on the AgentKit host, or the host on the gateway. Standalone gateway
   deployments and clients without MCP Apps keep working unchanged.
 
-## Open questions for the owner
+## Owner decisions
+
+The open questions as written in the proposal were:
 
 1. Go or no-go for Option C, and separately for Option D.
-2. Should the defect fix (hide upstream app-only tools from the model, stop federating `ui://` as
-   ordinary resources) ship now, independent of this decision?
+2. Should the defect fix ship now, independent of this decision?
 3. Is a vendor extension the right way for a host to declare federation support, and is
-   `best.agentkit/apps-federation` an acceptable name? The alternative, a key inside the standard
-   extension's settings, would extend a specification the gateway does not own.
-4. Which hosts may declare it? Only the AgentKit host after joint qualification, or any host that
-   passes a published qualification suite?
-5. Should an owner be able to allow upstream `permissions` and `domain` in resource metadata, or are
-   they always dropped?
+   `best.agentkit/apps-federation` an acceptable name?
+4. Which hosts may declare it?
+5. Should an owner be able to allow upstream `permissions` and `domain` in resource metadata?
 6. Is a one-time fingerprint change, and so a re-approval, acceptable for upstream tools that
    already declare views when the flag first discovers them?
-7. Which pinned versions qualify: the specification text, the MCP Apps SDK release the host uses,
-   and the gateway SDK (2.4.0 today, which has no MCP Apps helpers)? They must be rechecked against
-   the latest released versions at G0.
+7. Which pinned versions qualify?
 8. Size bounds for a view document and for metadata, and the binding expiry under Option D.
+
+The answers (owner decision of 2026-12-08 for question 1, proposals adopted on 2026-12-11 for the
+rest, both on #84):
+
+| #   | Decision                                                                                                                                                                                                                                              |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Option C: go, to qualified hosts only, behind the rollout flag. Option D: no-go for now; app-only tools stay hidden and refused.                                                                                                                      |
+| 2   | Yes, as its own change first. Shipped in #96.                                                                                                                                                                                                         |
+| 3   | Yes: the vendor extension `best.agentkit/apps-federation`, not a key inside the standard extension's settings.                                                                                                                                        |
+| 4   | Only the AgentKit host after joint qualification, enforced by an allowlist of OAuth client ids in configuration, empty by default. A public qualification suite is a later step.                                                                      |
+| 5   | Upstream `permissions` and `domain` are always dropped in this version.                                                                                                                                                                               |
+| 6   | Acceptable; announce it in the release notes and the console.                                                                                                                                                                                         |
+| 7   | Specification: stable `2026-01-26`. Host SDK: `@modelcontextprotocol/ext-apps`. Gateway SDK: `@modelcontextprotocol/server` and `client` 2.5.0 if the upgrade passes. All rechecked at G0 (see [Implementation](#implementation) for what was found). |
+| 8   | View document at most 512 KiB, `_meta.ui` at most 16 KiB, larger refused with a typed error. Option D binding expiry: not applicable now; if Option D is reopened, 5 minutes, one connection, one owner.                                              |
+
+## Implementation
+
+What the gateway now does, with the executable owners. Anything this section does not list is as the
+contract above describes.
+
+- **Configuration** ([`config.ts`](../../packages/core/src/config.ts)). `MCP_APPS_FEDERATION_ENABLED`
+  (default off) needs `MCP_APPS_ENABLED` and is refused at startup without it.
+  `MCP_APPS_FEDERATION_CLIENTS` is the comma-separated allowlist of qualified OAuth client ids (at
+  most 32, empty by default) and is refused without the flag.
+- **Extension** ([`apps-federation.ts`](../../packages/core/src/apps/apps-federation.ts),
+  [registry](../../packages/core/src/protocol/extensions.ts)). `best.agentkit/apps-federation`,
+  stage experimental, settings revision `2026-12-11`, advertised on the 2026-07-28 era only to an
+  allowlisted client, with `verified: false`. Its settings name the request `_meta` key a host marks
+  view calls with. A host declaring another revision is not served.
+- **Catalog** ([`upstream-view.ts`](../../packages/core/src/catalog/upstream-view.ts), migration
+  `0030_upstream_app_views`). With the flag on, a refresh keeps `_meta.ui.resourceUri` (or the
+  deprecated key) and `visibility` of a model-visible tool in `catalog_tools.ui_view`, only as a
+  well-formed `ui://` URI within 16 KiB of `_meta.ui`; otherwise the tool is catalogued without a
+  view. The link joins the fingerprint only when present. The management API's tool detail and the
+  console show it as `view`.
+- **Handles and reads** ([`upstream-views.ts`](../../packages/core/src/modules/gateway/upstream-views.ts)).
+  As in the contract, with these details: the handle is
+  `ui://agentkit-mcp-upstream/<connection name>/<tool name hash>.<digest>`; a read needs
+  `mcp:discover` and `mcp:invoke` (it contacts the upstream, like every federated read); it takes the
+  federated read's governed path; and every refusal of the answer is a typed `-32010` error naming
+  `invalid_view`, `invalid_view_mime_type`, `view_too_large`, `view_metadata_too_large`,
+  `invalid_view_metadata` or `view_contains_credential`. CSP lists are relayed only as https or wss
+  origins (an optional leading `*.` label and port), at most 32 per list.
+- **Call scoping.** A host marks every call a view originates with `_meta["best.agentkit/view"]`
+  set to the view's handle. With the flag on, the gateway refuses a marked call to a direct tool of
+  another connection, to any gateway or meta-tool, or with a handle that no longer resolves for the
+  caller (`view_scope_violation`, audited as a denied invoke). The marker only restricts: an unmarked
+  call is an ordinary call.
+- **Fixture.** The [fixture upstream](../../apps/fixture-upstream/src/index.ts)'s `add` tool links
+  a small static sum view (`ui://fixture/sum`, left out of `resources/list`) for the staging check.
+- **Tests.** [`gateway-apps-federation.test.ts`](../../packages/core/test/gateway/gateway-apps-federation.test.ts)
+  covers the go/no-go fixture cases: two upstreams with colliding tool names and `ui://` URIs and two
+  principals, guessed, malformed, stale, expired and revoked handles, malformed and oversized
+  metadata and documents, wrong MIME type, app-only tools hidden and refused, approval replay, a
+  cross-connection call, payload canaries, and no change with the flag off.
+
+Deviations from the contract as proposed, each a deliberate choice:
+
+1. **The handle digest is not keyed.** It is a SHA-256 over owner, connection id, tool, fingerprint
+   and upstream URI. Its security never rested on secrecy: every read and every marked call
+   recomputes it from the caller's own catalog after re-checking ownership, so a correctly guessed
+   handle of another owner still resolves nothing. A key would add rotation handling without adding
+   a property.
+2. **No per-connection owner setting yet** (rollout step 2). The gates are the instance flag and the
+   client allowlist. A per-connection opt-in needs its own column, management route and console
+   control, and is follow-up work before a wider rollout.
+3. **The view-call marker is new.** The contract left per-connection scoping wholly to the host. The
+   marker lets the gateway enforce the same rule for every call a cooperating host marks, so a host
+   defect that forgets to filter is still caught; it cannot tell an unmarked view call from the
+   model's.
+4. **A credential inside a view document is refused, not scrubbed**, because the gateway does not
+   rewrite HTML.
+5. **Rollback changes fingerprints too.** Turning the flag off makes the next refresh catalogue
+   view-linking tools without their link, so their fingerprints return to the pre-federation value,
+   which no longer matches the re-approved one: they need one more re-approval. Tools without a view
+   are never affected.
+
+Pinned versions, rechecked on 2026-12-11:
+
+- Specification: MCP Apps stable `2026-01-26`, at
+  [`87bcdc8`](https://github.com/modelcontextprotocol/ext-apps/blob/87bcdc8cb626d214917f7485595169d1540db61d/specification/2026-01-26/apps.mdx).
+- Host SDK: `@modelcontextprotocol/ext-apps` 2.1.0, as the repository already pins for the reference
+  host. The npm `latest` tag still names 2.0.4, but 2.1.0 was published after it the same day and is
+  not deprecated, so the newer release stays pinned.
+- Gateway SDK: `@modelcontextprotocol/server` and `client` 2.5.0, the latest release, upgraded in a
+  separate change after the whole typecheck and test suite passed unchanged. 2.5.0, like 2.4.0, has
+  no MCP Apps helper; the implementation needs none.
 
 ## Go/no-go criteria
 

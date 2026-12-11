@@ -59,6 +59,7 @@ export function toolDetail(tool: CatalogTool) {
     inputSchema: tool.inputSchema,
     outputSchema: tool.outputSchema,
     annotations: tool.annotations,
+    view: tool.view,
     fingerprint: tool.fingerprint,
     approvedFingerprint: tool.approvedFingerprint,
     hold: tool.hold,

@@ -1,4 +1,5 @@
 import { toolNameHash } from '../../catalog/index.js';
+import { parseStoredView, type UpstreamToolView } from '../../catalog/upstream-view.js';
 import { type CatalogToolRow, decide, type PolicyRule, toolRisk } from '../../policy/evaluate.js';
 import { NOT_READ_ONLY_HINTED, type SqlDatabase } from '../../store/sql.js';
 import { CONNECTION_NAME } from '../../upstream/connection-model.js';
@@ -28,6 +29,8 @@ export interface ExposedTool {
   description: string | null;
   inputSchema: Record<string, unknown> | null;
   annotations: Record<string, unknown> | null;
+  /** The catalogued MCP Apps view link (only while upstream Apps federation is on), or null. */
+  view: UpstreamToolView | null;
   fingerprint: string;
   /** The catalog columns the policy evaluator reads. */
   row: CatalogToolRow;
@@ -100,13 +103,14 @@ async function loadToolPolicies(
 }
 
 /** The catalog columns exposure reads; never the output schema. */
-const COLUMNS = `t.connection_id, t.owner, t.name, t.title, t.description, t.input_schema, t.annotations,
+const COLUMNS = `t.connection_id, t.owner, t.name, t.title, t.description, t.input_schema, t.annotations, t.ui_view,
   t.fingerprint, t.approved_fingerprint, t.risk, t.state, t.enabled, t.discovered_at`;
 
 interface ExposureRow extends CatalogToolRow {
   title: string | null;
   description: string | null;
   input_schema: string;
+  ui_view: string | null;
 }
 
 function parseObject(json: string | null): Record<string, unknown> | null {
@@ -127,6 +131,7 @@ function toExposedTool(row: ExposureRow): ExposedTool {
     description: row.description,
     inputSchema: parseObject(row.input_schema),
     annotations: parseObject(row.annotations),
+    view: parseStoredView(row.ui_view),
     fingerprint: row.fingerprint,
     row: {
       connection_id: row.connection_id,
