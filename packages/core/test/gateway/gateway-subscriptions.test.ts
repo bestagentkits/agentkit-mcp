@@ -147,7 +147,7 @@ async function tools(h: Harness, token: string): Promise<string[]> {
   return names.filter((name) => name.startsWith('subscription_')).sort();
 }
 
-async function call(h: Harness, token: string, name: string, args: Record<string, unknown> = {}) {
+async function call(h: Pick<Harness, 'mcp'>, token: string, name: string, args: Record<string, unknown> = {}) {
   const client = await h.mcp(token);
   const result = await client.callTool({ name, arguments: args });
   await client.close();
