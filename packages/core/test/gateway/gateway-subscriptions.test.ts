@@ -116,9 +116,14 @@ const consolePerson: Principal = {
   grantId: 'console-session',
 };
 
-async function setup(env: Record<string, string> = { ...SUBSCRIPTIONS_ON }, refresh?: SubscriptionRefreshPort) {
+async function setup(
+  env: Record<string, string> = { ...SUBSCRIPTIONS_ON },
+  refresh?: SubscriptionRefreshPort,
+  options: Parameters<typeof createGatewayHarness>[1] = {},
+) {
   const clock = { now: T0 + 5 * MINUTE };
   const h = await createGatewayHarness(env, {
+    ...options,
     now: () => clock.now,
     ...(refresh ? { subscriptionRefresh: () => refresh } : {}),
   });
@@ -749,6 +754,32 @@ describe('subscription API limits', () => {
     // Reads are not charged.
     expect((await h.api('GET', '/subscriptions', h.agent)).status).toBe(200);
     expect(await countRows(h, 'SELECT COUNT(*) AS n FROM subscription_intents')).toBe(0);
+  });
+
+  it("charges every subscription tool call to the owner's tool_call limit", async () => {
+    const h = await setup(undefined, undefined, { rateLimits: { tool_call: [{ windowMs: 60_000, limit: 1 }] } });
+    const token = await h.token(`${QUOTA} subscriptions:manage`, OWNER, 'agent', SESSION);
+    const mine = await reportedAccount(h.db, 'one');
+    await grant(h.db, mine, 'diagnose');
+    expect((await call(h, token, 'subscription_list')).isError).toBe(false);
+    const calls: [string, Record<string, unknown>][] = [
+      ['subscription_list', {}],
+      ['subscription_usage', { accountIds: [mine] }],
+      ['subscription_refresh', { accountIds: [mine] }],
+      ['subscription_diagnose', { accountId: mine }],
+      ['subscription_connect', { provider: 'codex' }],
+      ['subscription_disconnect', { accountId: mine }],
+    ];
+    for (const [name, args] of calls) {
+      const refused = await call(h, token, name, args);
+      expect(refused.isError, name).toBe(true);
+      expect(refused.body.error, name).toMatchObject({ code: 'rate_limited', retryAfter: expect.any(Number) });
+    }
+    // Nothing behind a refused call ran; the first refusal of the window is audited.
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM subscription_intents')).toBe(0);
+    const denied = (await auditRows(h, 'gateway.subscription.list')).filter((row) => row.outcome === 'denied');
+    expect(denied).toHaveLength(1);
+    expect(denied[0]).toMatchObject({ outcome: 'denied', detail: { reason: 'rate_limited', bucket: 'tool_call' } });
   });
 
   it('keeps a full usage or refresh call within the D1 queries of one Workers Free invocation', async () => {

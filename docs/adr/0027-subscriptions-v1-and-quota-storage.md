@@ -484,9 +484,7 @@ routes the console proxies (review, decide, link, unlink, delete, revoke) and th
 
 Gaps: until #78 serves the console page at `confirmationUrl` and the decider routes, nothing can
 decide an intent, so `subscription_connect` and `subscription_disconnect` (and their REST twins)
-create intents that expire undecided; turn the flag on only with #78. The MCP tools are not charged
-to a per-owner rate limit yet (the REST routes are); the refresh backoff and the intent caps bound
-what they store.
+create intents that expire undecided; turn the flag on only with #78.
 
 Rollback: nothing migrates. Turning the flag off removes every tool and route. An older build reads
 a stored `disconnect` intent as an intent asking for no access: deciding it there grants nothing and

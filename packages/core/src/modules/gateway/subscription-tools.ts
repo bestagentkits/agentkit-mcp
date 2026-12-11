@@ -6,6 +6,7 @@ import {
   type ServerContext,
 } from '@modelcontextprotocol/server';
 import { AuditWriteError } from '../../audit/audit.js';
+import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
@@ -13,6 +14,7 @@ import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import { clientSupportsUrlElicitation } from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
+import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
 import {
   diagnoseAccount,
   failureMessage,
@@ -174,11 +176,26 @@ async function confirmFlow(
   return jsonResult(created.value);
 }
 
-/** Run a call, answering a change whose audit record could not be stored with `audit_unavailable`. */
-function run(load: () => Promise<GatewayContext>, call: (ctx: GatewayContext) => Promise<CallToolResult>) {
+/**
+ * Run a call after charging it to the owner's `tool_call` budget (a call over it is refused with
+ * `rate_limited` and audited as `gateway.<tool>` denied), answering a change whose audit record
+ * could not be stored with `audit_unavailable`.
+ */
+function run(
+  load: () => Promise<GatewayContext>,
+  principal: Principal,
+  tool: string,
+  call: (ctx: GatewayContext) => Promise<CallToolResult>,
+) {
   return guarded(async () => {
     try {
-      return await call(await load());
+      const ctx = await load();
+      const limited = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
+      if (!limited.ok) {
+        await auditRateLimited(ctx.audit, principal, `gateway.${tool.replace('_', '.')}`, limited);
+        return rateLimitedToolResult(limited);
+      }
+      return await call(ctx);
     } catch (error) {
       if (error instanceof AuditWriteError) {
         return toolError(
@@ -219,7 +236,10 @@ export function registerSubscriptionTools(
         outputSchema: SubscriptionList,
         annotations: DISCOVERY_ANNOTATIONS,
       },
-      (input) => run(load, async (ctx) => answer(await listSubscriptions(ctx, principal, input))),
+      (input) =>
+        run(load, principal, 'subscription_list', async (ctx) =>
+          answer(await listSubscriptions(ctx, principal, input)),
+        ),
     );
 
     server.registerTool(
@@ -237,7 +257,10 @@ export function registerSubscriptionTools(
         outputSchema: SubscriptionUsage,
         annotations: DISCOVERY_ANNOTATIONS,
       },
-      (input) => run(load, async (ctx) => answer(await readSubscriptionUsage(ctx, principal, input))),
+      (input) =>
+        run(load, principal, 'subscription_usage', async (ctx) =>
+          answer(await readSubscriptionUsage(ctx, principal, input)),
+        ),
     );
   }
 
@@ -254,7 +277,10 @@ export function registerSubscriptionTools(
         outputSchema: SubscriptionRefreshResult,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },
-      (input) => run(load, async (ctx) => answer(await refreshSubscriptions(ctx, principal, input))),
+      (input) =>
+        run(load, principal, 'subscription_refresh', async (ctx) =>
+          answer(await refreshSubscriptions(ctx, principal, input)),
+        ),
     );
   }
 
@@ -271,7 +297,10 @@ export function registerSubscriptionTools(
         outputSchema: SubscriptionDiagnosis,
         annotations: DISCOVERY_ANNOTATIONS,
       },
-      ({ accountId }) => run(load, async (ctx) => answer(await diagnoseAccount(ctx, principal, accountId))),
+      ({ accountId }) =>
+        run(load, principal, 'subscription_diagnose', async (ctx) =>
+          answer(await diagnoseAccount(ctx, principal, accountId)),
+        ),
     );
   }
 
@@ -290,7 +319,7 @@ export function registerSubscriptionTools(
         annotations: MANAGE_ANNOTATIONS,
       },
       (input, request) =>
-        run(load, (ctx) =>
+        run(load, principal, 'subscription_connect', (ctx) =>
           confirmFlow(ctx, principal, 'subscription_connect', request, input.intentId, async () => {
             if (input.provider === undefined) return { ok: false, code: 'invalid_request', field: 'provider' };
             const { intentId: _follow, ...ask } = input;
@@ -315,7 +344,7 @@ export function registerSubscriptionTools(
         annotations: MANAGE_ANNOTATIONS,
       },
       (input, request) =>
-        run(load, (ctx) =>
+        run(load, principal, 'subscription_disconnect', (ctx) =>
           confirmFlow(ctx, principal, 'subscription_disconnect', request, input.intentId, async () =>
             input.accountId === undefined
               ? { ok: false, code: 'invalid_request', field: 'accountId' }
