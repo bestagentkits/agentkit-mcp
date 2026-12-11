@@ -10847,6 +10847,82 @@ paths:
         - "subscriptions:manage"
       x-rate-limit-buckets:
         - api_mutation
+  /subscriptions/devices/identity-salt:
+    get:
+      operationId: getSubscriptionIdentitySalt
+      tags:
+        - subscription-devices
+      summary: "A device reads its owner's identity salt, the key of its accountKey digest"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`). Answers the owner's salt, created with 256 random bits on the first call (concurrent first calls answer the same one) and the same on every later call and device; no other route or scope returns it. Compute `accountKey` as `akd1_` + unpadded base64url(HMAC-SHA-256(key = the 32 bytes the salt decodes to, message = UTF-8 of provider ‖ 0x00 ‖ providerAccountId)), so every device of the owner derives the same key for one provider account and two owners never share one. `Cache-Control: no-store`; the salt is never logged or audited, only its creation. Its creation commits with its audit record."
+      security:
+        - bearerAuth:
+            - "subscriptions:report"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/IdentitySaltView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:report"
   /subscriptions/devices/pairings:
     post:
       operationId: pairSubscriptionDevice
@@ -13110,6 +13186,25 @@ components:
         - lastSeenAt
       additionalProperties: false
       description: "A device pairing and the write-only grant it becomes once the owner approves it"
+    IdentitySaltView:
+      type: object
+      properties:
+        salt:
+          type: string
+          description: "The owner's salt: 256 random bits, unpadded base64url (43 characters). Stable; keep it only in memory or the device's own secret store, never in a log"
+        accountKeyPrefix:
+          type: string
+          const: akd1_
+          description: "The accountKey form it keys: `akd1_` + unpadded base64url(HMAC-SHA-256(key = the 32 bytes the salt decodes to, message = UTF-8 of provider ‖ 0x00 ‖ providerAccountId))"
+        createdAt:
+          type: string
+          description: "RFC 3339 UTC timestamp"
+      required:
+        - salt
+        - accountKeyPrefix
+        - createdAt
+      additionalProperties: false
+      description: "The key every device of one owner derives a provider account's `accountKey` with, so one account gets one key on all of them"
     DeviceGrantList:
       type: object
       properties:

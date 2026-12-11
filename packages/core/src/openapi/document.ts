@@ -352,6 +352,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   EventSubscriptionEnvelope: S.EventSubscriptionEnvelope,
   EventSubscriptionCreated: S.EventSubscriptionCreated,
   DeviceGrantView: S.DeviceGrantView,
+  IdentitySaltView: S.IdentitySaltView,
   DeviceGrantList: S.DeviceGrantList,
   DeviceStatusView: S.DeviceStatusView,
   DeviceSubmissionResult: S.DeviceSubmissionResult,
@@ -2321,6 +2322,18 @@ const DECIDER_CALLER = `${SUBSCRIPTIONS_ONLY} The owner's trusted decision surfa
 const DEVICE_GATE_403 = { 403: ['principal_not_allowed'] } as const;
 const DECIDER_GATE_403 = { 403: ['principal_not_allowed', 'separation_of_duties'] } as const;
 const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/subscriptions/devices/identity-salt',
+    operationId: 'getSubscriptionIdentitySalt',
+    tag: 'subscription-devices',
+    summary: "A device reads its owner's identity salt, the key of its accountKey digest",
+    description: `${SUBSCRIPTIONS_ONLY} The device's own sign-in: a person (\`user\`) token holding \`${SCOPES.subscriptionsReport}\` (a delegated, service or enterprise token gets \`principal_not_allowed\`). Answers the owner's salt, created with 256 random bits on the first call (concurrent first calls answer the same one) and the same on every later call and device; no other route or scope returns it. Compute \`accountKey\` as \`akd1_\` + unpadded base64url(HMAC-SHA-256(key = the 32 bytes the salt decodes to, message = UTF-8 of provider ‖ 0x00 ‖ providerAccountId)), so every device of the owner derives the same key for one provider account and two owners never share one. \`Cache-Control: no-store\`; the salt is never logged or audited, only its creation. Its creation commits with its audit record.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsReport],
+    ok: { 200: 'IdentitySaltView' },
+    errors: merge(DEVICE_GATE_403, { 409: ['conflict'], ...AUDIT_503 }),
+  },
   {
     method: 'post',
     path: '/subscriptions/devices/pairings',

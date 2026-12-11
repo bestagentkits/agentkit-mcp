@@ -8,6 +8,8 @@ import {
   type DeviceGrant,
   decideDevicePairing,
   getDeviceStatus,
+  getIdentitySalt,
+  IDENTITY_SALT,
   listDevicePairings,
   MAX_PENDING_PAIRINGS_PER_CLIENT,
   MAX_SNAPSHOT_AGE_SECONDS,
@@ -1220,12 +1222,197 @@ describe('device grant storage', () => {
     if (second.ok) await decideDevicePairing(env.ctx, consoleUser(), second.value.id, { approve: false });
     await revokeDevicePairing(env.ctx, consoleUser(), grant.id);
     await revokeOwnDeviceGrant(env.ctx, device(), grant.id);
-    const own = [...new Set(statements)].filter((sql) => /subscription_(device|refresh)/.test(sql));
+    await getIdentitySalt(env.ctx, device());
+    await getIdentitySalt(env.ctx, device());
+    const own = [...new Set(statements)].filter((sql) => /subscription_(device|refresh|identity)/.test(sql));
     expect(own.length).toBeGreaterThan(10);
     for (const sql of own) {
       expect(unscopedReferences(sql), sql).toEqual([]);
       expect(sql, sql).not.toMatch(/IN \(\?/);
     }
     expect(seen.maxBound).toBeLessThanOrEqual(100);
+  });
+});
+
+describe('owner identity salt', () => {
+  const saltOf = async (ctx: SubscriptionAccessContext, who: Principal) => {
+    const result = await getIdentitySalt(ctx, who);
+    if (!result.ok) throw new Error(`refused: ${result.error}`);
+    return result.value;
+  };
+
+  it('creates 256 random bits on first use and answers the same salt on every later call and session', async () => {
+    const env = await setup();
+    const first = await saltOf(env.ctx, device());
+    expect(first.salt).toMatch(IDENTITY_SALT);
+    expect(first).toEqual({
+      salt: first.salt,
+      accountKeyPrefix: ACCOUNT_KEY_PREFIX,
+      createdAt: new Date(T0).toISOString(),
+    });
+    env.clock.now += MINUTE;
+    // Another device of the owner: another client and session.
+    const other = await saltOf(env.ctx, person('ak-cli-2', [SCOPES.subscriptionsReport], { grantId: 'laptop' }));
+    expect(other).toEqual(first);
+    expect(await saltOf(env.ctx, device())).toEqual(first);
+    const rows = await env.db.prepare('SELECT COUNT(*) AS n FROM subscription_identity_salts').first<{ n: number }>();
+    expect(rows?.n).toBe(1);
+  });
+
+  it("gives two owners different salts and never one owner the other's", async () => {
+    const env = await setup();
+    const mine = await saltOf(env.ctx, device());
+    const theirs = await saltOf(env.ctx, device({ subject: OTHER }));
+    expect(theirs.salt).toMatch(IDENTITY_SALT);
+    expect(theirs.salt).not.toBe(mine.salt);
+    expect(await saltOf(env.ctx, device())).toEqual(mine);
+    expect(await saltOf(env.ctx, device({ subject: OTHER }))).toEqual(theirs);
+  });
+
+  it('answers concurrent first calls with one salt and records its creation once', async () => {
+    const env = await setup();
+    const results = await Promise.all(
+      Array.from({ length: 6 }, (_, i) => saltOf(env.ctx, device({ grantId: `s${i}` }))),
+    );
+    expect(new Set(results.map((result) => result.salt)).size).toBe(1);
+    const created = await env.db
+      .prepare("SELECT target, detail FROM audit_events WHERE action = 'gateway.subscription.device.identity_salt'")
+      .all<{ target: string; detail: string }>();
+    expect(created.results).toHaveLength(1);
+    expect(created.results[0]?.target).toMatch(/^ss_[A-Za-z0-9_-]{22}$/);
+    expect(JSON.parse(created.results[0]?.detail ?? '{}')).toEqual({ created: true });
+  });
+
+  it('answers the stored salt to a call that lost the race to create it, and records nothing for it', async () => {
+    const inner = openNodeSqlite();
+    await ensureSchema(inner);
+    const competitor = `${'B'.repeat(42)}A`;
+    let raced = false;
+    // Another call stores its salt between this call's read and its insert.
+    const db: SqlDatabase = {
+      prepare: (sql) => {
+        if (!raced && sql.startsWith('INSERT INTO subscription_identity_salts')) {
+          raced = true;
+          inner
+            .prepare('INSERT INTO subscription_identity_salts (owner, id, salt, created_at) VALUES (?, ?, ?, ?)')
+            .bind(OWNER, `ss_${'C'.repeat(22)}`, competitor, T0)
+            .run();
+        }
+        return inner.prepare(sql);
+      },
+      batch: (list) => inner.batch(list),
+    };
+    const ctx: SubscriptionAccessContext = { db, audit: sqlAuditSink(db), enabled: true, now: () => T0 };
+    const result = await saltOf(ctx, device());
+    expect(raced).toBe(true);
+    expect(result.salt).toBe(competitor);
+    const audit = await inner.prepare('SELECT COUNT(*) AS n FROM audit_events').first<{ n: number }>();
+    expect(audit?.n).toBe(0);
+  });
+
+  it('never writes the salt to the audit trail', async () => {
+    const env = await setup();
+    const { salt } = await saltOf(env.ctx, device());
+    await saltOf(env.ctx, device());
+    await getIdentitySalt(env.ctx, agent());
+    const rows = await env.db.prepare('SELECT * FROM audit_events').all<Record<string, unknown>>();
+    expect(rows.results.length).toBeGreaterThan(0);
+    expect(JSON.stringify(rows.results)).not.toContain(salt);
+  });
+
+  it('serves only a person with subscriptions:report', async () => {
+    const env = await setup();
+    // Manage only (the decider's token) and read only: insufficient_scope, naming the scope.
+    for (const who of [consoleUser(), agent(), person('reader', [SCOPES.subscriptionsRead])]) {
+      expect(await getIdentitySalt(env.ctx, who)).toEqual({
+        ok: false,
+        error: 'insufficient_scope',
+        scopes: [SCOPES.subscriptionsReport],
+      });
+    }
+    // An agent acting for the owner, a service client and an enterprise principal: never.
+    for (const kind of ['delegated', 'service', 'enterprise'] as const) {
+      expect(await getIdentitySalt(env.ctx, device({ kind, actors: ['bot'] }))).toMatchObject({
+        ok: false,
+        error: 'principal_not_allowed',
+      });
+    }
+    expect(await getIdentitySalt(env.ctx, undefined)).toMatchObject({ error: 'principal_not_allowed' });
+    const rows = await env.db.prepare('SELECT COUNT(*) AS n FROM subscription_identity_salts').first<{ n: number }>();
+    expect(rows?.n).toBe(0);
+  });
+
+  it('answers disabled while the feature is off, creating and recording nothing', async () => {
+    const env = await setup(false);
+    expect(await getIdentitySalt(env.ctx, device())).toMatchObject({ ok: false, error: 'disabled' });
+    const salts = await env.db.prepare('SELECT COUNT(*) AS n FROM subscription_identity_salts').first<{ n: number }>();
+    const audit = await env.db.prepare('SELECT COUNT(*) AS n FROM audit_events').first<{ n: number }>();
+    expect([salts?.n, audit?.n]).toEqual([0, 0]);
+  });
+
+  it('records gate refusals only as often as the limiter allows', async () => {
+    const seen = new Set<string>();
+    const env = await setup(true, {
+      firstRefusal: async (principal, key) => {
+        const id = `${principal.subject}:${principal.clientId}:${key}`;
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      },
+    });
+    for (let i = 0; i < 5; i += 1) {
+      await getIdentitySalt(env.ctx, agent());
+      await getIdentitySalt(env.ctx, device({ kind: 'delegated', actors: ['bot'] }));
+    }
+    const rows = await env.db
+      .prepare(
+        "SELECT detail FROM audit_events WHERE outcome = 'denied' AND action = 'gateway.subscription.device.identity_salt'",
+      )
+      .all<{ detail: string }>();
+    expect(rows.results.map((row) => JSON.parse(row.detail).reason).sort()).toEqual([
+      'insufficient_scope',
+      'principal_not_allowed',
+    ]);
+  });
+
+  it('creates nothing when its audit record cannot be stored', async () => {
+    const env = await setup();
+    await env.db
+      .prepare(
+        `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events
+         BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`,
+      )
+      .run();
+    await expect(getIdentitySalt(env.ctx, device())).rejects.toBeInstanceOf(AuditWriteError);
+    const rows = await env.db.prepare('SELECT COUNT(*) AS n FROM subscription_identity_salts').first<{ n: number }>();
+    expect(rows?.n).toBe(0);
+  });
+
+  it('keys an accountKey every device of the owner derives alike, in the form pairing accepts', async () => {
+    const env = await setup();
+    const { salt } = await saltOf(env.ctx, device());
+    const derive = async (provider: string, providerAccountId: string) => {
+      const padded = salt.replace(/-/g, '+').replace(/_/g, '/');
+      const keyBytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+      const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const message = new TextEncoder().encode(`${provider}\u0000${providerAccountId}`);
+      const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
+      const encoded = btoa(String.fromCharCode(...mac))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      return `${ACCOUNT_KEY_PREFIX}${encoded}`;
+    };
+    const accountKey = await derive('codex', 'user-synthetic-1');
+    expect(await derive('codex', 'user-synthetic-1')).toBe(accountKey);
+    expect(await derive('codex', 'user-synthetic-2')).not.toBe(accountKey);
+    expect(await derive('claude', 'user-synthetic-1')).not.toBe(accountKey);
+    const asked = await requestDevicePairing(env.ctx, device(), {
+      deviceId: 'dev-a',
+      provider: 'codex',
+      integration: 'codex_app_server',
+      accountKey,
+    });
+    expect(asked).toMatchObject({ ok: true, value: { identity: true } });
   });
 });

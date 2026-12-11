@@ -1214,6 +1214,23 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0033_subscription_identity_salts',
+    // One identity salt per owner (ADR 0027, #124): 256 random bits, base64url, that the owner's
+    // device collectors key their `accountKey` digest with, so every device of one owner derives the
+    // same key for one provider account. Written once, on the owner's first request, by an
+    // insert-if-absent, so concurrent first calls agree; `id` names the row in its audit record,
+    // which never carries the salt. Keyed by owner, written only behind `SUBSCRIPTIONS_ENABLED` and
+    // never on the scheduled path. Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_identity_salts (
+        owner TEXT NOT NULL PRIMARY KEY,
+        id TEXT NOT NULL,
+        salt TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

@@ -156,7 +156,7 @@ describe('OpenAPI contract', () => {
   it('mounts no subscription device route with SUBSCRIPTIONS_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const devices = documentedOperations().filter((op) => op.includes(' /subscriptions/devices/'));
-    expect(devices.length).toBe(9);
+    expect(devices.length).toBe(10);
     expect(devices.filter((op) => mounted.has(op))).toEqual([]);
   });
 
