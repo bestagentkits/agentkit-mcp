@@ -10,7 +10,7 @@ import {
   reviewAccessRequest,
   type SubscriptionAccessContext,
 } from './subscription-access.js';
-import { listPendingIntents, publicIntent, type SubscriptionIntent } from './subscription-intents.js';
+import { listOpenIntents, publicIntent, type SubscriptionIntent } from './subscription-intents.js';
 import {
   type AccountUsage,
   getAccount,
@@ -172,7 +172,26 @@ export async function listOwnerGrants(
   return { ok: true, value: page };
 }
 
-/** A page of the owner's undecided, unexpired consent intents, newest first. */
+/**
+ * A page of the owner's accounts without their quota, oldest first, optionally of one provider: the
+ * accounts to choose from when linking a device or approving a pairing. One query.
+ */
+export async function listOwnerAccounts(
+  ctx: SubscriptionAccessContext,
+  decider: Principal | undefined,
+  options: { limit?: number; offset?: number; provider?: string } = {},
+): Promise<AccessResult<Page<SubscriptionAccount>>> {
+  const refused = await ownerGate<never>(ctx, decider);
+  if (refused || !decider) return refused ?? deny('principal_not_allowed');
+  const page = await listAccounts(ctx.db, decider.subject, options);
+  await note(ctx, decider, 'owner.read', 'allowed', undefined, { view: 'accounts', count: page.items.length });
+  return { ok: true, value: page };
+}
+
+/**
+ * A page of the owner's open consent intents, newest first: the undecided, unexpired ones, and each
+ * approved disconnect whose account still exists, so an interrupted disconnect can be finished.
+ */
 export async function listOwnerIntents(
   ctx: SubscriptionAccessContext,
   decider: Principal | undefined,
@@ -180,7 +199,7 @@ export async function listOwnerIntents(
 ): Promise<AccessResult<Page<SubscriptionIntent>>> {
   const refused = await ownerGate<never>(ctx, decider);
   if (refused || !decider) return refused ?? deny('principal_not_allowed');
-  const page = await listPendingIntents(ctx.db, decider.subject, ctx.now(), options);
+  const page = await listOpenIntents(ctx.db, decider.subject, ctx.now(), options);
   await note(ctx, decider, 'owner.read', 'allowed', undefined, { view: 'intents', count: page.items.length });
   return { ok: true, value: { items: page.items.map(publicIntent), nextOffset: page.nextOffset } };
 }
@@ -195,6 +214,11 @@ export interface OwnerIntentReview {
    * oldest first, at most {@link MAX_PAGE}, to choose from; empty otherwise.
    */
   candidates: SubscriptionAccount[];
+  /**
+   * True for an approved `disconnect` whose account still exists: its deletion did not commit after
+   * the decision did, and approving it again finishes it.
+   */
+  unfinishedDisconnect: boolean;
 }
 
 /**
@@ -216,6 +240,7 @@ export async function reviewOwnerIntent(
     intent.accountId === null && intent.status === 'pending'
       ? (await listAccounts(ctx.db, owner, { provider: intent.provider, limit: MAX_PAGE })).items
       : [];
+  const unfinishedDisconnect = intent.kind === 'disconnect' && intent.status === 'approved' && account !== null;
   await note(ctx, decider, 'intent.review', 'allowed', intentId, { kind: intent.kind, candidates: candidates.length });
-  return { ok: true, value: { intent, account, candidates } };
+  return { ok: true, value: { intent, account, candidates, unfinishedDisconnect } };
 }

@@ -103,6 +103,7 @@ export type SubscriptionIntentView = z.infer<typeof SS.IntentView>;
 export type SubscriptionGrantView = z.infer<typeof O.SubscriptionGrantView>;
 export type OwnerSubscriptionUsage = z.infer<typeof O.OwnerSubscriptionUsage>;
 export type OwnerSubscriptionAccount = z.infer<typeof O.OwnerSubscriptionAccount>;
+export type OwnerAccountList = z.infer<typeof O.OwnerAccountList>;
 export type OwnerBindingList = z.infer<typeof O.OwnerBindingList>;
 export type OwnerGrantList = z.infer<typeof O.OwnerGrantList>;
 export type OwnerIntentList = z.infer<typeof O.OwnerIntentList>;

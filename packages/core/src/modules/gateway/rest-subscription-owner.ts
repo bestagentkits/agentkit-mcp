@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { logFailure } from '../../observability/log-line.js';
 import {
   authorizeOwnerAccount,
+  listOwnerAccounts,
   listOwnerBindings,
   listOwnerGrants,
   listOwnerIntents,
@@ -46,7 +47,8 @@ import {
  * `subscriptions:report` or `mcp:invoke` scope, through the pinned console client, never the client
  * that asked) on every call; nothing here reads the store directly. Reads come from stored
  * snapshots only. Changes count against the owner's `api_mutation` limit and commit with their
- * durable audit record (`503 audit_unavailable` otherwise).
+ * durable audit record (`503 audit_unavailable` otherwise); a refresh, which changes no owner
+ * state, is recorded best effort, with its failure too.
  */
 
 const Timestamp = z.string().describe('RFC 3339 UTC timestamp');
@@ -63,16 +65,18 @@ const MaxAge = z
   .describe(`Age after which a window reads as stale, 1 to ${MAX_AGE_SECONDS_LIMIT} seconds (default 600)`);
 const NextOffset = z.number().int().nullable().describe('Offset of the next page, or null on the last one');
 
+const ProviderFilter = z
+  .string()
+  .regex(/^[a-z][a-z0-9_-]{0,31}$/)
+  .optional()
+  .describe("Only the owner's accounts of this provider slug");
+
 export const OwnerUsageInput = z
   .object({
     limit: Page(MAX_OWNER_USAGE_PAGE, MAX_OWNER_USAGE_PAGE),
     offset: Offset,
     maxAgeSeconds: MaxAge,
-    provider: z
-      .string()
-      .regex(/^[a-z][a-z0-9_-]{0,31}$/)
-      .optional()
-      .describe("Only the owner's accounts of this provider slug"),
+    provider: ProviderFilter,
   })
   .strict();
 export const OwnerAccountInput = z.object({ maxAgeSeconds: MaxAge }).strict();
@@ -88,6 +92,10 @@ export const SubscriptionGrantView = z
   })
   .describe('An active grant: one client may use one kind of access on one account, in the session it asked from');
 
+export const OwnerAccountsInput = z
+  .object({ limit: Page(MAX_PAGE, 50), offset: Offset, provider: ProviderFilter })
+  .strict();
+
 export const OwnerSubscriptionUsage = z.object({
   maxAgeSeconds: z.number().int(),
   accounts: z.array(AccountUsageView).describe("The owner's accounts, oldest first, each with its stored quota"),
@@ -101,6 +109,10 @@ export const OwnerSubscriptionAccount = z.object({
   truncated: z.boolean().describe(`True when the account has more than ${MAX_PAGE} bindings or grants`),
 });
 
+export const OwnerAccountList = z.object({
+  accounts: z.array(SubscriptionAccountView).describe("The owner's accounts, oldest first, without their quota"),
+  nextOffset: NextOffset,
+});
 export const OwnerBindingList = z.object({ bindings: z.array(BindingView), nextOffset: NextOffset });
 export const OwnerGrantList = z.object({ grants: z.array(SubscriptionGrantView), nextOffset: NextOffset });
 export const OwnerIntentList = z.object({ intents: z.array(IntentView), nextOffset: NextOffset });
@@ -111,6 +123,11 @@ export const OwnerIntentReview = z.object({
   candidates: z
     .array(SubscriptionAccountView)
     .describe("While pending and naming no account: the owner's accounts of the intent's provider to choose from"),
+  unfinishedDisconnect: z
+    .boolean()
+    .describe(
+      'True for an approved disconnect whose account still exists: its deletion did not commit, and approving again finishes it',
+    ),
 });
 
 export const OwnerIntentDecisionBody = z
@@ -201,6 +218,15 @@ export function registerOwnerSubscriptionRoutes(api: Hono<SubscriptionEnv>): voi
     return answer(c, await listOwnerUsage(access(c), c.var.principal, input), (value) => ({ ...value }));
   });
 
+  api.get('/owner/accounts', async (c) => {
+    const input = parseQuery(c, OwnerAccountsInput);
+    if (input instanceof Response) return input;
+    return answer(c, await listOwnerAccounts(access(c), c.var.principal, input), (page) => ({
+      accounts: page.items,
+      nextOffset: page.nextOffset,
+    }));
+  });
+
   api.get('/owner/accounts/:accountId', async (c) => {
     const id = idOf(c, 'accountId');
     if (!id) return notFound(c);
@@ -285,8 +311,11 @@ export function registerOwnerSubscriptionRoutes(api: Hono<SubscriptionEnv>): voi
       outcome = await port.refresh({ principal: c.var.principal, account: account.value, now: ctx.now() });
     } catch (error) {
       logFailure('gateway.subscriptions', 'owner_refresh_failed', error);
+      await note(ctx, c.var.principal, 'owner.refresh', 'error', id, { reason: 'internal_error' });
       return reply(c, { ok: false, code: 'internal_error' });
     }
+    // A refresh changes no owner state (it asks devices for a reading), so it is recorded best
+    // effort, as the granted refresh is; the changes below commit with their durable record.
     await note(ctx, c.var.principal, 'owner.refresh', 'allowed', id, { status: outcome.status });
     return c.json({
       accountId: id,

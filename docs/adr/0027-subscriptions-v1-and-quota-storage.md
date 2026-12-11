@@ -548,7 +548,10 @@ under [`packages/console/src/app/pages/`](../../packages/console/src/app/pages/)
    the person there. Anything else leaves the person on the page.
 4. **Disconnect is resumable, and says so.** An approved disconnect whose deletion failed after the
    decision committed answers `503 disconnect_incomplete` (the decision stands); the page says to
-   approve again, which finishes it. Every destructive action (approve disconnect, delete account,
+   approve again, which finishes it. That state survives a reload: the intent review reports
+   `unfinishedDisconnect` while the approved disconnect's account still exists, the page then offers
+   **Finish disconnect**, and the owner's intent list keeps such an intent until it is finished, so
+   the deletion is written with the intent's own `account.delete` record. Every destructive action (approve disconnect, delete account,
    unlink, revoke every grant of a client, revoke a pairing) opens a confirmation that names what
    goes and needs the typed word `delete`.
 5. **The console asks for `subscriptions:manage` only with the flag on.** Never a quota scope,
@@ -561,7 +564,7 @@ under [`packages/console/src/app/pages/`](../../packages/console/src/app/pages/)
    `subscription_list` for a holder of `subscriptions:read` ([ADR 0024](0024-gateway-owned-mcp-apps.md)):
    remaining percentage (or `unknown`), reset in the reader's local time, freshness and reporters.
    It decides nothing and calls only those read tools.
-8. **Query budget.** A usage page holds at most 10 accounts at four queries each; an account page is
+8. **Query budget.** A usage page holds at most 10 accounts at two queries each; an account page is
    five queries; list pages are single statements of at most 100 rows; nothing runs on the
    scheduled path.
 

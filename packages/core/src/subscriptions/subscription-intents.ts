@@ -284,10 +284,12 @@ export async function getIntent(db: SqlDatabase, owner: string, id: string, now:
 }
 
 /**
- * A page of the owner's undecided, unexpired intents, newest first, for the trusted decision
- * surface's list. One query; `limit` is clamped to 1 to 100.
+ * A page of the owner's open intents, newest first, for the trusted decision surface's list: every
+ * undecided, unexpired intent, and every approved `disconnect` whose account still exists (its
+ * deletion did not commit after the decision did, so approving it again finishes it). One query;
+ * `limit` is clamped to 1 to 100.
  */
-export async function listPendingIntents(
+export async function listOpenIntents(
   db: SqlDatabase,
   owner: string,
   now: number,
@@ -297,9 +299,11 @@ export async function listPendingIntents(
   const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
   const { results } = await db
     .prepare(
-      `SELECT ${INTENT_COLUMNS} FROM subscription_intents
-       WHERE owner = ? AND status = 'pending' AND expires_at > ?
-       ORDER BY created_at DESC, id LIMIT ? OFFSET ?`,
+      `SELECT ${INTENT_COLUMNS} FROM subscription_intents AS i
+       WHERE i.owner = ? AND ((i.status = 'pending' AND i.expires_at > ?)
+         OR (i.kind = 'disconnect' AND i.status = 'approved' AND EXISTS (
+           SELECT 1 FROM subscription_accounts AS a WHERE a.owner = i.owner AND a.id = i.account_id)))
+       ORDER BY i.created_at DESC, i.id LIMIT ? OFFSET ?`,
     )
     .bind(owner, now, limit + 1, offset)
     .all<IntentRow>();

@@ -11791,6 +11791,95 @@ paths:
         - "subscriptions:diagnose"
         - "subscriptions:report"
         - "mcp:invoke"
+  /subscriptions/owner/accounts:
+    get:
+      operationId: listOwnerSubscriptionAccounts
+      tags:
+        - subscription-owner
+      summary: "A page of the owner's accounts without their quota, oldest first, optionally of one provider"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. The accounts to choose from when linking a device or approving a pairing; one query per page."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: provider
+          in: query
+          required: false
+          description: "Only the owner's accounts of this provider slug"
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9_-]{0,31}$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerAccountList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
   /subscriptions/owner/accounts/{accountId}:
     get:
       operationId: getOwnerSubscriptionAccount
@@ -12042,8 +12131,8 @@ paths:
       operationId: listOwnerSubscriptionIntents
       tags:
         - subscription-owner
-      summary: "The owner's undecided consent intents (grant, connect and disconnect), newest first"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it."
+      summary: "The owner's open consent intents (grant, connect and disconnect), newest first: the undecided ones, and approved disconnects whose account still exists"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. An approved disconnect is listed while its account exists: its deletion did not commit, and approving it again finishes it."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -12125,7 +12214,7 @@ paths:
       tags:
         - subscription-owner
       summary: "The owner reviews an intent before deciding it: the client, the access asked for and the accounts it concerns"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. An expired or decided intent is answered with its status; `candidates` lists the owner's accounts of its provider while it is pending and names none."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. An expired or decided intent is answered with its status; `candidates` lists the owner's accounts of its provider while it is pending and names none; `unfinishedDisconnect` marks an approved disconnect whose account still exists, which approving again finishes."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -12309,7 +12398,7 @@ paths:
       tags:
         - subscription-owner
       summary: "The owner asks the account's devices for a newer observation"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. The same bounded, coalesced refresh as `POST /subscriptions/refresh`; answers a status at once and never figures. Counts against the `api_mutation` limit."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. The same bounded, coalesced refresh as `POST /subscriptions/refresh`; answers a status at once and never figures. Counts against the `api_mutation` limit. It changes no owner state, so it is recorded best effort (a refresh port failure too, as 500 `internal_error`), not as a durable change record."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -22398,6 +22487,59 @@ components:
         - grants
         - truncated
       additionalProperties: false
+    OwnerAccountList:
+      type: object
+      properties:
+        accounts:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              provider:
+                type: string
+              alias:
+                description: "The owner's label for the account"
+                type:
+                  - string
+                  - "null"
+              plan:
+                type:
+                  - string
+                  - "null"
+              identity:
+                type: string
+                enum:
+                  - provider
+                  - manual
+                description: "`provider`: matched by a stable provider identity; `manual`: created and linked by the owner"
+              createdAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+              updatedAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+            required:
+              - id
+              - provider
+              - alias
+              - plan
+              - identity
+              - createdAt
+              - updatedAt
+            additionalProperties: false
+            description: "A subscription account the owner granted this client access to"
+          description: "The owner's accounts, oldest first, without their quota"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last one"
+      required:
+        - accounts
+        - nextOffset
+      additionalProperties: false
     OwnerBindingList:
       type: object
       properties:
@@ -22755,10 +22897,14 @@ components:
             additionalProperties: false
             description: "A subscription account the owner granted this client access to"
           description: "While pending and naming no account: the owner's accounts of the intent's provider to choose from"
+        unfinishedDisconnect:
+          type: boolean
+          description: "True for an approved disconnect whose account still exists: its deletion did not commit, and approving again finishes it"
       required:
         - intent
         - account
         - candidates
+        - unfinishedDisconnect
       additionalProperties: false
     OwnerIntentDecision:
       type: object
