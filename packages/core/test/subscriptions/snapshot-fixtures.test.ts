@@ -2,11 +2,14 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  ACCOUNT_KEY,
+  ACCOUNT_KEY_PREFIX,
   effectiveRemaining,
+  MAX_CLOCK_SKEW_SECONDS,
   MAX_SNAPSHOT_BYTES,
   mergeObservations,
-  observationsOf,
   parseSnapshot,
+  retainedObservations,
   SubscriptionSnapshotError,
   validateSnapshot,
 } from '../../src/subscriptions/snapshot.js';
@@ -16,9 +19,18 @@ const FIXTURES = fileURLToPath(
 );
 
 interface Fixtures {
-  limits: { maxSnapshotBytes: number; maxPools: number; maxWindowsPerPool: number };
+  limits: { maxSnapshotBytes: number; maxPools: number; maxWindowsPerPool: number; maxClockSkewSeconds: number };
   valid: Array<{ name: string; document: unknown }>;
   invalid: Array<{ name: string; document: unknown; expectedCode: string; expectedPath: string }>;
+  inputs: Array<{
+    name: string;
+    input?: string;
+    inputBase64?: string;
+    padding?: number;
+    equals?: string;
+    expectedCode?: string;
+    expectedPath?: string;
+  }>;
   merge: Array<{
     name: string;
     now: string;
@@ -50,6 +62,24 @@ describe('subscriptions/v1 fixtures', () => {
 
   it('publish the limits the validator enforces', () => {
     expect(fixtures.limits.maxSnapshotBytes).toBe(MAX_SNAPSHOT_BYTES);
+    expect(fixtures.limits.maxClockSkewSeconds).toBe(MAX_CLOCK_SKEW_SECONDS);
+  });
+
+  it('pin one account key digest form: the prefix and an HMAC-SHA-256 in unpadded base64url', async () => {
+    const mac = await crypto.subtle.sign(
+      'HMAC',
+      await crypto.subtle.importKey('raw', new Uint8Array(32).fill(7), { name: 'HMAC', hash: 'SHA-256' }, false, [
+        'sign',
+      ]),
+      new TextEncoder().encode('synthetic-provider-account'),
+    );
+    const encoded = btoa(String.fromCharCode(...new Uint8Array(mac)))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    expect(encoded).toHaveLength(43);
+    expect(`${ACCOUNT_KEY_PREFIX}${encoded}`).toMatch(ACCOUNT_KEY);
+    expect(encoded).not.toMatch(ACCOUNT_KEY);
   });
 
   it.each(fixtures.valid.map((tc) => [tc.name, tc] as const))('accepts: %s', (_name, tc) => {
@@ -66,10 +96,34 @@ describe('subscriptions/v1 fixtures', () => {
     expect(error.message).not.toContain('@');
   });
 
+  it.each(fixtures.inputs.map((tc) => [tc.name, tc] as const))('reads input: %s', (_name, tc) => {
+    const body =
+      tc.inputBase64 !== undefined
+        ? Uint8Array.from(atob(tc.inputBase64), (char) => char.charCodeAt(0))
+        : new TextEncoder().encode(tc.input ?? '');
+    const bytes = new Uint8Array(body.byteLength + (tc.padding ?? 0)).fill(0x20);
+    bytes.set(body);
+    if (tc.equals !== undefined) {
+      const expected = fixtures.valid.find((valid) => valid.name === tc.equals)?.document;
+      expect(expected).toBeDefined();
+      expect(parseSnapshot(bytes)).toEqual(expected);
+      return;
+    }
+    const error = refusal(() => parseSnapshot(bytes));
+    expect({ code: error.code, path: error.path }).toEqual({ code: tc.expectedCode, path: tc.expectedPath });
+  });
+
   it.each(fixtures.merge.map((tc) => [tc.name, tc] as const))('merges: %s', (_name, tc) => {
-    const observations = tc.samples.flatMap((sample) =>
-      observationsOf(validateSnapshot(sample.document), sample.bindingId, sample.receivedAt),
-    );
+    // Each binding's samples apply in order, as the store applies them (`retainedObservations`).
+    const held = new Map<string, ReturnType<typeof retainedObservations>>();
+    for (const sample of tc.samples) {
+      const document = validateSnapshot(sample.document);
+      held.set(
+        sample.bindingId,
+        retainedObservations(held.get(sample.bindingId) ?? [], document, sample.bindingId, sample.receivedAt),
+      );
+    }
+    const observations = [...held.values()].flat();
     const merged = mergeObservations(observations, Date.parse(tc.now), tc.maxAgeSeconds * 1000);
     expect(merged).toEqual(tc.expected);
     // Sample order never changes the answer.
@@ -80,7 +134,22 @@ describe('subscriptions/v1 fixtures', () => {
 
   it('covers the required scenarios', () => {
     const names = [...fixtures.valid, ...fixtures.merge].map((tc) => tc.name).join('\n');
-    for (const scenario of ['weekly-only', 'multiple model groups', 'true zero', 'unknown', 'three devices']) {
+    const codes = [...fixtures.invalid, ...fixtures.inputs].map((tc) => tc.expectedCode);
+    for (const code of ['too_large', 'malformed', 'type', 'format', 'range', 'inconsistent', 'duplicate', 'too_many']) {
+      expect(codes).toContain(code);
+    }
+    for (const scenario of [
+      'weekly-only',
+      'multiple model groups',
+      'true zero',
+      'unknown',
+      'three devices',
+      'session window',
+      'error status',
+      'smaller binding id wins',
+      'error report keeps',
+      'partial report replaces',
+    ]) {
       expect(names).toContain(scenario);
     }
   });

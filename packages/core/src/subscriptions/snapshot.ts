@@ -26,6 +26,8 @@ export const MAX_WINDOW_SECONDS = 31_622_400;
 export const PERCENT_TOLERANCE = 0.5;
 /** Default age after which an observation reads as `stale`. */
 export const DEFAULT_FRESH_SECONDS = 600;
+/** How far past its receipt an observation may claim to be, before the gateway refuses it as `skew`. */
+export const MAX_CLOCK_SKEW_SECONDS = 300;
 
 export const SOURCE_KINDS = ['device', 'gateway'] as const;
 export const SNAPSHOT_STATUSES = ['ok', 'partial', 'unknown', 'unsupported', 'error'] as const;
@@ -43,8 +45,15 @@ export type Freshness = (typeof FRESHNESS)[number];
 export const SLUG = /^[a-z][a-z0-9_-]{0,31}$/;
 /** Plan and group labels as the provider names them, lower-cased: `pro`, `gemini-2.5-pro`. */
 export const LABEL = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-/** A reporter-derived keyed digest of the provider's stable account identifier, never the identifier. */
-export const ACCOUNT_KEY = /^[A-Za-z0-9_-]{16,128}$/;
+/**
+ * A reporter-derived keyed digest of the provider's stable account identifier, never the identifier:
+ * `akd1_` and the unpadded base64url of an HMAC-SHA-256 (exactly 43 characters, the last one carrying
+ * only the digest's final 4 bits, so every digest has one spelling). The fixed prefix and length set
+ * it apart from a raw provider id, a UUID or a bearer token, which are refused.
+ */
+export const ACCOUNT_KEY = /^akd1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+/** The prefix of {@link ACCOUNT_KEY}: account key digest, version 1. */
+export const ACCOUNT_KEY_PREFIX = 'akd1_';
 /** An opaque reference: a workspace digest, a device id or a gateway-assigned id. */
 export const OPAQUE_REF = /^[A-Za-z0-9_-]{1,128}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -279,16 +288,60 @@ export function validateSnapshot(value: unknown): SubscriptionSnapshot {
   return snapshot;
 }
 
-/** Parses and validates serialized snapshot bytes or text, refusing oversized or malformed input first. */
+/** JSON's insignificant whitespace (RFC 8259): space, tab, line feed, carriage return. */
+const JSON_SPACE = new Set([' ', '\t', '\n', '\r']);
+
+/**
+ * True when some object in `text` (already valid JSON) names one member twice, compared after
+ * unescaping, so `"a"` and `"\u0061"` are the same name. Parsers disagree on which value such a
+ * document means (first wins, last wins, or refused), so the contract refuses it.
+ */
+function repeatsMemberName(text: string): boolean {
+  const objects: Array<Set<string> | null> = [];
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index];
+    if (char === '"') {
+      let end = index + 1;
+      while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      let next = end + 1;
+      while (JSON_SPACE.has(text[next] ?? '')) next += 1;
+      const names = objects.at(-1);
+      if (text[next] === ':' && names) {
+        const name = JSON.parse(text.slice(index, end + 1)) as string;
+        if (names.has(name)) return true;
+        names.add(name);
+      }
+      index = end + 1;
+      continue;
+    }
+    if (char === '{') objects.push(new Set());
+    else if (char === '[') objects.push(null);
+    else if (char === '}' || char === ']') objects.pop();
+    index += 1;
+  }
+  return false;
+}
+
+/**
+ * Parses and validates serialized snapshot bytes or text, refusing oversized or malformed input
+ * first: more than {@link MAX_SNAPSHOT_BYTES} UTF-8 bytes is `too_large`; bytes that are not UTF-8
+ * (a byte order mark included), text that is not one JSON value, and an object that repeats a
+ * member name are `malformed`. Numbers are judged by value, not spelling: `604800`, `604800.0` and
+ * `6.048e5` are the same integer, and one too large for a finite double fails its member's type.
+ */
 export function parseSnapshot(input: string | Uint8Array): SubscriptionSnapshot {
   const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
   if (bytes.byteLength > MAX_SNAPSHOT_BYTES) fail('too_large', '');
   let parsed: unknown;
+  let text: string;
   try {
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    parsed = JSON.parse(text);
   } catch {
     fail('malformed', '');
   }
+  if (repeatsMemberName(text)) fail('malformed', '');
   return validateSnapshot(parsed);
 }
 
@@ -352,6 +405,37 @@ export function observationsOf(
       },
     })),
   );
+}
+
+/**
+ * What a snapshot does to the samples its binding stored before:
+ * - `all`: `ok` and `unsupported` are complete reports, so they replace every earlier sample (a pool
+ *   or window they no longer name goes away; `unsupported` leaves none).
+ * - `named`: `partial` replaces the samples of the pools it names and keeps the others.
+ * - `none`: `unknown` and `error` say the source could not observe; they keep every earlier sample,
+ *   which ages to `stale` and then `expired`, and store none of the pools they carry.
+ */
+export function snapshotReplaces(status: SnapshotStatus): 'all' | 'named' | 'none' {
+  if (status === 'ok' || status === 'unsupported') return 'all';
+  return status === 'partial' ? 'named' : 'none';
+}
+
+/**
+ * The samples one binding holds after it submits `snapshot`, given those it held before
+ * ({@link snapshotReplaces}). The store applies the same rule in SQL; the fixtures pin it.
+ */
+export function retainedObservations(
+  previous: readonly WindowObservation[],
+  snapshot: SubscriptionSnapshot,
+  bindingId: string,
+  receivedAt: string,
+): WindowObservation[] {
+  const replaces = snapshotReplaces(snapshot.status);
+  if (replaces === 'none') return [...previous];
+  const incoming = observationsOf(snapshot, bindingId, receivedAt);
+  if (replaces === 'all') return incoming;
+  const named = new Set(snapshot.pools.map(poolKey));
+  return [...previous.filter((observation) => !named.has(poolKey(observation))), ...incoming];
 }
 
 /**

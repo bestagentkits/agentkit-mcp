@@ -7,8 +7,21 @@ vectors; the nested `biome.json` keeps the formatter away so the bytes stay stab
 
 `snapshots.json` holds the limits, the consumer and merge rules, documents every implementation
 must accept (`valid`), documents it must refuse with `expectedCode` at `expectedPath` (`invalid`,
-one violation each), and `merge` cases whose `expected` view it must reproduce exactly. Every value
-is synthetic.
+one violation each), raw `inputs` it must read the same way, and `merge` cases whose `expected` view
+it must reproduce exactly. Every value is synthetic.
+
+- An `inputs` vector is the text `input` (or the bytes `inputBase64`) followed by `padding` ASCII
+  spaces (none when absent). It must parse to the `valid` document named by `equals`, or be refused
+  with `expectedCode` at `expectedPath`. These pin the size limit, UTF-8 and byte order marks, a
+  repeated member name (refused, even when spelled through an escape) and number spellings (judged by
+  value: `6.048e5` is the integer `604800`; `1e400` is not a finite number).
+- `accountKey` has one form: `akd1_` and the unpadded base64url of HMAC-SHA-256 over the provider's
+  stable account id under a key only the reporter holds, 48 characters in all, with the last
+  character canonical. A raw provider id, a UUID or a token never matches it. The fixtures' keys are
+  deliberately low-entropy placeholders of that shape.
+- In a `merge` case, the samples of one binding are listed oldest first and applied in order: `ok`
+  and `unsupported` replace that binding's windows, `partial` replaces the pools it names, `unknown`
+  and `error` keep the earlier windows, which age to stale.
 
 The gateway runs them in
 [`snapshot-fixtures.test.ts`](../../../../packages/core/test/subscriptions/snapshot-fixtures.test.ts).
@@ -16,4 +29,4 @@ A change to a fixture is a contract change: record its new sha256 below and tell
 
 | File             | sha256                                                             |
 | ---------------- | ------------------------------------------------------------------ |
-| `snapshots.json` | `0d431cfc1ccd96cf91fe31862eaf885976ce0f998782880ee01aa932dcb32332` |
+| `snapshots.json` | `d5eca995a7b4ab98bc44c0b8bc17c88aef795cccac97fe75badde98571d3d5f9` |

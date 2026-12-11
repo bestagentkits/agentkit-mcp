@@ -3,12 +3,14 @@ import {
   ACCOUNT_KEY,
   DEFAULT_FRESH_SECONDS,
   LABEL,
+  MAX_CLOCK_SKEW_SECONDS,
   mergeObservations,
   OPAQUE_REF,
   SLUG,
   type SnapshotStatus,
   type SourceKind,
   type SubscriptionSnapshot,
+  snapshotReplaces,
   type UsagePool,
   type WindowKind,
   type WindowObservation,
@@ -189,9 +191,14 @@ function page<T>(rows: T[], limit: number, offset: number): Page<T> {
   return { items: rows.slice(0, limit), nextOffset: rows.length > limit ? offset + limit : null };
 }
 
+/** A whole number from `value`, or `fallback` when it is absent, NaN or infinite. */
+function whole(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : fallback;
+}
+
 function bounds(options: { limit?: number; offset?: number }): { limit: number; offset: number } {
-  const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), MAX_PAGE);
-  const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
+  const limit = Math.min(Math.max(whole(options.limit, 50), 1), MAX_PAGE);
+  const offset = Math.min(Math.max(whole(options.offset, 0), 0), Number.MAX_SAFE_INTEGER);
   return { limit, offset };
 }
 
@@ -315,10 +322,24 @@ async function accountForIdentity(
   return id;
 }
 
+/** Who reports for a binding: the integration, the source kind and the stable identity digest. */
+interface Reporter {
+  integration: string;
+  sourceKind: SourceKind;
+  identityKey: string | null;
+}
+
+const reporterOf = (row: BindingRow): Reporter => ({
+  integration: row.integration,
+  sourceKind: row.source_kind,
+  identityKey: row.identity_key,
+});
+
 /**
- * Point a binding at `accountId` (`linked`) or at nothing (`unlinked`), only while it is still at
- * `generation`. The binding's samples are deleted in the same batch, because they describe the
- * account it is leaving, and its generation grows, so a write prepared before the change is refused.
+ * Point a binding at `accountId` (`linked`), at nothing (`unlinked`) or leave it `pending`, and set
+ * who reports for it, only while it is still at `generation`. The binding's samples are deleted in
+ * the same batch, because they describe the account or reporter it is leaving, and its generation
+ * grows, so a write prepared before the change is refused.
  */
 async function applyLink(
   db: SqlDatabase,
@@ -327,8 +348,9 @@ async function applyLink(
   accountId: string | null,
   now: number,
   commit: ChangeCommit,
+  reporter: Reporter = reporterOf(binding),
+  status: BindingStatus = accountId === null ? 'unlinked' : 'linked',
 ): Promise<SubscriptionBinding | null> {
-  const status: BindingStatus = accountId === null ? 'unlinked' : 'linked';
   const results = await commit(
     [
       db
@@ -339,11 +361,22 @@ async function applyLink(
         .bind(owner, binding.id, owner, binding.id, binding.generation),
       db
         .prepare(
-          `UPDATE subscription_bindings SET account_id = ?, status = ?, generation = generation + 1,
-             last_status = NULL, last_observed_at = NULL, last_received_at = NULL, last_write = NULL, updated_at = ?
+          `UPDATE subscription_bindings SET account_id = ?, status = ?, integration = ?, source_kind = ?,
+             identity_key = ?, generation = generation + 1, last_status = NULL, last_observed_at = NULL,
+             last_received_at = NULL, last_write = NULL, updated_at = ?
            WHERE owner = ? AND id = ? AND generation = ? RETURNING ${BINDING_COLUMNS}`,
         )
-        .bind(accountId, status, now, owner, binding.id, binding.generation),
+        .bind(
+          accountId,
+          status,
+          reporter.integration,
+          reporter.sourceKind,
+          reporter.identityKey,
+          now,
+          owner,
+          binding.id,
+          binding.generation,
+        ),
     ],
     {
       detail: { bindingId: binding.id, accountId, status, generation: binding.generation + 1 },
@@ -435,6 +468,7 @@ export async function registerBinding(
     return bindingOf(row);
   }
 
+  const reporter: Reporter = { integration, sourceKind: input.sourceKind, identityKey };
   const follows =
     identityKey !== null &&
     existing.status !== 'unlinked' &&
@@ -442,44 +476,23 @@ export async function registerBinding(
       existing.status === 'linked' &&
       (existing.account_identity === null || existing.account_identity === identityKey)
     );
-  if (follows) {
-    const accountId = await accountForIdentity(db, owner, provider, identityKey, now, commit);
-    const moved = await applyLink(db, owner, existing, accountId, now, commit);
-    if (moved) await refreshReporter(db, owner, moved.id, integration, input.sourceKind, identityKey, now, commit);
-    const row = await readBindingRow(db, owner, existing.id);
-    if (!row) throw new Error('subscription binding disappeared during registration');
-    return bindingOf(row);
-  }
-  if (
+  const reporterChanged =
     existing.integration !== integration ||
     existing.source_kind !== input.sourceKind ||
-    existing.identity_key !== identityKey
-  ) {
-    await refreshReporter(db, owner, existing.id, integration, input.sourceKind, identityKey, now, commit);
-    const row = await readBindingRow(db, owner, existing.id);
-    if (row) return bindingOf(row);
-  }
-  return bindingOf(existing);
-}
-
-async function refreshReporter(
-  db: SqlDatabase,
-  owner: string,
-  id: string,
-  integration: string,
-  sourceKind: SourceKind,
-  identityKey: string | null,
-  now: number,
-  commit: ChangeCommit,
-): Promise<void> {
-  await commit([
-    db
-      .prepare(
-        `UPDATE subscription_bindings SET integration = ?, source_kind = ?, identity_key = ?, updated_at = ?
-         WHERE owner = ? AND id = ?`,
-      )
-      .bind(integration, sourceKind, identityKey, now, owner, id),
-  ]);
+    existing.identity_key !== identityKey;
+  if (!follows && !reporterChanged) return bindingOf(existing);
+  // Moving to the identity's account, or a new reporter (integration, source kind or identity) on
+  // the same link, is one generation change: the earlier samples and any write prepared against the
+  // earlier reporter are refused from here on.
+  const accountId = follows
+    ? await accountForIdentity(db, owner, provider, identityKey, now, commit)
+    : existing.account_id;
+  const status: BindingStatus = follows ? 'linked' : existing.status;
+  await applyLink(db, owner, existing, accountId, now, commit, reporter, status);
+  // A concurrent change may have won the generation race; either way the stored row answers.
+  const row = await readBindingRow(db, owner, existing.id);
+  if (!row) throw new Error('subscription binding disappeared during registration');
+  return bindingOf(row);
 }
 
 export type LinkResult =
@@ -553,17 +566,22 @@ export type RecordResult =
         | 'provider_mismatch'
         | 'source_mismatch'
         | 'identity_mismatch'
+        | 'skew'
         | 'stale'
         | 'conflict';
     };
 
 /**
- * Store a validated snapshot that `bindingId` submitted at `generation`. It replaces everything that
- * binding reported before, in one batch: the pools it names are created on first sight and its
- * window samples are replaced. It is refused unless the binding is the owner's, linked, still at
- * `generation`, for the same provider, source and stable identity, and the observation is newer
- * than the last one it stored (a retry of the same observation is `stale` and changes nothing).
- * Two reads and one batch of five statements, whatever the snapshot's size.
+ * Store a validated snapshot that `bindingId` submitted at `generation`, in one batch. What it does
+ * to the binding's earlier samples follows {@link snapshotReplaces}: `ok` and `unsupported` replace
+ * them all, `partial` replaces those of the pools it names, and `unknown` and `error` keep them (they
+ * age to stale) and only record the status and the time. It is refused unless the binding is the
+ * owner's, linked, still at `generation`, for the same provider, source kind, integration and
+ * identity (the snapshot's `accountKey` equals the binding's registered identity, and the linked
+ * account's when that account has one), the observation is at most {@link MAX_CLOCK_SKEW_SECONDS}
+ * after `receivedAt` (`skew`), and newer than the last one it stored (a retry of the same observation
+ * is `stale` and changes nothing). The account's plan follows its newest observation, not the last
+ * arrival. Two reads and one batch of five statements, whatever the snapshot's size.
  */
 export async function recordSnapshot(
   db: SqlDatabase,
@@ -574,26 +592,46 @@ export async function recordSnapshot(
   receivedAt: number,
   commit: ChangeCommit = plainCommit(db),
 ): Promise<RecordResult> {
-  const binding = await readBindingRow(db, owner, bindingId);
+  const binding = await db
+    .prepare(
+      `SELECT ${BINDING_COLUMNS.split(', ')
+        .map((column) => `b.${column}`)
+        .join(', ')}, a.identity_key AS account_identity
+       FROM subscription_bindings b
+       LEFT JOIN subscription_accounts a ON a.owner = b.owner AND a.id = b.account_id
+       WHERE b.owner = ? AND b.id = ?`,
+    )
+    .bind(owner, bindingId)
+    .first<BindingRow & { account_identity: string | null }>();
   if (!binding) return { ok: false, error: 'not_found' };
   if (binding.status !== 'linked' || binding.account_id === null) return { ok: false, error: 'not_linked' };
   if (binding.generation !== generation) return { ok: false, error: 'generation_mismatch' };
   if (binding.provider !== snapshot.provider) return { ok: false, error: 'provider_mismatch' };
-  if (binding.source_kind !== snapshot.source.kind) return { ok: false, error: 'source_mismatch' };
-  if (binding.identity_key !== null && snapshot.accountKey !== null && binding.identity_key !== snapshot.accountKey) {
+  if (binding.source_kind !== snapshot.source.kind || binding.integration !== snapshot.source.integration) {
+    return { ok: false, error: 'source_mismatch' };
+  }
+  if (
+    snapshot.accountKey !== binding.identity_key ||
+    (binding.account_identity !== null &&
+      snapshot.accountKey !== null &&
+      snapshot.accountKey !== binding.account_identity)
+  ) {
     return { ok: false, error: 'identity_mismatch' };
   }
   const observedAt = Date.parse(snapshot.observedAt);
+  if (observedAt > receivedAt + MAX_CLOCK_SKEW_SECONDS * 1000) return { ok: false, error: 'skew' };
   if (binding.last_observed_at !== null && observedAt <= binding.last_observed_at) return { ok: false, error: 'stale' };
 
   const accountId = binding.account_id;
+  const replaces = snapshotReplaces(snapshot.status);
+  const stored = replaces === 'none' ? [] : snapshot.pools;
   const write = crypto.randomUUID();
   const token = `EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND id = ? AND last_write = ?)`;
   const pools = JSON.stringify(
-    snapshot.pools.map((pool) => ({ id: newSubscriptionId('sp'), workspace: pool.workspace ?? '', group: pool.group })),
+    stored.map((pool) => ({ id: newSubscriptionId('sp'), workspace: pool.workspace ?? '', group: pool.group })),
   );
   const windows = JSON.stringify(
-    snapshot.pools.flatMap((pool) =>
+    stored.flatMap((pool) =>
       pool.windows.map((window) => ({
         workspace: pool.workspace ?? '',
         group: pool.group,
@@ -608,11 +646,14 @@ export async function recordSnapshot(
   );
   const results = await commit(
     [
+      // The guard re-checks everything validated above, so a link, unlink or reporter change that
+      // lands between the read and this batch leaves the whole batch without effect.
       db
         .prepare(
           `UPDATE subscription_bindings SET last_status = ?, last_observed_at = ?, last_received_at = ?, last_write = ?,
              updated_at = ?
            WHERE owner = ? AND id = ? AND generation = ? AND status = 'linked' AND account_id = ? AND provider = ?
+             AND source_kind = ? AND integration = ? AND identity_key IS ?
              AND (last_observed_at IS NULL OR last_observed_at < ?)`,
         )
         .bind(
@@ -626,11 +667,22 @@ export async function recordSnapshot(
           generation,
           accountId,
           snapshot.provider,
+          snapshot.source.kind,
+          snapshot.source.integration,
+          snapshot.accountKey,
           observedAt,
         ),
+      // `all` deletes every earlier sample; `named` only those of the pools this snapshot names
+      // (`none` names none, so nothing goes).
       db
-        .prepare(`DELETE FROM subscription_window_samples WHERE owner = ? AND binding_id = ? AND ${token}`)
-        .bind(owner, bindingId, owner, bindingId, write),
+        .prepare(
+          `DELETE FROM subscription_window_samples WHERE owner = ? AND binding_id = ? AND ${token}
+             AND (? = 'all' OR pool_id IN (
+               SELECT p.id FROM subscription_pools p JOIN json_each(?) AS j
+                 ON p.workspace = json_extract(j.value, '$.workspace') AND p.quota_group = json_extract(j.value, '$.group')
+               WHERE p.owner = ? AND p.account_id = ?))`,
+        )
+        .bind(owner, bindingId, owner, bindingId, write, replaces, pools, owner, accountId),
       db
         .prepare(
           `INSERT OR IGNORE INTO subscription_pools (owner, id, account_id, workspace, quota_group, created_at)
@@ -664,14 +716,18 @@ export async function recordSnapshot(
           bindingId,
           write,
         ),
+      // The plan follows the account's newest observation: an older one that arrives late, from
+      // another binding, leaves the plan a newer observation set.
       db
         .prepare(
-          `UPDATE subscription_accounts SET plan = COALESCE(?, plan), updated_at = ? WHERE owner = ? AND id = ? AND ${token}`,
+          `UPDATE subscription_accounts SET plan = COALESCE(?, plan), updated_at = ? WHERE owner = ? AND id = ? AND ${token}
+             AND NOT EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND account_id = ? AND status = 'linked'
+               AND last_observed_at > ?)`,
         )
-        .bind(snapshot.plan, receivedAt, owner, accountId, owner, bindingId, write),
+        .bind(snapshot.plan, receivedAt, owner, accountId, owner, bindingId, write, owner, accountId, observedAt),
     ],
     {
-      detail: { bindingId, accountId, generation, pools: snapshot.pools.length },
+      detail: { bindingId, accountId, generation, pools: stored.length },
       applied: (batch) => batchChanges(batch[0]) > 0,
     },
   );
