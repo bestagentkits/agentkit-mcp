@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `subscriptions`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nOperations tagged `subscriptions` need a bearer access token for this gateway's resource holding the scopes in `x-required-scopes`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are neither refused for holding `mcp:invoke` nor charged to `api_mutation`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface.\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `subscriptions`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nOperations tagged `subscriptions` need a bearer access token for this gateway's resource holding the scopes in `x-required-scopes`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding `mcp:invoke`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's `api_mutation` limit (`x-rate-limit-buckets`), except a device's snapshot submission, which is paced per device grant. Operations tagged `subscription-devices` follow the same rules; their decision routes also list the scopes they refuse in `x-forbidden-scopes`.\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -61,6 +61,8 @@ tags:
     description: "Unauthenticated OAuth routes for browsers and authorization servers"
   - name: enterprise
     description: "Enterprise-Managed Authorization (EMA_ENABLED): organizations, trusted IdP issuers, clients, role policies, links and grants"
+  - name: subscription-devices
+    description: "Subscription device pairing, write-only device grants, snapshot ingestion and the owner's pairing decisions (subscriptions:manage, only with SUBSCRIPTIONS_ENABLED)"
   - name: ema-public
     description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG"
 paths:
@@ -10273,7 +10275,7 @@ paths:
       tags:
         - subscriptions
       summary: "List the subscription accounts the owner granted this client read access to"
-      description: "Page with `limit` and `offset` (`nextOffset`). Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only when the instance sets `SUBSCRIPTIONS_ENABLED=true`; otherwise every route answers 404 `subscriptions_disabled`. MCP twin: `subscription_list`."
+      description: "Page with `limit` and `offset` (`nextOffset`). Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. MCP twin: `subscription_list`."
       security:
         - bearerAuth:
             - "subscriptions:read"
@@ -10348,7 +10350,7 @@ paths:
       tags:
         - subscriptions
       summary: "Read the stored quota of granted accounts: pools, windows, reset times, provenance and freshness"
-      description: "Reads stored snapshots only and never asks a device or provider to refresh. A pool several devices report counts once; `remainingPercent` null means unknown, never zero or unlimited. Name accounts with `accountIds`, or page through every granted account with `limit` and `offset` (not both). An account this client may not use is listed in `errors` (with `not_found`, `refresh_unavailable` or `internal_error`) beside the others; a refusal of the caller (scope, principal kind, invalid request) answers the whole call. Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only when the instance sets `SUBSCRIPTIONS_ENABLED=true`; otherwise every route answers 404 `subscriptions_disabled`. MCP twin: `subscription_usage`."
+      description: "Reads stored snapshots only and never asks a device or provider to refresh. A pool several devices report counts once; `remainingPercent` null means unknown, never zero or unlimited. Name accounts with `accountIds`, or page through every granted account with `limit` and `offset` (not both). An account this client may not use is listed in `errors` (with `not_found`, `refresh_unavailable` or `internal_error`) beside the others; a refusal of the caller (scope, principal kind, invalid request) answers the whole call. Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. MCP twin: `subscription_usage`."
       security:
         - bearerAuth:
             - "subscriptions:read"
@@ -10451,7 +10453,7 @@ paths:
       tags:
         - subscriptions
       summary: "Ask the sources of granted accounts for a newer observation"
-      description: "Each account needs a `refresh` grant (a `read` grant does not stand in). Answers at once with a status per account and never returns figures; read them with `GET /subscriptions/usage`. 503 `refresh_unavailable` when this instance has no refresh service. An account this client may not use is listed in `errors` (with `not_found`, `refresh_unavailable` or `internal_error`) beside the others; a refusal of the caller (scope, principal kind, invalid request) answers the whole call. Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only when the instance sets `SUBSCRIPTIONS_ENABLED=true`; otherwise every route answers 404 `subscriptions_disabled`. MCP twin: `subscription_refresh`."
+      description: "Each account needs a `refresh` grant (a `read` grant does not stand in). Answers at once with a status per account and never returns figures; read them with `GET /subscriptions/usage`. 503 `refresh_unavailable` when this instance has no refresh service. An account this client may not use is listed in `errors` (with `not_found`, `refresh_unavailable` or `internal_error`) beside the others; a refusal of the caller (scope, principal kind, invalid request) answers the whole call. Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. MCP twin: `subscription_refresh`."
       security:
         - bearerAuth:
             - "subscriptions:refresh"
@@ -10506,6 +10508,8 @@ paths:
             - subscriptions_disabled
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
@@ -10529,13 +10533,15 @@ paths:
             - temporarily_unavailable
       x-required-scopes:
         - "subscriptions:refresh"
+      x-rate-limit-buckets:
+        - api_mutation
   /subscriptions/{accountId}/diagnosis:
     get:
       operationId: diagnoseSubscription
       tags:
         - subscriptions
       summary: "One granted account's linked devices and sources, with their status and last observation"
-      description: "Needs a `diagnose` grant. Never a figure or an identity digest. Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only when the instance sets `SUBSCRIPTIONS_ENABLED=true`; otherwise every route answers 404 `subscriptions_disabled`. MCP twin: `subscription_diagnose`."
+      description: "Needs a `diagnose` grant. Never a figure or an identity digest. Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. MCP twin: `subscription_diagnose`."
       security:
         - bearerAuth:
             - "subscriptions:diagnose"
@@ -10593,7 +10599,7 @@ paths:
       tags:
         - subscriptions
       summary: "Ask the owner to grant this client access to a subscription account"
-      description: "The token must hold the scope of every access asked for (`subscriptions:read`, `:refresh`, `:diagnose`), and `subscriptions:manage` too for `kind: connect`. A `redirectUri` must be http(s) on a loopback host or https on this gateway. Creates a single-use intent bound to the owner, this client and session that expires after 600 seconds (at most 20 undecided per owner and 5 per client, else 409 `too_many_intents`). Nothing changes until the owner decides it on the trusted page `confirmationUrl` (`{origin}/console/subscriptions/intents/{intentId}`); follow the decision with `GET /subscriptions/intents/{intentId}`. The intent commits with its audit record (503 `audit_unavailable` when that fails, and nothing is stored). Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only when the instance sets `SUBSCRIPTIONS_ENABLED=true`; otherwise every route answers 404 `subscriptions_disabled`. MCP twin: `subscription_connect`."
+      description: "The token must hold the scope of every access asked for (`subscriptions:read`, `:refresh`, `:diagnose`), and `subscriptions:manage` too for `kind: connect`. A `redirectUri` must be http(s) on a loopback host or https on this gateway. Creates a single-use intent bound to the owner, this client and session that expires after 600 seconds (at most 20 undecided per owner and 5 per client, else 409 `too_many_intents`). Nothing changes until the owner decides it on the trusted page `confirmationUrl` (`{origin}/console/subscriptions/intents/{intentId}`); follow the decision with `GET /subscriptions/intents/{intentId}`. The intent commits with its audit record (503 `audit_unavailable` when that fails, and nothing is stored). Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. MCP twin: `subscription_connect`."
       security:
         - bearerAuth: []
       requestBody:
@@ -10656,6 +10662,8 @@ paths:
             - too_many_intents
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
@@ -10678,13 +10686,15 @@ paths:
             - storage_unavailable
             - temporarily_unavailable
       x-required-scopes: []
+      x-rate-limit-buckets:
+        - api_mutation
   /subscriptions/intents/{intentId}:
     get:
       operationId: getSubscriptionIntent
       tags:
         - subscriptions
       summary: "Follow one of this client's intents: pending, approved (with the account), denied or expired"
-      description: "Only the client and session that asked see it; anyone else gets 404 `not_found`. `confirmationUrl` is null once the intent is decided or expired. Mounted only when the instance sets `SUBSCRIPTIONS_ENABLED=true`; otherwise every route answers 404 `subscriptions_disabled`. MCP twin: `subscription_connect` or `subscription_disconnect` with `intentId`."
+      description: "Only the client and session that asked see it; anyone else gets 404 `not_found`. `confirmationUrl` is null once the intent is decided or expired. Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. MCP twin: `subscription_connect` or `subscription_disconnect` with `intentId`."
       security:
         - bearerAuth: []
       parameters:
@@ -10740,7 +10750,7 @@ paths:
       tags:
         - subscriptions
       summary: "Ask the owner to disconnect (delete) one of their subscription accounts"
-      description: "Needs `subscriptions:manage` (a person). Approving deletes the account: its devices are unlinked, its figures deleted and every grant on it revoked. Creates a single-use intent bound to the owner, this client and session that expires after 600 seconds (at most 20 undecided per owner and 5 per client, else 409 `too_many_intents`). Nothing changes until the owner decides it on the trusted page `confirmationUrl` (`{origin}/console/subscriptions/intents/{intentId}`); follow the decision with `GET /subscriptions/intents/{intentId}`. The intent commits with its audit record (503 `audit_unavailable` when that fails, and nothing is stored). Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only when the instance sets `SUBSCRIPTIONS_ENABLED=true`; otherwise every route answers 404 `subscriptions_disabled`. MCP twin: `subscription_disconnect`."
+      description: "Needs `subscriptions:manage` (a person). Approving deletes the account: its devices are unlinked, its figures deleted and every grant on it revoked. Creates a single-use intent bound to the owner, this client and session that expires after 600 seconds (at most 20 undecided per owner and 5 per client, else 409 `too_many_intents`). Nothing changes until the owner decides it on the trusted page `confirmationUrl` (`{origin}/console/subscriptions/intents/{intentId}`); follow the decision with `GET /subscriptions/intents/{intentId}`. The intent commits with its audit record (503 `audit_unavailable` when that fails, and nothing is stored). Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. MCP twin: `subscription_disconnect`."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -10810,6 +10820,8 @@ paths:
             - too_many_intents
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
@@ -10833,6 +10845,775 @@ paths:
             - temporarily_unavailable
       x-required-scopes:
         - "subscriptions:manage"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/devices/pairings:
+    post:
+      operationId: pairSubscriptionDevice
+      tags:
+        - subscription-devices
+      summary: "A signed-in device asks its owner to let it report one provider integration"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`), the scope the `ak` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. The pairing waits 600 s for the owner's decision; asking again for the same device, provider, integration and identity returns the pending one. At most 20 undecided pairings per owner and 5 per client. Committed with its audit record. Poll `GET /subscriptions/devices/grants/{id}` for the decision."
+      security:
+        - bearerAuth:
+            - "subscriptions:report"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/PairDeviceRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceGrantView"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "409":
+          description: "Conflict: `too_many_pairings`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - too_many_pairings
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:report"
+      x-rate-limit-buckets:
+        - api_mutation
+    get:
+      operationId: listSubscriptionDevicePairings
+      tags:
+        - subscription-devices
+      summary: "The owner's device pairings and grants, newest first"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - pending
+              - active
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceGrantList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+  /subscriptions/devices/grants/{id}:
+    get:
+      operationId: getSubscriptionDeviceStatus
+      tags:
+        - subscription-devices
+      summary: "A device reads its own grant: its state, its binding's generation and the refresh it should answer"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`), the scope the `ak` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. Poll every `pollAfterSeconds` (60 s); a poll marks the device online for refresh. When `refresh` is set, observe now and submit a snapshot. Outbound only: the gateway never connects to a device."
+      security:
+        - bearerAuth:
+            - "subscriptions:report"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceStatusView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:report"
+    delete:
+      operationId: disconnectSubscriptionDevice
+      tags:
+        - subscription-devices
+      summary: "The device gives its grant up: revoked, its binding unlinked and its samples deleted"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`), the scope the `ak` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. Committed with its audit record. Reporting again needs a new pairing the owner approves."
+      security:
+        - bearerAuth:
+            - "subscriptions:report"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:report"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/devices/grants/{id}/snapshots:
+    post:
+      operationId: submitSubscriptionSnapshot
+      tags:
+        - subscription-devices
+      summary: "A device submits one subscriptions/v1 snapshot for its grant's binding"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`), the scope the `ak` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. The body is the snapshot itself, at most 16384 bytes (413 before it is read whole), and `generation` the binding's current generation. Observed at most 86400 s before (`snapshot_too_old`) and 300 s after (`clock_skew`, with `serverTime`) the gateway receives it. A retry of the stored observation answers 200 with `duplicate: true` at once, even within the pacing interval; an older one is `stale_snapshot`; a changed binding answers `generation_mismatch` with the current `generation`. `error` and `unknown` reports keep the last good figures. Any other submission is paced at one per 5 s per grant (429 with Retry-After) before it is refused or stored; not charged to `api_mutation`. Refusals of an unknown or inactive grant are recorded at most once per caller and minute."
+      security:
+        - bearerAuth:
+            - "subscriptions:report"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: generation
+          in: query
+          required: true
+          description: "The binding's current generation, from the device's grant status"
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SubscriptionSnapshotDocument"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceSubmissionResult"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_snapshot`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_snapshot
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `device_grant_inactive`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - device_grant_inactive
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "409":
+          description: "Conflict: `conflict`, `device_not_linked`, `generation_mismatch`, `identity_mismatch`, `provider_mismatch`, `source_mismatch`, `stale_snapshot`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+            - device_not_linked
+            - generation_mismatch
+            - identity_mismatch
+            - provider_mismatch
+            - source_mismatch
+            - stale_snapshot
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "422":
+          description: "Unprocessable: `clock_skew`, `snapshot_too_old`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - clock_skew
+            - snapshot_too_old
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:report"
+  /subscriptions/devices/grants/{id}/registration:
+    put:
+      operationId: updateSubscriptionDeviceRegistration
+      tags:
+        - subscription-devices
+      summary: "The device's signed-in provider account or integration changed: register the new reporter"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`), the scope the `ak` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. A new stable identity moves the binding to the owner's account for it (created on first sight) unless the owner unlinked the binding or linked it by hand; any change grows the generation and deletes the binding's samples, so earlier writes are refused. Answers the new status."
+      security:
+        - bearerAuth:
+            - "subscriptions:report"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DeviceRegistrationRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceStatusView"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `device_grant_inactive`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - device_grant_inactive
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:report"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/devices/pairings/{id}:
+    get:
+      operationId: reviewSubscriptionDevicePairing
+      tags:
+        - subscription-devices
+      summary: "The owner reviews a device pairing before deciding it"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceGrantView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `self_approval`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - self_approval
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+    delete:
+      operationId: revokeSubscriptionDevicePairing
+      tags:
+        - subscription-devices
+      summary: "The owner revokes a device's pending or active grant; its binding stays as it is"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). Committed with its audit record."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/devices/pairings/{id}/decision:
+    post:
+      operationId: decideSubscriptionDevicePairing
+      tags:
+        - subscription-devices
+      summary: "The owner approves or denies a device pairing, once, before it expires"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). Approving registers the device's binding and links it to `accountId`, or to the account of the device's stable identity; a device without one needs `accountId` (`account_required`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DevicePairingDecisionRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceGrantView"
+        "400":
+          description: "Invalid request: `account_required`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - account_required
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `self_approval`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - self_approval
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "409":
+          description: "Conflict: `already_decided`, `conflict`, `expired`, `identity_mismatch`, `provider_mismatch`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - already_decided
+            - conflict
+            - expired
+            - identity_mismatch
+            - provider_mismatch
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -10930,9 +11711,11 @@ components:
         - challenge_failed
         - client_registration_failed
         - client_required
+        - clock_skew
         - conflict
         - connection_disabled
         - consent_mismatch
+        - device_grant_inactive
         - device_not_linked
         - discovery_failed
         - dns_failed
@@ -10943,6 +11726,7 @@ components:
         - forbidden_host
         - forbidden_origin
         - gateway_unavailable
+        - generation_mismatch
         - idempotency_conflict
         - identity_mismatch
         - import_failed
@@ -10959,6 +11743,7 @@ components:
         - invalid_name
         - invalid_request
         - invalid_setting
+        - invalid_snapshot
         - invalid_state
         - invalid_target
         - invalid_token
@@ -10992,6 +11777,9 @@ components:
         - share_ended
         - share_unavailable
         - skill_library_unavailable
+        - snapshot_too_old
+        - source_mismatch
+        - stale_snapshot
         - storage_unavailable
         - subscriptions_disabled
         - temporarily_unavailable
@@ -10999,6 +11787,7 @@ components:
         - token_request_failed
         - too_large
         - too_many_intents
+        - too_many_pairings
         - too_many_pending
         - tool_error
         - transfer_failed
@@ -12251,6 +13040,209 @@ components:
         - subscription
         - secret
         - next
+      additionalProperties: false
+    DeviceGrantView:
+      type: object
+      properties:
+        id:
+          type: string
+          description: "`sd_` and 128 random bits; also the pairing id"
+        clientId:
+          type: string
+          description: "The client the device signed in with; the grant serves only it and its session"
+        deviceId:
+          type: string
+        provider:
+          type: string
+        integration:
+          type: string
+        identity:
+          type: boolean
+          description: "Whether the device reports a stable provider identity (the digest itself is never returned)"
+        status:
+          type: string
+          enum:
+            - pending
+            - active
+            - denied
+            - revoked
+            - expired
+        bindingId:
+          description: "The binding it writes for, once approved"
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          description: "RFC 3339 UTC timestamp"
+        expiresAt:
+          type: string
+          description: "When an undecided pairing expires"
+        decidedAt:
+          anyOf:
+            - type: string
+              description: "RFC 3339 UTC timestamp"
+            - type: "null"
+        revokedAt:
+          anyOf:
+            - type: string
+              description: "RFC 3339 UTC timestamp"
+            - type: "null"
+        lastSeenAt:
+          anyOf:
+            - type: string
+              description: "RFC 3339 UTC timestamp"
+            - type: "null"
+          description: "When the device last polled or submitted"
+      required:
+        - id
+        - clientId
+        - deviceId
+        - provider
+        - integration
+        - identity
+        - status
+        - bindingId
+        - createdAt
+        - expiresAt
+        - decidedAt
+        - revokedAt
+        - lastSeenAt
+      additionalProperties: false
+      description: "A device pairing and the write-only grant it becomes once the owner approves it"
+    DeviceGrantList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/DeviceGrantView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    DeviceStatusView:
+      type: object
+      properties:
+        grant:
+          "$ref": "#/components/schemas/DeviceGrantView"
+        binding:
+          anyOf:
+            - type: object
+              properties:
+                id:
+                  type: string
+                status:
+                  type: string
+                  enum:
+                    - pending
+                    - linked
+                    - unlinked
+                generation:
+                  type: integer
+                  description: "Name it with every submission (`?generation=`)"
+                lastStatus:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - ok
+                        - partial
+                        - unknown
+                        - unsupported
+                        - error
+                    - type: "null"
+                lastObservedAt:
+                  anyOf:
+                    - type: string
+                      description: "RFC 3339 UTC timestamp"
+                    - type: "null"
+                lastReceivedAt:
+                  anyOf:
+                    - type: string
+                      description: "RFC 3339 UTC timestamp"
+                    - type: "null"
+              required:
+                - id
+                - status
+                - generation
+                - lastStatus
+                - lastObservedAt
+                - lastReceivedAt
+              additionalProperties: false
+            - type: "null"
+          description: "The grant's binding once active; never the account, its figures or the identity digest"
+        refresh:
+          anyOf:
+            - type: object
+              properties:
+                requestId:
+                  type: string
+                requestedAt:
+                  type: string
+                  description: "RFC 3339 UTC timestamp"
+                expiresAt:
+                  type: string
+                  description: "RFC 3339 UTC timestamp"
+              required:
+                - requestId
+                - requestedAt
+                - expiresAt
+              additionalProperties: false
+            - type: "null"
+          description: "An open refresh request this device has not answered: observe now and submit a snapshot"
+        pollAfterSeconds:
+          type: integer
+          description: "When to poll this status again"
+        serverTime:
+          type: string
+          description: "The gateway's clock, to correct the device's"
+      required:
+        - grant
+        - binding
+        - refresh
+        - pollAfterSeconds
+        - serverTime
+      additionalProperties: false
+      description: "What a device reads about its own grant (outbound polling; the gateway never connects to a device)"
+    DeviceSubmissionResult:
+      type: object
+      properties:
+        accepted:
+          type: boolean
+          description: "False for a retry of the observation already stored"
+        duplicate:
+          type: boolean
+        bindingId:
+          type: string
+        generation:
+          type: integer
+        status:
+          type: string
+          enum:
+            - ok
+            - partial
+            - unknown
+            - unsupported
+            - error
+        observedAt:
+          type: string
+          description: "RFC 3339 UTC timestamp"
+        receivedAt:
+          type: string
+          description: "RFC 3339 UTC timestamp"
+      required:
+        - accepted
+        - duplicate
+        - bindingId
+        - generation
+        - status
+        - observedAt
+        - receivedAt
       additionalProperties: false
     EventDeliveryView:
       type: object
@@ -19890,6 +20882,119 @@ components:
         - url
         - types
       additionalProperties: false
+    PairDeviceRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: "The device's own stable, opaque id (`[A-Za-z0-9_-]`, at most 128): never a host name, user or path"
+        provider:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+          description: "Provider slug, as in the snapshot"
+        integration:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+          description: "Integration slug the device reads the provider through"
+        accountKey:
+          anyOf:
+            - type: string
+              maxLength: 64
+            - type: "null"
+          description: "The device's keyed digest of the provider's stable account id (`akd1_...`), or null when it has none"
+      required:
+        - deviceId
+        - provider
+        - integration
+        - accountKey
+      additionalProperties: false
+    DevicePairingDecisionRequest:
+      type: object
+      properties:
+        approve:
+          type: boolean
+        accountId:
+          description: "The account to link the device's binding to; required when the device reports no stable identity"
+          anyOf:
+            - type: string
+              pattern: "^[A-Za-z0-9_-]{1,128}$"
+            - type: "null"
+      required:
+        - approve
+      additionalProperties: false
+    DeviceRegistrationRequest:
+      type: object
+      properties:
+        integration:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+        accountKey:
+          anyOf:
+            - type: string
+              maxLength: 64
+            - type: "null"
+      required:
+        - integration
+        - accountKey
+      additionalProperties: false
+    SubscriptionSnapshotDocument:
+      type: object
+      properties:
+        schemaVersion:
+          type: string
+          const: subscriptions/v1
+        provider:
+          type: string
+        plan:
+          type:
+            - string
+            - "null"
+        accountKey:
+          type:
+            - string
+            - "null"
+        source:
+          type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - device
+                - gateway
+            integration:
+              type: string
+          required:
+            - kind
+            - integration
+        observedAt:
+          type: string
+        status:
+          type: string
+          enum:
+            - ok
+            - partial
+            - unknown
+            - unsupported
+            - error
+        pools:
+          maxItems: 32
+          type: array
+          items:
+            type: object
+            propertyNames:
+              type: string
+            additionalProperties: {}
+      required:
+        - schemaVersion
+        - provider
+        - plan
+        - accountKey
+        - source
+        - observedAt
+        - status
+        - pools
+      description: "A `subscriptions/v1` snapshot, at most 16384 bytes of UTF-8 JSON. The hand-written validator and the fixtures under docs/conformance/subscriptions/v1 are the contract; a refusal answers 400 `invalid_snapshot` with `snapshotError` {code, pointer}"
     NewProfileRequest:
       type: object
       properties:

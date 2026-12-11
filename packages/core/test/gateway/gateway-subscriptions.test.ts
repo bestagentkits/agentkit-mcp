@@ -13,7 +13,7 @@ import {
 } from '../../src/subscriptions/subscription-access.js';
 import { grantAccess, recordSnapshot, registerBinding } from '../../src/subscriptions/subscription-store.js';
 import { RESOURCE, rpc } from '../helpers.js';
-import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, type Payload, payload, SUBSCRIPTIONS_ON } from './gateway-harness.js';
 
 const OWNER = 'user-1';
 const T0 = Date.parse('2026-12-11T10:00:00Z');
@@ -89,7 +89,7 @@ const consolePerson: Principal = {
 };
 
 async function setup(
-  env: Record<string, string> = { SUBSCRIPTIONS_ENABLED: 'true' },
+  env: Record<string, string> = { ...SUBSCRIPTIONS_ON },
   refresh?: SubscriptionRefreshPort,
 ) {
   const clock = { now: T0 + 5 * MINUTE };
@@ -367,7 +367,7 @@ describe('subscription tools: refresh', () => {
       },
     };
     let broken = '';
-    const h = await setup({ SUBSCRIPTIONS_ENABLED: 'true' }, port);
+    const h = await setup({ ...SUBSCRIPTIONS_ON }, port);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const mine = await reportedAccount(h.db, 'one');
     broken = await reportedAccount(h.db, 'two');

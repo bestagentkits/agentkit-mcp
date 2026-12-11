@@ -115,15 +115,17 @@ export const ENTERPRISE_PRINCIPAL_SCOPES: readonly string[] = [SCOPES.skillsRead
 /**
  * Scopes only a person acting directly may exercise. `observability:read` shows the person's whole
  * audit trail across every client, `observability:tenant` an organization's activity across its
- * members and `observability:operator` the instance's aggregates, and `subscriptions:manage`
- * decides who may see the person's subscription quota, so a delegated actor (an agent acting for the
- * person) gets none of them; a service or enterprise principal never does either, by the lists above.
+ * members and `observability:operator` the instance's aggregates, `subscriptions:manage` decides who
+ * may see the person's subscription quota and `subscriptions:report` writes the figures of the
+ * person's own device, so a delegated actor (an agent acting for the person) gets none of them; a
+ * service or enterprise principal never does either, by the lists above.
  */
 export const PERSON_ONLY_SCOPES: readonly string[] = [
   SCOPES.observabilityRead,
   SCOPES.observabilityTenant,
   SCOPES.observabilityOperator,
   SCOPES.subscriptionsManage,
+  SCOPES.subscriptionsReport,
 ];
 
 /**

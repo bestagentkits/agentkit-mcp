@@ -178,6 +178,25 @@ export const API_ERROR_CODES = [
     'audit_unavailable',
     'internal_error',
     'unavailable',
+    // Subscription device pairing and ingestion.
+    'subscriptions_disabled',
+    'self_approval',
+    'too_many_pairings',
+    'expired',
+    'already_decided',
+    'account_required',
+    'account_mismatch',
+    'provider_mismatch',
+    'identity_mismatch',
+    'source_mismatch',
+    'device_not_linked',
+    'device_grant_inactive',
+    'invalid_snapshot',
+    'snapshot_too_old',
+    'clock_skew',
+    'stale_snapshot',
+    'generation_mismatch',
+    'conflict',
   ]),
 ].sort();
 
@@ -892,4 +911,73 @@ export const EmaTokenError = z
   })
   .describe(
     'RFC 6749 section 5.2 token error; the description never says which check failed. Rate limiting answers HTTP 429 with Retry-After and invalid_request',
+  );
+
+const isoTime = () => z.string().describe('RFC 3339 UTC timestamp');
+
+/** A device grant: a person-approved, write-only permission for one device session to report one binding. */
+export const DeviceGrantView = z
+  .object({
+    id: z.string().describe('`sd_` and 128 random bits; also the pairing id'),
+    clientId: z.string().describe('The client the device signed in with; the grant serves only it and its session'),
+    deviceId: z.string(),
+    provider: z.string(),
+    integration: z.string(),
+    identity: z
+      .boolean()
+      .describe('Whether the device reports a stable provider identity (the digest itself is never returned)'),
+    status: z.enum(['pending', 'active', 'denied', 'revoked', 'expired']),
+    bindingId: z.string().nullable().describe('The binding it writes for, once approved'),
+    createdAt: isoTime(),
+    expiresAt: isoTime().describe('When an undecided pairing expires'),
+    decidedAt: isoTime().nullable(),
+    revokedAt: isoTime().nullable(),
+    lastSeenAt: isoTime().nullable().describe('When the device last polled or submitted'),
+  })
+  .describe('A device pairing and the write-only grant it becomes once the owner approves it');
+export const DeviceGrantList = z.object({ items: z.array(DeviceGrantView), nextOffset: nextOffset() });
+export const DeviceStatusView = z
+  .object({
+    grant: DeviceGrantView,
+    binding: z
+      .object({
+        id: z.string(),
+        status: z.enum(['pending', 'linked', 'unlinked']),
+        generation: z.number().int().describe('Name it with every submission (`?generation=`)'),
+        lastStatus: z.enum(['ok', 'partial', 'unknown', 'unsupported', 'error']).nullable(),
+        lastObservedAt: isoTime().nullable(),
+        lastReceivedAt: isoTime().nullable(),
+      })
+      .nullable()
+      .describe("The grant's binding once active; never the account, its figures or the identity digest"),
+    refresh: z
+      .object({ requestId: z.string(), requestedAt: isoTime(), expiresAt: isoTime() })
+      .nullable()
+      .describe('An open refresh request this device has not answered: observe now and submit a snapshot'),
+    pollAfterSeconds: z.number().int().describe('When to poll this status again'),
+    serverTime: isoTime().describe("The gateway's clock, to correct the device's"),
+  })
+  .describe('What a device reads about its own grant (outbound polling; the gateway never connects to a device)');
+export const DeviceSubmissionResult = z.object({
+  accepted: z.boolean().describe('False for a retry of the observation already stored'),
+  duplicate: z.boolean(),
+  bindingId: z.string(),
+  generation: z.number().int(),
+  status: z.enum(['ok', 'partial', 'unknown', 'unsupported', 'error']),
+  observedAt: isoTime(),
+  receivedAt: isoTime(),
+});
+export const SubscriptionSnapshotDocument = z
+  .object({
+    schemaVersion: z.literal('subscriptions/v1'),
+    provider: z.string(),
+    plan: z.string().nullable(),
+    accountKey: z.string().nullable(),
+    source: z.object({ kind: z.enum(['device', 'gateway']), integration: z.string() }),
+    observedAt: z.string(),
+    status: z.enum(['ok', 'partial', 'unknown', 'unsupported', 'error']),
+    pools: z.array(z.record(z.string(), z.unknown())).max(32),
+  })
+  .describe(
+    'A `subscriptions/v1` snapshot, at most 16384 bytes of UTF-8 JSON. The hand-written validator and the fixtures under docs/conformance/subscriptions/v1 are the contract; a refusal answers 400 `invalid_snapshot` with `snapshotError` {code, pointer}',
   );

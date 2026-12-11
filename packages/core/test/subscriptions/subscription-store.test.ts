@@ -106,9 +106,11 @@ describe('migration 0029_subscriptions', () => {
     expect(results.map((row) => row.name)).toEqual([
       'subscription_accounts',
       'subscription_bindings',
+      'subscription_device_grants',
       'subscription_grants',
       'subscription_intents',
       'subscription_pools',
+      'subscription_refresh_requests',
       'subscription_window_samples',
     ]);
   });

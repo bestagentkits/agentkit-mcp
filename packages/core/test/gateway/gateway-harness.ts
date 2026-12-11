@@ -14,6 +14,20 @@ import {
 } from '../upstream/fake-upstream.js';
 
 export const KEYRING = JSON.stringify({ k1: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))) });
+
+/** The console client the subscription decisions are pinned to in tests. */
+export const CONSOLE_CLIENT_ID = 'console';
+
+/**
+ * The environment that turns subscriptions on: the flag and the pinned decider client it needs
+ * (`CONSOLE_OAUTH_CLIENT_ID`, which needs the console and its keyring).
+ */
+export const SUBSCRIPTIONS_ON = {
+  SUBSCRIPTIONS_ENABLED: 'true',
+  CONSOLE_ENABLED: 'true',
+  CONSOLE_OAUTH_CLIENT_ID: CONSOLE_CLIENT_ID,
+  DATA_ENCRYPTION_KEYS: KEYRING,
+} as const;
 export const CREDENTIAL = { type: 'api_key', headers: { [API_KEY_HEADER]: API_KEY } };
 const OBJECT = { type: 'object' as const, properties: { text: { type: 'string' } } };
 

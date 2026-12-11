@@ -1166,6 +1166,54 @@ export const MIGRATIONS: readonly Migration[] = [
         ON subscription_grants (owner, account_id, client_id, session_id, access) WHERE revoked_at IS NULL`,
     ],
   },
+  {
+    id: '0032_subscription_devices',
+    // Device pairing and bounded refresh for subscription quota (ADR 0027, #76). A device grant is a
+    // person-approved, write-only permission for one signed-in device session (owner, client and
+    // session, the token's grant id or `''`) to submit snapshots for one binding: `pending` until the
+    // owner decides it from a trusted surface before `expires_at`, then `active`, `denied` or
+    // `revoked`; `decision_token` names the decision that activated it and guards its audit record,
+    // `last_submit_at` paces submissions and `last_seen_at` tells refresh whether the device polls.
+    // A refresh request is one row per account: the open request devices pull (outbound only, the
+    // gateway never connects to a device), with its expiry, the consecutive requests no device
+    // answered (`misses`) and when the next may be made. Keyed by owner, written only behind
+    // `SUBSCRIPTIONS_ENABLED` and never on the scheduled path. Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_device_grants (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        session_id TEXT NOT NULL DEFAULT '',
+        device_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        integration TEXT NOT NULL,
+        identity_key TEXT,
+        binding_id TEXT,
+        status TEXT NOT NULL,
+        decision_token TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        revoked_at INTEGER,
+        last_seen_at INTEGER,
+        last_submit_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS subscription_device_grants_binding
+        ON subscription_device_grants (owner, binding_id) WHERE binding_id IS NOT NULL`,
+      'CREATE INDEX IF NOT EXISTS subscription_device_grants_status ON subscription_device_grants (owner, status, expires_at)',
+      `CREATE TABLE IF NOT EXISTS subscription_refresh_requests (
+        owner TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        requested_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        misses INTEGER NOT NULL DEFAULT 0,
+        next_allowed_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, account_id)
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
