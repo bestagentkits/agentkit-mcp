@@ -93,9 +93,22 @@ export interface Migration {
   /**
    * Added after `statements`, each only when its table exists and lacks it. A table the statements
    * create already has these columns, so a fresh database and an earlier shape end up the same.
+   *
+   * The runner reads the live columns once, before the first pending migration, and predicts the
+   * rest from `statements` (see `columnPlan`). That prediction holds only while every table named
+   * here follows these rules, which a test over `MIGRATIONS` enforces:
+   * - it is created by an unquoted, non-TEMP `CREATE TABLE [IF NOT EXISTS] name` at the start of a
+   *   `statements` entry of this migration or an earlier one (or it already exists), never in `after`;
+   * - no `CREATE` of it in an earlier migration already has a column listed here, or a new database
+   *   would add that column twice and fail;
+   * - it is never dropped, renamed or rebuilt, which would leave the prediction stale.
+   * A table created any other way is predicted absent, and its additions are skipped without error.
    */
   columns?: ColumnAddition[];
-  /** Applied last, after the column additions (for example indexes on added columns). Idempotent. */
+  /**
+   * Applied last, after the column additions (for example indexes on added columns). Idempotent.
+   * Never creates, drops or renames a table that any migration's `columns` names.
+   */
   after?: string[];
 }
 
@@ -1377,7 +1390,8 @@ async function columnPlan(
       const missing: ColumnAddition[] = [];
       for (const addition of migration.columns ?? []) {
         const known = columns.get(addition.table);
-        // Absent, and created by this migration with every column (or by none, as before).
+        // Absent before this run and created by this migration, whose CREATE already has the column.
+        // A table no tracked CREATE makes is skipped too; the `Migration.columns` rules rule that out.
         if (!known || known.has(addition.column)) continue;
         missing.push(addition);
         known.add(addition.column);
