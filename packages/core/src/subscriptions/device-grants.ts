@@ -1,7 +1,7 @@
 import { durableCommit } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { SCOPES } from '../auth/scopes.js';
-import { batchChanges, plainCommit, type SqlDatabase } from '../store/sql.js';
+import { batchChanges, type SqlDatabase, type SqlStatement } from '../store/sql.js';
 import { DEVICE_POLL_SECONDS, type RefreshDirective, refreshDirective } from './refresh.js';
 import {
   ACCOUNT_KEY,
@@ -24,14 +24,14 @@ import {
   sessionOf,
 } from './subscription-access.js';
 import {
-  accountForIdentity,
   type BindingStatus,
-  linkBinding,
+  type ChangeCondition,
   newSubscriptionId,
   type Page,
+  planDeviceLink,
   recordSnapshot,
   registerBinding,
-  unlinkBinding,
+  unlinkStatements,
 } from './subscription-store.js';
 
 /**
@@ -39,10 +39,10 @@ import {
  * ([ADR 0027](../../../../docs/adr/0027-subscriptions-v1-and-quota-storage.md#device-pairing-ingestion-and-refresh-76)).
  *
  * A device reuses its signed-in identity: the person's own token on that device (a `user`
- * principal with `subscriptions:manage`, for example the `ak` CLI's session). It asks to pair one
- * provider integration; the owner approves the pairing on a trusted surface under the same rules as
- * consent intents (a person holding `subscriptions:manage` and no quota or invoke scope, from
- * another client, one of the pinned decider clients when set). Approving registers and links the
+ * principal with `subscriptions:report`, the `ak` CLI's session). It asks to pair one provider
+ * integration; the owner approves the pairing on a trusted surface under the same rules as consent
+ * intents (a person holding `subscriptions:manage` and no quota, report or invoke scope, from
+ * another client, the pinned decider client). Approving registers and links the
  * device's binding and activates a **write-only device grant**: bound to the owner, the requesting
  * client and session (the token's grant id), and one binding. It lets that session submit
  * snapshots for that binding, read the binding's own status and the refresh it should answer, move
@@ -92,7 +92,6 @@ export type DeviceAccessError =
   | 'clock_skew'
   | 'stale_snapshot'
   | 'generation_mismatch'
-  | 'binding_not_linked'
   | 'source_mismatch';
 
 export type DeviceResult<T> =
@@ -236,15 +235,35 @@ async function refuseDevice<T>(
   return denial;
 }
 
+/**
+ * Record the refusal of an unknown or inactive device grant, which a caller can repeat at will with
+ * any id, only as often as {@link SubscriptionAccessContext.firstRefusal} allows (once per caller,
+ * refusal and minute on the gateway), so a token cannot flood the audit trail with them.
+ */
+async function refuseUnknown(
+  ctx: SubscriptionAccessContext,
+  principal: Principal,
+  action: string,
+  denial: DeviceDenial,
+  target: string,
+): Promise<DeviceDenial> {
+  if (ctx.firstRefusal && !(await ctx.firstRefusal(principal, `${action}.${denial.error}`))) return denial;
+  return (await refuseDevice(ctx, principal, action, denial, target)) as DeviceDenial;
+}
+
 const fail = (error: DeviceAccessError, extra: Omit<DeviceDenial, 'ok' | 'error'> = {}): DeviceDenial => ({
   ok: false,
   error,
   ...extra,
 });
 
-/** The gate of a device's own calls: the feature is on, a person signed in directly, with `subscriptions:manage`. */
+/**
+ * The gate of a device's own calls: the feature is on, a person signed in directly, with
+ * `subscriptions:report`. Never `subscriptions:manage`: the device's token runs where coding agents
+ * run, so it must never be a decider's token too (a decider must not hold `subscriptions:report`).
+ */
 function deviceGate(ctx: SubscriptionAccessContext, principal: Principal | undefined): Denial | null {
-  return gate(ctx, principal, [SCOPES.subscriptionsManage], true);
+  return gate(ctx, principal, [SCOPES.subscriptionsReport], true);
 }
 
 /** The device's own grant: the owner's, asked for by this client in this session; null otherwise. */
@@ -365,7 +384,7 @@ export async function getDeviceStatus(
   const denied = deviceGate(ctx, principal);
   if (denied || !principal) return refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'));
   const row = await ownGrant(ctx, principal, grantId);
-  if (!row) return refuseDevice(ctx, principal, action, fail('not_found'), grantId);
+  if (!row) return refuseUnknown(ctx, principal, action, fail('not_found'), grantId);
   return { ok: true, value: await statusFor(ctx, principal.subject, row, true) };
 }
 
@@ -439,18 +458,20 @@ async function activeGrant(
     return (await refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'))) as DeviceDenial;
   }
   const row = await ownGrant(ctx, principal, grantId);
-  if (!row) return (await refuseDevice(ctx, principal, action, fail('not_found'), grantId)) as DeviceDenial;
+  if (!row) return refuseUnknown(ctx, principal, action, fail('not_found'), grantId);
   if (statusOf(row, ctx.now()) !== 'active' || row.binding_id === null) {
-    return (await refuseDevice(ctx, principal, action, fail('device_grant_inactive'), grantId)) as DeviceDenial;
+    return refuseUnknown(ctx, principal, action, fail('device_grant_inactive'), grantId);
   }
   return { ok: true, row: row as GrantRow & { binding_id: string }, principal };
 }
 
 /**
  * A device submits one serialized `subscriptions/v1` snapshot for its grant's binding at
- * `generation`. Paced to one submission per {@link MIN_SUBMIT_INTERVAL_SECONDS}; the body is parsed
- * here (16 KiB at most, the validator refuses more), then the store applies every binding check
- * (link, generation, provider, source, identity, clock skew, newer than the last).
+ * `generation`. The body is parsed first (16 KiB at most, the validator refuses more); a retry of the
+ * exact observation the binding stored answers `duplicate` at once, even within the pacing interval,
+ * so a device that lost the first answer can stop. Anything else is paced to one submission per
+ * {@link MIN_SUBMIT_INTERVAL_SECONDS} before it is refused or stored, and the store applies every
+ * binding check (link, generation, provider, source, identity, clock skew, newer than the last).
  */
 export async function submitDeviceSnapshot(
   ctx: SubscriptionAccessContext,
@@ -465,6 +486,57 @@ export async function submitDeviceSnapshot(
   const { row, principal: caller } = active;
   const owner = caller.subject;
   const now = ctx.now();
+  const serverTime = iso(now);
+  let snapshot: ReturnType<typeof parseSnapshot> | null = null;
+  let invalid: SubscriptionSnapshotError | null = null;
+  try {
+    snapshot = parseSnapshot(body);
+  } catch (error) {
+    if (!(error instanceof SubscriptionSnapshotError)) throw error;
+    invalid = error;
+  }
+  const current = await ctx.db
+    .prepare(
+      `SELECT status, generation, provider, source_kind, integration, identity_key, last_observed_at
+       FROM subscription_bindings WHERE owner = ? AND id = ?`,
+    )
+    .bind(owner, row.binding_id)
+    .first<{
+      status: BindingStatus;
+      generation: number;
+      provider: string;
+      source_kind: string;
+      integration: string;
+      identity_key: string | null;
+      last_observed_at: number | null;
+    }>();
+  const observedAt = snapshot ? Date.parse(snapshot.observedAt) : Number.NaN;
+  const accepted = (duplicate: boolean, value: NonNullable<typeof snapshot>): DeviceResult<SubmissionResult> => ({
+    ok: true,
+    value: {
+      accepted: !duplicate,
+      duplicate,
+      bindingId: row.binding_id,
+      generation,
+      status: value.status,
+      observedAt: iso(observedAt),
+      receivedAt: serverTime,
+    },
+  });
+  // A retry of the observation already stored, for the same binding state and reporter, is answered
+  // as done before the pacing, and changes nothing.
+  if (
+    snapshot &&
+    current?.status === 'linked' &&
+    current.generation === generation &&
+    current.last_observed_at === observedAt &&
+    current.provider === snapshot.provider &&
+    current.source_kind === snapshot.source.kind &&
+    current.integration === snapshot.source.integration &&
+    current.identity_key === snapshot.accountKey
+  ) {
+    return accepted(true, snapshot);
+  }
   const paced = await ctx.db
     .prepare(
       `UPDATE subscription_device_grants SET last_submit_at = ?, last_seen_at = ?
@@ -476,12 +548,8 @@ export async function submitDeviceSnapshot(
     const wait = (row.last_submit_at ?? now) + MIN_SUBMIT_INTERVAL_SECONDS * 1000 - now;
     return fail('rate_limited', { retryAfter: Math.max(1, Math.ceil(wait / 1000)) });
   }
-  const serverTime = iso(now);
-  let snapshot: ReturnType<typeof parseSnapshot>;
-  try {
-    snapshot = parseSnapshot(body);
-  } catch (error) {
-    if (!(error instanceof SubscriptionSnapshotError)) throw error;
+  if (!snapshot) {
+    const error = invalid as SubscriptionSnapshotError;
     return refuseDevice(
       ctx,
       caller,
@@ -490,45 +558,11 @@ export async function submitDeviceSnapshot(
       row.binding_id,
     );
   }
-  const observedAt = Date.parse(snapshot.observedAt);
   if (observedAt < now - MAX_SNAPSHOT_AGE_SECONDS * 1000) {
     return refuseDevice(ctx, caller, action, fail('snapshot_too_old', { serverTime }), row.binding_id);
   }
   const recorded = await recordSnapshot(ctx.db, owner, row.binding_id, generation, snapshot, now);
-  if (recorded.ok) {
-    return {
-      ok: true,
-      value: {
-        accepted: true,
-        duplicate: false,
-        bindingId: row.binding_id,
-        generation,
-        status: snapshot.status,
-        observedAt: iso(observedAt),
-        receivedAt: serverTime,
-      },
-    };
-  }
-  const current = await ctx.db
-    .prepare('SELECT generation, last_observed_at FROM subscription_bindings WHERE owner = ? AND id = ?')
-    .bind(owner, row.binding_id)
-    .first<{ generation: number; last_observed_at: number | null }>();
-  // A retry of the observation already stored is answered as done, so a device that lost the first
-  // answer can stop retrying.
-  if (recorded.error === 'stale' && current?.generation === generation && current.last_observed_at === observedAt) {
-    return {
-      ok: true,
-      value: {
-        accepted: false,
-        duplicate: true,
-        bindingId: row.binding_id,
-        generation,
-        status: snapshot.status,
-        observedAt: iso(observedAt),
-        receivedAt: serverTime,
-      },
-    };
-  }
+  if (recorded.ok) return accepted(false, snapshot);
   const denial: DeviceDenial =
     recorded.error === 'stale'
       ? fail('stale_snapshot')
@@ -537,7 +571,7 @@ export async function submitDeviceSnapshot(
         : recorded.error === 'generation_mismatch'
           ? fail('generation_mismatch', current ? { generation: current.generation } : {})
           : recorded.error === 'not_linked'
-            ? fail('binding_not_linked')
+            ? fail('device_not_linked')
             : recorded.error === 'not_found'
               ? fail('device_grant_inactive')
               : fail(recorded.error);
@@ -588,7 +622,8 @@ export async function updateDeviceRegistration(
 
 /**
  * The device gives its grant up (`ak subscriptions disconnect`): the grant is revoked and its
- * binding unlinked, so the device's samples go and a late write is refused. The owner links the
+ * binding unlinked in one batch with their durable audit record, so the device's samples go, a late
+ * write is refused and a failed call changes nothing (a retry does it all). The owner links the
  * binding again by approving a new pairing.
  */
 export async function revokeOwnDeviceGrant(
@@ -600,30 +635,30 @@ export async function revokeOwnDeviceGrant(
   const denied = deviceGate(ctx, principal);
   if (denied || !principal) return refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'));
   const row = await ownGrant(ctx, principal, grantId);
-  if (!row) return refuseDevice(ctx, principal, action, fail('not_found'), grantId);
-  const revoked = await revokeRow(ctx, principal, row, action);
-  if (revoked && row.status === 'active' && row.binding_id !== null) {
-    await unlinkBinding(ctx.db, principal.subject, row.binding_id, ctx.now(), {
-      commit: durableCommit(ctx.db, ctx.audit, principal, {
-        action: 'gateway.subscription.binding.unlink',
-        outcome: 'success',
-        target: row.binding_id,
-      }),
-    });
-  }
+  if (!row) return refuseUnknown(ctx, principal, action, fail('not_found'), grantId);
+  await revokeRow(ctx, principal, row, action, row.status === 'active' ? row.binding_id : null);
   return { ok: true, value: { revoked: true } };
 }
 
-/** Revoke a pending or active grant with its durable audit record; true when this call revoked it. */
+/**
+ * Revoke a pending or active grant with its durable audit record, and unlink `unlink` (the grant's
+ * own binding) in the same batch; true when this call revoked it.
+ */
 async function revokeRow(
   ctx: SubscriptionAccessContext,
   principal: Principal,
   row: GrantRow,
   action: string,
+  unlink: string | null = null,
 ): Promise<boolean> {
   if (row.status !== 'pending' && row.status !== 'active') return false;
   const owner = principal.subject;
+  const now = ctx.now();
   const token = crypto.randomUUID();
+  const revoked: ChangeCondition = {
+    sql: 'EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND id = ? AND decision_token = ?)',
+    params: [owner, row.id, token],
+  };
   const results = await durableCommit(ctx.db, ctx.audit, principal, {
     action: `gateway.subscription.${action}`,
     outcome: 'success',
@@ -635,14 +670,12 @@ async function revokeRow(
           `UPDATE subscription_device_grants SET status = 'revoked', revoked_at = ?, decision_token = ?
            WHERE owner = ? AND id = ? AND status IN ('pending', 'active')`,
         )
-        .bind(ctx.now(), token, owner, row.id),
+        .bind(now, token, owner, row.id),
+      ...(unlink === null ? [] : unlinkStatements(ctx.db, owner, unlink, now, revoked)),
     ],
     {
-      detail: { bindingId: row.binding_id, previous: row.status },
-      guard: {
-        sql: 'EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND id = ? AND decision_token = ?)',
-        params: [owner, row.id, token],
-      },
+      detail: { bindingId: row.binding_id, previous: row.status, unlink: unlink !== null },
+      guard: revoked,
       applied: (batch) => batchChanges(batch[0]) > 0,
     },
   );
@@ -697,10 +730,12 @@ export async function reviewDevicePairing(
 /**
  * The owner approves or denies a pairing, once, before it expires, on the trusted decision surface
  * (the same gate as consent intents; never the client that asked). Approving registers the device's
- * binding and links it: to `accountId` when given, else to the account of the device's stable
- * identity; a device without one needs `accountId` (`account_required`). The activation commits
- * with its durable audit record, only while the pairing is still pending and the binding linked,
- * and revokes any earlier active grant of the same binding, so a binding has one writer.
+ * binding and links it: to `accountId` when given, else to the account it is linked to or the
+ * account of the device's stable identity (created on first sight); a device without either needs
+ * `accountId` (`account_required`). The registration, the link, the account creation and the
+ * activation commit in one batch with their durable audit record, only while the pairing is still
+ * pending and the binding as it was read; the batch revokes any earlier active grant of the same
+ * binding, so a binding has one writer.
  */
 export async function decideDevicePairing(
   ctx: SubscriptionAccessContext,
@@ -722,9 +757,18 @@ export async function decideDevicePairing(
   const accountId = decision.accountId ?? null;
   if (accountId !== null && !OPAQUE_REF.test(accountId)) return fail('invalid_request', { field: 'accountId' });
 
-  let bindingId: string | null = null;
+  const token = crypto.randomUUID();
+  const decided: ChangeCondition = {
+    sql: 'EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND id = ? AND decision_token = ?)',
+    params: [owner, grantId, token],
+  };
+  let statements: SqlStatement[];
+  let detail: Record<string, string | number | boolean | null> = { bindingId: null };
   if (decision.approve) {
-    let binding = await registerBinding(
+    // Planned first and committed with the activation, in one batch guarded by it: a pairing that a
+    // concurrent deny, revoke or expiry closed, or a binding that changed since it was read, leaves
+    // the binding, the account and the grant exactly as they were.
+    const plan = await planDeviceLink(
       ctx.db,
       owner,
       {
@@ -734,70 +778,49 @@ export async function decideDevicePairing(
         sourceKind: 'device',
         identityKey: row.identity_key,
       },
+      accountId,
       now,
     );
-    // The owner's approval is the owner's decision to let this device report again, so a binding the
-    // owner unlinked earlier is linked to the chosen account or the account of its identity.
-    const target =
-      accountId ??
-      (binding.status === 'linked'
-        ? binding.accountId
-        : row.identity_key !== null
-          ? await accountForIdentity(ctx.db, owner, row.provider, row.identity_key, now, plainCommit(ctx.db))
-          : null);
-    if (target === null) return refuseDevice(ctx, decider, action, fail('account_required'), grantId);
-    if (binding.status !== 'linked' || binding.accountId !== target) {
-      const linked = await linkBinding(ctx.db, owner, binding.id, target, now, {
-        commit: durableCommit(ctx.db, ctx.audit, decider, {
-          action: 'gateway.subscription.binding.link',
-          outcome: 'success',
-          target: binding.id,
-        }),
-      });
-      if (!linked.ok) return refuseDevice(ctx, decider, action, fail(linked.error), grantId);
-      binding = linked.binding;
-    }
-    bindingId = binding.id;
+    if (!plan.ok) return refuseDevice(ctx, decider, action, fail(plan.error), grantId);
+    detail = {
+      bindingId: plan.bindingId,
+      accountId: plan.accountId,
+      accountCreated: plan.accountCreated,
+      linked: plan.changes,
+    };
+    statements = [
+      ctx.db
+        .prepare(
+          `UPDATE subscription_device_grants SET status = 'active', binding_id = ?, decision_token = ?, decided_at = ?
+           WHERE owner = ? AND id = ? AND status = 'pending' AND expires_at > ? AND ${plan.precondition.sql}`,
+        )
+        .bind(plan.bindingId, token, now, owner, grantId, now, ...plan.precondition.params),
+      // One writer per binding: an earlier active grant of it is revoked.
+      ctx.db
+        .prepare(
+          `UPDATE subscription_device_grants SET status = 'revoked', revoked_at = ?
+           WHERE owner = ? AND binding_id = ? AND status = 'active' AND id <> ? AND ${decided.sql}`,
+        )
+        .bind(now, owner, plan.bindingId, grantId, ...decided.params),
+      ...plan.statements(decided),
+    ];
+  } else {
+    statements = [
+      ctx.db
+        .prepare(
+          `UPDATE subscription_device_grants SET status = 'denied', decision_token = ?, decided_at = ?
+           WHERE owner = ? AND id = ? AND status = 'pending' AND expires_at > ?`,
+        )
+        .bind(token, now, owner, grantId, now),
+    ];
   }
-
-  const token = crypto.randomUUID();
-  const decided = 'EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND id = ? AND decision_token = ?)';
-  const statements = decision.approve
-    ? [
-        ctx.db
-          .prepare(
-            `UPDATE subscription_device_grants SET status = 'active', binding_id = ?, decision_token = ?, decided_at = ?
-             WHERE owner = ? AND id = ? AND status = 'pending' AND expires_at > ?
-               AND EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND id = ? AND status = 'linked')`,
-          )
-          .bind(bindingId, token, now, owner, grantId, now, owner, bindingId),
-        ctx.db
-          .prepare(
-            `UPDATE subscription_device_grants SET status = 'revoked', revoked_at = ?
-             WHERE owner = ? AND binding_id = ? AND status = 'active' AND id <> ?
-               AND EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND id = ? AND decision_token = ?)`,
-          )
-          .bind(now, owner, bindingId, grantId, owner, grantId, token),
-      ]
-    : [
-        ctx.db
-          .prepare(
-            `UPDATE subscription_device_grants SET status = 'denied', decision_token = ?, decided_at = ?
-             WHERE owner = ? AND id = ? AND status = 'pending' AND expires_at > ?`,
-          )
-          .bind(token, now, owner, grantId, now),
-      ];
   const results = await durableCommit(ctx.db, ctx.audit, decider, {
     action: `gateway.subscription.${action}`,
     outcome: 'success',
     target: grantId,
   })(statements, {
-    detail: {
-      bindingId,
-      clientId: row.client_id,
-      provider: row.provider,
-    },
-    guard: { sql: decided, params: [owner, grantId, token] },
+    detail: { ...detail, clientId: row.client_id, provider: row.provider },
+    guard: decided,
     applied: (batch) => batchChanges(batch[0]) > 0,
   });
   if (batchChanges(results[0]) === 0) {

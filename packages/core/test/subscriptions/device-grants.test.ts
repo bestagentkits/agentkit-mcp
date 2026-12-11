@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sqlAuditSink } from '../../src/audit/audit.js';
+import { AuditWriteError, sqlAuditSink } from '../../src/audit/audit.js';
 import { effectiveScopes, type Principal, type PrincipalKind } from '../../src/auth/principal.js';
 import { SCOPES } from '../../src/auth/scopes.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
@@ -22,6 +22,7 @@ import {
 } from '../../src/subscriptions/device-grants.js';
 import {
   DEVICE_ONLINE_SECONDS,
+  openRefreshRequest,
   REFRESH_MAX_BACKOFF_SECONDS,
   REFRESH_MIN_INTERVAL_SECONDS,
   REFRESH_TTL_SECONDS,
@@ -29,7 +30,11 @@ import {
   requestRefresh,
 } from '../../src/subscriptions/refresh.js';
 import { ACCOUNT_KEY_PREFIX, MAX_CLOCK_SKEW_SECONDS, MAX_SNAPSHOT_BYTES } from '../../src/subscriptions/snapshot.js';
-import type { SubscriptionAccessContext } from '../../src/subscriptions/subscription-access.js';
+import {
+  decideAccessRequest,
+  requestAccess,
+  type SubscriptionAccessContext,
+} from '../../src/subscriptions/subscription-access.js';
 import {
   createAccount,
   getBinding,
@@ -67,9 +72,8 @@ function person(
   };
 }
 
-/** The owner signed in on a device with the `ak` CLI: subscriptions:manage among the CLI's scopes. */
-const device = (overrides: Partial<Principal> = {}) =>
-  person('ak-cli', [SCOPES.subscriptionsManage, SCOPES.mcpInvoke], overrides);
+/** The owner signed in on a device with the `ak` CLI: subscriptions:report alone, as the CLI asks for. */
+const device = (overrides: Partial<Principal> = {}) => person('ak-cli', [SCOPES.subscriptionsReport], overrides);
 /** The owner's trusted decision surface. */
 const consoleUser = (overrides: Partial<Principal> = {}) =>
   person('console-client', [SCOPES.subscriptionsManage, SCOPES.mcpManage], overrides);
@@ -174,7 +178,7 @@ describe('device pairing', () => {
     expect(audit?.n).toBe(0);
   });
 
-  it('is asked for only by a person signed in directly with subscriptions:manage, and validates every field', async () => {
+  it('is asked for only by a person signed in directly with subscriptions:report, and validates every field', async () => {
     const { ctx } = await setup();
     const input = { deviceId: 'dev-a', provider: 'codex', integration: 'codex_app_server', accountKey: KEY_A };
     expect(await requestDevicePairing(ctx, device({ kind: 'delegated', actors: ['bot'] }), input)).toMatchObject({
@@ -185,7 +189,12 @@ describe('device pairing', () => {
     });
     expect(await requestDevicePairing(ctx, agent(), input)).toMatchObject({
       error: 'insufficient_scope',
-      scopes: [SCOPES.subscriptionsManage],
+      scopes: [SCOPES.subscriptionsReport],
+    });
+    // A decider's token (subscriptions:manage) is not a device's.
+    expect(await requestDevicePairing(ctx, consoleUser(), input)).toMatchObject({
+      error: 'insufficient_scope',
+      scopes: [SCOPES.subscriptionsReport],
     });
     for (const [field, value] of [
       ['deviceId', 'host.example.com'],
@@ -247,9 +256,9 @@ describe('device pairing', () => {
     });
     if (!asked.ok) throw new Error('pairing refused');
     const id = asked.value.id;
-    // The device's own token holds mcp:invoke; a token holding quota scopes is an agent's.
+    // The device's own token (subscriptions:report) never decides; a token holding quota scopes is an agent's.
     expect(await decideDevicePairing(ctx, device(), id, { approve: true })).toMatchObject({
-      error: 'separation_of_duties',
+      error: 'insufficient_scope',
     });
     expect(await decideDevicePairing(ctx, agent(), id, { approve: true })).toMatchObject({
       error: 'insufficient_scope',
@@ -349,6 +358,145 @@ describe('device pairing', () => {
   });
 });
 
+describe('device and decider separation', () => {
+  /** A pending consent intent of the agent and a pending pairing of the device, in `ctx`. */
+  async function pendingDecisions(env: Ctx) {
+    const account = await createAccount(env.db, OWNER, { provider: 'codex', alias: 'Work' }, T0);
+    const intent = await requestAccess(env.ctx, agent(), {
+      kind: 'grant',
+      provider: 'codex',
+      accountId: account.id,
+      access: ['read'],
+    });
+    const pairing = await requestDevicePairing(env.ctx, device(), {
+      deviceId: 'dev-a',
+      provider: 'codex',
+      integration: 'codex_app_server',
+      accountKey: KEY_A,
+    });
+    if (!intent.ok || !pairing.ok) throw new Error('setup refused');
+    return { intentId: intent.value.id, pairingId: pairing.value.id };
+  }
+
+  for (const pinned of [false, true]) {
+    it(`never lets a device token approve consent or pairings (${pinned ? 'pinned' : 'unpinned'} decider client)`, async () => {
+      const env = await setup(true, pinned ? { deciderClientIds: ['console-client'] } : {});
+      const { intentId, pairingId } = await pendingDecisions(env);
+      // The `ak` CLI's token: subscriptions:report alone, no mcp:invoke.
+      expect(await decideAccessRequest(env.ctx, device(), intentId, { approve: true })).toMatchObject({
+        error: 'insufficient_scope',
+      });
+      expect(await decideDevicePairing(env.ctx, device(), pairingId, { approve: true })).toMatchObject({
+        error: 'insufficient_scope',
+      });
+      // A token of another client holding subscriptions:manage beside subscriptions:report is a device's
+      // token too, never a decider's.
+      const reporterManager = person('other-ui', [SCOPES.subscriptionsManage, SCOPES.subscriptionsReport]);
+      expect(await decideAccessRequest(env.ctx, reporterManager, intentId, { approve: true })).toMatchObject({
+        error: 'separation_of_duties',
+        scopes: [SCOPES.subscriptionsReport],
+      });
+      expect(await decideDevicePairing(env.ctx, reporterManager, pairingId, { approve: true })).toMatchObject({
+        error: 'separation_of_duties',
+        scopes: [SCOPES.subscriptionsReport],
+      });
+      expect(await revokeDevicePairing(env.ctx, reporterManager, pairingId)).toMatchObject({
+        error: 'separation_of_duties',
+      });
+      // Nothing was decided: the console still decides both.
+      expect((await decideAccessRequest(env.ctx, consoleUser(), intentId, { approve: true })).ok).toBe(true);
+      expect((await decideDevicePairing(env.ctx, consoleUser(), pairingId, { approve: true })).ok).toBe(true);
+    });
+  }
+});
+
+describe('pairing approval races', () => {
+  /** `db` whose next batch first runs `before`, as a concurrent change landing between read and commit. */
+  function racing(inner: SqlDatabase) {
+    const state: { before: (() => Promise<unknown>) | null } = { before: null };
+    const db: SqlDatabase = {
+      prepare: (sql) => inner.prepare(sql),
+      batch: async (list) => {
+        const before = state.before;
+        state.before = null;
+        if (before) await before();
+        return inner.batch(list);
+      },
+    };
+    return { db, state };
+  }
+
+  it('changes no binding or account when the activation loses to a concurrent deny, revoke or relink', async () => {
+    const base = await setup();
+    const { db, state } = racing(base.db);
+    const ctx: SubscriptionAccessContext = { ...base.ctx, db, audit: sqlAuditSink(db) };
+    const ask = async (deviceId: string, key: string | null) => {
+      const asked = await requestDevicePairing(ctx, device(), {
+        deviceId,
+        provider: 'codex',
+        integration: 'codex_app_server',
+        accountKey: key,
+      });
+      if (!asked.ok) throw new Error('pairing refused');
+      return asked.value.id;
+    };
+
+    // A first sight: the deny lands first, so no binding and no account are created.
+    const first = await ask('dev-a', KEY_A);
+    state.before = () =>
+      base.db.prepare("UPDATE subscription_device_grants SET status = 'denied' WHERE id = ?").bind(first).run();
+    expect(await decideDevicePairing(ctx, consoleUser(), first, { approve: true })).toMatchObject({
+      error: 'already_decided',
+    });
+    const count = async (table: string) =>
+      (await base.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())?.n;
+    expect(await count('subscription_bindings')).toBe(0);
+    expect(await count('subscription_accounts')).toBe(0);
+
+    // An unlinked binding: a concurrent change of the binding (its generation grows) wins, so the
+    // approval relinks nothing and the pairing stays pending.
+    const grant = await paired({ db, ctx, clock: base.clock });
+    const bindingId = grant.bindingId ?? '';
+    await revokeOwnDeviceGrant(ctx, device(), grant.id);
+    const unlinked = await getBinding(base.db, OWNER, bindingId);
+    expect(unlinked?.status).toBe('unlinked');
+    const second = await ask('dev-a', KEY_A);
+    state.before = () =>
+      base.db
+        .prepare('UPDATE subscription_bindings SET generation = generation + 1 WHERE id = ?')
+        .bind(bindingId)
+        .run();
+    expect(await decideDevicePairing(ctx, consoleUser(), second, { approve: true })).toMatchObject({
+      error: 'conflict',
+    });
+    expect(await getBinding(base.db, OWNER, bindingId)).toMatchObject({
+      status: 'unlinked',
+      generation: (unlinked?.generation ?? 0) + 1,
+    });
+    const status = await getDeviceStatus(ctx, device(), second);
+    expect(status.ok && status.value.grant.status).toBe('pending');
+    // Approved again, it links the binding and activates together.
+    const approved = await decideDevicePairing(ctx, consoleUser(), second, { approve: true });
+    expect(approved.ok && approved.value).toMatchObject({ status: 'active', bindingId });
+    expect((await getBinding(base.db, OWNER, bindingId))?.status).toBe('linked');
+  });
+
+  it('records the account an approval creates in its durable audit record', async () => {
+    const env = await setup();
+    const grant = await paired(env);
+    const binding = await getBinding(env.db, OWNER, grant.bindingId ?? '');
+    const row = await env.db
+      .prepare("SELECT detail FROM audit_events WHERE action = 'gateway.subscription.device.approve'")
+      .first<{ detail: string }>();
+    expect(JSON.parse(row?.detail ?? '{}')).toMatchObject({
+      bindingId: grant.bindingId,
+      accountId: binding?.accountId,
+      accountCreated: true,
+      linked: true,
+    });
+  });
+});
+
 describe('write-only device grants', () => {
   it('serve only the session that paired, and only its own binding', async () => {
     const env = await setup();
@@ -358,7 +506,7 @@ describe('write-only device grants', () => {
     // Another session of the same client (a re-login or another machine), another client, another owner.
     for (const who of [
       device({ grantId: 'session-other' }),
-      person('other-cli', [SCOPES.subscriptionsManage]),
+      person('other-cli', [SCOPES.subscriptionsReport]),
       device({ subject: OTHER }),
     ]) {
       expect(await submitDeviceSnapshot(env.ctx, who, grant.id, generation, body)).toMatchObject({
@@ -366,7 +514,7 @@ describe('write-only device grants', () => {
       });
       expect(await getDeviceStatus(env.ctx, who, grant.id)).toMatchObject({ error: 'not_found' });
     }
-    // A delegated actor never holds subscriptions:manage, so an agent cannot write as the device.
+    // A delegated actor never holds subscriptions:report, so an agent cannot write as the device.
     expect(
       await submitDeviceSnapshot(env.ctx, device({ kind: 'delegated', actors: ['bot'] }), grant.id, generation, body),
     ).toMatchObject({ error: 'principal_not_allowed' });
@@ -592,7 +740,7 @@ describe('write-only device grants', () => {
     expect(newest.status).toBe('active');
 
     // The owner revokes from the decision surface; the binding stays linked.
-    expect(await revokeDevicePairing(env.ctx, device(), newest.id)).toMatchObject({ error: 'separation_of_duties' });
+    expect(await revokeDevicePairing(env.ctx, device(), newest.id)).toMatchObject({ error: 'insufficient_scope' });
     expect(await revokeDevicePairing(env.ctx, consoleUser(), newest.id)).toEqual({
       ok: true,
       value: { revoked: true },
@@ -605,6 +753,106 @@ describe('write-only device grants', () => {
     ).toMatchObject({ error: 'device_grant_inactive' });
   });
 
+  it('revokes and unlinks together on disconnect: a failed call changes nothing and its retry does both', async () => {
+    const env = await setup();
+    const grant = await paired(env);
+    const bindingId = grant.bindingId ?? '';
+    const generation = await generationOf(env.db, bindingId);
+    expect((await submitDeviceSnapshot(env.ctx, device(), grant.id, generation, snapshotText(T0, 10))).ok).toBe(true);
+    await env.db
+      .prepare(
+        `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events
+         BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`,
+      )
+      .run();
+    await expect(revokeOwnDeviceGrant(env.ctx, device(), grant.id)).rejects.toBeInstanceOf(AuditWriteError);
+    const status = await getDeviceStatus(env.ctx, device(), grant.id);
+    expect(status.ok && status.value.grant.status).toBe('active');
+    expect(await getBinding(env.db, OWNER, bindingId)).toMatchObject({ status: 'linked', generation });
+    await env.db.prepare('DROP TRIGGER fail_audit').run();
+    expect(await revokeOwnDeviceGrant(env.ctx, device(), grant.id)).toEqual({ ok: true, value: { revoked: true } });
+    expect(await getBinding(env.db, OWNER, bindingId)).toMatchObject({
+      status: 'unlinked',
+      generation: generation + 1,
+    });
+    const samples = await env.db
+      .prepare('SELECT COUNT(*) AS n FROM subscription_window_samples WHERE binding_id = ?')
+      .bind(bindingId)
+      .first<{ n: number }>();
+    expect(samples?.n).toBe(0);
+    const revoked = await getDeviceStatus(env.ctx, device(), grant.id);
+    expect(revoked.ok && revoked.value.grant.status).toBe('revoked');
+    // Giving it up again answers the same and changes nothing.
+    expect(await revokeOwnDeviceGrant(env.ctx, device(), grant.id)).toEqual({ ok: true, value: { revoked: true } });
+    expect((await getBinding(env.db, OWNER, bindingId))?.generation).toBe(generation + 1);
+  });
+
+  it('answers a quick retry of the stored observation as a duplicate, before the pacing', async () => {
+    const env = await setup();
+    const grant = await paired(env);
+    const generation = await generationOf(env.db, grant.bindingId ?? '');
+    const body = snapshotText(T0, 10);
+    expect(await submitDeviceSnapshot(env.ctx, device(), grant.id, generation, body)).toMatchObject({
+      ok: true,
+      value: { accepted: true, duplicate: false },
+    });
+    env.clock.now += SECOND;
+    expect(await submitDeviceSnapshot(env.ctx, device(), grant.id, generation, body)).toMatchObject({
+      ok: true,
+      value: { accepted: false, duplicate: true },
+    });
+    // Anything else within the interval is paced.
+    expect(
+      await submitDeviceSnapshot(env.ctx, device(), grant.id, generation, snapshotText(T0 + SECOND, 11)),
+    ).toMatchObject({ error: 'rate_limited' });
+    // The same observation at another generation is not a duplicate.
+    env.clock.now += MIN_SUBMIT_INTERVAL_SECONDS * SECOND;
+    expect(await submitDeviceSnapshot(env.ctx, device(), grant.id, generation + 1, body)).toMatchObject({
+      error: 'generation_mismatch',
+    });
+  });
+
+  it('records refusals of unknown or inactive grants only as often as the limiter allows', async () => {
+    const seen = new Set<string>();
+    const env = await setup(true, {
+      firstRefusal: async (principal, key) => {
+        const id = `${principal.subject}:${key}`;
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      },
+    });
+    const unknown = `sd_${'A'.repeat(22)}`;
+    for (let i = 0; i < 5; i += 1) {
+      expect(await submitDeviceSnapshot(env.ctx, device(), unknown, 1, snapshotText(T0, 1))).toMatchObject({
+        error: 'not_found',
+      });
+      expect(await getDeviceStatus(env.ctx, device(), unknown)).toMatchObject({ error: 'not_found' });
+    }
+    const asked = await requestDevicePairing(env.ctx, device(), {
+      deviceId: 'dev-a',
+      provider: 'codex',
+      integration: 'codex_app_server',
+      accountKey: KEY_A,
+    });
+    if (!asked.ok) throw new Error('pairing refused');
+    for (let i = 0; i < 5; i += 1) {
+      expect(await submitDeviceSnapshot(env.ctx, device(), asked.value.id, 1, snapshotText(T0, 1))).toMatchObject({
+        error: 'device_grant_inactive',
+      });
+    }
+    const rows = await env.db
+      .prepare(
+        "SELECT action, detail FROM audit_events WHERE outcome = 'denied' AND action LIKE 'gateway.subscription.device.%'",
+      )
+      .all<{ action: string; detail: string }>();
+    expect(rows.results.map((row) => [row.action, JSON.parse(row.detail).reason]).sort()).toEqual([
+      ['gateway.subscription.device.status', 'not_found'],
+      ['gateway.subscription.device.submit', 'device_grant_inactive'],
+      ['gateway.subscription.device.submit', 'not_found'],
+    ]);
+  });
+
   it('refuses a binding the owner unlinked while the grant stays active', async () => {
     const env = await setup();
     const grant = await paired(env);
@@ -612,7 +860,7 @@ describe('write-only device grants', () => {
     await unlinkBinding(env.db, OWNER, bindingId, T0);
     const generation = await generationOf(env.db, bindingId);
     expect(await submitDeviceSnapshot(env.ctx, device(), grant.id, generation, snapshotText(T0, 1))).toMatchObject({
-      error: 'binding_not_linked',
+      error: 'device_not_linked',
     });
   });
 });
@@ -694,11 +942,11 @@ describe('bounded refresh', () => {
   it('backs off while requests go unanswered, up to the cap, and resets once a device answers', async () => {
     const env = await setup();
     const { grant, accountId, generation } = await refreshable(env);
-    expect(refreshInterval(0)).toBe(REFRESH_MIN_INTERVAL_SECONDS);
-    expect(refreshInterval(1)).toBe(2 * REFRESH_MIN_INTERVAL_SECONDS);
+    expect(refreshInterval(1)).toBe(REFRESH_MIN_INTERVAL_SECONDS);
+    expect(refreshInterval(2)).toBe(2 * REFRESH_MIN_INTERVAL_SECONDS);
     expect(refreshInterval(30)).toBe(REFRESH_MAX_BACKOFF_SECONDS);
     const intervals: number[] = [];
-    let previous = '';
+    let previous: string | null = '';
     for (let i = 0; i < 6; i += 1) {
       const opened = await requestRefresh(env.ctx, agent(), accountId);
       if (!opened.ok) throw new Error('refused');
@@ -706,23 +954,22 @@ describe('bounded refresh', () => {
       expect(opened.value.requestId).not.toBe(previous);
       previous = opened.value.requestId;
       const row = await env.db
-        .prepare('SELECT requested_at, next_allowed_at, misses FROM subscription_refresh_requests WHERE owner = ?')
+        .prepare('SELECT misses FROM subscription_refresh_requests WHERE owner = ?')
         .bind(OWNER)
-        .first<{ requested_at: number; next_allowed_at: number; misses: number }>();
+        .first<{ misses: number }>();
       expect(row?.misses).toBe(i);
-      const interval = ((row?.next_allowed_at ?? 0) - (row?.requested_at ?? 0)) / SECOND;
-      intervals.push(interval);
-      // Closed unanswered: within the backoff the last request answers, expired, with the wait.
+      // Closed unanswered: the backoff is counted from the close, and until it ends the last request
+      // answers, expired, with the wait.
       env.clock.now += REFRESH_TTL_SECONDS * SECOND;
-      if (interval > REFRESH_TTL_SECONDS) {
-        const waiting = await requestRefresh(env.ctx, agent(), accountId);
-        expect(waiting.ok && waiting.value).toMatchObject({
-          status: 'expired',
-          requestId: previous,
-          retryAfterSeconds: interval - REFRESH_TTL_SECONDS,
-        });
-        env.clock.now += (interval - REFRESH_TTL_SECONDS) * SECOND;
-      }
+      const waiting = await requestRefresh(env.ctx, agent(), accountId);
+      if (!waiting.ok) throw new Error('refused');
+      expect(waiting.value).toMatchObject({ status: 'expired', coalesced: true, requestId: previous });
+      const wait = waiting.value.retryAfterSeconds ?? 0;
+      intervals.push(wait);
+      env.clock.now += (wait - 1) * SECOND;
+      const early = await requestRefresh(env.ctx, agent(), accountId);
+      expect(early.ok && early.value).toMatchObject({ status: 'expired', requestId: previous, retryAfterSeconds: 1 });
+      env.clock.now += SECOND;
     }
     expect(intervals).toEqual([60, 120, 240, 480, 960, 960]);
     // The device comes back: it polls, answers, and the backoff resets.
@@ -743,6 +990,51 @@ describe('bounded refresh', () => {
     env.clock.now += (DEVICE_ONLINE_SECONDS + 1) * SECOND + REFRESH_MAX_BACKOFF_SECONDS * SECOND;
     const stale = await requestRefresh(env.ctx, agent(), accountId);
     expect(stale.ok && stale.value.devices.online).toBe(0);
+  });
+
+  it('opens no request for an account no device reports for, and answers it unsupported', async () => {
+    const env = await setup();
+    const account = await createAccount(env.db, OWNER, { provider: 'codex', alias: 'Manual' }, T0);
+    await grantAccess(
+      env.db,
+      OWNER,
+      { accountId: account.id, clientId: 'agent-client', sessionId: 'session-agent-client', access: 'refresh' },
+      T0,
+    );
+    for (let i = 0; i < 3; i += 1) {
+      expect(await requestRefresh(env.ctx, agent(), account.id)).toEqual({
+        ok: true,
+        value: {
+          requestId: null,
+          accountId: account.id,
+          status: 'unsupported',
+          coalesced: false,
+          requestedAt: null,
+          expiresAt: null,
+          retryAfterSeconds: null,
+          devices: { linked: 0, online: 0, answered: 0 },
+        },
+      });
+    }
+    const rows = await env.db.prepare('SELECT COUNT(*) AS n FROM subscription_refresh_requests').first<{ n: number }>();
+    expect(rows?.n).toBe(0);
+  });
+
+  it('exports the refresh core without its own authorization, for a caller that authorized the account', async () => {
+    const env = await setup();
+    const { accountId } = await refreshable(env);
+    const before = await env.db.prepare('SELECT COUNT(*) AS n FROM audit_events').first<{ n: number }>();
+    const opened = await openRefreshRequest(env.db, OWNER, accountId, env.clock.now);
+    expect(opened).toMatchObject({ ok: true, value: { status: 'offline', coalesced: false } });
+    const again = await openRefreshRequest(env.db, OWNER, accountId, env.clock.now + SECOND);
+    expect(again.ok && opened.ok && again.value.requestId).toBe(opened.ok && opened.value.requestId);
+    const after = await env.db.prepare('SELECT COUNT(*) AS n FROM audit_events').first<{ n: number }>();
+    expect(after?.n).toBe(before?.n);
+    // Another owner's account id is no account of this owner: nothing linked, nothing opened.
+    expect(await openRefreshRequest(env.db, OTHER, accountId, env.clock.now)).toMatchObject({
+      ok: true,
+      value: { status: 'unsupported', devices: { linked: 0 } },
+    });
   });
 
   it('coalesces concurrent requests into one', async () => {

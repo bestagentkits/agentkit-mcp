@@ -9,16 +9,19 @@ import { newSubscriptionId } from './subscription-store.js';
  * The gateway never connects to a device: a refresh is one row per account that the account's
  * paired devices see when they poll their device grant, and answer by submitting a snapshot. An
  * account holds at most one open request; asking again while it is open returns it (`coalesced`).
- * After a request closes the next may be made only after an interval that doubles for each request
- * in a row no device answered (backoff), so a client cannot make an offline device's account a
- * write hot spot. When no paired device has polled recently the request is still queued but
- * answered `offline`: the caller falls back to the stored figures, which read as `stale` or
- * `expired`. A read never triggers a refresh, and nothing here runs on the scheduled path.
+ * The next request may be made {@link REFRESH_MIN_INTERVAL_SECONDS} after an answered one was made;
+ * after one closes unanswered the next waits {@link REFRESH_MIN_INTERVAL_SECONDS} from its close,
+ * doubling for each request in a row no device answered up to {@link REFRESH_MAX_BACKOFF_SECONDS}
+ * (backoff), so a client cannot make an offline device's account a write hot spot. When no paired
+ * device has polled recently the request is still queued but answered `offline`: the caller falls
+ * back to the stored figures, which read as `stale` or `expired`. An account no device reports for
+ * gets no request at all (`unsupported`). A read never triggers a refresh, and nothing here runs on
+ * the scheduled path.
  */
 
 /** How long a refresh request stays open for devices to answer. */
 export const REFRESH_TTL_SECONDS = 120;
-/** The least time between two refresh requests of one account. */
+/** The least time between two refresh requests of one account, and the first backoff after a miss. */
 export const REFRESH_MIN_INTERVAL_SECONDS = 60;
 /** The longest backoff after refresh requests no device answered. */
 export const REFRESH_MAX_BACKOFF_SECONDS = 960;
@@ -31,18 +34,21 @@ export const DEVICE_ONLINE_SECONDS = 3 * DEVICE_POLL_SECONDS;
  * - `pending`: open, a paired device is online and has not answered yet;
  * - `offline`: open, but no paired device polled recently: read the stored figures meanwhile;
  * - `fulfilled`: a device of the account submitted a snapshot since the request was made;
- * - `expired`: the last request closed unanswered and the next may not be made yet.
+ * - `expired`: the last request closed unanswered and the next may not be made yet;
+ * - `unsupported`: no binding of the account is linked, so no device could answer: nothing is
+ *   queued and the caller reads the stored figures.
  */
-export type RefreshStatus = 'pending' | 'offline' | 'fulfilled' | 'expired';
+export type RefreshStatus = 'pending' | 'offline' | 'fulfilled' | 'expired' | 'unsupported';
 
 export interface RefreshRequest {
-  requestId: string;
+  /** The request, or null when none was made (`unsupported`). */
+  requestId: string | null;
   accountId: string;
   status: RefreshStatus;
   /** True when an existing request answered instead of a new one. */
   coalesced: boolean;
-  requestedAt: string;
-  expiresAt: string;
+  requestedAt: string | null;
+  expiresAt: string | null;
   /** Seconds until a new request may be made, or null when one may be made now. */
   retryAfterSeconds: number | null;
   /** Linked bindings of the account, those whose device polled recently, and those that answered. */
@@ -53,6 +59,7 @@ interface RefreshRow {
   id: string;
   requested_at: number;
   expires_at: number;
+  /** Requests in a row before this one that no device answered. */
   misses: number;
   next_allowed_at: number;
 }
@@ -96,6 +103,23 @@ async function deviceCounts(
   return { linked: Number(row?.linked ?? 0), online: Number(row?.online ?? 0), answered: Number(row?.answered ?? 0) };
 }
 
+/** The interval before the next request after `misses` unanswered ones in a row (60 s doubling to 960 s). */
+export function refreshInterval(misses: number): number {
+  return Math.min(
+    REFRESH_MIN_INTERVAL_SECONDS * 2 ** Math.max(0, Math.min(misses - 1, 16)),
+    REFRESH_MAX_BACKOFF_SECONDS,
+  );
+}
+
+/**
+ * When the request after `row` may be made: {@link REFRESH_MIN_INTERVAL_SECONDS} after an answered
+ * request was made; after an unanswered one, the backoff counted from its close.
+ */
+function nextAllowedAt(row: RefreshRow, counts: DeviceCounts): number {
+  if (counts.answered > 0) return row.requested_at + REFRESH_MIN_INTERVAL_SECONDS * 1000;
+  return row.expires_at + refreshInterval(row.misses + 1) * 1000;
+}
+
 function viewOf(
   accountId: string,
   row: RefreshRow,
@@ -106,7 +130,7 @@ function viewOf(
   const open = now < row.expires_at;
   const status: RefreshStatus =
     counts.answered > 0 ? 'fulfilled' : !open ? 'expired' : counts.online > 0 ? 'pending' : 'offline';
-  const wait = Math.max(row.next_allowed_at, counts.answered > 0 || !open ? 0 : row.expires_at) - now;
+  const wait = nextAllowedAt(row, counts) - now;
   return {
     requestId: row.id,
     accountId,
@@ -119,19 +143,10 @@ function viewOf(
   };
 }
 
-/** The interval before the next request after `misses` unanswered ones in a row. */
-export function refreshInterval(misses: number): number {
-  return Math.min(REFRESH_MIN_INTERVAL_SECONDS * 2 ** Math.min(misses, 16), REFRESH_MAX_BACKOFF_SECONDS);
-}
-
 /**
- * Ask the devices that report `accountId` for a fresh observation, for a caller whose client holds a
- * `refresh` grant on it (`authorizeAccount(..., 'refresh')`; anything else is `not_found`). An open,
- * unanswered request is returned as it is (`coalesced`); within the interval after the last one the
- * last one is returned with `retryAfterSeconds`. A new request opens for {@link REFRESH_TTL_SECONDS};
- * when no paired device polled within {@link DEVICE_ONLINE_SECONDS} it is answered `offline` and
- * the caller reads the stored figures. Never waits for the device and never calls a provider.
- * At most five queries after the grant check.
+ * Ask for a bounded refresh of `accountId`, for a caller whose client holds a `refresh` grant on it:
+ * the authorized entry point (`authorizeAccount(..., 'refresh')`, then {@link openRefreshRequest};
+ * anything else is `not_found`).
  */
 export async function requestRefresh(
   ctx: SubscriptionAccessContext,
@@ -141,34 +156,69 @@ export async function requestRefresh(
   const authorized = await authorizeAccount(ctx, principal, accountId, 'refresh');
   if (!authorized.ok) return authorized;
   if (!principal) return { ok: false, error: 'principal_not_allowed' };
-  const owner = principal.subject;
-  const now = ctx.now();
+  return openRefreshRequest(ctx.db, principal.subject, accountId, ctx.now());
+}
+
+/**
+ * Ask the devices that report `accountId` of `owner` for a fresh observation, **without any
+ * authorization**: the caller has already authorized the account for `refresh` (for example #77's
+ * refresh port after its own `authorizeAccount`). An account with no linked binding gets no request
+ * and answers `unsupported` with `devices.linked` 0. An open, unanswered request is returned as it
+ * is (`coalesced`); before the next one may be made the last one is returned with
+ * `retryAfterSeconds`. A new request opens for {@link REFRESH_TTL_SECONDS}; when no paired device
+ * polled within {@link DEVICE_ONLINE_SECONDS} it is answered `offline` and the caller reads the
+ * stored figures. `conflict` only when a concurrent change removed the row it raced. Never waits for
+ * the device and never calls a provider; at most five queries.
+ */
+export async function openRefreshRequest(
+  db: SqlDatabase,
+  owner: string,
+  accountId: string,
+  now: number,
+): Promise<AccessResult<RefreshRequest>> {
   const onlineSince = now - DEVICE_ONLINE_SECONDS * 1000;
-  const current = await readRequest(ctx.db, owner, accountId);
-  const counts = current ? await deviceCounts(ctx.db, owner, accountId, current.requested_at, onlineSince) : null;
-  if (current && counts) {
+  const current = await readRequest(db, owner, accountId);
+  const counts = await deviceCounts(db, owner, accountId, current?.requested_at ?? now, onlineSince);
+  if (counts.linked === 0) {
+    return {
+      ok: true,
+      value: {
+        requestId: null,
+        accountId,
+        status: 'unsupported',
+        coalesced: false,
+        requestedAt: null,
+        expiresAt: null,
+        retryAfterSeconds: null,
+        devices: counts,
+      },
+    };
+  }
+  if (current) {
     const answered = counts.answered > 0;
-    if ((!answered && now < current.expires_at) || now < current.next_allowed_at) {
+    if ((!answered && now < current.expires_at) || now < nextAllowedAt(current, counts)) {
       return { ok: true, value: viewOf(accountId, current, counts, now, true) };
     }
   }
-  const misses = current && counts && counts.answered === 0 ? current.misses + 1 : 0;
+  const misses = current && counts.answered === 0 ? current.misses + 1 : 0;
   const next: RefreshRow = {
     id: newSubscriptionId('sr'),
     requested_at: now,
     expires_at: now + REFRESH_TTL_SECONDS * 1000,
     misses,
-    next_allowed_at: now + refreshInterval(misses) * 1000,
+    // The earliest a following request could be made (an answered request); the backoff after a
+    // miss is counted from the close, by nextAllowedAt.
+    next_allowed_at: now + REFRESH_MIN_INTERVAL_SECONDS * 1000,
   };
   const written = current
-    ? await ctx.db
+    ? await db
         .prepare(
           `UPDATE subscription_refresh_requests SET id = ?, requested_at = ?, expires_at = ?, misses = ?, next_allowed_at = ?
            WHERE owner = ? AND account_id = ? AND id = ?`,
         )
         .bind(next.id, now, next.expires_at, misses, next.next_allowed_at, owner, accountId, current.id)
         .run()
-    : await ctx.db
+    : await db
         .prepare(
           `INSERT OR IGNORE INTO subscription_refresh_requests (owner, account_id, id, requested_at, expires_at, misses,
              next_allowed_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -176,9 +226,9 @@ export async function requestRefresh(
         .bind(owner, accountId, next.id, now, next.expires_at, misses, next.next_allowed_at)
         .run();
   // A concurrent request won the race: answer with the request it opened.
-  const row = batchChanges(written) > 0 ? next : await readRequest(ctx.db, owner, accountId);
+  const row = batchChanges(written) > 0 ? next : await readRequest(db, owner, accountId);
   if (!row) return { ok: false, error: 'conflict' };
-  const fresh = await deviceCounts(ctx.db, owner, accountId, row.requested_at, onlineSince);
+  const fresh = await deviceCounts(db, owner, accountId, row.requested_at, onlineSince);
   return { ok: true, value: viewOf(accountId, row, fresh, now, row.id !== next.id) };
 }
 

@@ -2,6 +2,7 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { rateLimitKey } from '../../auth/principal.js';
 import { logFailure } from '../../observability/log-line.js';
 import {
   DEVICE_GRANT_ID,
@@ -33,6 +34,9 @@ import {
 
 /** The device pairing and ingestion API, under this prefix of `/api/v1`. */
 export const SUBSCRIPTION_DEVICES_PATH = '/subscriptions/devices';
+
+/** A refusal of an unknown or inactive device grant is recorded at most once per caller and window. */
+const REFUSAL_RECORD_WINDOW_MS = 60_000;
 
 const OPAQUE = /^[A-Za-z0-9_-]{1,128}$/;
 const SLUG_TEXT = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -89,7 +93,7 @@ const REFUSALS: Record<DeviceAccessError, readonly [ContentfulStatusCode, string
   separation_of_duties: [
     403,
     'separation_of_duties',
-    'Decide pairings from the dashboard or console with a token that holds subscriptions:manage and no quota or mcp:invoke scope',
+    'Decide pairings from the console with a token that holds subscriptions:manage and no quota, subscriptions:report or mcp:invoke scope',
   ],
   self_approval: [403, 'self_approval', 'A pairing cannot be decided by the client that asked for it'],
   not_found: [404, 'not_found', 'No such device grant for this caller'],
@@ -110,7 +114,11 @@ const REFUSALS: Record<DeviceAccessError, readonly [ContentfulStatusCode, string
     'identity_mismatch',
     'The snapshot or account names another provider identity than the binding; update the device registration',
   ],
-  device_not_linked: [409, 'binding_not_linked', 'The device binding is not linked to an account'],
+  device_not_linked: [
+    409,
+    'device_not_linked',
+    'The owner unlinked this device binding; the owner can link it again or approve a new pairing',
+  ],
   conflict: [409, 'conflict', 'A concurrent change won; read the state again and retry'],
   device_grant_inactive: [
     403,
@@ -134,11 +142,6 @@ const REFUSALS: Record<DeviceAccessError, readonly [ContentfulStatusCode, string
     409,
     'generation_mismatch',
     'The binding changed since this snapshot was prepared; read the grant status and submit at its generation',
-  ],
-  binding_not_linked: [
-    409,
-    'binding_not_linked',
-    'The owner unlinked this device binding; the owner can link it again or approve a new pairing',
   ],
   source_mismatch: [
     409,
@@ -188,13 +191,13 @@ function grantId(c: Context): string | null {
 /**
  * Device pairing, snapshot ingestion and the owner's pairing decisions under
  * `/api/v1/subscriptions/devices` (#76, ADR 0027). Mounted ahead of the management API with gates
- * of their own, since the device's own token is a person's token with `subscriptions:manage`, not
+ * of their own, since the device's own token is a person's token with `subscriptions:report`, not
  * a management token: every rule is enforced by the device grant service, which repeats the
  * decoded path's grant id, owner, client and session checks on every call. With
  * `SUBSCRIPTIONS_ENABLED` off every path answers `404 subscriptions_disabled` without reading the
  * token.
  *
- * - The device (the owner's own sign-in on it, `user` with `subscriptions:manage`):
+ * - The device (the owner's own sign-in on it, `user` with `subscriptions:report`):
  *   `POST /pairings`, `GET /grants/{id}`, `POST /grants/{id}/snapshots?generation=N`,
  *   `PUT /grants/{id}/registration`, `DELETE /grants/{id}`.
  * - The owner's trusted decision surface (the consent decider gate): `GET /pairings`,
@@ -251,6 +254,8 @@ export function registerSubscriptionDeviceRoutes(
       now: gateway.now,
       deciderClientIds,
       gatewayOrigins,
+      firstRefusal: (principal, key) =>
+        gateway.rateLimiter.firstInWindow(rateLimitKey(principal), `subscriptions.${key}`, REFUSAL_RECORD_WINDOW_MS),
     });
     await next();
   });

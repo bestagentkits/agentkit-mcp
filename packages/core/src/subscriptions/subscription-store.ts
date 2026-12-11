@@ -1,4 +1,12 @@
-import { batchChanges, batchRows, type ChangeCommit, plainCommit, type SqlDatabase } from '../store/sql.js';
+import {
+  batchChanges,
+  batchRows,
+  type ChangeCommit,
+  plainCommit,
+  type SqlDatabase,
+  type SqlStatement,
+  type SqlValue,
+} from '../store/sql.js';
 import {
   ACCOUNT_KEY,
   DEFAULT_FRESH_SECONDS,
@@ -561,6 +569,205 @@ export async function unlinkBinding(
   if (binding.status === 'unlinked') return { ok: true, binding: bindingOf(binding) };
   const unlinked = await applyLink(db, owner, binding, null, now, options.commit ?? plainCommit(db));
   return unlinked ? { ok: true, binding: unlinked } : { ok: false, error: 'conflict' };
+}
+
+/** A SQL condition and its values, which every statement of a planned change also requires. */
+export interface ChangeCondition {
+  sql: string;
+  params: SqlValue[];
+}
+
+/**
+ * The statements that unlink `bindingId` (as {@link unlinkBinding} does: samples deleted, generation
+ * grown) only while `when` holds and the binding is not unlinked yet, so a caller can commit the
+ * unlink in the same batch as another change it depends on.
+ */
+export function unlinkStatements(
+  db: SqlDatabase,
+  owner: string,
+  bindingId: string,
+  now: number,
+  when: ChangeCondition,
+): SqlStatement[] {
+  return [
+    db
+      .prepare(
+        `DELETE FROM subscription_window_samples WHERE owner = ? AND binding_id = ? AND ${when.sql}
+         AND EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND id = ? AND status <> 'unlinked')`,
+      )
+      .bind(owner, bindingId, ...when.params, owner, bindingId),
+    db
+      .prepare(
+        `UPDATE subscription_bindings SET account_id = NULL, status = 'unlinked', generation = generation + 1,
+           last_status = NULL, last_observed_at = NULL, last_received_at = NULL, plan_observed_at = NULL,
+           last_write = ?, updated_at = ?
+         WHERE owner = ? AND id = ? AND status <> 'unlinked' AND ${when.sql}`,
+      )
+      .bind(crypto.randomUUID(), now, owner, bindingId, ...when.params),
+  ];
+}
+
+/**
+ * A device's binding linked as an approved pairing leaves it, planned without writing anything: the
+ * binding of `input`'s device and provider, registered with `input`'s reporter, linked to `accountId`
+ * or else to the account it is linked to (when the reporter's identity still fits it) or to the
+ * account of the reporter's stable identity (created when missing). `precondition` holds while the
+ * binding is as it was read; `statements(when)` apply the plan only while `when` holds, so the caller
+ * commits it in the same batch as the decision it belongs to, or not at all.
+ */
+export type DeviceLinkPlan =
+  | {
+      ok: true;
+      bindingId: string;
+      accountId: string;
+      /** The account of the reporter's identity is created by the plan. */
+      accountCreated: boolean;
+      /** The binding is created, moved or given a new reporter (its generation grows). */
+      changes: boolean;
+      precondition: ChangeCondition;
+      statements: (when: ChangeCondition) => SqlStatement[];
+    }
+  | { ok: false; error: 'account_required' | 'not_found' | 'provider_mismatch' | 'identity_mismatch' };
+
+export async function planDeviceLink(
+  db: SqlDatabase,
+  owner: string,
+  input: BindingRegistration,
+  accountId: string | null,
+  now: number,
+): Promise<DeviceLinkPlan> {
+  const deviceId = check(input.deviceId, OPAQUE_REF, 'deviceId');
+  const provider = check(input.provider, SLUG, 'provider');
+  const integration = check(input.integration, SLUG, 'integration');
+  const identityKey = input.identityKey === null ? null : check(input.identityKey, ACCOUNT_KEY, 'identityKey');
+  const existing = await db
+    .prepare(
+      `SELECT ${BINDING_COLUMNS.split(', ')
+        .map((column) => `b.${column}`)
+        .join(', ')}, a.identity_key AS account_identity
+       FROM subscription_bindings b
+       LEFT JOIN subscription_accounts a ON a.owner = b.owner AND a.id = b.account_id
+       WHERE b.owner = ? AND b.device_id = ? AND b.provider = ?`,
+    )
+    .bind(owner, deviceId, provider)
+    .first<BindingRow & { account_identity: string | null }>();
+
+  // The account to link to, as a value or, for the identity's account, a lookup by identity, so an
+  // account a concurrent registration created first is the one linked.
+  let target: { id: string; sql: string; params: SqlValue[] };
+  let accountCreated = false;
+  if (accountId !== null) {
+    const account = await readAccountRow(db, owner, accountId);
+    if (!account) return { ok: false, error: 'not_found' };
+    if (account.provider !== provider) return { ok: false, error: 'provider_mismatch' };
+    if (identityKey !== null && account.identity_key !== null && account.identity_key !== identityKey) {
+      return { ok: false, error: 'identity_mismatch' };
+    }
+    target = { id: account.id, sql: '?', params: [account.id] };
+  } else if (
+    existing?.status === 'linked' &&
+    existing.account_id !== null &&
+    (identityKey === null || existing.account_identity === null || existing.account_identity === identityKey)
+  ) {
+    target = { id: existing.account_id, sql: '?', params: [existing.account_id] };
+  } else if (identityKey !== null) {
+    const found = await db
+      .prepare('SELECT id FROM subscription_accounts WHERE owner = ? AND provider = ? AND identity_key = ?')
+      .bind(owner, provider, identityKey)
+      .first<{ id: string }>();
+    accountCreated = !found;
+    target = {
+      id: found?.id ?? newSubscriptionId('sa'),
+      sql: '(SELECT id FROM subscription_accounts WHERE owner = ? AND provider = ? AND identity_key = ?)',
+      params: [owner, provider, identityKey],
+    };
+  } else {
+    return { ok: false, error: 'account_required' };
+  }
+
+  const bindingId = existing?.id ?? newSubscriptionId('sb');
+  const changes =
+    existing?.status !== 'linked' ||
+    existing.account_id !== target.id ||
+    existing.integration !== integration ||
+    existing.source_kind !== input.sourceKind ||
+    existing.identity_key !== identityKey;
+  const precondition: ChangeCondition = existing
+    ? {
+        sql: 'EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND id = ? AND generation = ?)',
+        params: [owner, existing.id, existing.generation],
+      }
+    : {
+        sql: 'NOT EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND device_id = ? AND provider = ?)',
+        params: [owner, deviceId, provider],
+      };
+  const statements = (when: ChangeCondition): SqlStatement[] => {
+    const list: SqlStatement[] = [];
+    if (accountCreated) {
+      list.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO subscription_accounts (owner, id, provider, identity_key, alias, plan, created_at,
+               updated_at)
+             SELECT ?, ?, ?, ?, NULL, NULL, ?, ? WHERE ${when.sql}`,
+          )
+          .bind(owner, target.id, provider, identityKey, now, now, ...when.params),
+      );
+    }
+    if (!existing) {
+      list.push(
+        db
+          .prepare(
+            `INSERT INTO subscription_bindings (owner, id, device_id, provider, integration, source_kind, identity_key,
+               account_id, status, generation, created_at, updated_at)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ${target.sql}, 'linked', 1, ?, ? WHERE ${when.sql}`,
+          )
+          .bind(
+            owner,
+            bindingId,
+            deviceId,
+            provider,
+            integration,
+            input.sourceKind,
+            identityKey,
+            ...target.params,
+            now,
+            now,
+            ...when.params,
+          ),
+      );
+    } else if (changes) {
+      list.push(
+        db
+          .prepare(
+            `DELETE FROM subscription_window_samples WHERE owner = ? AND binding_id = ? AND ${when.sql}
+             AND EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND id = ? AND generation = ?)`,
+          )
+          .bind(owner, existing.id, ...when.params, owner, existing.id, existing.generation),
+        db
+          .prepare(
+            `UPDATE subscription_bindings SET account_id = ${target.sql}, status = 'linked', integration = ?,
+               source_kind = ?, identity_key = ?, generation = generation + 1, last_status = NULL,
+               last_observed_at = NULL, last_received_at = NULL, plan_observed_at = NULL, last_write = ?, updated_at = ?
+             WHERE owner = ? AND id = ? AND generation = ? AND ${when.sql}`,
+          )
+          .bind(
+            ...target.params,
+            integration,
+            input.sourceKind,
+            identityKey,
+            crypto.randomUUID(),
+            now,
+            owner,
+            existing.id,
+            existing.generation,
+            ...when.params,
+          ),
+      );
+    }
+    return list;
+  };
+  return { ok: true, bindingId, accountId: target.id, accountCreated, changes, precondition, statements };
 }
 
 export type RecordResult =

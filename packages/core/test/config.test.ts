@@ -6,6 +6,7 @@ import {
   MAX_UPSTREAM_MAX_RESULT_BYTES,
   parseConfig,
 } from '../src/config.js';
+import { SUBSCRIPTIONS_ON } from './gateway/gateway-harness.js';
 
 const base = {
   MCP_RESOURCE_URL: 'https://staging.mcp.agentkit.best/mcp',
@@ -489,14 +490,22 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
-  it('keeps subscriptions off by default and refuses them without the gateway module', () => {
+  it('keeps subscriptions off by default and refuses them without the gateway module or a pinned decider', () => {
+    const on = { ...base, MODULES: 'gateway', ...SUBSCRIPTIONS_ON };
     expect(parseConfig(base, { version: '1' }).subscriptionsEnabled).toBe(false);
-    expect(
-      parseConfig({ ...base, MODULES: 'gateway', SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })
-        .subscriptionsEnabled,
-    ).toBe(true);
-    expect(() => parseConfig({ ...base, MODULES: '', SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })).toThrow(
+    expect(parseConfig(on, { version: '1' })).toMatchObject({
+      subscriptionsEnabled: true,
+      consoleOAuthClientId: SUBSCRIPTIONS_ON.CONSOLE_OAUTH_CLIENT_ID,
+    });
+    expect(() => parseConfig({ ...on, MODULES: '' }, { version: '1' })).toThrow(
       'SUBSCRIPTIONS_ENABLED needs the gateway module',
+    );
+    // Without the console's client no decision surface is pinned, so the flag is refused at startup.
+    expect(() => parseConfig({ ...base, MODULES: 'gateway', SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID',
+    );
+    expect(() => parseConfig({ ...on, CONSOLE_OAUTH_CLIENT_ID: '' }, { version: '1' })).toThrow(
+      'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID',
     );
   });
 

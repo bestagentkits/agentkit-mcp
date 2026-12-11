@@ -2185,8 +2185,8 @@ const VIEW_OPERATIONS: readonly Operation[] = [
 
 const SUBSCRIPTIONS_ONLY =
   'Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token.';
-const DEVICE_CALLER = `${SUBSCRIPTIONS_ONLY} The device's own sign-in: a person (\`user\`) token holding \`${SCOPES.subscriptionsManage}\` (a delegated, service or enterprise token gets \`principal_not_allowed\`); holding \`${SCOPES.mcpInvoke}\` changes nothing. A device grant serves only the owner, client and session (the token's \`grant_id\`) that asked for it; any other caller gets 404 \`not_found\`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools.`;
-const DECIDER_CALLER = `${SUBSCRIPTIONS_ONLY} The owner's trusted decision surface (dashboard or console): a person holding \`${SCOPES.subscriptionsManage}\` and none of ${DECIDER_FORBIDDEN_SCOPES.map((scope) => `\`${scope}\``).join(', ')} (\`separation_of_duties\`), signed in through a pinned decider client when the deployment sets \`CONSOLE_OAUTH_CLIENT_ID\`, never the client that asked (\`self_approval\`).`;
+const DEVICE_CALLER = `${SUBSCRIPTIONS_ONLY} The device's own sign-in: a person (\`user\`) token holding \`${SCOPES.subscriptionsReport}\` (a delegated, service or enterprise token gets \`principal_not_allowed\`), the scope the \`ak\` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's \`grant_id\`) that asked for it; any other caller gets 404 \`not_found\`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools.`;
+const DECIDER_CALLER = `${SUBSCRIPTIONS_ONLY} The owner's trusted decision surface: a person holding \`${SCOPES.subscriptionsManage}\` and none of ${DECIDER_FORBIDDEN_SCOPES.map((scope) => `\`${scope}\``).join(', ')} (\`separation_of_duties\`), signed in through the pinned decider client \`CONSOLE_OAUTH_CLIENT_ID\` (which \`SUBSCRIPTIONS_ENABLED\` requires), never the client that asked (\`self_approval\`).`;
 const DEVICE_GATE_403 = { 403: ['principal_not_allowed'] } as const;
 const DECIDER_GATE_403 = { 403: ['principal_not_allowed', 'separation_of_duties'] } as const;
 const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
@@ -2198,6 +2198,7 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
     summary: 'A signed-in device asks its owner to let it report one provider integration',
     description: `${DEVICE_CALLER} The pairing waits ${PAIRING_TTL_SECONDS} s for the owner's decision; asking again for the same device, provider, integration and identity returns the pending one. At most ${MAX_PENDING_PAIRINGS} undecided pairings per owner and ${MAX_PENDING_PAIRINGS_PER_CLIENT} per client. Committed with its audit record. Poll \`GET /subscriptions/devices/grants/{id}\` for the decision.`,
     access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsReport],
     body: 'PairDeviceRequest',
     ok: { 201: 'DeviceGrantView' },
     errors: merge(DEVICE_GATE_403, { 409: ['too_many_pairings'], ...AUDIT_503 }),
@@ -2210,6 +2211,7 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
     summary: "A device reads its own grant: its state, its binding's generation and the refresh it should answer",
     description: `${DEVICE_CALLER} Poll every \`pollAfterSeconds\` (${DEVICE_POLL_SECONDS} s); a poll marks the device online for refresh. When \`refresh\` is set, observe now and submit a snapshot. Outbound only: the gateway never connects to a device.`,
     access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsReport],
     ok: { 200: 'DeviceStatusView' },
     errors: merge(DEVICE_GATE_403, { 404: ['not_found'] }),
   },
@@ -2219,8 +2221,9 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'submitSubscriptionSnapshot',
     tag: 'subscription-devices',
     summary: "A device submits one subscriptions/v1 snapshot for its grant's binding",
-    description: `${DEVICE_CALLER} The body is the snapshot itself, at most ${MAX_SNAPSHOT_BYTES} bytes (413 before it is read whole), and \`generation\` the binding's current generation. Observed at most ${MAX_SNAPSHOT_AGE_SECONDS} s before (\`snapshot_too_old\`) and ${MAX_CLOCK_SKEW_SECONDS} s after (\`clock_skew\`, with \`serverTime\`) the gateway receives it. A retry of the stored observation answers 200 with \`duplicate: true\`; an older one is \`stale_snapshot\`; a changed binding answers \`generation_mismatch\` with the current \`generation\`. \`error\` and \`unknown\` reports keep the last good figures. Paced at one submission per ${MIN_SUBMIT_INTERVAL_SECONDS} s per grant (429 with Retry-After); not charged to \`api_mutation\`.`,
+    description: `${DEVICE_CALLER} The body is the snapshot itself, at most ${MAX_SNAPSHOT_BYTES} bytes (413 before it is read whole), and \`generation\` the binding's current generation. Observed at most ${MAX_SNAPSHOT_AGE_SECONDS} s before (\`snapshot_too_old\`) and ${MAX_CLOCK_SKEW_SECONDS} s after (\`clock_skew\`, with \`serverTime\`) the gateway receives it. A retry of the stored observation answers 200 with \`duplicate: true\` at once, even within the pacing interval; an older one is \`stale_snapshot\`; a changed binding answers \`generation_mismatch\` with the current \`generation\`. \`error\` and \`unknown\` reports keep the last good figures. Any other submission is paced at one per ${MIN_SUBMIT_INTERVAL_SECONDS} s per grant (429 with Retry-After) before it is refused or stored; not charged to \`api_mutation\`. Refusals of an unknown or inactive grant are recorded at most once per caller and minute.`,
     access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsReport],
     query: ['generation'],
     body: 'SubscriptionSnapshotDocument',
     ok: { 200: 'DeviceSubmissionResult' },
@@ -2231,7 +2234,7 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
       409: [
         'stale_snapshot',
         'generation_mismatch',
-        'binding_not_linked',
+        'device_not_linked',
         'provider_mismatch',
         'source_mismatch',
         'identity_mismatch',
@@ -2249,6 +2252,7 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
     summary: "The device's signed-in provider account or integration changed: register the new reporter",
     description: `${DEVICE_CALLER} A new stable identity moves the binding to the owner's account for it (created on first sight) unless the owner unlinked the binding or linked it by hand; any change grows the generation and deletes the binding's samples, so earlier writes are refused. Answers the new status.`,
     access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsReport],
     body: 'DeviceRegistrationRequest',
     ok: { 200: 'DeviceStatusView' },
     errors: merge(DEVICE_GATE_403, { 403: ['device_grant_inactive'], 404: ['not_found'] }),
@@ -2261,6 +2265,7 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
     summary: 'The device gives its grant up: revoked, its binding unlinked and its samples deleted',
     description: `${DEVICE_CALLER} Committed with its audit record. Reporting again needs a new pairing the owner approves.`,
     access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsReport],
     ok: { 204: null },
     errors: merge(DEVICE_GATE_403, { 404: ['not_found'], ...AUDIT_503 }),
   },

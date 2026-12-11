@@ -229,8 +229,9 @@ add them), and the scopes are advertised only with `SUBSCRIPTIONS_ENABLED`.
    the access service takes a list of decider client ids (`deciderClientIds`); when it is set,
    every decision, link, unlink, deletion and foreign revocation also needs the token's `client_id`
    to be one of them (`separation_of_duties` otherwise). The surfaces that wire the service (#77,
-   #78) fill it with `CONSOLE_OAUTH_CLIENT_ID` when configured and the dashboard's client id; left
-   empty, the token-shape rule alone applies. Pin only a confidential client, or a public client
+   #78) fill it with `CONSOLE_OAUTH_CLIENT_ID` and the dashboard's client id; since #76,
+   `SUBSCRIPTIONS_ENABLED` is refused at startup without `CONSOLE_OAUTH_CLIENT_ID`, so it is never
+   empty on a served instance. Pin only a confidential client, or a public client
    whose registered redirect URIs are all on the gateway's own `https` origins (such as
    `{resource origin}/console/callback`, never loopback): a public client id identifies a client
    without authenticating it, so under any other public client id any app can obtain a token. The
@@ -285,10 +286,21 @@ flag off every path there answers `404 subscriptions_disabled` without reading t
 contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) and the
 [auth contract](../auth-contract.md#subscriptions-subscriptions_enabled).
 
-1. **A device reuses its signed-in identity.** The device authenticates with the person's own
-   token on that device, the `ak` CLI's session: a `user` principal holding `subscriptions:manage`
-   (a delegated, service or enterprise token is refused, and holding `mcp:invoke` changes nothing).
-   No new credential is minted, stored or shown: the device's identity is the owner, the OAuth
+1. **A device reuses its signed-in identity, under its own scope.** The device authenticates with
+   the person's own token on that device, the `ak` CLI's session: a `user` principal holding
+   `subscriptions:report` (a delegated, service or enterprise token is refused). That scope is
+   person only, never a default and never issued to a service client; the `ak` CLI asks for it
+   alone, and every device route requires it instead of `subscriptions:manage`. A decider must not
+   hold it (it joins `DECIDER_FORBIDDEN_SCOPES`), so the device's token, which runs where coding
+   agents run, can never approve a consent intent or a pairing, link, unlink or revoke, pinned
+   decider client or not. As defense in depth `SUBSCRIPTIONS_ENABLED` is refused at startup
+   unless `CONSOLE_OAUTH_CLIENT_ID` is set, so every decision is pinned to the console's client.
+   The authorization server registers the scope in
+   [bestagentkits/ak-web#985](https://github.com/bestagentkits/ak-web/issues/985), a follow-up to
+   [ak-web#983](https://github.com/bestagentkits/ak-web/issues/983). Rejected: keeping
+   `subscriptions:manage` on the device and relying on the CLI token holding `mcp:invoke` (nothing
+   requires it to), and only failing closed while no decider is pinned (one configuration mistake
+   would reopen the gap). No new credential is minted, stored or shown: the device's identity is the owner, the OAuth
    client and the session (`grant_id`) of that token, so revoking the session at the authorization
    server, or signing in again, ends the device's writes once its tokens expire, as for quota grants.
    The device also names its own opaque, stable `deviceId` (`[A-Za-z0-9_-]`, never a host name or
@@ -299,14 +311,18 @@ contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) an
    and its optional identity digest); the pairing is pending for 600 s, bound to owner, client and
    session, and a retry returns it; at most 20 undecided per owner and 5 per client. The owner
    decides it once on the trusted decision surface with exactly the gate of a consent intent
-   (addendum item 4: `subscriptions:manage` without any quota scope or `mcp:invoke`, never the
-   asking client, a pinned decider client when `CONSOLE_OAUTH_CLIENT_ID` is set). Approving
-   registers the binding and links it to the account the owner chooses, or to the account of the
-   device's stable identity (created on first sight; a binding the owner unlinked earlier is linked
-   again, because the approval is the owner's new decision); without either it is
-   `account_required`. The activation commits with its durable audit record only while the pairing
-   is pending and the binding linked, and revokes an earlier active grant of the same binding, so a
-   binding has one writer (a re-login replaces its old session).
+   (addendum item 4: `subscriptions:manage` without any quota scope, `subscriptions:report` or
+   `mcp:invoke`, never the asking client, the pinned decider client `CONSOLE_OAUTH_CLIENT_ID`).
+   Approving registers the binding and links it to the account the owner chooses, else to the
+   account it is linked to or the account of the device's stable identity (created on first sight;
+   a binding the owner unlinked earlier is linked again, because the approval is the owner's new
+   decision); without either it is `account_required`. The registration, the link, the account
+   creation and the activation are planned first and committed in one batch with the approval's
+   durable audit record (which names the account and whether it was created), guarded by the
+   pairing still pending and unexpired and the binding unchanged since it was read: a concurrent
+   deny, revoke, expiry or binding change leaves binding, account and pairing exactly as they were.
+   The batch revokes an earlier active grant of the same binding, so a binding has one writer (a
+   re-login replaces its old session).
 3. **The device grant is write-only.** It serves only its owner, client and session; every call
    re-reads it by the decoded path id under the token's subject, so any other caller gets
    `not_found`. It submits snapshots for its binding, reads its own status (grant state, binding
@@ -314,7 +330,8 @@ contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) an
    binding when the device's signed-in provider account or integration changes (`PUT
    /grants/{id}/registration`, the store's identity-follow rule of decision 9; the generation
    grows, so writes prepared before are refused) and gives itself up (`DELETE /grants/{id}`, which
-   also unlinks the binding so its figures go). It never reads figures, accounts or grants and
+   revokes the grant and unlinks the binding in one batch with its durable record, so its figures
+   go, and a failed call changes nothing and its retry does both). It never reads figures, accounts or grants and
    grants no scope or tool. The owner revokes a grant on the decision surface without touching the
    binding; unlinking stays its own decision.
 4. **Ingestion validates before it stores.** The body is read up to 16 KiB and refused
@@ -323,29 +340,36 @@ contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) an
    more than a day old is refused (`422 snapshot_too_old`: the longest freshness window a reader can
    ask for is a day, so it would read stale under every window), one more than 300 s ahead
    `422 clock_skew`; both answer `serverTime` so a device can correct its clock. The store's checks
-   follow (decision 10): the binding linked (`binding_not_linked`), the generation named in
+   follow (decision 10): the binding linked (`device_not_linked`, the code #77's surfaces use too), the generation named in
    `?generation=` (`generation_mismatch`, answering the current one), provider, source and identity
-   (`*_mismatch`), and newer than the last stored. A retry of the stored observation answers `200`
-   with `duplicate: true` and changes nothing, so a device that lost an answer can stop; an older
-   one is `409 stale_snapshot`. `error` and `unknown` keep the last good figures (decision 7).
+   (`*_mismatch`), and newer than the last stored. A retry of the stored observation (same generation,
+   observation time and reporter) answers `200` with `duplicate: true` and changes nothing, checked
+   before the pacing, so a device that lost an answer can stop even within the pacing interval; an
+   older one is `409 stale_snapshot`. `error` and `unknown` keep the last good figures (decision 7).
    Submissions are paced at one per 5 s per grant (`429` with `Retry-After`) instead of the
    `api_mutation` budget, because a collector's periodic sync is not a management change. Accepted
    snapshots are not audited one by one (the binding's last status and times record them); refusals
-   are, best effort, after the pacing, so a device cannot flood the audit trail.
+   of an own active grant are, best effort, after the pacing, and refusals of an unknown or inactive
+   grant id at most once per caller, refusal and minute (the rate limiter's `firstInWindow`), so a
+   token cannot flood the audit trail.
 5. **Refresh is bounded and outbound** ([`refresh.ts`](../../packages/core/src/subscriptions/refresh.ts)).
-   `requestRefresh` (the service #77's `subscription_refresh` tool calls) first checks
-   `authorizeAccount(..., 'refresh')`. An account holds one refresh row: a request is open for 120 s
-   and asking again meanwhile returns it (`coalesced`); after it closes the next waits 60 s,
-   doubling for each request in a row that no device answered, up to 960 s (`retryAfterSeconds`).
+   `requestRefresh` checks `authorizeAccount(..., 'refresh')` and then calls the exported core
+   `openRefreshRequest(db, owner, accountId, now)`, which re-checks nothing, so #77's refresh port
+   calls the core after its own `authorizeAccount`. An account with no linked binding gets no row
+   and answers `unsupported` (`devices.linked` 0). Otherwise an account holds one refresh row: a
+   request is open for 120 s and asking again meanwhile returns it (`coalesced`); the next may be
+   made 60 s after an answered request was made, and after an unanswered one closes the next waits
+   60 s from the close, doubling for each request in a row that no device answered, up to 960 s
+   (`retryAfterSeconds`); an answer resets the count.
    The gateway never connects to a device: a paired device polls its status every 60 s
    (`pollAfterSeconds`) and sees the open request it has not answered, observes through its own
    official integration and submits an ordinary snapshot, which fulfils it. A device that polled
    within 180 s counts as online; with none the request is still queued but answered `offline`, and
    the caller reads the stored figures (`stale`, `expired` or `unknown`): the epic's offline fallback.
    A read never triggers a refresh, and a refresh never waits for a device or calls a provider.
-6. **Bounds.** Every statement binds the owner and at most 20 values; a submission is one pacing
-   write, the store's two reads and one batch; a poll at most three reads and one write every 30 s;
-   a refresh at most five queries after the grant check. Nothing runs on the scheduled path.
+6. **Bounds.** Every statement binds the owner and at most 20 values; a submission is one read,
+   one pacing write, the store's two reads and one batch; a poll at most three reads and one write
+   every 30 s; a refresh at most five queries after the grant check. Nothing runs on the scheduled path.
 
 Rejected alternatives: a separate device secret (it would be a new long-lived credential to mint,
 store and rotate, outside the session revocation the authorization server already provides); the
@@ -359,7 +383,7 @@ existing one, so an older build ignores them. An operator who wants them gone dr
 `schema_migrations` row.
 
 Gaps: the dashboard's client id is not yet a pinned decider (only `CONSOLE_OAUTH_CLIENT_ID`; #78
-adds it); deleting an account leaves its refresh row, which nothing reads once the account is gone;
+adds it); the authorization server does not issue `subscriptions:report` yet (ak-web#985); deleting an account leaves its refresh row, which nothing reads once the account is gone;
 direct gateway polling (`sourceKind: gateway`) is #79's and has no refresh source yet.
 
 Tests: [`device-grants.test.ts`](../../packages/core/test/subscriptions/device-grants.test.ts),

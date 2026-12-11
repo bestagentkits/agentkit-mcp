@@ -76,6 +76,12 @@ export interface SubscriptionAccessContext {
    * name besides a loopback address (`validRedirectUri` in `subscription-intents.ts`).
    */
   gatewayOrigins?: readonly string[];
+  /**
+   * Whether a refusal a caller can repeat at will with any id (an unknown or inactive device grant)
+   * may be recorded now: true for the first per caller and `key` in the window. The gateway answers
+   * it from its rate limiter (once a minute); absent, every refusal is recorded.
+   */
+  firstRefusal?: (principal: Principal, key: string) => Promise<boolean>;
 }
 
 export type SubscriptionAccessError =
@@ -116,12 +122,14 @@ export const ACCESS_SCOPES: Readonly<Record<GrantAccess, Scope>> = {
 
 /**
  * Scopes a trusted decision surface must not hold: a token that can use quota access, or invoke
- * tools, is an agent's token and could otherwise approve its own request.
+ * tools, is an agent's token and could otherwise approve its own request, and a device's token
+ * (`subscriptions:report`, the `ak` CLI's) runs where coding agents run.
  */
 export const DECIDER_FORBIDDEN_SCOPES: readonly Scope[] = [
   SCOPES.subscriptionsRead,
   SCOPES.subscriptionsRefresh,
   SCOPES.subscriptionsDiagnose,
+  SCOPES.subscriptionsReport,
   SCOPES.mcpInvoke,
 ];
 

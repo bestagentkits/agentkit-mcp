@@ -176,7 +176,7 @@ export const API_ERROR_CODES = [
     'provider_mismatch',
     'identity_mismatch',
     'source_mismatch',
-    'binding_not_linked',
+    'device_not_linked',
     'device_grant_inactive',
     'invalid_snapshot',
     'snapshot_too_old',

@@ -24,7 +24,7 @@ import { toYaml } from '../src/openapi/yaml.js';
 import type { InstallationView } from '../src/skills/skill-library.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
 import type { DeviceGrant, DeviceStatus, SubmissionResult } from '../src/subscriptions/device-grants.js';
-import { KEYRING } from './gateway/gateway-harness.js';
+import { KEYRING, SUBSCRIPTIONS_ON } from './gateway/gateway-harness.js';
 import { createTestApp } from './helpers.js';
 
 const DOC_PATH = fileURLToPath(new URL('../../../docs/openapi.yaml', import.meta.url));
@@ -147,7 +147,7 @@ describe('OpenAPI contract', () => {
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
-      SUBSCRIPTIONS_ENABLED: 'true',
+      ...SUBSCRIPTIONS_ON,
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
   });
@@ -183,7 +183,7 @@ describe('OpenAPI contract', () => {
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
-      SUBSCRIPTIONS_ENABLED: 'true',
+      ...SUBSCRIPTIONS_ON,
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
     expect(enterprise.length).toBeGreaterThan(10);
@@ -209,14 +209,23 @@ describe('OpenAPI contract', () => {
           expect(op.security, `${method} ${path}`).toEqual([]);
           continue;
         }
-        // Device pairing and ingestion take a person's own token with subscriptions:manage; the
-        // device's calls do not forbid mcp:invoke, the decision surface's forbid every quota scope.
+        // A device's own calls take a person's token with subscriptions:report; the decision
+        // surface's take subscriptions:manage and forbid every quota scope, the device's scope and
+        // mcp:invoke.
         if (tags.includes('subscription-devices')) {
-          expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: ['subscriptions:manage'] }]);
           const decider = path.includes('/pairings') && !(method === 'post' && path.endsWith('/pairings'));
+          expect(op.security, `${method} ${path}`).toEqual([
+            { bearerAuth: [decider ? 'subscriptions:manage' : 'subscriptions:report'] },
+          ]);
           expect(op['x-forbidden-scopes'], `${method} ${path}`).toEqual(
             decider
-              ? ['subscriptions:read', 'subscriptions:refresh', 'subscriptions:diagnose', 'mcp:invoke']
+              ? [
+                  'subscriptions:read',
+                  'subscriptions:refresh',
+                  'subscriptions:diagnose',
+                  'subscriptions:report',
+                  'mcp:invoke',
+                ]
               : undefined,
           );
           continue;

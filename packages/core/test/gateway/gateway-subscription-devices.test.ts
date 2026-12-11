@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { ACCOUNT_KEY_PREFIX, MAX_SNAPSHOT_BYTES } from '../../src/subscriptions/snapshot.js';
-import { createGatewayHarness } from './gateway-harness.js';
+import { unlinkBinding } from '../../src/subscriptions/subscription-store.js';
+import { CONSOLE_CLIENT_ID, createGatewayHarness, SUBSCRIPTIONS_ON } from './gateway-harness.js';
 
 /**
  * The device pairing and ingestion API under /api/v1/subscriptions/devices: off unless
- * SUBSCRIPTIONS_ENABLED, a device's own person token (subscriptions:manage, its session's grant id)
- * pairs and writes, and only the trusted decision surface approves.
+ * SUBSCRIPTIONS_ENABLED, a device's own person token (subscriptions:report, its session's grant id)
+ * pairs and writes, and only the trusted decision surface (the pinned console client) approves.
  */
 
-const ON = { SUBSCRIPTIONS_ENABLED: 'true' };
-const DEVICE_SCOPES = 'subscriptions:manage mcp:invoke mcp:discover';
+const ON = SUBSCRIPTIONS_ON;
+/** What the `ak` CLI asks for: subscriptions:report alone. */
+const DEVICE_SCOPES = 'subscriptions:report';
 const CONSOLE_SCOPES = 'subscriptions:manage mcp:manage';
 const KEY = `${ACCOUNT_KEY_PREFIX}acctA${'A'.repeat(38)}`;
 
@@ -17,7 +19,8 @@ type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
 
 const deviceToken = (h: Harness, session = 'cli-session-1') =>
   h.token(DEVICE_SCOPES, 'user-1', 'ak-cli', { grant_id: session });
-const consoleToken = (h: Harness) => h.token(CONSOLE_SCOPES, 'user-1', 'console', { grant_id: 'console-session' });
+const consoleToken = (h: Harness) =>
+  h.token(CONSOLE_SCOPES, 'user-1', CONSOLE_CLIENT_ID, { grant_id: 'console-session' });
 
 function snapshot(observedAt: Date, used: number) {
   return JSON.stringify({
@@ -92,7 +95,7 @@ describe('subscription device API', () => {
     const h = await createGatewayHarness(ON);
     const device = await deviceToken(h);
     expect((await h.api('POST', '/subscriptions/devices/pairings', 'bad-token', {})).status).toBe(401);
-    // A person token without subscriptions:manage: 403 naming the scope.
+    // A person token without subscriptions:report: 403 naming the scope.
     const reader = await h.token('subscriptions:read', 'user-1', 'agent');
     const refused = await h.api('POST', '/subscriptions/devices/pairings', reader, {
       deviceId: 'dev-a',
@@ -102,7 +105,7 @@ describe('subscription device API', () => {
     });
     expect(refused.status).toBe(403);
     expect(refused.json.error).toBe('insufficient_scope');
-    expect(refused.headers.get('www-authenticate')).toContain('subscriptions:manage');
+    expect(refused.headers.get('www-authenticate')).toContain('subscriptions:report');
     // Unknown fields are refused.
     expect(
       (await h.api('POST', '/subscriptions/devices/pairings', device, { deviceId: 'dev-a', extra: 1 })).status,
@@ -117,10 +120,21 @@ describe('subscription device API', () => {
     expect(asked.status).toBe(201);
     expect(asked.json).toMatchObject({ status: 'pending', identity: true, bindingId: null });
     const id = asked.json.id as string;
-    // The device cannot approve its own pairing.
+    // The device's token decides nothing, not even with subscriptions:manage and from another client.
     const self = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, device, { approve: true });
     expect(self.status).toBe(403);
-    expect(self.json.error).toBe('separation_of_duties');
+    expect(self.json.error).toBe('insufficient_scope');
+    const loaded = await h.token('subscriptions:report subscriptions:manage', 'user-1', 'other-ui');
+    const mixed = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, loaded, { approve: true });
+    expect(mixed.status).toBe(403);
+    expect(mixed.json.error).toBe('separation_of_duties');
+    // A clean manage-only token of a client other than the pinned console is no decider either.
+    const dashboard = await h.token('subscriptions:manage', 'user-1', 'dashboard');
+    const unpinned = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, dashboard, {
+      approve: true,
+    });
+    expect(unpinned.status).toBe(403);
+    expect(unpinned.json.error).toBe('separation_of_duties');
     // Pending: nothing can be written.
     const early = await post(
       h,
@@ -150,8 +164,12 @@ describe('subscription device API', () => {
     const accepted = await post(h, path, device, body);
     expect(accepted.status).toBe(200);
     expect(accepted.json).toMatchObject({ accepted: true, duplicate: false, generation });
-    // Paced: an immediate retry waits.
-    const paced = await post(h, path, device, body);
+    // An immediate retry of the same observation (a lost answer) is a duplicate, not a wait.
+    const retried = await post(h, path, device, body);
+    expect(retried.status).toBe(200);
+    expect(retried.json).toMatchObject({ accepted: false, duplicate: true });
+    // Paced: any other submission right after waits.
+    const paced = await post(h, path, device, snapshot(new Date(observed.getTime() + 1000), 31));
     expect(paced.status).toBe(429);
     expect(Number(paced.headers.get('retry-after'))).toBeGreaterThan(0);
 
@@ -180,6 +198,40 @@ describe('subscription device API', () => {
     const bad = await post(h, `${base}?generation=2`, device, '{"schemaVersion":"subscriptions/v1"}');
     expect(bad.status).toBe(400);
     expect(bad.json).toMatchObject({ error: 'invalid_snapshot', snapshotError: { code: 'required' } });
+  });
+
+  it('records refusals of unknown grant ids once per caller and minute', async () => {
+    const h = await createGatewayHarness(ON);
+    const device = await deviceToken(h);
+    const path = '/subscriptions/devices/grants/sd_AAAAAAAAAAAAAAAAAAAAAA/snapshots?generation=1';
+    for (let i = 0; i < 4; i += 1) {
+      const res = await post(h, path, device, snapshot(new Date(), 1));
+      expect(res.status).toBe(404);
+      expect(res.json.error).toBe('not_found');
+    }
+    const { results } = await h.db
+      .prepare("SELECT action FROM audit_events WHERE action = 'gateway.subscription.device.submit'")
+      .all<{ action: string }>();
+    expect(results).toHaveLength(1);
+  });
+
+  it('answers a snapshot for a binding the owner unlinked with device_not_linked', async () => {
+    const h = await createGatewayHarness(ON);
+    const device = await deviceToken(h);
+    const id = await pairAndApprove(h, device);
+    const status = await h.api('GET', `/subscriptions/devices/grants/${id}`, device);
+    const bindingId = status.json.binding.id as string;
+    // The owner unlinks the binding (the management route is #77's; the store change is the same).
+    await unlinkBinding(h.db, 'user-1', bindingId, Date.now());
+    const generation = (await h.api('GET', `/subscriptions/devices/grants/${id}`, device)).json.binding.generation;
+    const res = await post(
+      h,
+      `/subscriptions/devices/grants/${id}/snapshots?generation=${generation}`,
+      device,
+      snapshot(new Date(), 1),
+    );
+    expect(res.status).toBe(409);
+    expect(res.json.error).toBe('device_not_linked');
   });
 
   it('lets the device disconnect itself and the owner revoke it', async () => {

@@ -10273,10 +10273,10 @@ paths:
       tags:
         - subscription-devices
       summary: "A signed-in device asks its owner to let it report one provider integration"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:manage` (a delegated, service or enterprise token gets `principal_not_allowed`); holding `mcp:invoke` changes nothing. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. The pairing waits 600 s for the owner's decision; asking again for the same device, provider, integration and identity returns the pending one. At most 20 undecided pairings per owner and 5 per client. Committed with its audit record. Poll `GET /subscriptions/devices/grants/{id}` for the decision."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`), the scope the `ak` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. The pairing waits 600 s for the owner's decision; asking again for the same device, provider, integration and identity returns the pending one. At most 20 undecided pairings per owner and 5 per client. Committed with its audit record. Poll `GET /subscriptions/devices/grants/{id}` for the decision."
       security:
         - bearerAuth:
-            - "subscriptions:manage"
+            - "subscriptions:report"
       requestBody:
         required: true
         content:
@@ -10360,7 +10360,7 @@ paths:
             - storage_unavailable
             - temporarily_unavailable
       x-required-scopes:
-        - "subscriptions:manage"
+        - "subscriptions:report"
       x-rate-limit-buckets:
         - api_mutation
     get:
@@ -10368,7 +10368,7 @@ paths:
       tags:
         - subscription-devices
       summary: "The owner's device pairings and grants, newest first"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface (dashboard or console): a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `mcp:invoke` (`separation_of_duties`), signed in through a pinned decider client when the deployment sets `CONSOLE_OAUTH_CLIENT_ID`, never the client that asked (`self_approval`)."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`)."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -10450,6 +10450,7 @@ paths:
         - "subscriptions:read"
         - "subscriptions:refresh"
         - "subscriptions:diagnose"
+        - "subscriptions:report"
         - "mcp:invoke"
   /subscriptions/devices/grants/{id}:
     get:
@@ -10457,10 +10458,10 @@ paths:
       tags:
         - subscription-devices
       summary: "A device reads its own grant: its state, its binding's generation and the refresh it should answer"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:manage` (a delegated, service or enterprise token gets `principal_not_allowed`); holding `mcp:invoke` changes nothing. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. Poll every `pollAfterSeconds` (60 s); a poll marks the device online for refresh. When `refresh` is set, observe now and submit a snapshot. Outbound only: the gateway never connects to a device."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`), the scope the `ak` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. Poll every `pollAfterSeconds` (60 s); a poll marks the device online for refresh. When `refresh` is set, observe now and submit a snapshot. Outbound only: the gateway never connects to a device."
       security:
         - bearerAuth:
-            - "subscriptions:manage"
+            - "subscriptions:report"
       parameters:
         - name: id
           in: path
@@ -10508,16 +10509,16 @@ paths:
         "503":
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
-        - "subscriptions:manage"
+        - "subscriptions:report"
     delete:
       operationId: disconnectSubscriptionDevice
       tags:
         - subscription-devices
       summary: "The device gives its grant up: revoked, its binding unlinked and its samples deleted"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:manage` (a delegated, service or enterprise token gets `principal_not_allowed`); holding `mcp:invoke` changes nothing. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. Committed with its audit record. Reporting again needs a new pairing the owner approves."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`), the scope the `ak` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. Committed with its audit record. Reporting again needs a new pairing the owner approves."
       security:
         - bearerAuth:
-            - "subscriptions:manage"
+            - "subscriptions:report"
       parameters:
         - name: id
           in: path
@@ -10580,7 +10581,7 @@ paths:
             - storage_unavailable
             - temporarily_unavailable
       x-required-scopes:
-        - "subscriptions:manage"
+        - "subscriptions:report"
       x-rate-limit-buckets:
         - api_mutation
   /subscriptions/devices/grants/{id}/snapshots:
@@ -10589,10 +10590,10 @@ paths:
       tags:
         - subscription-devices
       summary: "A device submits one subscriptions/v1 snapshot for its grant's binding"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:manage` (a delegated, service or enterprise token gets `principal_not_allowed`); holding `mcp:invoke` changes nothing. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. The body is the snapshot itself, at most 16384 bytes (413 before it is read whole), and `generation` the binding's current generation. Observed at most 86400 s before (`snapshot_too_old`) and 300 s after (`clock_skew`, with `serverTime`) the gateway receives it. A retry of the stored observation answers 200 with `duplicate: true`; an older one is `stale_snapshot`; a changed binding answers `generation_mismatch` with the current `generation`. `error` and `unknown` reports keep the last good figures. Paced at one submission per 5 s per grant (429 with Retry-After); not charged to `api_mutation`."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`), the scope the `ak` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. The body is the snapshot itself, at most 16384 bytes (413 before it is read whole), and `generation` the binding's current generation. Observed at most 86400 s before (`snapshot_too_old`) and 300 s after (`clock_skew`, with `serverTime`) the gateway receives it. A retry of the stored observation answers 200 with `duplicate: true` at once, even within the pacing interval; an older one is `stale_snapshot`; a changed binding answers `generation_mismatch` with the current `generation`. `error` and `unknown` reports keep the last good figures. Any other submission is paced at one per 5 s per grant (429 with Retry-After) before it is refused or stored; not charged to `api_mutation`. Refusals of an unknown or inactive grant are recorded at most once per caller and minute."
       security:
         - bearerAuth:
-            - "subscriptions:manage"
+            - "subscriptions:report"
       parameters:
         - name: id
           in: path
@@ -10659,14 +10660,14 @@ paths:
             - not_found
             - subscriptions_disabled
         "409":
-          description: "Conflict: `binding_not_linked`, `conflict`, `generation_mismatch`, `identity_mismatch`, `provider_mismatch`, `source_mismatch`, `stale_snapshot`"
+          description: "Conflict: `conflict`, `device_not_linked`, `generation_mismatch`, `identity_mismatch`, `provider_mismatch`, `source_mismatch`, `stale_snapshot`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
-            - binding_not_linked
             - conflict
+            - device_not_linked
             - generation_mismatch
             - identity_mismatch
             - provider_mismatch
@@ -10690,17 +10691,17 @@ paths:
         "503":
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
-        - "subscriptions:manage"
+        - "subscriptions:report"
   /subscriptions/devices/grants/{id}/registration:
     put:
       operationId: updateSubscriptionDeviceRegistration
       tags:
         - subscription-devices
       summary: "The device's signed-in provider account or integration changed: register the new reporter"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:manage` (a delegated, service or enterprise token gets `principal_not_allowed`); holding `mcp:invoke` changes nothing. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. A new stable identity moves the binding to the owner's account for it (created on first sight) unless the owner unlinked the binding or linked it by hand; any change grows the generation and deletes the binding's samples, so earlier writes are refused. Answers the new status."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The device's own sign-in: a person (`user`) token holding `subscriptions:report` (a delegated, service or enterprise token gets `principal_not_allowed`), the scope the `ak` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's `grant_id`) that asked for it; any other caller gets 404 `not_found`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools. A new stable identity moves the binding to the owner's account for it (created on first sight) unless the owner unlinked the binding or linked it by hand; any change grows the generation and deletes the binding's samples, so earlier writes are refused. Answers the new status."
       security:
         - bearerAuth:
-            - "subscriptions:manage"
+            - "subscriptions:report"
       parameters:
         - name: id
           in: path
@@ -10767,7 +10768,7 @@ paths:
         "503":
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
-        - "subscriptions:manage"
+        - "subscriptions:report"
       x-rate-limit-buckets:
         - api_mutation
   /subscriptions/devices/pairings/{id}:
@@ -10776,7 +10777,7 @@ paths:
       tags:
         - subscription-devices
       summary: "The owner reviews a device pairing before deciding it"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface (dashboard or console): a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `mcp:invoke` (`separation_of_duties`), signed in through a pinned decider client when the deployment sets `CONSOLE_OAUTH_CLIENT_ID`, never the client that asked (`self_approval`)."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`)."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -10834,13 +10835,14 @@ paths:
         - "subscriptions:read"
         - "subscriptions:refresh"
         - "subscriptions:diagnose"
+        - "subscriptions:report"
         - "mcp:invoke"
     delete:
       operationId: revokeSubscriptionDevicePairing
       tags:
         - subscription-devices
       summary: "The owner revokes a device's pending or active grant; its binding stays as it is"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface (dashboard or console): a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `mcp:invoke` (`separation_of_duties`), signed in through a pinned decider client when the deployment sets `CONSOLE_OAUTH_CLIENT_ID`, never the client that asked (`self_approval`). Committed with its audit record."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). Committed with its audit record."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -10912,6 +10914,7 @@ paths:
         - "subscriptions:read"
         - "subscriptions:refresh"
         - "subscriptions:diagnose"
+        - "subscriptions:report"
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
@@ -10921,7 +10924,7 @@ paths:
       tags:
         - subscription-devices
       summary: "The owner approves or denies a device pairing, once, before it expires"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface (dashboard or console): a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `mcp:invoke` (`separation_of_duties`), signed in through a pinned decider client when the deployment sets `CONSOLE_OAUTH_CLIENT_ID`, never the client that asked (`self_approval`). Approving registers the device's binding and links it to `accountId`, or to the account of the device's stable identity; a device without one needs `accountId` (`account_required`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). Approving registers the device's binding and links it to `accountId`, or to the account of the device's stable identity; a device without one needs `accountId` (`account_required`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -11027,6 +11030,7 @@ paths:
         - "subscriptions:read"
         - "subscriptions:refresh"
         - "subscriptions:diagnose"
+        - "subscriptions:report"
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
@@ -11122,7 +11126,6 @@ components:
         - auth_required
         - authorization_denied
         - authorization_required
-        - binding_not_linked
         - blocked_destination
         - cancelled
         - challenge_failed
@@ -11133,6 +11136,7 @@ components:
         - connection_disabled
         - consent_mismatch
         - device_grant_inactive
+        - device_not_linked
         - discovery_failed
         - dns_failed
         - entitlement_required
