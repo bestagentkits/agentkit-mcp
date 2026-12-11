@@ -228,7 +228,12 @@ add them), and the scopes are advertised only with `SUBSCRIPTIONS_ENABLED`.
    every decision, link, unlink, deletion and foreign revocation also needs the token's `client_id`
    to be one of them (`separation_of_duties` otherwise). The surfaces that wire the service (#77,
    #78) fill it with `CONSOLE_OAUTH_CLIENT_ID` when configured and the dashboard's client id; left
-   empty, the token-shape rule alone applies.
+   empty, the token-shape rule alone applies. Pin only a confidential client, or a public client
+   whose registered redirect URIs are all on the gateway's own `https` origins (such as
+   `{resource origin}/console/callback`, never loopback): a public client id identifies a client
+   without authenticating it, so under any other public client id any app can obtain a token. The
+   console is a public client ([auth contract](../auth-contract.md)), so its pin holds only while its
+   redirect URI stays on the gateway's origin.
 5. **Revocation is immediate and scoped.** There is no cache between a grant and a read: every
    call reads the grant, so a revocation applies to the next call. Revoking one grant, revoking
    every grant of one client (client revocation), unlinking a binding (device removal: its samples

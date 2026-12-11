@@ -1304,9 +1304,10 @@ async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<v
   const { results } = await db.prepare('SELECT id FROM schema_migrations').all<{ id: string }>();
   counter.queries += 2;
   const done = new Set(results.map((row) => row.id));
-  for (const migration of MIGRATIONS) {
-    if (done.has(migration.id)) continue;
-    const additions = await missingColumns(db, migration.columns ?? [], counter);
+  const pendingMigrations = MIGRATIONS.filter((migration) => !done.has(migration.id));
+  const schema = await columnPlan(db, pendingMigrations, counter);
+  for (const migration of pendingMigrations) {
+    const additions = schema.missing(migration);
     const statements = [
       ...migration.statements.map((sql) => db.prepare(sql)),
       ...additions.map(({ table, column, definition }) =>
@@ -1331,29 +1332,60 @@ async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<v
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
-/** The columns of `wanted` whose table exists without them. Names are code constants, checked anyway. */
-async function missingColumns(
+const CREATE_TABLE = /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)/i;
+
+/**
+ * Which `columns` of each pending migration to add, from one read of the columns every table they
+ * name has before this run, so migrating costs one query here however many column additions are
+ * pending. A table that exists lacks a column it does not list. A table that does not exist yet is
+ * created by a pending migration: by the one adding the column, whose `CREATE` already has it, or
+ * by an earlier one in this run, whose `CREATE` lacks it (that is why the later addition exists).
+ * Names are code constants, checked anyway.
+ */
+async function columnPlan(
   db: SqlDatabase,
-  wanted: readonly ColumnAddition[],
+  pending: readonly Migration[],
   counter: { queries: number },
-): Promise<ColumnAddition[]> {
-  const existing = new Map<string, Set<string>>();
-  const missing: ColumnAddition[] = [];
-  for (const addition of wanted) {
-    if (!IDENTIFIER.test(addition.table) || !IDENTIFIER.test(addition.column)) {
-      throw new Error(`invalid migration column ${addition.table}.${addition.column}`);
+): Promise<{ missing(migration: Migration): ColumnAddition[] }> {
+  const tables = new Set<string>();
+  for (const { table, column } of pending.flatMap((migration) => migration.columns ?? [])) {
+    if (!IDENTIFIER.test(table) || !IDENTIFIER.test(column)) {
+      throw new Error(`invalid migration column ${table}.${column}`);
     }
-    let columns = existing.get(addition.table);
-    if (!columns) {
-      const { results } = await db.prepare(`PRAGMA table_info(${addition.table})`).all<{ name: string }>();
-      counter.queries += 1;
-      columns = new Set(results.map((row) => row.name));
-      existing.set(addition.table, columns);
-    }
-    // An absent table is created by the migration's statements with every column already.
-    if (columns.size > 0 && !columns.has(addition.column)) missing.push(addition);
+    tables.add(table);
   }
-  return missing;
+  // Each table's current columns; an absent table has none. Set as migrations run: a table created
+  // in this run starts empty and holds the columns this run adds to it.
+  const columns = new Map<string, Set<string>>();
+  if (tables.size > 0) {
+    const { results } = await db
+      .prepare('SELECT t.value AS tbl, p.name AS name FROM json_each(?) AS t, pragma_table_info(t.value) AS p')
+      .bind(JSON.stringify([...tables]))
+      .all<{ tbl: string; name: string }>();
+    counter.queries += 1;
+    for (const { tbl, name } of results) {
+      const known = columns.get(tbl) ?? new Set<string>();
+      known.add(name);
+      columns.set(tbl, known);
+    }
+  }
+  return {
+    missing(migration) {
+      const created = migration.statements
+        .map((sql) => CREATE_TABLE.exec(sql)?.[1]?.toLowerCase())
+        .filter((table): table is string => table !== undefined && !columns.has(table));
+      const missing: ColumnAddition[] = [];
+      for (const addition of migration.columns ?? []) {
+        const known = columns.get(addition.table);
+        // Absent, and created by this migration with every column (or by none, as before).
+        if (!known || known.has(addition.column)) continue;
+        missing.push(addition);
+        known.add(addition.column);
+      }
+      for (const table of created) columns.set(table, new Set());
+      return missing;
+    },
+  };
 }
 
 async function isApplied(db: SqlDatabase, id: string): Promise<boolean> {

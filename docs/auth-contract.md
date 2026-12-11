@@ -1143,4 +1143,8 @@ version 0.
     identified apart from their clients, a person who authorizes two clients for one agent lets it
     approve its own subscription request ([ADR 0005](adr/0005-separation-of-duties.md) residual
     risk); pinning the decider client ids (`deciderClientIds`, from `CONSOLE_OAUTH_CLIENT_ID` and the
-    dashboard's client) narrows it to those clients.
+    dashboard's client) narrows it to those clients. Pin only a confidential client, or a public
+    client whose registered redirect URIs are all on the gateway's own `https` origins (never
+    loopback): a public client id identifies a client without authenticating it, so under any other
+    public client id any app can obtain a token. The console is a public client (see **Sign in with
+    AgentKit**), so its pin holds only while its redirect URI stays `{resource origin}/console/callback`.

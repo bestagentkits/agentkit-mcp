@@ -117,9 +117,9 @@ const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 /**
  * A redirect target an intent may carry, with no user info or fragment: an `http` or `https` URL on
  * a loopback host (a native client's local listener, which only that machine can serve), or an
- * `https` URL on one of `gatewayOrigins` (the gateway's own console or dashboard). The gateway
- * cannot see the redirect URIs a client registered at the authorization server, so it accepts no
- * other host: the requesting client chooses the target, and a trusted surface that sent the person
+ * `https` URL on one of `gatewayOrigins` (the gateway's own console or dashboard, each compared by
+ * its normalized origin). The gateway cannot see the redirect URIs a client registered at the
+ * authorization server, so it accepts no other host: the requesting client chooses the target, and a trusted surface that sent the person
  * to an arbitrary host after the decision would be an open redirect the agent controls. A surface
  * that redirects after the decision checks the stored target with this function again; a hosted
  * client that has neither follows its intent instead ({@link getIntent}).
@@ -135,7 +135,16 @@ export function validRedirectUri(value: string, gatewayOrigins: readonly string[
   if (url.username || url.password || url.hash) return false;
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   if (LOOPBACK_HOSTS.includes(url.hostname)) return true;
-  return url.protocol === 'https:' && gatewayOrigins.includes(url.origin);
+  return url.protocol === 'https:' && gatewayOrigins.some((origin) => originOf(origin) === url.origin);
+}
+
+/** The normalized origin of a configured gateway origin (trailing path or slash, host case), or null. */
+function originOf(value: string): string | null {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
 }
 
 export interface IntentRequest {

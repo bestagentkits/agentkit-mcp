@@ -35,6 +35,7 @@ import {
   INTENT_TTL_SECONDS,
   MAX_PENDING_INTENTS,
   MAX_PENDING_INTENTS_PER_CLIENT,
+  validRedirectUri,
 } from '../../src/subscriptions/subscription-intents.js';
 import {
   createAccount,
@@ -411,6 +412,16 @@ describe('subscription access', () => {
     ]) {
       expect(await ask({ redirectUri })).toMatchObject({ ok: true });
     }
+  });
+
+  it('compares a configured gateway origin by its normalized origin', () => {
+    // A trailing slash, a path or an upper-case host in the configured value still names the origin.
+    for (const configured of ['https://gw.test/', 'https://GW.test', 'https://gw.test:443/console/']) {
+      expect(validRedirectUri('https://gw.test/console/subscriptions', [configured])).toBe(true);
+    }
+    expect(validRedirectUri('https://gw.test/console', ['https://gw.test.example.com/'])).toBe(false);
+    expect(validRedirectUri('https://gw.test/console', ['http://gw.test/'])).toBe(false);
+    expect(validRedirectUri('https://gw.test/console', ['not a url'])).toBe(false);
   });
 
   it('binds an intent to the owner, client and session, uses it once and lets it expire', async () => {
