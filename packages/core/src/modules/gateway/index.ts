@@ -1,6 +1,6 @@
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
-import { hasScope, SCOPES } from '../../auth/scopes.js';
+import { hasScope, SCOPES, SUBSCRIPTION_SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayConfig } from '../../config.js';
 import { enterpriseScopedContext } from '../../enterprise/ema-scope.js';
@@ -590,6 +590,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       SCOPES.observabilityRead,
       SCOPES.observabilityTenant,
       SCOPES.observabilityOperator,
+      ...SUBSCRIPTION_SCOPES,
     ],
     // observability:read is enforced and advertised only with OBSERVABILITY_ENABLED, and the tenant
     // and operator view scopes only while their view is served (EMA_ENABLED, or named operators), so
@@ -599,6 +600,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         if (scope === SCOPES.observabilityRead) return config.observabilityEnabled;
         if (scope === SCOPES.observabilityTenant) return viewServed(config, 'tenant');
         if (scope === SCOPES.observabilityOperator) return viewServed(config, 'operator');
+        // The subscription scopes only with SUBSCRIPTIONS_ENABLED (ADR 0027).
+        if (SUBSCRIPTION_SCOPES.includes(scope)) return config.subscriptionsEnabled;
         return true;
       }),
     // A service principal works in its own tenant (its client ID), never its owner's rows, and the

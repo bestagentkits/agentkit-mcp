@@ -1096,6 +1096,37 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS subscription_grants_client ON subscription_grants (owner, client_id)',
     ],
   },
+  {
+    id: '0031_subscription_intents',
+    // Single-use, expiring consent intents for subscription grants (ADR 0027 addendum). A client
+    // asks for access; the owner approves or denies it once, from a trusted surface, before
+    // `expires_at`. The intent is bound to the owner, the requesting client and session, and
+    // optionally a device and a redirect target; `decision_token` names the decision that consumed
+    // it and guards the grants that decision writes in the same batch. Keyed by owner, written only
+    // behind `SUBSCRIPTIONS_ENABLED` and never on the scheduled path (expired intents of an owner
+    // are deleted when that owner asks for a new one). Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_intents (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        session_id TEXT,
+        provider TEXT NOT NULL,
+        account_id TEXT,
+        access TEXT NOT NULL,
+        device_id TEXT,
+        redirect_uri TEXT,
+        status TEXT NOT NULL,
+        decision_token TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS subscription_intents_expiry ON subscription_intents (owner, expires_at)',
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

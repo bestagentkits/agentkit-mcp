@@ -72,9 +72,33 @@ export const SCOPES = {
   contributorRead: 'contributor:read',
   /** Propose a mission, submit a publication for review and withdraw one (confirmed). */
   contributorWrite: 'contributor:write',
+  /**
+   * Read the quota of the subscription accounts the owner granted this client `read` access to, from
+   * stored snapshots (never a refresh), and list those accounts. Without a grant it reads nothing.
+   * Grants no inference, shell, tool invocation or management right.
+   */
+  subscriptionsRead: 'subscriptions:read',
+  /** Ask for a bounded refresh of the accounts the owner granted this client `refresh` access to. */
+  subscriptionsRefresh: 'subscriptions:refresh',
+  /** Read binding and source health of the accounts the owner granted this client `diagnose` access to. */
+  subscriptionsDiagnose: 'subscriptions:diagnose',
+  /**
+   * Ask the owner to connect a subscription, and, on a trusted surface whose token holds none of the
+   * other subscription scopes, decide consent, link and unlink bindings and delete accounts. Person
+   * only; it never grants itself access to quota.
+   */
+  subscriptionsManage: 'subscriptions:manage',
 } as const;
 
 export type Scope = (typeof SCOPES)[keyof typeof SCOPES];
+
+/** The subscription scopes, served and advertised together only with `SUBSCRIPTIONS_ENABLED`. */
+export const SUBSCRIPTION_SCOPES: readonly Scope[] = [
+  SCOPES.subscriptionsRead,
+  SCOPES.subscriptionsRefresh,
+  SCOPES.subscriptionsDiagnose,
+  SCOPES.subscriptionsManage,
+];
 
 export function hasScope(principal: Principal | undefined, scope: Scope): principal is Principal {
   return principal?.scopes.includes(scope) === true;
