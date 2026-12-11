@@ -43,7 +43,8 @@ accounts, devices, pools and grants apart. This ADR fixes both before any of the
    for `@`, `/`, `\`, `.` or whitespace, so an email, a host name or a local path is refused rather
    than stored. `accountKey` is the reporter's keyed digest of the provider's stable account id,
    never the id itself, in one fixed form: `akd1_` and the unpadded base64url of an HMAC-SHA-256
-   under a key only the reporter holds (exactly 43 characters, the last one canonical, 48 in all).
+   under the reporter's key (exactly 43 characters, the last one canonical, 48 in all); a device
+   collector's key is its owner's identity salt (device section, item 7).
    The fixed prefix and length set a digest apart from a raw provider id (`user-…`), a UUID or a
    bearer token, which are refused; a later digest form takes a new prefix (`akd2_`). Every id the
    gateway assigns is a kind prefix and 128 random bits.
@@ -371,6 +372,30 @@ contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) an
 6. **Bounds.** Every statement binds the owner and at most 20 values; a submission is one read,
    one pacing write, the store's two reads and one batch; a poll at most three reads and one write
    every 30 s; a refresh at most five queries after the grant check. Nothing runs on the scheduled path.
+7. **One identity key per owner, issued by the gateway** (#124,
+   [`device-grants.ts`](../../packages/core/src/subscriptions/device-grants.ts) `getIdentitySalt`,
+   migration `0033_subscription_identity_salts`). A per-install key gave the same provider account a
+   different `accountKey` on each of the owner's devices, so the gateway could not count it once and
+   `identity_mismatch` blocked linking them by hand. `GET /identity-salt` answers the owner's
+   identity salt to the device gate (a person with `subscriptions:report`, `Cache-Control:
+   no-store`): 256 random bits from `crypto.getRandomValues`, unpadded base64url, created on the
+   owner's first call by an insert-if-absent so concurrent first calls answer the same salt, and the
+   same on every later call and device. Collectors compute `accountKey` = `akd1_` + unpadded
+   base64url(HMAC-SHA-256(key = the 32 bytes the salt decodes to, message = UTF-8 of provider ‖ 0x00
+   ‖ providerAccountId)), so every device of one owner derives the same key and two owners never
+   share one. The salt is stored owner-scoped and returned by no other route or scope; its creation
+   commits with a durable audit record that names the row (`ss_` id) and never the salt; reads are
+   not recorded, and gate refusals go through the same once-per-minute limit as item 4.
+   Trade-off: the gateway holds the key, so it can confirm a guessed provider account id for that
+   owner, but it never reverses a key; provider account ids are opaque identifiers, not secrets,
+   and the quota they label is already the owner's data on the gateway. Rotating the salt is out of
+   scope and would relink nothing by itself: every device's key changes, so the owner re-registers
+   each device. No owner-wide purge of a person exists yet (account deletion is per provider
+   account, and the idle-tenant purge covers service clients only, which never get a salt), so the
+   salt has no purge path; one that is added must include it. Rejected: deriving the key from the
+   AgentKit subject (every token holder knows it, so anyone could compute another owner's keys) and
+   syncing a per-owner secret through ak-vault (a much larger change that needs vault enrollment on
+   every device).
 
 Rejected alternatives: a separate device secret (it would be a new long-lived credential to mint,
 store and rotate, outside the session revocation the authorization server already provides); the
@@ -381,7 +406,9 @@ binding's status does not hold).
 Rollback: migration `0032_subscription_devices` creates two tables and two indexes and changes no
 existing one, so an older build ignores them. An operator who wants them gone drops
 `subscription_device_grants` and `subscription_refresh_requests` and deletes the migration's
-`schema_migrations` row.
+`schema_migrations` row. Migration `0033_subscription_identity_salts` creates one table and changes no
+existing one; dropping it and its `schema_migrations` row gives every owner a new salt on the next
+call, so every device's `accountKey` changes and each device must be registered again.
 
 Gaps: the dashboard's client id is not yet a pinned decider (only `CONSOLE_OAUTH_CLIENT_ID`; #78
 adds it); the authorization server does not issue `subscriptions:report` yet (ak-web#985); deleting an account leaves its refresh row, which nothing reads once the account is gone;

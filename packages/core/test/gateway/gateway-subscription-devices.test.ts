@@ -81,6 +81,7 @@ describe('subscription device API', () => {
     const h = await createGatewayHarness();
     for (const [method, path] of [
       ['POST', '/subscriptions/devices/pairings'],
+      ['GET', '/subscriptions/devices/identity-salt'],
       ['GET', '/subscriptions/devices/grants/sd_AAAAAAAAAAAAAAAAAAAAAA'],
       ['POST', '/subscriptions/devices/grants/sd_AAAAAAAAAAAAAAAAAAAAAA/snapshots?generation=1'],
     ] as const) {
@@ -89,6 +90,81 @@ describe('subscription device API', () => {
       expect(res.json.error).toBe('subscriptions_disabled');
       expect(res.headers.get('cache-control')).toBe('no-store');
     }
+  });
+
+  it("serves the owner's identity salt to the owner's device tokens only, stable and never cached", async () => {
+    const h = await createGatewayHarness(ON);
+    const path = '/subscriptions/devices/identity-salt';
+    const first = await h.api('GET', path, await deviceToken(h));
+    expect(first.status).toBe(200);
+    expect(first.headers.get('cache-control')).toBe('no-store');
+    expect(Object.keys(first.json).sort()).toEqual(['accountKeyPrefix', 'createdAt', 'salt']);
+    expect(first.json.salt).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(first.json.accountKeyPrefix).toBe(ACCOUNT_KEY_PREFIX);
+    // Another device session of the same owner answers the same salt; another owner gets its own.
+    const again = await h.api('GET', path, await deviceToken(h, 'cli-session-2'));
+    expect(again.json).toEqual(first.json);
+    const other = await h.api('GET', path, await h.token(DEVICE_SCOPES, 'user-2', 'ak-cli', { grant_id: 's' }));
+    expect(other.status).toBe(200);
+    expect(other.json.salt).not.toBe(first.json.salt);
+    // Concurrent first calls of a new owner agree.
+    const tokens = await Promise.all(
+      [1, 2, 3, 4].map((i) => h.token(DEVICE_SCOPES, 'user-3', 'ak-cli', { grant_id: `s${i}` })),
+    );
+    const raced = await Promise.all(tokens.map((token) => h.api('GET', path, token)));
+    expect(new Set(raced.map((res) => res.json.salt)).size).toBe(1);
+
+    // Manage only, read only, an agent acting for the owner and a service client are refused.
+    for (const [token, error] of [
+      [await consoleToken(h), 'insufficient_scope'],
+      [await h.token('subscriptions:read', 'user-1', 'agent'), 'insufficient_scope'],
+      [
+        await h.issuer.sign({ sub: 'user-1', client_id: 'ak-cli', scope: DEVICE_SCOPES, act: { sub: 'bot' } }),
+        'principal_not_allowed',
+      ],
+      [
+        await h.issuer.sign(
+          {
+            sub: 'aksvc_SSSSSSSSSSSSSSSSSSSSSS',
+            client_id: 'aksvc_SSSSSSSSSSSSSSSSSSSSSS',
+            principal_type: 'service',
+            owner_type: 'user',
+            owner_id: 'user-1',
+            scope: DEVICE_SCOPES,
+          },
+          { expiresIn: '60s' },
+        ),
+        'principal_not_allowed',
+      ],
+    ] as const) {
+      const refused = await h.api('GET', path, token);
+      expect(refused.status, error).toBe(403);
+      expect(refused.json.error).toBe(error);
+      expect(refused.json.salt).toBeUndefined();
+      expect(refused.headers.get('cache-control')).toBe('no-store');
+    }
+    const anonymous = await h.api('GET', path);
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get('cache-control')).toBe('no-store');
+    // Only the exact path serves it; no other method or nested path does (a path the device API does
+    // not serve falls through to the management API, which refuses a device token).
+    for (const [method, other] of [
+      ['GET', `${path}/x`],
+      ['GET', '/subscriptions/devices/grants/identity-salt'],
+      ['GET', '/subscriptions/devices/pairings/identity-salt'],
+      ['POST', path],
+      ['DELETE', path],
+    ] as const) {
+      const res = await h.api(method, other, await deviceToken(h), method === 'POST' ? {} : undefined);
+      expect([403, 404], `${method} ${other}`).toContain(res.status);
+      expect(res.json.salt, `${method} ${other}`).toBeUndefined();
+    }
+
+    // The salt is in no audit row and no other answer.
+    const audit = await h.db.prepare('SELECT * FROM audit_events').all<Record<string, unknown>>();
+    expect(JSON.stringify(audit.results)).not.toContain(first.json.salt);
+    const status = await h.api('GET', '/subscriptions/devices/pairings', await consoleToken(h));
+    expect(JSON.stringify(status.json)).not.toContain(first.json.salt);
   });
 
   it('pairs, approves, ingests and deduplicates over REST', async () => {

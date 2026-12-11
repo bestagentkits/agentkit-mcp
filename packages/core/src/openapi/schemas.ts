@@ -902,6 +902,25 @@ export const EmaTokenError = z
 
 const isoTime = () => z.string().describe('RFC 3339 UTC timestamp');
 
+/** The owner's identity salt for device collectors (#124). */
+export const IdentitySaltView = z
+  .object({
+    salt: z
+      .string()
+      .describe(
+        "The owner's salt: 256 random bits, unpadded base64url (43 characters). Stable; keep it only in memory or the device's own secret store, never in a log",
+      ),
+    accountKeyPrefix: z
+      .literal('akd1_')
+      .describe(
+        'The accountKey form it keys: `akd1_` + unpadded base64url(HMAC-SHA-256(key = the 32 bytes the salt decodes to, message = UTF-8 of provider ‖ 0x00 ‖ providerAccountId))',
+      ),
+    createdAt: isoTime(),
+  })
+  .describe(
+    "The key every device of one owner derives a provider account's `accountKey` with, so one account gets one key on all of them",
+  );
+
 /** A device grant: a person-approved, write-only permission for one device session to report one binding. */
 export const DeviceGrantView = z
   .object({

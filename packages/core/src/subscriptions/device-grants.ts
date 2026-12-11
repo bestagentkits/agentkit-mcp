@@ -5,6 +5,7 @@ import { batchChanges, type SqlDatabase, type SqlStatement } from '../store/sql.
 import { DEVICE_POLL_SECONDS, type RefreshDirective, refreshDirective } from './refresh.js';
 import {
   ACCOUNT_KEY,
+  ACCOUNT_KEY_PREFIX,
   MAX_CLOCK_SKEW_SECONDS,
   OPAQUE_REF,
   parseSnapshot,
@@ -875,4 +876,78 @@ export async function revokeDevicePairing(
   return revoked
     ? { ok: true, value: { revoked: true } }
     : refuseDevice(ctx, decider, action, fail('not_found'), grantId);
+}
+
+/** An owner's identity salt: 256 random bits, unpadded base64url (43 characters). */
+export const IDENTITY_SALT = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+
+/** What a device collector keys its `accountKey` digest with. */
+export interface IdentitySalt {
+  /** The owner's salt, the HMAC-SHA-256 key of the `accountKey` form `accountKeyPrefix` names. */
+  salt: string;
+  /** The digest form the salt keys: `akd1_`. */
+  accountKeyPrefix: typeof ACCOUNT_KEY_PREFIX;
+  createdAt: string;
+}
+
+function newIdentitySalt(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+/**
+ * The owner's identity salt, for the owner's own device collectors (#124): created on the first
+ * call by an insert-if-absent, so concurrent first calls answer the same salt, and stable after.
+ * Every device of one owner computes `akd1_` + base64url(HMAC-SHA-256(the salt's 32 bytes, provider ‖
+ * 0x00 ‖ providerAccountId)), so the same provider account gets the same key on every device and two
+ * owners never share one. The device gate applies (a person with `subscriptions:report`); no other
+ * route or scope returns the salt. Its creation commits with a durable audit record naming the
+ * row's id, never the salt; reads are not recorded.
+ */
+export async function getIdentitySalt(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+): Promise<DeviceResult<IdentitySalt>> {
+  const action = 'device.identity_salt';
+  const denied = deviceGate(ctx, principal);
+  if (denied || !principal) return refuseGate(ctx, principal, action, denied);
+  const owner = principal.subject;
+  const read = () =>
+    ctx.db
+      .prepare('SELECT salt, created_at FROM subscription_identity_salts WHERE owner = ?')
+      .bind(owner)
+      .first<{ salt: string; created_at: number }>();
+  let row = await read();
+  if (!row) {
+    const id = newSubscriptionId('ss');
+    await durableCommit(ctx.db, ctx.audit, principal, {
+      action: `gateway.subscription.${action}`,
+      outcome: 'success',
+      target: id,
+      detail: { created: true },
+    })(
+      [
+        ctx.db
+          .prepare(
+            `INSERT INTO subscription_identity_salts (owner, id, salt, created_at) VALUES (?, ?, ?, ?)
+               ON CONFLICT (owner) DO NOTHING`,
+          )
+          .bind(owner, id, newIdentitySalt(), ctx.now()),
+      ],
+      {
+        // Recorded only by the call whose row was stored; a concurrent loser records nothing.
+        guard: {
+          sql: 'EXISTS (SELECT 1 FROM subscription_identity_salts WHERE owner = ? AND id = ?)',
+          params: [owner, id],
+        },
+        applied: (batch) => batchChanges(batch[0]) > 0,
+      },
+    );
+    row = await read();
+    if (!row) return fail('conflict');
+  }
+  return { ok: true, value: { salt: row.salt, accountKeyPrefix: ACCOUNT_KEY_PREFIX, createdAt: iso(row.created_at) } };
 }

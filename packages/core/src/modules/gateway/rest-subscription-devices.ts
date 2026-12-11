@@ -10,6 +10,7 @@ import {
   type DeviceResult,
   decideDevicePairing,
   getDeviceStatus,
+  getIdentitySalt,
   listDevicePairings,
   requestDevicePairing,
   reviewDevicePairing,
@@ -198,7 +199,8 @@ function grantId(c: Context): string | null {
  * token.
  *
  * - The device (the owner's own sign-in on it, `user` with `subscriptions:report`):
- *   `POST /pairings`, `GET /grants/{id}`, `POST /grants/{id}/snapshots?generation=N`,
+ *   `GET /identity-salt` (the owner's salt its `accountKey` digest is keyed with), `POST /pairings`,
+ *   `GET /grants/{id}`, `POST /grants/{id}/snapshots?generation=N`,
  *   `PUT /grants/{id}/registration`, `DELETE /grants/{id}`.
  * - The owner's trusted decision surface (the consent decider gate): `GET /pairings`,
  *   `GET /pairings/{id}`, `POST /pairings/{id}/decision`, `DELETE /pairings/{id}`.
@@ -262,6 +264,8 @@ export function registerSubscriptionDeviceRoutes(
 
   // Changes other than snapshot submissions (paced per grant) count against `api_mutation`.
   const limited = (c: Context<DevicesEnv>) => refuseIfMutationLimited(c);
+
+  api.get('/identity-salt', async (c) => answer(c, await getIdentitySalt(c.var.subscriptions, c.var.principal)));
 
   api.post('/pairings', async (c) => {
     const body = await readBody(c, PairDeviceBody);
