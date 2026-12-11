@@ -222,8 +222,13 @@ export async function createIntent(
   await commit(
     [
       db
-        .prepare('DELETE FROM subscription_intents WHERE owner = ? AND expires_at < ?')
-        .bind(owner, now - INTENT_RETENTION_SECONDS * 1000),
+        // An approved disconnect whose account still exists stays until it is finished.
+        .prepare(
+          `DELETE FROM subscription_intents WHERE owner = ? AND expires_at < ?
+             AND NOT (kind = 'disconnect' AND status = 'approved'
+               AND account_id IN (SELECT id FROM subscription_accounts WHERE owner = ?))`,
+        )
+        .bind(owner, now - INTENT_RETENTION_SECONDS * 1000, owner),
       db
         .prepare(
           `INSERT INTO subscription_intents (owner, id, kind, client_id, session_id, provider, account_id, access,

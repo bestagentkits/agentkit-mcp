@@ -292,6 +292,11 @@ describe('subscription owner surface: consent decisions', () => {
     });
     const open = await h.api('GET', '/subscriptions/owner/intents', h.decider);
     expect(open.json.intents).toMatchObject([{ id, kind: 'disconnect', status: 'approved' }]);
+    // Creating another intent days later prunes old intents but keeps this unfinished one.
+    h.clock.now += 2 * 24 * 60 * MINUTE;
+    expect((await h.api('POST', '/subscriptions/intents', h.agent, { provider: 'codex' })).status).toBe(201);
+    const kept = await h.api('GET', `/subscriptions/owner/intents/${id}`, h.decider);
+    expect(kept.json).toMatchObject({ intent: { status: 'approved' }, unfinishedDisconnect: true });
     const finished = await h.api('POST', `/subscriptions/owner/intents/${id}/decision`, h.decider, { approve: true });
     expect(finished.status).toBe(200);
     expect(finished.json.deleted).toBe(true);
@@ -300,7 +305,11 @@ describe('subscription owner surface: consent decisions', () => {
     expect(await auditRows(h, 'gateway.subscription.account.delete')).toHaveLength(1);
     const done = await h.api('GET', `/subscriptions/owner/intents/${id}`, h.decider);
     expect(done.json).toMatchObject({ account: null, unfinishedDisconnect: false });
-    expect((await h.api('GET', '/subscriptions/owner/intents', h.decider)).json.intents).toEqual([]);
+    expect(
+      (await h.api('GET', '/subscriptions/owner/intents', h.decider)).json.intents.filter(
+        (intent: { id: string }) => intent.id === id,
+      ),
+    ).toEqual([]);
   });
 });
 
