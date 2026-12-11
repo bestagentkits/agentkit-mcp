@@ -164,7 +164,13 @@ describe('extension registry', () => {
     const gateway = await createGatewayHarness({ AUTH_MODE: 'optional', MCP_TASKS_ENABLED: 'true' });
     const seen = await advertised(gateway.fetchApp);
     expect(seen.modern).toEqual([
-      ...nativeExtensionIds('modern', EXTENSION_REGISTRY, { tasks: true, files: false, ema: false, apps: false }),
+      ...nativeExtensionIds('modern', EXTENSION_REGISTRY, {
+        tasks: true,
+        files: false,
+        ema: false,
+        apps: false,
+        appsFederation: false,
+      }),
     ]);
     expect(seen.modern).toEqual([SKILLS_EXTENSION_ID, TASKS_EXTENSION_ID]);
     expect(seen.legacy).toEqual([SKILLS_EXTENSION_ID]);
@@ -201,7 +207,13 @@ describe('extension registry', () => {
     const gateway = await createGatewayHarness({ AUTH_MODE: 'optional', MCP_APPS_ENABLED: 'true' });
     const seen = await advertised(gateway.fetchApp);
     expect(seen.modern).toEqual([
-      ...nativeExtensionIds('modern', EXTENSION_REGISTRY, { tasks: false, files: false, ema: false, apps: true }),
+      ...nativeExtensionIds('modern', EXTENSION_REGISTRY, {
+        tasks: false,
+        files: false,
+        ema: false,
+        apps: true,
+        appsFederation: false,
+      }),
     ]);
     expect(seen.modern).toEqual([SKILLS_EXTENSION_ID, APPS_EXTENSION_ID]);
     expect(seen.legacy).toEqual([SKILLS_EXTENSION_ID]);
@@ -220,9 +232,13 @@ describe('extension registry', () => {
 
   it('serves Enterprise-Managed Authorization only in authorization metadata, never in capabilities', async () => {
     expect(
-      nativeExtensionIds(undefined, EXTENSION_REGISTRY, { tasks: true, files: true, ema: true, apps: true }).has(
-        EMA_EXTENSION_ID,
-      ),
+      nativeExtensionIds(undefined, EXTENSION_REGISTRY, {
+        tasks: true,
+        files: true,
+        ema: true,
+        apps: true,
+        appsFederation: true,
+      }).has(EMA_EXTENSION_ID),
     ).toBe(false);
     const gateway = await createGatewayHarness({
       AUTH_MODE: 'optional',

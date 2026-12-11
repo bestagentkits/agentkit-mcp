@@ -41,16 +41,26 @@ export function registerAppsExtension(server: McpServer): void {
   server.server.registerCapabilities({ extensions: { [APPS_EXTENSION_ID]: {} } });
 }
 
-/** Whether this request's client declared MCP Apps with the HTML view MIME type on the 2026-07-28 wire. */
-export function clientSupportsApps(ctx: ServerContext | undefined): boolean {
+/**
+ * The settings object this request's client declared for extension `id` in its per-request
+ * capabilities on the 2026-07-28 wire, or undefined (an older revision, no declaration, or settings
+ * that are not an object).
+ */
+export function declaredExtension(ctx: ServerContext | undefined, id: string): Record<string, unknown> | undefined {
   const envelope: unknown = ctx?.mcpReq.envelope;
-  if (!isRecord(envelope)) return false;
+  if (!isRecord(envelope)) return undefined;
   const version = envelope[PROTOCOL_VERSION_KEY];
-  if (typeof version !== 'string' || version < MIN_PROTOCOL_VERSION) return false;
+  if (typeof version !== 'string' || version < MIN_PROTOCOL_VERSION) return undefined;
   const capabilities = envelope[CLIENT_CAPABILITIES_KEY];
   const extensions = isRecord(capabilities) ? capabilities.extensions : undefined;
-  const apps = isRecord(extensions) ? extensions[APPS_EXTENSION_ID] : undefined;
-  if (!isRecord(apps) || !Array.isArray(apps.mimeTypes)) return false;
+  const settings = isRecord(extensions) ? extensions[id] : undefined;
+  return isRecord(settings) ? settings : undefined;
+}
+
+/** Whether this request's client declared MCP Apps with the HTML view MIME type on the 2026-07-28 wire. */
+export function clientSupportsApps(ctx: ServerContext | undefined): boolean {
+  const apps = declaredExtension(ctx, APPS_EXTENSION_ID);
+  if (!apps || !Array.isArray(apps.mimeTypes)) return false;
   return apps.mimeTypes.includes(APP_MIME_TYPE);
 }
 

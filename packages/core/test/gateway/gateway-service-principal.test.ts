@@ -154,13 +154,14 @@ describe('gateway: service principals', () => {
     ]);
   });
 
-  it('cannot vouch for an upstream with trustAnnotations or autoApproveContent, but may turn them off', async () => {
+  it('cannot vouch for an upstream with trustAnnotations, autoApproveContent or appsFederation, but may turn them off', async () => {
     const h = await createGatewayHarness();
     const manager = await serviceToken(h, MANAGE);
     const id = (await h.addConnection(manager)).json.connection.id as string;
     for (const patch of [
       { trustAnnotations: true },
       { autoApproveContent: true },
+      { appsFederation: true },
       { enabled: true, trustAnnotations: true },
     ]) {
       const refused = await h.api('PATCH', `/connections/${id}`, manager, patch);
@@ -168,14 +169,15 @@ describe('gateway: service principals', () => {
       expect(refused.json.error).toBe('principal_not_allowed');
     }
     const connection = (await h.api('GET', `/connections/${id}`, manager)).json.connection;
-    expect(connection).toMatchObject({ trustAnnotations: false, autoApproveContent: false });
+    expect(connection).toMatchObject({ trustAnnotations: false, autoApproveContent: false, appsFederation: false });
     const off = await h.api('PATCH', `/connections/${id}`, manager, {
       trustAnnotations: false,
       autoApproveContent: false,
+      appsFederation: false,
     });
     expect(off.status).toBe(200);
     const refusals = (await actorRows(h, 'gateway.connection.update')).filter((row) => row.outcome === 'denied');
-    expect(refusals).toHaveLength(3);
+    expect(refusals).toHaveLength(4);
     expect(refusals.every((row) => JSON.parse(row.detail ?? '{}').reason === 'principal_not_allowed')).toBe(true);
   });
 

@@ -247,6 +247,11 @@ export const ConnectionView = z.object({
     .describe(
       'Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)',
     ),
+  appsFederation: z
+    .boolean()
+    .describe(
+      "The owner opts this upstream into MCP Apps view federation (ADR 0026; default false). It takes effect only while the operator turned on MCP_APPS_FEDERATION_ENABLED: the catalog then keeps each tool's view link, so every tool that links a view or is model-only gets a new fingerprint and waits for approval once. Turning it off withdraws every link at once, and those tools need one more re-approval at the next refresh. Changing it with federation on refreshes the catalog, so the response is shaped like a refresh's",
+    ),
   negotiatedVersion: z.string().nullable(),
   serverInfo: objectRecord().nullable(),
   lastError: z.string().nullable(),
@@ -286,6 +291,20 @@ export const ToolDetail = z.object({
   inputSchema: objectRecord(),
   outputSchema: objectRecord().nullable(),
   annotations: objectRecord().nullable(),
+  view: z
+    .object({
+      resourceUri: z.string().optional(),
+      visibility: z.array(z.enum(['model', 'app'])).optional(),
+    })
+    .nullable()
+    .describe(
+      "The upstream's MCP Apps view link, catalogued only while MCP_APPS_FEDERATION_ENABLED is on and the connection's appsFederation is true; the fingerprint covers it. A model-only tool that links no view is catalogued with its visibility alone",
+    ),
+  viewLinkChanged: z
+    .boolean()
+    .describe(
+      'True when the current definition waits for approval only because the catalog now keeps its MCP Apps view link (federation turned on for its connection): the approved fingerprint is the one the tool has without the link',
+    ),
   fingerprint: z.string(),
   approvedFingerprint: z
     .string()

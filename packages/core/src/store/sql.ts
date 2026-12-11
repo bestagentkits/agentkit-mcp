@@ -1097,6 +1097,22 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
+    id: '0030_upstream_app_views',
+    // The allowlisted MCP Apps view link of an upstream tool (`{resourceUri?, visibility?}` JSON),
+    // written by the catalog refresh only while MCP_APPS_FEDERATION_ENABLED is on and the owner
+    // opted the connection in (`apps_federation`, default off) (ADR 0026), and NULL otherwise, with
+    // the fingerprint the tool has without it (`ui_base_fingerprint`, so the console can say a hold
+    // comes only from the link). The link joins the tool's fingerprint, whose trigger already bumps
+    // the tools revision, so no trigger changes. Read with the tool's or connection's row; never on
+    // the scheduled path. Idempotent: each column is added only when missing.
+    statements: [],
+    columns: [
+      { table: 'catalog_tools', column: 'ui_view', definition: 'TEXT' },
+      { table: 'catalog_tools', column: 'ui_base_fingerprint', definition: 'TEXT' },
+      { table: 'upstream_connections', column: 'apps_federation', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
+  {
     id: '0031_subscription_intents',
     // Single-use, expiring consent intents for subscription grants (ADR 0027 addendum). A client
     // asks for access; the owner approves or denies it once, from a trusted surface, before

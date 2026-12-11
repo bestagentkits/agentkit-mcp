@@ -1,3 +1,4 @@
+import { federationClient } from '../../apps/apps-federation.js';
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES, SUBSCRIPTION_SCOPES } from '../../auth/scopes.js';
@@ -661,6 +662,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           : {}),
         // The gateway-owned MCP Apps views: buildMcpServer serves them once every tool is registered.
         ...(services.config.mcpAppsEnabled ? { apps: true as const } : {}),
+        // Upstream view federation is advertised only to the OAuth clients the operator qualified.
+        ...(federationClient(services.config, principal) ? { appsFederation: true as const } : {}),
       };
     },
     dynamicTools(services, principal) {
@@ -673,7 +676,11 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     dynamicContent(services, principal) {
       // Returned for every caller so every caller sees the same capabilities; the source answers
       // anonymous and under-scoped callers with empty lists, not-found or insufficient_scope.
-      return gatewayContentSource(principal, callerContext(services, principal));
+      return gatewayContentSource(
+        principal,
+        callerContext(services, principal),
+        services.config.mcpAppsFederationEnabled,
+      );
     },
     changeFeed(services, principal) {
       const { db } = services;
