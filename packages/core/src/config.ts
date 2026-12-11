@@ -149,7 +149,7 @@ export interface GatewayConfig {
   decisionRerankEnabled: boolean;
   /**
    * `SUBSCRIPTIONS_ENABLED`: the subscription quota feature (ADR 0027). Off by default; needs the
-   * `gateway` module. Its storage migrates with every other table, but while the flag is off no
+   * `gateway` module and `CONSOLE_OAUTH_CLIENT_ID`, the pinned decider client. Its storage migrates with every other table, but while the flag is off no
    * subscription route, tool, resource or scope is served or advertised, and nothing reads or writes
    * that storage.
    */
@@ -487,6 +487,13 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     }
     if (!config.consoleEnabled) throw new Error('CONSOLE_OAUTH_CLIENT_ID needs CONSOLE_ENABLED=true');
     config.consoleOAuthClientId = clientId;
+  }
+  // Deciding consent and device pairings is pinned to the console's client, so a token from any
+  // other client (a device's, an agent's) can never approve a subscription decision.
+  if (config.subscriptionsEnabled && !config.consoleOAuthClientId) {
+    throw new Error(
+      'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID, the only client that may decide subscription consent and device pairings: set CONSOLE_OAUTH_CLIENT_ID (with CONSOLE_ENABLED=true) or unset SUBSCRIPTIONS_ENABLED',
+    );
   }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');

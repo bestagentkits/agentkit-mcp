@@ -88,6 +88,13 @@ export const SCOPES = {
    * only; it never grants itself access to quota.
    */
   subscriptionsManage: 'subscriptions:manage',
+  /**
+   * A paired device's own calls: ask to pair, report snapshots for its binding, read its own grant's
+   * status and give the grant up. Person only and never a default scope; the `ak` CLI asks for it
+   * alone. A token holding it never decides anything (a decider must not hold it), reads no quota and
+   * reaches no tool.
+   */
+  subscriptionsReport: 'subscriptions:report',
 } as const;
 
 export type Scope = (typeof SCOPES)[keyof typeof SCOPES];
@@ -98,6 +105,7 @@ export const SUBSCRIPTION_SCOPES: readonly Scope[] = [
   SCOPES.subscriptionsRefresh,
   SCOPES.subscriptionsDiagnose,
   SCOPES.subscriptionsManage,
+  SCOPES.subscriptionsReport,
 ];
 
 export function hasScope(principal: Principal | undefined, scope: Scope): principal is Principal {

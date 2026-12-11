@@ -16,6 +16,7 @@ import { type ChangeCommit, ensureSchema, MIGRATIONS, plainCommit, type SqlDatab
 import { ACCOUNT_KEY_PREFIX, validateSnapshot } from '../../src/subscriptions/snapshot.js';
 import {
   authorizeAccount,
+  DECIDER_FORBIDDEN_SCOPES,
   decideAccessRequest,
   deleteSubscriptionAccount,
   getAccessRequest,
@@ -46,7 +47,7 @@ import {
   registerBinding,
   unlinkBinding,
 } from '../../src/subscriptions/subscription-store.js';
-import { KEYRING } from '../gateway/gateway-harness.js';
+import { KEYRING, SUBSCRIPTIONS_ON } from '../gateway/gateway-harness.js';
 import { connectClient, createTestApp } from '../helpers.js';
 import { d1Shaped, unscopedReferences } from './sql-checks.js';
 
@@ -160,14 +161,17 @@ const auditRows = async (db: SqlDatabase) =>
   ).results;
 
 describe('subscription scopes', () => {
-  it('registers four scopes, narrows manage to a person and denies service and enterprise principals', () => {
+  it('registers five scopes, narrows manage and report to a person and denies service and enterprise principals', () => {
     expect(ALL).toEqual([
       'subscriptions:read',
       'subscriptions:refresh',
       'subscriptions:diagnose',
       'subscriptions:manage',
+      'subscriptions:report',
     ]);
     expect(PERSON_ONLY_SCOPES).toContain('subscriptions:manage');
+    expect(PERSON_ONLY_SCOPES).toContain('subscriptions:report');
+    expect(DECIDER_FORBIDDEN_SCOPES).toContain('subscriptions:report');
     for (const scope of ALL) {
       expect(SERVICE_PRINCIPAL_SCOPES).not.toContain(scope);
       expect(ENTERPRISE_PRINCIPAL_SCOPES).not.toContain(scope);
@@ -182,7 +186,7 @@ describe('subscription scopes', () => {
     const module = createGatewayModule();
     const base = { MCP_RESOURCE_URL: 'https://gw.test/mcp', OAUTH_ISSUER: 'https://as.test', MODULES: 'gateway' };
     const off = module.scopesFor?.(parseConfig(base, { version: '1' })) ?? [];
-    const on = module.scopesFor?.(parseConfig({ ...base, SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })) ?? [];
+    const on = module.scopesFor?.(parseConfig({ ...base, ...SUBSCRIPTIONS_ON }, { version: '1' })) ?? [];
     for (const scope of ALL) {
       expect(off).not.toContain(scope);
       expect(on).toContain(scope);
@@ -195,7 +199,7 @@ describe('subscription scopes', () => {
         {
           MODULES: 'gateway',
           DATA_ENCRYPTION_KEYS: KEYRING,
-          ...(enabled ? { SUBSCRIPTIONS_ENABLED: 'true' } : {}),
+          ...(enabled ? SUBSCRIPTIONS_ON : {}),
         },
         { db: openNodeSqlite(), modules: [createGatewayModule()] },
       );
@@ -602,7 +606,11 @@ describe('subscription access', () => {
     const otherGrant = grants[0]?.id ?? '';
     // An agent's token holding every subscription scope and tool invocation: `connect` makes this shape ordinary.
     const loaded = person('agent-client', [...ALL, SCOPES.mcpInvoke]);
-    const forbidden = { ok: false, error: 'separation_of_duties', scopes: [...AGENT_SCOPES, SCOPES.mcpInvoke] };
+    const forbidden = {
+      ok: false,
+      error: 'separation_of_duties',
+      scopes: [...AGENT_SCOPES, SCOPES.subscriptionsReport, SCOPES.mcpInvoke],
+    };
     // A foreign grant and a missing id answer alike, so the grant id says nothing about who holds it.
     expect(await revokeSubscriptionGrant(ctx, loaded, otherGrant)).toEqual({ ok: false, error: 'not_found' });
     expect(await revokeSubscriptionGrant(ctx, loaded, 'sg_missing')).toEqual({ ok: false, error: 'not_found' });

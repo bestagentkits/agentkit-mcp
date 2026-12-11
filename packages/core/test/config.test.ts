@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { effectiveScopes, type Principal } from '../src/auth/principal.js';
+import { SCOPES } from '../src/auth/scopes.js';
 import {
   DEFAULT_ARTIFACTS_MAX_BYTES,
   DEFAULT_UPSTREAM_MAX_RESULT_BYTES,
@@ -6,6 +8,8 @@ import {
   MAX_UPSTREAM_MAX_RESULT_BYTES,
   parseConfig,
 } from '../src/config.js';
+import { deciderGate } from '../src/subscriptions/subscription-access.js';
+import { SUBSCRIPTIONS_ON } from './gateway/gateway-harness.js';
 
 const base = {
   MCP_RESOURCE_URL: 'https://staging.mcp.agentkit.best/mcp',
@@ -489,15 +493,60 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
-  it('keeps subscriptions off by default and refuses them without the gateway module', () => {
+  it('keeps subscriptions off by default and refuses them without the gateway module or a pinned decider', () => {
+    const on = { ...base, MODULES: 'gateway', ...SUBSCRIPTIONS_ON };
     expect(parseConfig(base, { version: '1' }).subscriptionsEnabled).toBe(false);
-    expect(
-      parseConfig({ ...base, MODULES: 'gateway', SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })
-        .subscriptionsEnabled,
-    ).toBe(true);
-    expect(() => parseConfig({ ...base, MODULES: '', SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })).toThrow(
+    expect(parseConfig(on, { version: '1' })).toMatchObject({
+      subscriptionsEnabled: true,
+      consoleOAuthClientId: SUBSCRIPTIONS_ON.CONSOLE_OAUTH_CLIENT_ID,
+    });
+    expect(() => parseConfig({ ...on, MODULES: '' }, { version: '1' })).toThrow(
       'SUBSCRIPTIONS_ENABLED needs the gateway module',
     );
+    // Without the console's client no decision surface is pinned, so the flag is refused at startup.
+    expect(() => parseConfig({ ...base, MODULES: 'gateway', SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID',
+    );
+    expect(() => parseConfig({ ...on, CONSOLE_OAUTH_CLIENT_ID: '' }, { version: '1' })).toThrow(
+      'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID',
+    );
+  });
+
+  it('never accepts subscriptions without the pinned decider client that deciderGate relies on', () => {
+    // deciderGate lets any client decide when no client is pinned; that state must never start.
+    const flagOn = {
+      ...base,
+      MODULES: 'gateway',
+      SUBSCRIPTIONS_ENABLED: 'true',
+      DATA_ENCRYPTION_KEYS: KEYRING_FOR_LIBRARY,
+    };
+    for (const env of [
+      flagOn,
+      { ...flagOn, CONSOLE_ENABLED: 'true' },
+      { ...flagOn, CONSOLE_ENABLED: 'true', CONSOLE_OAUTH_CLIENT_ID: '' },
+    ]) {
+      expect(() => parseConfig(env, { version: '1' })).toThrow('SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID');
+    }
+    // An accepted config always pins, so a manage token of another client is refused at the gate.
+    const config = parseConfig({ ...base, MODULES: 'gateway', ...SUBSCRIPTIONS_ON }, { version: '1' });
+    const pinned = config.consoleOAuthClientId ? [config.consoleOAuthClientId] : [];
+    expect(pinned).toEqual([SUBSCRIPTIONS_ON.CONSOLE_OAUTH_CLIENT_ID]);
+    const manager = (clientId: string): Principal => ({
+      kind: 'user',
+      subject: 'user-1',
+      clientId,
+      expiresAt: 0,
+      scopes: effectiveScopes('user', [SCOPES.subscriptionsManage]),
+    });
+    const ctx = {
+      db: undefined as never,
+      audit: undefined as never,
+      enabled: true,
+      now: Date.now,
+      deciderClientIds: pinned,
+    };
+    expect(deciderGate(ctx, manager('dashboard'))).toMatchObject({ error: 'separation_of_duties' });
+    expect(deciderGate(ctx, manager(SUBSCRIPTIONS_ON.CONSOLE_OAUTH_CLIENT_ID))).toBeNull();
   });
 
   it('keeps artifacts and the draft file transfer extension off by default', () => {

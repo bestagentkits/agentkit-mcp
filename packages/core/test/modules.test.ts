@@ -497,12 +497,16 @@ describe('schema migrations', () => {
   });
 
   it('reads the columns of every pending column addition in one query, whatever its migration', async () => {
-    // A database migrated up to the migration before them: the tables the last two migrations add
+    // A database migrated up to the migration before them: the tables the migrations since 0030 add
     // columns to (catalog_tools, upstream_connections, subscription_grants) exist without them.
     const db = openNodeSqlite();
     await ensureSchema(db);
     const later = MIGRATIONS.slice(MIGRATIONS.findIndex((m) => m.id === '0030_upstream_app_views'));
-    expect(later.map((m) => m.id)).toEqual(['0030_upstream_app_views', '0031_subscription_intents']);
+    expect(later.map((m) => m.id)).toEqual([
+      '0030_upstream_app_views',
+      '0031_subscription_intents',
+      '0032_subscription_devices',
+    ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
     for (const { table, column } of later.flatMap((m) => m.columns ?? [])) {
       await db.prepare(`ALTER TABLE ${table} DROP COLUMN ${column}`).run();
