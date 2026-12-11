@@ -69,8 +69,8 @@ export interface ModuleServices {
  * methods receive `reserved`, the statically registered names, which a dynamic tool never shadows.
  */
 export interface DynamicToolSource {
-  /** Definitions appended to `tools/list`. */
-  list(reserved: ReadonlySet<string>): Promise<Tool[]>;
+  /** Definitions appended to `tools/list`; `request` is the listing request, when there is one. */
+  list(reserved: ReadonlySet<string>, request?: ServerContext): Promise<Tool[]>;
   /**
    * Serve a `tools/call` for a name no static tool has. Resolves undefined when the name is not one
    * of this source's tools, so the SDK answers it as an unknown tool.

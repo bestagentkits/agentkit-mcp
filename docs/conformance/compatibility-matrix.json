@@ -85,6 +85,24 @@
         "condition": "MCP_APPS_ENABLED is on and the gateway module runs"
       },
       {
+        "id": "best.agentkit/apps-federation",
+        "title": "MCP Apps federation (AgentKit)",
+        "stage": "experimental",
+        "negotiation": "capabilities",
+        "downstream": {
+          "modern": "native",
+          "legacy": "unsupported"
+        },
+        "upstream": {
+          "modern": "translated",
+          "legacy": "not-forwarded"
+        },
+        "fallback": "core",
+        "compatibilityTools": [],
+        "condition": "MCP_APPS_FEDERATION_ENABLED and MCP_APPS_ENABLED are on, the gateway module runs, and the caller is an OAuth client listed in MCP_APPS_FEDERATION_CLIENTS",
+        "verified": false
+      },
+      {
         "id": "io.modelcontextprotocol/events",
         "title": "Events",
         "stage": "beta",
@@ -163,7 +181,8 @@
         "evidence": [
           "packages/core/test/gateway/direct-tools.test.ts",
           "packages/core/test/gateway/gateway-mixed-era.test.ts",
-          "packages/core/test/gateway/gateway-app-only.test.ts"
+          "packages/core/test/gateway/gateway-app-only.test.ts",
+          "packages/core/test/gateway/gateway-apps-federation.test.ts"
         ]
       },
       {

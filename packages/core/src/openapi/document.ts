@@ -499,8 +499,8 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'updateConnection',
     tag: 'connections',
     summary:
-      "Enable or disable a connection, trust its upstream's tool annotations, or replace its credential (which re-tests it)",
-    description: `Without a credential the response is \`{connection}\`; with one it adds the test and refresh outcome (\`catalog\` or \`error\`). ${DURABLE_AUDIT} A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request.`,
+      "Enable or disable a connection, trust its upstream's tool annotations, opt it into MCP Apps view federation, or replace its credential (which re-tests it)",
+    description: `Without a credential the response is \`{connection}\`; with one, or with a changed \`appsFederation\` while \`MCP_APPS_FEDERATION_ENABLED\` is on and the connection is enabled, it adds the test and refresh outcome (\`catalog\` or \`error\`). Only a person may turn \`appsFederation\` on. ${DURABLE_AUDIT} A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request.`,
     access: 'manage',
     body: 'ConnectionPatchRequest',
     ok: { 200: 'ConnectionSetupResult' },

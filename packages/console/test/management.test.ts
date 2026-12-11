@@ -21,7 +21,13 @@ import { onboardingSteps } from '../src/app/onboarding.js';
 import { riskImpact } from '../src/app/pages/approvals.js';
 import { incidentActions } from '../src/app/pages/attention.js';
 import { needsReview } from '../src/app/pages/catalog-items.js';
-import { holdReason, pinState, toolNeedsReview } from '../src/app/pages/connection-detail.js';
+import {
+  holdReason,
+  pinState,
+  toolNeedsReview,
+  viewLinkHolds,
+  viewSummary,
+} from '../src/app/pages/connection-detail.js';
 import { addFormProblem, credentialOf, importOnly } from '../src/app/pages/connection-new.js';
 import { changeProfile } from '../src/app/pages/exposure.js';
 import { CONFIRMATION_CODE } from '../src/app/pages/oauth.js';
@@ -156,6 +162,41 @@ describe('catalog review', () => {
     expect(holdReason({ hold: 'connection', approvedFingerprint: null })).toMatch(/with its connection/);
     expect(holdReason({ hold: null, approvedFingerprint: 'f1' })).toMatch(/changed/);
     expect(holdReason({ hold: null, approvedFingerprint: null })).toMatch(/not approved/);
+  });
+
+  it('announces a hold that comes only from an MCP Apps view link', () => {
+    expect(
+      holdReason({
+        hold: null,
+        approvedFingerprint: 'f1',
+        viewLinkChanged: true,
+        view: { resourceUri: 'ui://app/main' },
+      }),
+    ).toMatch(/MCP Apps view link/);
+    // A model-only tool links no view: its hold comes from its visibility alone.
+    const modelOnly = holdReason({
+      hold: null,
+      approvedFingerprint: 'f1',
+      viewLinkChanged: true,
+      view: { visibility: ['model'] },
+    });
+    expect(modelOnly).toMatch(/model-only visibility/);
+    expect(modelOnly).not.toMatch(/view link/);
+    // A manager's quarantine still names itself first.
+    expect(holdReason({ hold: 'tool', approvedFingerprint: null, viewLinkChanged: true })).toMatch(/by a manager/);
+    expect(
+      viewLinkHolds([
+        { name: 'chart', state: 'quarantined', viewLinkChanged: true },
+        { name: 'drifted', state: 'quarantined', viewLinkChanged: false },
+        { name: 'approved', state: 'active', viewLinkChanged: false },
+      ]),
+    ).toEqual(['chart']);
+    expect(viewSummary(null)).toBeNull();
+    expect(viewSummary({ resourceUri: 'ui://app/main' })).toBe('ui://app/main');
+    expect(viewSummary({ resourceUri: 'ui://app/main', visibility: ['app', 'model'] })).toBe(
+      'ui://app/main (visibility app, model)',
+    );
+    expect(viewSummary({ visibility: ['model'] })).toBe('no view, visibility model');
   });
 });
 
@@ -293,6 +334,7 @@ describe('onboarding', () => {
     enabled: true,
     trustAnnotations: false,
     autoApproveContent: false,
+    appsFederation: false,
     negotiatedVersion: '2025-11-25',
     serverInfo: null,
     lastError: null,

@@ -1,4 +1,5 @@
 import type { CatalogToolRow } from '../policy/evaluate.js';
+import { parseStoredView, type UpstreamToolView } from './upstream-view.js';
 
 /** Catalog row lifecycle. Only `active` tools can be invoked; see `evaluatePolicy`. */
 export type CatalogState = 'active' | 'quarantined' | 'stale';
@@ -45,8 +46,8 @@ export interface UpstreamToolDefinition {
 /**
  * Whether the upstream marked the tool callable only by its own MCP Apps view: `_meta.ui.visibility`
  * is present (not absent or null) and is not an array naming `"model"`. The MCP Apps specification
- * says a host must not list such a tool to the model, and the gateway forwards no upstream view, so
- * the catalog never stores it. A malformed visibility counts as app-only rather than as visible.
+ * says a host must not list such a tool to the model, and the gateway federates views only for
+ * model-visible tools (ADR 0026, Option C), so the catalog never stores it. A malformed visibility counts as app-only rather than as visible.
  * A tool without `_meta.ui.visibility` (visible to the model by default) is unaffected.
  */
 export function isAppOnlyTool(tool: unknown): boolean {
@@ -71,6 +72,16 @@ export interface CatalogTool {
   inputSchema: Record<string, unknown>;
   outputSchema: Record<string, unknown> | null;
   annotations: Record<string, unknown> | null;
+  /**
+   * The allowlisted MCP Apps view link, catalogued only while upstream Apps federation is on and the
+   * owner opted the connection in.
+   */
+  view: UpstreamToolView | null;
+  /**
+   * Whether the current definition waits for approval only because of its view link: the approved
+   * fingerprint is the one the tool has without the link (federation turned on for its connection).
+   */
+  viewLinkChanged: boolean;
   fingerprint: string;
   /** The fingerprint a manager (or the first discovery) approved; null until approved or while on hold. */
   approvedFingerprint: string | null;
@@ -108,6 +119,10 @@ export interface CatalogRow {
   /** Absent only on a row read before the usage columns were migrated. */
   use_count?: number | null;
   last_used_at?: number | null;
+  /** Absent only on a row read before the view column was migrated. */
+  ui_view?: string | null;
+  /** The fingerprint without the view link, set only with `ui_view`; absent before the migration. */
+  ui_base_fingerprint?: string | null;
 }
 
 /** Longest tool title (characters) the catalog stores or shows; longer upstream titles are truncated. */
@@ -153,6 +168,11 @@ export function toCatalogTool(row: CatalogRow): CatalogTool {
     inputSchema: parseObject(row.input_schema) ?? {},
     outputSchema: parseObject(row.output_schema),
     annotations: parseObject(row.annotations),
+    view: parseStoredView(row.ui_view),
+    viewLinkChanged:
+      typeof row.ui_base_fingerprint === 'string' &&
+      row.approved_fingerprint === row.ui_base_fingerprint &&
+      row.fingerprint !== row.ui_base_fingerprint,
     fingerprint: row.fingerprint,
     approvedFingerprint: holdOf(row.approved_fingerprint) ? null : row.approved_fingerprint,
     hold: holdOf(row.approved_fingerprint),
