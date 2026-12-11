@@ -55,6 +55,7 @@ export interface Endpoints {
   'GET /jobs/{id}': T.JobEnvelope;
   'POST /artifacts/{id}/download': T.ArtifactDownloadResult;
   'GET /subscriptions/owner/usage': T.OwnerSubscriptionUsage;
+  'GET /subscriptions/owner/accounts': T.OwnerAccountList;
   'GET /subscriptions/owner/accounts/{accountId}': T.OwnerSubscriptionAccount;
   'GET /subscriptions/owner/bindings': T.OwnerBindingList;
   'GET /subscriptions/owner/grants': T.OwnerGrantList;
@@ -124,6 +125,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /jobs/{id}',
   'POST /artifacts/{id}/download',
   'GET /subscriptions/owner/usage',
+  'GET /subscriptions/owner/accounts',
   'GET /subscriptions/owner/accounts/{accountId}',
   'GET /subscriptions/owner/bindings',
   'GET /subscriptions/owner/grants',

@@ -1,6 +1,6 @@
 import type { SubscriptionAccountUsage, SubscriptionBindingView } from '@agentkit-mcp/core/console-api';
 import type { ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import { useId, useState } from 'preact/hooks';
 import { type Column, DataTable, type InputEvent, Status, Time } from '../components.js';
 import {
   confirmationMatches,
@@ -118,7 +118,8 @@ export function ConfirmDestructive({
 }) {
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState('');
-  const id = `confirm-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+  // Unique per instance: two labels that differ only in punctuation never share an element id.
+  const id = `confirm-${useId()}`;
   if (!open) {
     return (
       <button type="button" class="danger" disabled={disabled || busy} onClick={() => setOpen(true)}>

@@ -160,7 +160,20 @@ export function intentStatus(intent: Pick<SubscriptionIntentView, 'status' | 'ex
   return intent.status;
 }
 
+/**
+ * The status the overview lists: an approved disconnect is listed only while its account still
+ * exists (its deletion did not finish), so it reads `unfinished`; anything else as {@link intentStatus}.
+ */
+export function listedIntentStatus(
+  intent: Pick<SubscriptionIntentView, 'kind' | 'status' | 'expiresAt'>,
+  now: number,
+): string {
+  if (intent.kind === 'disconnect' && intent.status === 'approved') return 'unfinished';
+  return intentStatus(intent, now);
+}
+
 export function intentTone(status: string): Tone {
+  if (status === 'unfinished') return 'warn';
   if (status === 'approved') return 'ok';
   if (status === 'pending') return 'warn';
   if (status === 'denied') return 'error';
@@ -193,4 +206,12 @@ export function continueTarget(value: string | null | undefined, origin: string)
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
   if (LOOPBACK.includes(url.hostname)) return url.href;
   return url.protocol === 'https:' && url.origin === origin ? url.href : null;
+}
+
+/**
+ * The account a picker starts with: the only one when there is exactly one, otherwise none, so the
+ * person chooses explicitly before Approve or Link is enabled.
+ */
+export function initialChoice(ids: readonly string[]): string {
+  return ids.length === 1 ? (ids[0] ?? '') : '';
 }

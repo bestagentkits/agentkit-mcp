@@ -23,8 +23,9 @@ import {
   accountTitle,
   deciderBlock,
   groupsOf,
-  intentStatus,
+  initialChoice,
   intentTone,
+  listedIntentStatus,
   lowestRemaining,
   newestObservation,
 } from '../subscriptions.js';
@@ -59,6 +60,10 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
     [allowed],
     60_000,
   );
+  const paired = useResource(
+    allowed ? () => client.get('GET /subscriptions/devices/pairings', {}, { status: 'active', limit: 50 }) : null,
+    [allowed],
+  );
   const bindings = useResource(
     allowed ? () => client.get('GET /subscriptions/owner/bindings', {}, { limit: 100 }) : null,
     [allowed],
@@ -67,7 +72,7 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
     allowed,
   ]);
   const reloadAll = () => {
-    for (const resource of [usage, intents, pairings, bindings, grants]) resource.reload();
+    for (const resource of [usage, intents, pairings, paired, bindings, grants]) resource.reload();
   };
 
   return (
@@ -125,6 +130,9 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
                 />
               )}
             </Resource>
+            <Resource state={paired} now={now} label="paired devices">
+              {(data) => <ActivePairingTable pairings={data.items} now={now} onChanged={paired.reload} />}
+            </Resource>
           </Panel>
           <Panel title="Clients with access" id="grants">
             <Resource state={grants} now={now} label="grants">
@@ -163,11 +171,19 @@ function IntentTable({ intents, now }: { intents: readonly SubscriptionIntentVie
         {
           header: 'Status',
           render: (intent) => {
-            const status = intentStatus(intent, now);
+            const status = listedIntentStatus(intent, now);
             return <Status tone={intentTone(status)}>{status}</Status>;
           },
         },
-        { header: 'Expires', render: (intent) => <Time value={intent.expiresAt} now={now} /> },
+        {
+          header: 'Expires',
+          render: (intent) =>
+            listedIntentStatus(intent, now) === 'unfinished' ? (
+              <a href={href(`/subscriptions/intents/${segment(intent.id)}`)}>Finish disconnect</a>
+            ) : (
+              <Time value={intent.expiresAt} now={now} />
+            ),
+        },
       ]}
       rows={intents}
       rowKey={(intent) => intent.id}
@@ -197,6 +213,67 @@ function PairingTable({ pairings, now }: { pairings: readonly DeviceGrantView[];
       rowKey={(grant) => grant.id}
       empty="No device is waiting to be paired."
     />
+  );
+}
+
+/** Active device pairings, each revocable behind a confirmation, so none needs a direct link. */
+function ActivePairingTable({
+  pairings,
+  now,
+  onChanged,
+}: {
+  pairings: readonly DeviceGrantView[];
+  now: number;
+  onChanged: () => void;
+}) {
+  const { client } = useConsole();
+  const change = useChange<unknown>();
+  const revoke = async (grant: DeviceGrantView) => {
+    const result = await change.run(`Revoke pairing of ${grant.deviceId}`, () =>
+      client.del('DELETE /subscriptions/devices/pairings/{id}', { id: grant.id }),
+    );
+    if (result?.ok) onChanged();
+  };
+  return (
+    <>
+      <DataTable
+        caption="Paired devices"
+        columns={[
+          {
+            header: 'Device',
+            render: (grant) => (
+              <a href={href(`/subscriptions/pairings/${segment(grant.id)}`)}>
+                <code>{grant.deviceId}</code>
+              </a>
+            ),
+          },
+          { header: 'Provider', render: (grant) => `${grant.provider} via ${grant.integration}` },
+          { header: 'Last seen', render: (grant) => <Time value={grant.lastSeenAt} now={now} /> },
+          {
+            header: 'Revoke',
+            render: (grant) => (
+              <ConfirmDestructive
+                label={`Revoke pairing of ${grant.deviceId}`}
+                busy={change.busy !== null}
+                consequences={
+                  <p>
+                    The device can no longer send readings. Figures it sent stay until they age out; pair it again to
+                    resume.
+                  </p>
+                }
+                onConfirm={() => revoke(grant)}
+              />
+            ),
+          },
+        ]}
+        rows={pairings}
+        rowKey={(grant) => grant.id}
+        empty="No device is paired."
+      />
+      {change.last ? (
+        <ChangeOutcome label={change.last.label} result={change.last.result} success={() => 'Pairing revoked.'} />
+      ) : null}
+    </>
   );
 }
 
@@ -299,7 +376,9 @@ export function LinkControl({
   const { client } = useConsole();
   const change = useChange();
   const choices = accounts.filter((usage) => usage.account.provider === binding.provider);
-  const [chosen, setChosen] = useState(choices[0]?.account.id ?? '');
+  const [picked, setChosen] = useState('');
+  // The only account is chosen for the person; with more, they choose before Link is enabled.
+  const chosen = picked || initialChoice(choices.map((usage) => usage.account.id));
   if (choices.length === 0) {
     return <span class="meta">No {binding.provider} account on this page to link to.</span>;
   }
@@ -310,6 +389,7 @@ export function LinkControl({
         Account to link device {binding.deviceId} to
       </label>
       <select id={id} value={chosen} onChange={(event: InputEvent) => setChosen(event.currentTarget.value)}>
+        {chosen ? null : <option value="">Choose an account</option>}
         {choices.map((usage) => (
           <option key={usage.account.id} value={usage.account.id}>
             {accountTitle(usage.account)}

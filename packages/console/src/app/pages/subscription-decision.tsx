@@ -1,12 +1,13 @@
 import type {
   DeviceGrantView,
+  OwnerAccountList,
   OwnerIntentDecision,
   OwnerIntentReview,
   SubscriptionAccountView,
 } from '@agentkit-mcp/core/console-api';
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
-import type { Failure } from '../api.js';
+import type { ApiResult, ConsoleClient, Failure } from '../api.js';
 import { ChangeOutcome, type InputEvent, KeyValues, Resource, Status, Time, useNow } from '../components.js';
 import { href } from '../router.js';
 import { type ResourceState, useChange, useConsole, useResource } from '../state.js';
@@ -15,6 +16,7 @@ import {
   accountTitle,
   continueTarget,
   deciderBlock,
+  initialChoice,
   intentEffect,
   intentStatus,
   intentTone,
@@ -73,19 +75,20 @@ export function SubscriptionIntentPage({ id }: { id: string }) {
 
 function IntentDecision({ review, now, onDecided }: { review: OwnerIntentReview; now: number; onDecided: () => void }) {
   const { client } = useConsole();
-  const { intent, account, candidates } = review;
+  const { intent, account, candidates, unfinishedDisconnect: unfinished } = review;
   const status = intentStatus(intent, now);
   const change = useChange<OwnerIntentDecision>();
-  const [chosen, setChosen] = useState(candidates[0]?.id ?? '');
+  // With more than one account the person must choose; nothing is granted by a single click.
+  const [chosen, setChosen] = useState(initialChoice(candidates.map((candidate) => candidate.id)));
   const [decision, setDecision] = useState<OwnerIntentDecision | null>(null);
   const disconnect = intent.kind === 'disconnect';
   const needsAccount = !disconnect && intent.accountId === null;
   const target = disconnect && intent.accountId ? intent.accountId : null;
   const counts = useResource(
-    target && status === 'pending'
+    target && (status === 'pending' || unfinished)
       ? () => client.get('GET /subscriptions/owner/accounts/{accountId}', { accountId: target })
       : null,
-    [target, status],
+    [target, status, unfinished],
   );
 
   const decide = async (approve: boolean) => {
@@ -142,7 +145,24 @@ function IntentDecision({ review, now, onDecided }: { review: OwnerIntentReview;
           again.
         </div>
       ) : null}
-      {!decision && (status === 'approved' || status === 'denied') ? (
+      {!decision && unfinished ? (
+        <section class="decision" aria-labelledby="finish-title">
+          <h2 id="finish-title">Disconnect not finished</h2>
+          <div class="notice notice-warn" role="status">
+            <strong>This disconnect was approved, but the account still exists.</strong> The deletion stopped partway.
+            Finish it now; nothing is done twice.
+          </div>
+          <div class="actions">
+            <ConfirmDestructive
+              label="Finish disconnect"
+              busy={change.busy !== null}
+              consequences={<DisconnectConsequences counts={counts} />}
+              onConfirm={() => decide(true)}
+            />
+          </div>
+        </section>
+      ) : null}
+      {!decision && !unfinished && (status === 'approved' || status === 'denied') ? (
         <div class="notice" role="status">
           This request was already {status}
           {intent.decidedAt ? (
@@ -340,15 +360,14 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
   const change = useChange<unknown>();
   const pending = grant.status === 'pending' && Date.parse(grant.expiresAt) > now;
   const needsAccount = pending && !grant.identity;
-  const accounts = useResource(
-    needsAccount
-      ? () => client.get('GET /subscriptions/owner/usage', {}, { provider: grant.provider, limit: 10 })
-      : null,
-    [needsAccount, grant.provider],
-  );
-  const choices = (accounts.last?.data.accounts ?? []).filter((usage) => usage.account.provider === grant.provider);
+  const accounts = useResource(needsAccount ? () => allAccounts(client, grant.provider) : null, [
+    needsAccount,
+    grant.provider,
+  ]);
+  const choices = accounts.last?.data.accounts ?? [];
   const [chosen, setChosen] = useState('');
-  const accountId = chosen || choices[0]?.account.id || '';
+  // The only account is chosen for the person; with more, they choose before Approve is enabled.
+  const accountId = chosen || initialChoice(choices.map((choice) => choice.id));
 
   const decide = async (approve: boolean) => {
     const body = approve && needsAccount ? { approve, accountId } : { approve };
@@ -405,9 +424,10 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
                   <label class="field-label">
                     Account this device reports for{' '}
                     <select value={accountId} onChange={(event: InputEvent) => setChosen(event.currentTarget.value)}>
-                      {choices.map((usage) => (
-                        <option key={usage.account.id} value={usage.account.id}>
-                          {accountTitle(usage.account)}
+                      {accountId ? null : <option value="">Choose an account</option>}
+                      {choices.map((choice) => (
+                        <option key={choice.id} value={choice.id}>
+                          {accountTitle(choice)}
                         </option>
                       ))}
                     </select>
@@ -460,4 +480,24 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
       ) : null}
     </>
   );
+}
+
+/** Pages the gateway reads for one picker: far above any real owner's account count. */
+const MAX_ACCOUNT_PAGES = 20;
+
+/**
+ * Every one of the owner's accounts of `provider`, page by page (100 per page), so a picker never
+ * misses the right one. The first failure is answered as is.
+ */
+export async function allAccounts(client: ConsoleClient, provider: string): Promise<ApiResult<OwnerAccountList>> {
+  const accounts: OwnerAccountList['accounts'] = [];
+  let offset = 0;
+  for (let page = 0; page < MAX_ACCOUNT_PAGES; page++) {
+    const result = await client.get('GET /subscriptions/owner/accounts', {}, { provider, limit: 100, offset });
+    if (!result.ok) return result;
+    accounts.push(...result.data.accounts);
+    if (result.data.nextOffset === null) return { ...result, data: { accounts, nextOffset: null } };
+    offset = result.data.nextOffset;
+  }
+  return { ok: true, data: { accounts, nextOffset: offset }, status: 200, receivedAt: Date.now() };
 }

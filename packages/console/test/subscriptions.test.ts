@@ -1,7 +1,9 @@
 import type { SubscriptionAccountUsage } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
+import type { ConsoleClient } from '../src/app/api.js';
 import { NAV, navLock, TITLES } from '../src/app/app.js';
 import { refreshMessage } from '../src/app/pages/subscription-account.js';
+import { allAccounts } from '../src/app/pages/subscription-decision.js';
 import { parseRoute } from '../src/app/router.js';
 import { loginHref } from '../src/app/sign-in.js';
 import {
@@ -11,8 +13,11 @@ import {
   deciderBlock,
   freshnessTone,
   groupsOf,
+  initialChoice,
   intentEffect,
   intentStatus,
+  intentTone,
+  listedIntentStatus,
   localTime,
   lowestRemaining,
   meterValue,
@@ -179,5 +184,64 @@ describe('destructive confirmation and the continue link', () => {
     ]) {
       expect(continueTarget(value, origin)).toBeNull();
     }
+  });
+});
+
+describe('account choices and open intents', () => {
+  it('pre-selects an account only when it is the only candidate', () => {
+    expect(initialChoice([])).toBe('');
+    expect(initialChoice(['sa_1'])).toBe('sa_1');
+    expect(initialChoice(['sa_1', 'sa_2'])).toBe('');
+  });
+
+  it('lists an approved disconnect as unfinished, so the overview offers to finish it', () => {
+    const base = { kind: 'disconnect' as const, expiresAt: '2026-12-11T09:00:00Z' };
+    expect(listedIntentStatus({ ...base, status: 'approved' }, NOW)).toBe('unfinished');
+    expect(intentTone('unfinished')).toBe('warn');
+    expect(listedIntentStatus({ ...base, kind: 'grant', status: 'approved' }, NOW)).toBe('approved');
+    expect(listedIntentStatus({ ...base, status: 'pending' }, NOW)).toBe('expired');
+  });
+
+  it("reads every page of the owner's accounts for a picker, and stops at the first failure", async () => {
+    const account = (n: number) => ({
+      id: `sa_${n}`,
+      provider: 'codex',
+      alias: null,
+      plan: null,
+      identity: 'manual' as const,
+      createdAt: '2026-12-11T09:00:00Z',
+      updatedAt: '2026-12-11T09:00:00Z',
+    });
+    const calls: unknown[] = [];
+    const pages = (fail: boolean) =>
+      ({
+        get: async (_key: string, _params: unknown, query: { offset: number; provider: string; limit: number }) => {
+          calls.push(query);
+          if (fail && query.offset > 0) {
+            return { ok: false, kind: 'error', status: 500, code: 'internal_error', message: 'x', receivedAt: 0 };
+          }
+          const start = query.offset;
+          const count = Math.min(100, 230 - start);
+          return {
+            ok: true,
+            status: 200,
+            receivedAt: 0,
+            data: {
+              accounts: Array.from({ length: count }, (_, i) => account(start + i)),
+              nextOffset: start + count < 230 ? start + count : null,
+            },
+          };
+        },
+      }) as unknown as ConsoleClient;
+    const all = await allAccounts(pages(false), 'codex');
+    expect(all.ok && all.data.accounts.length).toBe(230);
+    expect(all.ok && all.data.nextOffset).toBeNull();
+    expect(calls).toEqual([
+      { provider: 'codex', limit: 100, offset: 0 },
+      { provider: 'codex', limit: 100, offset: 100 },
+      { provider: 'codex', limit: 100, offset: 200 },
+    ]);
+    const failed = await allAccounts(pages(true), 'codex');
+    expect(failed.ok).toBe(false);
   });
 });
