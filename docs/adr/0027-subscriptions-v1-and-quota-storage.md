@@ -350,8 +350,9 @@ contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) an
    `api_mutation` budget, because a collector's periodic sync is not a management change. Accepted
    snapshots are not audited one by one (the binding's last status and times record them); refusals
    of an own active grant are, best effort, after the pacing, and refusals of an unknown or inactive
-   grant id at most once per caller, refusal and minute (the rate limiter's `firstInWindow`), so a
-   token cannot flood the audit trail.
+   grant id and the device and decider gates' refusals (`insufficient_scope`,
+   `principal_not_allowed`, `separation_of_duties`) at most once per caller, refusal and minute (the
+   rate limiter's `firstInWindow`), so a token cannot flood the audit trail.
 5. **Refresh is bounded and outbound** ([`refresh.ts`](../../packages/core/src/subscriptions/refresh.ts)).
    `requestRefresh` checks `authorizeAccount(..., 'refresh')` and then calls the exported core
    `openRefreshRequest(db, owner, accountId, now)`, which re-checks nothing, so #77's refresh port

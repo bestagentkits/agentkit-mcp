@@ -37,6 +37,7 @@ import {
 } from '../../src/subscriptions/subscription-access.js';
 import {
   createAccount,
+  deleteAccount,
   getBinding,
   grantAccess,
   readUsage,
@@ -481,6 +482,82 @@ describe('pairing approval races', () => {
     expect((await getBinding(base.db, OWNER, bindingId))?.status).toBe('linked');
   });
 
+  it('links nothing when the target account is deleted or registered between the plan and the commit', async () => {
+    const base = await setup();
+    const { db, state } = racing(base.db);
+    const ctx: SubscriptionAccessContext = { ...base.ctx, db, audit: sqlAuditSink(db) };
+    const ask = async (deviceId: string, key: string | null) => {
+      const asked = await requestDevicePairing(ctx, device(), {
+        deviceId,
+        provider: 'codex',
+        integration: 'codex_app_server',
+        accountKey: key,
+      });
+      if (!asked.ok) throw new Error('pairing refused');
+      return asked.value.id;
+    };
+    const bindings = async () =>
+      (
+        await base.db
+          .prepare('SELECT device_id, status, account_id FROM subscription_bindings ORDER BY device_id')
+          .all<{ device_id: string; status: string; account_id: string | null }>()
+      ).results;
+    const pending = async (id: string) => {
+      const status = await getDeviceStatus(ctx, device(), id);
+      return status.ok && status.value.grant.status;
+    };
+
+    // An account the owner chose is deleted: no binding is created linked to the missing id.
+    const chosen = await createAccount(base.db, OWNER, { provider: 'codex' }, T0);
+    const first = await ask('dev-a', null);
+    state.before = () => deleteAccount(base.db, OWNER, chosen.id, T0);
+    expect(await decideDevicePairing(ctx, consoleUser(), first, { approve: true, accountId: chosen.id })).toMatchObject(
+      { error: 'conflict' },
+    );
+    expect(await bindings()).toEqual([]);
+    expect(await pending(first)).toBe('pending');
+
+    // The identity's account the plan found is deleted: the binding is not linked to a null account.
+    const linked = await paired({ db, ctx, clock: base.clock }, device(), 'dev-b', KEY_A);
+    const identityAccount = (await getBinding(base.db, OWNER, linked.bindingId ?? ''))?.accountId ?? '';
+    const second = await ask('dev-c', KEY_A);
+    state.before = () => deleteAccount(base.db, OWNER, identityAccount, T0);
+    expect(await decideDevicePairing(ctx, consoleUser(), second, { approve: true })).toMatchObject({
+      error: 'conflict',
+    });
+    expect(await bindings()).toEqual([{ device_id: 'dev-b', status: 'unlinked', account_id: null }]);
+    expect(await pending(second)).toBe('pending');
+
+    // The identity's account the plan would create is registered first: the plan's account id and
+    // `accountCreated` would no longer be what is linked, so nothing is.
+    const third = await ask('dev-d', KEY_B);
+    state.before = () =>
+      base.db
+        .prepare(
+          `INSERT INTO subscription_accounts (owner, id, provider, identity_key, alias, plan, created_at, updated_at)
+           VALUES (?, 'sa_concurrent', 'codex', ?, NULL, NULL, ?, ?)`,
+        )
+        .bind(OWNER, KEY_B, T0, T0)
+        .run();
+    expect(await decideDevicePairing(ctx, consoleUser(), third, { approve: true })).toMatchObject({
+      error: 'conflict',
+    });
+    expect((await bindings()).map((row) => row.device_id)).toEqual(['dev-b']);
+    expect(await pending(third)).toBe('pending');
+    // Approved again, it links the account that now exists, and the audit record says so.
+    const approved = await decideDevicePairing(ctx, consoleUser(), third, { approve: true });
+    expect(approved.ok).toBe(true);
+    const binding = await getBinding(base.db, OWNER, (approved.ok && approved.value.bindingId) || '');
+    expect(binding).toMatchObject({ status: 'linked', accountId: 'sa_concurrent' });
+    const row = await base.db
+      .prepare(
+        "SELECT detail FROM audit_events WHERE action = 'gateway.subscription.device.approve' AND target = ? AND outcome = 'success'",
+      )
+      .bind(third)
+      .first<{ detail: string }>();
+    expect(JSON.parse(row?.detail ?? '{}')).toMatchObject({ accountId: 'sa_concurrent', accountCreated: false });
+  });
+
   it('records the account an approval creates in its durable audit record', async () => {
     const env = await setup();
     const grant = await paired(env);
@@ -851,6 +928,52 @@ describe('write-only device grants', () => {
       ['gateway.subscription.device.submit', 'device_grant_inactive'],
       ['gateway.subscription.device.submit', 'not_found'],
     ]);
+  });
+
+  it('records gate refusals on device and decider calls only as often as the limiter allows', async () => {
+    const seen = new Set<string>();
+    const env = await setup(true, {
+      firstRefusal: async (principal, key) => {
+        const id = `${principal.subject}:${principal.clientId}:${key}`;
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      },
+    });
+    const grant = `sd_${'A'.repeat(22)}`;
+    const pairing = { deviceId: 'dev-a', provider: 'codex', integration: 'codex_app_server', accountKey: KEY_A };
+    // A person token without the scopes (insufficient_scope) and an agent acting for the owner
+    // (principal_not_allowed), each repeating every device and decider call.
+    for (const who of [agent(), device({ kind: 'delegated', actors: ['bot'] })]) {
+      for (let i = 0; i < 5; i += 1) {
+        for (const result of [
+          await requestDevicePairing(env.ctx, who, pairing),
+          await getDeviceStatus(env.ctx, who, grant),
+          await submitDeviceSnapshot(env.ctx, who, grant, 1, snapshotText(T0, 1)),
+          await updateDeviceRegistration(env.ctx, who, grant, { integration: 'codex_app_server', accountKey: KEY_A }),
+          await revokeOwnDeviceGrant(env.ctx, who, grant),
+          await listDevicePairings(env.ctx, who),
+          await reviewDevicePairing(env.ctx, who, grant),
+          await decideDevicePairing(env.ctx, who, grant, { approve: true }),
+          await revokeDevicePairing(env.ctx, who, grant),
+        ]) {
+          expect(result).toMatchObject({ ok: false });
+          if (!result.ok) expect(['insufficient_scope', 'principal_not_allowed']).toContain(result.error);
+        }
+      }
+    }
+    const rows = await env.db
+      .prepare(
+        "SELECT action, detail FROM audit_events WHERE outcome = 'denied' AND action LIKE 'gateway.subscription.device.%'",
+      )
+      .all<{ action: string; detail: string }>();
+    // Each caller, action and refusal is recorded once, not five times.
+    const actions = ['pair', 'status', 'submit', 'register', 'disconnect', 'list', 'review', 'approve', 'revoke'];
+    expect(rows.results.map((row) => `${row.action} ${JSON.parse(row.detail).reason}`).sort()).toEqual(
+      ['insufficient_scope', 'principal_not_allowed']
+        .flatMap((reason) => actions.map((action) => `gateway.subscription.device.${action} ${reason}`))
+        .sort(),
+    );
   });
 
   it('refuses a binding the owner unlinked while the grant stays active', async () => {

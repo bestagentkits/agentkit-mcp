@@ -612,8 +612,11 @@ export function unlinkStatements(
  * binding of `input`'s device and provider, registered with `input`'s reporter, linked to `accountId`
  * or else to the account it is linked to (when the reporter's identity still fits it) or to the
  * account of the reporter's stable identity (created when missing). `precondition` holds while the
- * binding is as it was read; `statements(when)` apply the plan only while `when` holds, so the caller
- * commits it in the same batch as the decision it belongs to, or not at all.
+ * binding and the target account are as they were read (the account still exists, or the identity
+ * still has none when the plan creates it), so a concurrent deletion or registration can never leave
+ * the binding linked to a missing account or to another account than the plan records;
+ * `statements(when)` apply the plan only while `when` holds, so the caller commits it in the same
+ * batch as the decision it belongs to, or not at all.
  */
 export type DeviceLinkPlan =
   | {
@@ -652,10 +655,13 @@ export async function planDeviceLink(
     .bind(owner, deviceId, provider)
     .first<BindingRow & { account_identity: string | null }>();
 
-  // The account to link to, as a value or, for the identity's account, a lookup by identity, so an
-  // account a concurrent registration created first is the one linked.
-  let target: { id: string; sql: string; params: SqlValue[] };
+  // The account to link to, and the condition that it is still the one the plan read.
+  let target: { id: string; condition: ChangeCondition };
   let accountCreated = false;
+  const exists = (id: string): ChangeCondition => ({
+    sql: 'EXISTS (SELECT 1 FROM subscription_accounts WHERE owner = ? AND id = ?)',
+    params: [owner, id],
+  });
   if (accountId !== null) {
     const account = await readAccountRow(db, owner, accountId);
     if (!account) return { ok: false, error: 'not_found' };
@@ -663,24 +669,28 @@ export async function planDeviceLink(
     if (identityKey !== null && account.identity_key !== null && account.identity_key !== identityKey) {
       return { ok: false, error: 'identity_mismatch' };
     }
-    target = { id: account.id, sql: '?', params: [account.id] };
+    target = { id: account.id, condition: exists(account.id) };
   } else if (
     existing?.status === 'linked' &&
     existing.account_id !== null &&
     (identityKey === null || existing.account_identity === null || existing.account_identity === identityKey)
   ) {
-    target = { id: existing.account_id, sql: '?', params: [existing.account_id] };
+    target = { id: existing.account_id, condition: exists(existing.account_id) };
   } else if (identityKey !== null) {
     const found = await db
       .prepare('SELECT id FROM subscription_accounts WHERE owner = ? AND provider = ? AND identity_key = ?')
       .bind(owner, provider, identityKey)
       .first<{ id: string }>();
     accountCreated = !found;
-    target = {
-      id: found?.id ?? newSubscriptionId('sa'),
-      sql: '(SELECT id FROM subscription_accounts WHERE owner = ? AND provider = ? AND identity_key = ?)',
-      params: [owner, provider, identityKey],
-    };
+    target = found
+      ? { id: found.id, condition: exists(found.id) }
+      : {
+          id: newSubscriptionId('sa'),
+          condition: {
+            sql: 'NOT EXISTS (SELECT 1 FROM subscription_accounts WHERE owner = ? AND provider = ? AND identity_key = ?)',
+            params: [owner, provider, identityKey],
+          },
+        };
   } else {
     return { ok: false, error: 'account_required' };
   }
@@ -692,7 +702,7 @@ export async function planDeviceLink(
     existing.integration !== integration ||
     existing.source_kind !== input.sourceKind ||
     existing.identity_key !== identityKey;
-  const precondition: ChangeCondition = existing
+  const binding: ChangeCondition = existing
     ? {
         sql: 'EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND id = ? AND generation = ?)',
         params: [owner, existing.id, existing.generation],
@@ -701,6 +711,10 @@ export async function planDeviceLink(
         sql: 'NOT EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND device_id = ? AND provider = ?)',
         params: [owner, deviceId, provider],
       };
+  const precondition: ChangeCondition = {
+    sql: `${binding.sql} AND ${target.condition.sql}`,
+    params: [...binding.params, ...target.condition.params],
+  };
   const statements = (when: ChangeCondition): SqlStatement[] => {
     const list: SqlStatement[] = [];
     if (accountCreated) {
@@ -720,7 +734,7 @@ export async function planDeviceLink(
           .prepare(
             `INSERT INTO subscription_bindings (owner, id, device_id, provider, integration, source_kind, identity_key,
                account_id, status, generation, created_at, updated_at)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ${target.sql}, 'linked', 1, ?, ? WHERE ${when.sql}`,
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'linked', 1, ?, ? WHERE ${when.sql}`,
           )
           .bind(
             owner,
@@ -730,7 +744,7 @@ export async function planDeviceLink(
             integration,
             input.sourceKind,
             identityKey,
-            ...target.params,
+            target.id,
             now,
             now,
             ...when.params,
@@ -746,13 +760,13 @@ export async function planDeviceLink(
           .bind(owner, existing.id, ...when.params, owner, existing.id, existing.generation),
         db
           .prepare(
-            `UPDATE subscription_bindings SET account_id = ${target.sql}, status = 'linked', integration = ?,
+            `UPDATE subscription_bindings SET account_id = ?, status = 'linked', integration = ?,
                source_kind = ?, identity_key = ?, generation = generation + 1, last_status = NULL,
                last_observed_at = NULL, last_received_at = NULL, plan_observed_at = NULL, last_write = ?, updated_at = ?
              WHERE owner = ? AND id = ? AND generation = ? AND ${when.sql}`,
           )
           .bind(
-            ...target.params,
+            target.id,
             integration,
             input.sourceKind,
             identityKey,

@@ -212,6 +212,9 @@ export function deciderGate(ctx: SubscriptionAccessContext, principal: Principal
   if (denied || !principal) return denied ?? deny('principal_not_allowed');
   const forbidden = DECIDER_FORBIDDEN_SCOPES.filter((scope) => hasScope(principal, scope));
   if (forbidden.length > 0) return deny('separation_of_duties', { scopes: forbidden });
+  // An empty pin list lets any client decide. A deployment with subscriptions on always pins: the
+  // gateway passes the console's client, and `parseConfig` refuses SUBSCRIPTIONS_ENABLED without
+  // CONSOLE_OAUTH_CLIENT_ID (`config.test.ts`), so a decision route must pass that pin too.
   const pinned = ctx.deciderClientIds ?? [];
   return pinned.length > 0 && !pinned.includes(principal.clientId) ? deny('separation_of_duties') : null;
 }

@@ -245,9 +245,27 @@ async function refuseUnknown(
   principal: Principal,
   action: string,
   denial: DeviceDenial,
-  target: string,
+  target?: string,
 ): Promise<DeviceDenial> {
   if (ctx.firstRefusal && !(await ctx.firstRefusal(principal, `${action}.${denial.error}`))) return denial;
+  return (await refuseDevice(ctx, principal, action, denial, target)) as DeviceDenial;
+}
+
+/**
+ * Record a gate refusal (`deviceGate` or `deciderGate`: `insufficient_scope`, `principal_not_allowed`,
+ * `separation_of_duties`), which any valid token can repeat at will, through the same
+ * {@link SubscriptionAccessContext.firstRefusal} limit as {@link refuseUnknown}, so a token without
+ * the scope cannot flood the audit trail either. A call without a principal is recorded every time.
+ */
+async function refuseGate(
+  ctx: SubscriptionAccessContext,
+  principal: Principal | undefined,
+  action: string,
+  denied: Denial | null,
+  target?: string,
+): Promise<DeviceDenial> {
+  const denial = denied ?? deny('principal_not_allowed');
+  if (principal && denial.error !== 'disabled') return refuseUnknown(ctx, principal, action, denial, target);
   return (await refuseDevice(ctx, principal, action, denial, target)) as DeviceDenial;
 }
 
@@ -295,7 +313,7 @@ export async function requestDevicePairing(
 ): Promise<DeviceResult<DeviceGrant>> {
   const action = 'device.pair';
   const denied = deviceGate(ctx, principal);
-  if (denied || !principal) return refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'));
+  if (denied || !principal) return refuseGate(ctx, principal, action, denied);
   const field = !OPAQUE_REF.test(input.deviceId)
     ? 'deviceId'
     : !SLUG.test(input.provider)
@@ -382,7 +400,7 @@ export async function getDeviceStatus(
 ): Promise<DeviceResult<DeviceStatus>> {
   const action = 'device.status';
   const denied = deviceGate(ctx, principal);
-  if (denied || !principal) return refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'));
+  if (denied || !principal) return refuseGate(ctx, principal, action, denied);
   const row = await ownGrant(ctx, principal, grantId);
   if (!row) return refuseUnknown(ctx, principal, action, fail('not_found'), grantId);
   return { ok: true, value: await statusFor(ctx, principal.subject, row, true) };
@@ -454,9 +472,7 @@ async function activeGrant(
   grantId: string,
 ): Promise<{ ok: true; row: GrantRow & { binding_id: string }; principal: Principal } | DeviceDenial> {
   const denied = deviceGate(ctx, principal);
-  if (denied || !principal) {
-    return (await refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'))) as DeviceDenial;
-  }
+  if (denied || !principal) return refuseGate(ctx, principal, action, denied);
   const row = await ownGrant(ctx, principal, grantId);
   if (!row) return refuseUnknown(ctx, principal, action, fail('not_found'), grantId);
   if (statusOf(row, ctx.now()) !== 'active' || row.binding_id === null) {
@@ -633,7 +649,7 @@ export async function revokeOwnDeviceGrant(
 ): Promise<DeviceResult<{ revoked: true }>> {
   const action = 'device.disconnect';
   const denied = deviceGate(ctx, principal);
-  if (denied || !principal) return refuseDevice(ctx, principal, action, denied ?? deny('principal_not_allowed'));
+  if (denied || !principal) return refuseGate(ctx, principal, action, denied);
   const row = await ownGrant(ctx, principal, grantId);
   if (!row) return refuseUnknown(ctx, principal, action, fail('not_found'), grantId);
   await revokeRow(ctx, principal, row, action, row.status === 'active' ? row.binding_id : null);
@@ -690,7 +706,7 @@ export async function listDevicePairings(
 ): Promise<DeviceResult<Page<DeviceGrant>>> {
   const action = 'device.list';
   const denied = deciderGate(ctx, decider);
-  if (denied || !decider) return refuseDevice(ctx, decider, action, denied ?? deny('principal_not_allowed'));
+  if (denied || !decider) return refuseGate(ctx, decider, action, denied);
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 100);
   const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
   const now = ctx.now();
@@ -720,7 +736,7 @@ export async function reviewDevicePairing(
 ): Promise<DeviceResult<DeviceGrant>> {
   const action = 'device.review';
   const denied = deciderGate(ctx, decider);
-  if (denied || !decider) return refuseDevice(ctx, decider, action, denied ?? deny('principal_not_allowed'));
+  if (denied || !decider) return refuseGate(ctx, decider, action, denied);
   const row = await readGrant(ctx.db, decider.subject, grantId);
   if (!row) return refuseDevice(ctx, decider, action, fail('not_found'), grantId);
   if (row.client_id === decider.clientId) return refuseDevice(ctx, decider, action, fail('self_approval'), grantId);
@@ -745,7 +761,7 @@ export async function decideDevicePairing(
 ): Promise<DeviceResult<DeviceGrant>> {
   const action = decision.approve ? 'device.approve' : 'device.deny';
   const denied = deciderGate(ctx, decider);
-  if (denied || !decider) return refuseDevice(ctx, decider, action, denied ?? deny('principal_not_allowed'), grantId);
+  if (denied || !decider) return refuseGate(ctx, decider, action, denied, grantId);
   const owner = decider.subject;
   const now = ctx.now();
   const row = await readGrant(ctx.db, owner, grantId);
@@ -766,8 +782,9 @@ export async function decideDevicePairing(
   let detail: Record<string, string | number | boolean | null> = { bindingId: null };
   if (decision.approve) {
     // Planned first and committed with the activation, in one batch guarded by it: a pairing that a
-    // concurrent deny, revoke or expiry closed, or a binding that changed since it was read, leaves
-    // the binding, the account and the grant exactly as they were.
+    // concurrent deny, revoke or expiry closed, or a binding or target account that changed since it
+    // was read (an account deleted, an identity's account registered), leaves the binding, the
+    // account and the grant exactly as they were.
     const plan = await planDeviceLink(
       ctx.db,
       owner,
@@ -849,7 +866,7 @@ export async function revokeDevicePairing(
 ): Promise<DeviceResult<{ revoked: true }>> {
   const action = 'device.revoke';
   const denied = deciderGate(ctx, decider);
-  if (denied || !decider) return refuseDevice(ctx, decider, action, denied ?? deny('principal_not_allowed'), grantId);
+  if (denied || !decider) return refuseGate(ctx, decider, action, denied, grantId);
   const row = await readGrant(ctx.db, decider.subject, grantId);
   if (!row || (row.status !== 'pending' && row.status !== 'active')) {
     return refuseDevice(ctx, decider, action, fail('not_found'), grantId);
