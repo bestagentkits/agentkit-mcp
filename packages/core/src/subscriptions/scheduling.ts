@@ -15,11 +15,14 @@ import type { SubscriptionAccount } from './subscription-store.js';
  * 2. **Model.** With a model group asked for, a pool of exactly that group serves it; an account
  *    with no such pool falls back to its `default` group. Every other pool is excluded
  *    (`model_not_reported`), and a `default` pool beside an exact one is `model_group_preferred`.
- * 3. **Devices.** The account needs a linked binding (`no_linked_device`) whose paired device polled
- *    recently (`devices_offline`).
+ * 3. **Devices.** Availability is per pool: a linked binding that reported the pool must have a
+ *    paired device that polled recently (`devices_offline`). A device of the same account that
+ *    reported only other pools (another workspace, say) does not make the pool available.
  * 4. **Quota.** Every window must be known (`quota_unknown`: unknown is never zero or unlimited),
  *    observed within the freshness window (`quota_stale`), before its reset (`quota_expired`), and
- *    not exhausted (`quota_exhausted`).
+ *    not exhausted (`quota_exhausted`). When not every sample of the account could be read in one
+ *    answer, a dropped window could be any of those, so every pool of the account is
+ *    `quota_unknown`.
  *
  * A pool fails with every reason that applies, so an exclusion explains itself completely. Eligible
  * pools rank by their lowest remaining share (the window that runs out first), then by online
@@ -32,7 +35,6 @@ export const EXCLUSION_REASONS = [
   'no_quota_data',
   'model_not_reported',
   'model_group_preferred',
-  'no_linked_device',
   'devices_offline',
   'quota_unknown',
   'quota_stale',
@@ -72,12 +74,20 @@ export interface ExecutionGrantRef {
   expiresAt: string;
 }
 
+/** A merged pool with the linked bindings that reported it. */
+export interface SchedulingPool extends UsagePool {
+  /** Ids of the linked bindings whose samples make up the pool. */
+  bindings: readonly string[];
+}
+
 /** One granted account as the access service read it. */
 export interface SchedulingCandidate {
   account: SubscriptionAccount;
-  pools: UsagePool[];
-  /** Linked bindings, and the ids of those whose paired device polled recently. */
-  devices: { linked: number; online: string[] };
+  pools: SchedulingPool[];
+  /** True when not every window sample of the account was read: its quota is then unknown. */
+  quotaTruncated?: boolean;
+  /** Ids of the account's linked bindings whose paired device polled recently. */
+  devices: { online: readonly string[] };
   /** The caller's valid execution grants on the account's bindings. */
   executionGrants: ExecutionGrantRef[];
 }
@@ -110,6 +120,7 @@ export interface Recommendation {
   observedAt: string;
   /** Distinct devices or sources that reported the pool; it counts once. */
   reporters: number;
+  /** The linked bindings that reported the pool, and those of them whose paired device polled recently. */
   devices: { linked: number; online: number; onlineBindingIds: string[] };
   /** Always advisory: dispatch needs an execution grant and a runtime approval that is not enabled. */
   execution: { mode: 'advisory'; grants: ExecutionGrantRef[] };
@@ -134,8 +145,7 @@ const MESSAGES: Record<ExclusionReason, (input: RankInput) => string> = {
   no_quota_data: () => 'No linked device or source has reported a pool for this account',
   model_not_reported: (input) => `The pool does not meter model group ${input.model ?? ''}`.trim(),
   model_group_preferred: (input) => `The account reports model group ${input.model ?? ''} separately`.trim(),
-  no_linked_device: () => 'No device or source is linked to this account',
-  devices_offline: (input) => `No paired device of this account polled within ${input.onlineSeconds} s`,
+  devices_offline: (input) => `No paired device that reports this pool polled within ${input.onlineSeconds} s`,
   quota_unknown: () => 'A window does not report its remaining share: unknown is never zero or unlimited',
   quota_stale: (input) => `A window was observed more than ${input.maxAgeSeconds} s ago`,
   quota_expired: () => 'A window reset after it was observed and needs a fresh observation',
@@ -146,6 +156,13 @@ const explain = (input: RankInput, code: ExclusionReason): Explanation<Exclusion
   code,
   message: MESSAGES[code](input),
 });
+
+const TRUNCATED_MESSAGE =
+  'Not every window sample of this account was read in one answer: its quota is unknown, never assumed';
+
+/** The online bindings among those that reported `pool`, in the pool's order. */
+const onlineOf = (pool: SchedulingPool, online: ReadonlySet<string>) =>
+  pool.bindings.filter((binding) => online.has(binding));
 
 /** The quota reasons a pool fails, in a fixed order, and its limiting window when it passes. */
 function quotaOf(pool: UsagePool): { reasons: ExclusionReason[]; limiting: UsageWindow | null; remaining: number } {
@@ -200,12 +217,7 @@ export function rankPools(input: RankInput): RankResult {
       continue;
     }
     const exact = input.model !== null && candidate.pools.some((pool) => pool.group === input.model);
-    const deviceReasons: ExclusionReason[] =
-      candidate.devices.linked === 0
-        ? ['no_linked_device']
-        : candidate.devices.online.length === 0
-          ? ['devices_offline']
-          : [];
+    const online = new Set(candidate.devices.online);
     for (const pool of candidate.pools) {
       const modelReasons: ExclusionReason[] = [];
       let modelMatch: Recommendation['modelMatch'] = 'any';
@@ -214,20 +226,28 @@ export function rankPools(input: RankInput): RankResult {
         else if (pool.group === DEFAULT_GROUP && !exact) modelMatch = 'default_group';
         else modelReasons.push(pool.group === DEFAULT_GROUP ? 'model_group_preferred' : 'model_not_reported');
       }
+      const poolOnline = onlineOf(pool, online);
+      const deviceReasons: ExclusionReason[] = poolOnline.length === 0 ? ['devices_offline'] : [];
       const quota = quotaOf(pool);
-      const reasons = [...modelReasons, ...deviceReasons, ...quota.reasons];
+      const quotaReasons: ExclusionReason[] =
+        candidate.quotaTruncated && !quota.reasons.includes('quota_unknown')
+          ? ['quota_unknown', ...quota.reasons]
+          : quota.reasons;
+      const reasons = [...modelReasons, ...deviceReasons, ...quotaReasons];
       if (reasons.length > 0 || !quota.limiting) {
         excluded.push({
           accountId: account.id,
           workspace: pool.workspace,
           group: pool.group,
           reasons: (reasons.length > 0 ? reasons : (['quota_unknown'] as ExclusionReason[])).map((code) =>
-            explain(input, code),
+            code === 'quota_unknown' && candidate.quotaTruncated
+              ? { code, message: TRUNCATED_MESSAGE }
+              : explain(input, code),
           ),
         });
         continue;
       }
-      eligible.push(recommendationOf(input, candidate, pool, modelMatch, quota.limiting, quota.remaining));
+      eligible.push(recommendationOf(input, candidate, pool, poolOnline, modelMatch, quota.limiting, quota.remaining));
     }
   }
   eligible.sort(
@@ -245,13 +265,14 @@ export function rankPools(input: RankInput): RankResult {
 function recommendationOf(
   input: RankInput,
   candidate: SchedulingCandidate,
-  pool: UsagePool,
+  pool: SchedulingPool,
+  poolOnline: readonly string[],
   modelMatch: Recommendation['modelMatch'],
   limiting: UsageWindow,
   remaining: number,
 ): Omit<Recommendation, 'rank'> {
-  const { account, devices } = candidate;
-  const online = new Set(devices.online);
+  const { account } = candidate;
+  const online = new Set(poolOnline);
   const grants = candidate.executionGrants.filter((grant) => online.has(grant.bindingId));
   const reasons: Explanation<RecommendationReason>[] = [];
   if (modelMatch === 'group') {
@@ -266,7 +287,7 @@ function recommendationOf(
   }
   reasons.push({
     code: 'devices_online',
-    message: `${devices.online.length} of ${devices.linked} linked devices polled within ${input.onlineSeconds} s`,
+    message: `${poolOnline.length} of ${pool.bindings.length} linked devices that report this pool polled within ${input.onlineSeconds} s`,
   });
   reasons.push({
     code: 'quota_fresh',
@@ -283,11 +304,12 @@ function recommendationOf(
     grants.length > 0
       ? {
           code: 'execution_granted',
-          message: `This client holds an execution grant on ${grants.length} online device(s); dispatch still needs a runtime approval, which is not enabled`,
+          message: `This client holds an execution grant on ${grants.length} online device(s) that report this pool; dispatch still needs a runtime approval, which is not enabled`,
         }
       : {
           code: 'advisory_only',
-          message: 'This client holds no execution grant on an online device of this account: recommendation only',
+          message:
+            'This client holds no execution grant on an online device that reports this pool: recommendation only',
         },
   );
   return {
@@ -301,7 +323,7 @@ function recommendationOf(
     limitingWindow: { kind: limiting.kind, durationSeconds: limiting.durationSeconds, resetAt: limiting.resetAt },
     observedAt: oldestObservation(pool),
     reporters: pool.reporters,
-    devices: { linked: devices.linked, online: devices.online.length, onlineBindingIds: [...devices.online] },
+    devices: { linked: pool.bindings.length, online: poolOnline.length, onlineBindingIds: [...poolOnline] },
     execution: { mode: 'advisory', grants },
     reasons,
   };

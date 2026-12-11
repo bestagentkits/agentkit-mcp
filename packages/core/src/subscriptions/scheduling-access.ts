@@ -80,9 +80,16 @@ export interface ScheduleAnswer extends RankResult {
   policy: { optedIn: boolean };
   /** True when the caller holds more granted accounts of the provider than one answer considers. */
   truncated: boolean;
+  /**
+   * True when an account held more window samples than one answer reads for it. Its pools are then
+   * excluded as `quota_unknown`: a window left out could be stale or exhausted.
+   */
+  quotaTruncated: boolean;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
+/** A token's grant id as an execution grant names its session: printable ASCII, at most 255 characters. */
+const SESSION_ID = /^[\x21-\x7e]{1,255}$/;
 
 /** The caller-level gate of the scheduling operations: both flags, then {@link gate}. */
 function schedulingGate(
@@ -142,7 +149,14 @@ export async function recommendSchedule(
     await note(ctx, principal, action, 'allowed', undefined, { optedIn: false, accounts: 0 });
     return {
       ok: true,
-      value: { ...base, policy: { optedIn: false }, truncated: false, recommendations: [], excluded: [] },
+      value: {
+        ...base,
+        policy: { optedIn: false },
+        truncated: false,
+        quotaTruncated: false,
+        recommendations: [],
+        excluded: [],
+      },
     };
   }
   const listed = await listSchedulableAccounts(ctx.db, owner, {
@@ -153,7 +167,7 @@ export async function recommendSchedule(
   const excludedAccountIds = new Set(policy.excludedAccountIds);
   // Owner-excluded accounts are listed without reading their figures.
   const ids = listed.accounts.map((account) => account.id).filter((id) => !excludedAccountIds.has(id));
-  const { pools } = await readAccountPools(ctx.db, owner, ids, now, maxAgeSeconds * 1000);
+  const { pools, truncatedAccountIds } = await readAccountPools(ctx.db, owner, ids, now, maxAgeSeconds * 1000);
   const availability = await readDeviceAvailability(ctx.db, owner, ids, now - DEVICE_ONLINE_SECONDS * 1000);
   const grants = await listValidExecutionGrants(
     ctx.db,
@@ -164,7 +178,8 @@ export async function recommendSchedule(
   const candidates: SchedulingCandidate[] = listed.accounts.map((account) => ({
     account,
     pools: pools.get(account.id) ?? [],
-    devices: availability.get(account.id) ?? { linked: 0, online: [] },
+    quotaTruncated: truncatedAccountIds.has(account.id),
+    devices: availability.get(account.id) ?? { online: [] },
     executionGrants: grants.get(account.id) ?? [],
   }));
   const ranked = rankPools({
@@ -180,7 +195,16 @@ export async function recommendSchedule(
     recommended: ranked.recommendations.length,
     excluded: ranked.excluded.length,
   });
-  return { ok: true, value: { ...base, policy: { optedIn: true }, truncated: listed.truncated, ...ranked } };
+  return {
+    ok: true,
+    value: {
+      ...base,
+      policy: { optedIn: true },
+      truncated: listed.truncated,
+      quotaTruncated: truncatedAccountIds.size > 0,
+      ...ranked,
+    },
+  };
 }
 
 /** The owner's scheduling policy, on the trusted decision surface. */
@@ -244,6 +268,9 @@ export async function grantDeviceExecution(
   if (denied || !decider) return refuse(ctx, decider, action, denied ?? deny('principal_not_allowed'));
   for (const field of ['accountId', 'bindingId'] as const) {
     if (typeof input[field] !== 'string' || !OPAQUE_REF.test(input[field])) return deny('invalid_request', { field });
+  }
+  if (input.sessionId !== null && (typeof input.sessionId !== 'string' || !SESSION_ID.test(input.sessionId))) {
+    return deny('invalid_request', { field: 'sessionId' });
   }
   const ttl = input.ttlSeconds ?? DEFAULT_EXECUTION_GRANT_SECONDS;
   if (!Number.isInteger(ttl) || ttl < 1 || ttl > MAX_EXECUTION_GRANT_SECONDS) {
@@ -335,11 +362,14 @@ export interface DispatchCheck {
 
 /**
  * The dispatch-time recheck of one execution grant for the caller (the client and session it was
- * given to, holding `subscriptions:schedule`): re-reads the grant (revoked, expired), its account,
- * the binding (still linked to the account at the granted generation), the caller's `read` grant on
- * the account, whether the binding's paired device polled recently, and the owner's policy (opted
- * in, account not excluded). A grant of another client, session or owner, or a missing one, is
- * `not_found`. Three queries; recorded best effort as `dispatch.check`.
+ * given to, holding `subscriptions:schedule` and `subscriptions:read`): re-reads the grant (revoked,
+ * expired), its account, the binding (still linked to the account at the granted generation), the
+ * caller's `read` grant on the account, whether the binding's paired device polled recently, and
+ * the owner's policy (opted in, account not excluded). Once the account is gone or the caller's
+ * `read` grant on it is, the answer names only that (and `execution_not_enabled`): nothing about
+ * the grant, binding, device or policy of an account the caller may no longer read. A grant of
+ * another client, session or owner, or a missing one, is `not_found`. At most three reads plus the
+ * best-effort audit write (`dispatch.check`).
  */
 export async function checkDispatch(
   ctx: SubscriptionAccessContext,
@@ -347,7 +377,7 @@ export async function checkDispatch(
   grantId: string,
 ): Promise<AccessResult<DispatchCheck>> {
   const action = 'dispatch.check';
-  const denied = schedulingGate(ctx, principal, [SCOPES.subscriptionsSchedule]);
+  const denied = schedulingGate(ctx, principal, [SCOPES.subscriptionsSchedule, SCOPES.subscriptionsRead]);
   if (denied || !principal) return refuse(ctx, principal, action, denied ?? deny('principal_not_allowed'), grantId);
   const owner = principal.subject;
   const now = ctx.now();
@@ -356,16 +386,20 @@ export async function checkDispatch(
     return refuse(ctx, principal, action, deny('not_found'), grantId);
   }
   const facts = await readDispatchFacts(ctx.db, owner, row, now - DEVICE_ONLINE_SECONDS * 1000);
-  const policy = await getSchedulingPolicy(ctx.db, owner);
   const refusals: DispatchRefusal[] = [];
-  if (row.revoked_at !== null) refusals.push('execution_revoked');
-  if (row.expires_at <= now) refusals.push('execution_expired');
-  if (!facts.accountExists) refusals.push('account_missing');
-  if (!facts.bindingCurrent) refusals.push('binding_changed');
-  if (!facts.readGranted) refusals.push('read_grant_missing');
-  if (!facts.deviceOnline) refusals.push('device_offline');
-  if (!policy.optedIn) refusals.push('not_opted_in');
-  if (policy.excludedAccountIds.includes(row.account_id)) refusals.push('excluded_by_owner');
+  if (!facts.accountExists || !facts.readGranted) {
+    // Access to the account is gone: reveal nothing else about it.
+    if (!facts.accountExists) refusals.push('account_missing');
+    if (!facts.readGranted) refusals.push('read_grant_missing');
+  } else {
+    const policy = await getSchedulingPolicy(ctx.db, owner);
+    if (row.revoked_at !== null) refusals.push('execution_revoked');
+    if (row.expires_at <= now) refusals.push('execution_expired');
+    if (!facts.bindingCurrent) refusals.push('binding_changed');
+    if (!facts.deviceOnline) refusals.push('device_offline');
+    if (!policy.optedIn) refusals.push('not_opted_in');
+    if (policy.excludedAccountIds.includes(row.account_id)) refusals.push('excluded_by_owner');
+  }
   if (!EXECUTION_ENABLED) refusals.push('execution_not_enabled');
   const check: DispatchCheck = {
     grantId,

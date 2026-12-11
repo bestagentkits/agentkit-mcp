@@ -178,7 +178,7 @@ describe('subscription scheduling surface', () => {
         accountId: offline,
         workspace: null,
         group: 'gpt-5',
-        reasons: [{ code: 'devices_offline', message: 'No paired device of this account polled within 180 s' }],
+        reasons: [{ code: 'devices_offline', message: 'No paired device that reports this pool polled within 180 s' }],
       },
     ]);
     const client = await h.mcp(h.runtime);

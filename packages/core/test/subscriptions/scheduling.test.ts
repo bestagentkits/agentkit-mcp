@@ -12,7 +12,12 @@ import {
   submitDeviceSnapshot,
 } from '../../src/subscriptions/device-grants.js';
 import { DEVICE_ONLINE_SECONDS } from '../../src/subscriptions/refresh.js';
-import { type RankInput, rankPools, type SchedulingCandidate } from '../../src/subscriptions/scheduling.js';
+import {
+  type RankInput,
+  rankPools,
+  type SchedulingCandidate,
+  type SchedulingPool,
+} from '../../src/subscriptions/scheduling.js';
 import {
   checkDispatch,
   EXECUTION_ENABLED,
@@ -22,13 +27,14 @@ import {
   revokeDeviceExecution,
   updateSchedulingPolicy,
 } from '../../src/subscriptions/scheduling-access.js';
-import { MAX_SCHEDULING_ACCOUNTS } from '../../src/subscriptions/scheduling-store.js';
+import { MAX_SCHEDULING_ACCOUNTS, MAX_SCHEDULING_ROWS_PER_ACCOUNT } from '../../src/subscriptions/scheduling-store.js';
 import { ACCOUNT_KEY_PREFIX, type UsagePool } from '../../src/subscriptions/snapshot.js';
 import {
   DECIDER_FORBIDDEN_SCOPES,
   type SubscriptionAccessContext,
 } from '../../src/subscriptions/subscription-access.js';
 import {
+  deleteAccount,
   type GrantAccess,
   grantAccess,
   linkBinding,
@@ -98,7 +104,13 @@ interface WindowSpec {
   status?: string;
 }
 
-function snapshot(key: string, observedAt: number, pools: { group: string; windows: WindowSpec[] }[]) {
+interface PoolSpec {
+  workspace?: string | null;
+  group: string;
+  windows: WindowSpec[];
+}
+
+function snapshot(key: string, observedAt: number, pools: PoolSpec[]) {
   return JSON.stringify({
     schemaVersion: 'subscriptions/v1',
     provider: 'codex',
@@ -108,7 +120,7 @@ function snapshot(key: string, observedAt: number, pools: { group: string; windo
     observedAt: new Date(observedAt).toISOString(),
     status: 'ok',
     pools: pools.map((pool) => ({
-      workspace: null,
+      workspace: pool.workspace ?? null,
       group: pool.group,
       windows: pool.windows.map((window) => {
         const used = window.used === undefined ? 30 : window.used;
@@ -150,7 +162,7 @@ async function report(
   env: Env,
   paired: { grantId: string; bindingId: string; session: string },
   key: string,
-  pools: { group: string; windows: WindowSpec[] }[],
+  pools: PoolSpec[],
   observedAt = env.clock.now,
 ) {
   const generation = (
@@ -370,7 +382,10 @@ describe('recommendations', () => {
     expect(only?.devices.onlineBindingIds.sort()).toEqual([a.bindingId, b.bindingId, c.bindingId].sort());
     expect(only?.reasons).toEqual([
       { code: 'model_group', message: 'The pool meters model group gpt-5' },
-      { code: 'devices_online', message: `3 of 3 linked devices polled within ${DEVICE_ONLINE_SECONDS} s` },
+      {
+        code: 'devices_online',
+        message: `3 of 3 linked devices that report this pool polled within ${DEVICE_ONLINE_SECONDS} s`,
+      },
       { code: 'quota_fresh', message: 'Every window was observed within 600 s and before its reset' },
       {
         code: 'remaining_percent',
@@ -379,7 +394,7 @@ describe('recommendations', () => {
       { code: 'shared_pool', message: 'Reported by 3 devices or sources; counted once' },
       {
         code: 'advisory_only',
-        message: 'This client holds no execution grant on an online device of this account: recommendation only',
+        message: 'This client holds no execution grant on an online device that reports this pool: recommendation only',
       },
     ]);
     // The read is recorded with counts only, never a figure.
@@ -436,7 +451,7 @@ describe('recommendations', () => {
       ['devices_offline'],
     ]);
     expect(lenient.value.excluded[0]?.reasons[0]?.message).toBe(
-      `No paired device of this account polled within ${DEVICE_ONLINE_SECONDS} s`,
+      `No paired device that reports this pool polled within ${DEVICE_ONLINE_SECONDS} s`,
     );
   });
 
@@ -460,6 +475,100 @@ describe('recommendations', () => {
     // Another provider's request considers none of them.
     const other = await recommendSchedule(env.ctx, scheduler(), { provider: 'claude' });
     expect(other.ok && [other.value.recommendations, other.value.excluded]).toEqual([[], []]);
+  });
+
+  it('judges devices per pool: an online device of another workspace does not make a pool available', async () => {
+    const env = await setup();
+    const a = await pairedDevice(env, 'a', KEY_A);
+    const b = await pairedDevice(env, 'b', KEY_A);
+    const accountId = await accountOf(env.db, a.bindingId);
+    expect(await accountOf(env.db, b.bindingId)).toBe(accountId);
+    await report(env, a, KEY_A, [{ workspace: 'ws_one', group: 'gpt-5', windows: [{ used: 20 }] }]);
+    await report(env, b, KEY_A, [{ workspace: 'ws_two', group: 'gpt-5', windows: [{ used: 60 }] }]);
+    await grantTo(env.db, accountId);
+    await optIn(env);
+    const granted = await grantDeviceExecution(env.ctx, consoleUser(), {
+      accountId,
+      bindingId: a.bindingId,
+      clientId: 'runtime-client',
+      sessionId: 'session-runtime-client',
+    });
+    if (!granted.ok) throw new Error(granted.error);
+
+    // Both online: each pool lists only its own reporting device and the grants on it.
+    const both = await recommendSchedule(env.ctx, scheduler(), { provider: 'codex', model: 'gpt-5' });
+    if (!both.ok) throw new Error(both.error);
+    expect(
+      both.value.recommendations.map((item) => [item.workspace, item.devices, item.execution.grants.map((g) => g.id)]),
+    ).toEqual([
+      ['ws_one', { linked: 1, online: 1, onlineBindingIds: [a.bindingId] }, [granted.value.id]],
+      ['ws_two', { linked: 1, online: 1, onlineBindingIds: [b.bindingId] }, []],
+    ]);
+
+    // The device of workspace one goes offline while the device of workspace two keeps polling.
+    env.clock.now = T0 + (DEVICE_ONLINE_SECONDS + 1) * SECOND;
+    await report(env, b, KEY_A, [{ workspace: 'ws_two', group: 'gpt-5', windows: [{ used: 60 }] }]);
+    const answer = await recommendSchedule(env.ctx, scheduler(), { provider: 'codex', model: 'gpt-5' });
+    if (!answer.ok) throw new Error(answer.error);
+    expect(answer.value.recommendations.map((item) => [item.workspace, item.devices, item.execution.grants])).toEqual([
+      ['ws_two', { linked: 1, online: 1, onlineBindingIds: [b.bindingId] }, []],
+    ]);
+    expect(
+      answer.value.excluded.map((item) => [item.workspace, item.group, item.reasons.map((reason) => reason.code)]),
+    ).toEqual([['ws_one', 'gpt-5', ['devices_offline']]]);
+  });
+
+  it('treats the quota of an account whose samples were cut as unknown, and says so', async () => {
+    const env = await setup();
+    const a = await pairedDevice(env, 'a', KEY_A);
+    const b = await pairedDevice(env, 'b', KEY_B);
+    const accountA = await accountOf(env.db, a.bindingId);
+    const accountB = await accountOf(env.db, b.bindingId);
+    // A's weekly window is exhausted and observed a minute ago, the oldest of its samples.
+    await report(env, a, KEY_A, [{ group: 'gpt-5', windows: [{ used: 100 }] }], T0 - MINUTE);
+    await report(env, b, KEY_B, GPT);
+    // A also holds as many newer, healthy windows as one answer reads per account, so the exhausted
+    // window is the one left out.
+    await env.db
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO subscription_window_samples
+         SELECT s.owner, s.pool_id, s.binding_id, 'five_hour', 1000 + n.i, 10, 90, s.reset_at, 'ok', s.source_kind,
+           s.integration, ?, s.received_at
+         FROM subscription_window_samples s, n WHERE s.owner = ? AND s.binding_id = ?`,
+      )
+      .bind(MAX_SCHEDULING_ROWS_PER_ACCOUNT, T0, OWNER, a.bindingId)
+      .run();
+    await grantTo(env.db, accountA);
+    await grantTo(env.db, accountB);
+    await optIn(env);
+    const answer = await recommendSchedule(env.ctx, scheduler(), { provider: 'codex', model: 'gpt-5' });
+    if (!answer.ok) throw new Error(answer.error);
+    expect(answer.value.quotaTruncated).toBe(true);
+    // Only the account that lost samples is affected; the other is ranked as usual.
+    expect(answer.value.recommendations.map((item) => item.accountId)).toEqual([accountB]);
+    expect(answer.value.excluded).toEqual([
+      {
+        accountId: accountA,
+        workspace: null,
+        group: 'gpt-5',
+        reasons: [
+          {
+            code: 'quota_unknown',
+            message:
+              'Not every window sample of this account was read in one answer: its quota is unknown, never assumed',
+          },
+        ],
+      },
+    ]);
+    // Without the cut nothing is unknown.
+    const untouched = await setup();
+    const c = await pairedDevice(untouched, 'c', KEY_B);
+    await report(untouched, c, KEY_B, GPT);
+    await grantTo(untouched.db, await accountOf(untouched.db, c.bindingId));
+    await optIn(untouched);
+    const plain = await recommendSchedule(untouched.ctx, scheduler(), { provider: 'codex' });
+    expect(plain.ok && [plain.value.quotaTruncated, plain.value.recommendations.length]).toEqual([false, 1]);
   });
 
   it('a revoked read grant drops the account from the next answer', async () => {
@@ -525,6 +634,13 @@ describe('device execution grants', () => {
       error: 'invalid_request',
       field: 'ttlSeconds',
     });
+    for (const sessionId of ['has space', 'x'.repeat(256), 42 as unknown as string]) {
+      expect(await grantDeviceExecution(env.ctx, consoleUser(), { ...input, sessionId })).toEqual({
+        ok: false,
+        error: 'invalid_request',
+        field: 'sessionId',
+      });
+    }
     expect(await grantDeviceExecution(env.ctx, consoleUser(), { ...input, accountId: 'sa_other' })).toEqual({
       ok: false,
       error: 'device_not_linked',
@@ -546,7 +662,7 @@ describe('device execution grants', () => {
     expect(recommended?.reasons.at(-1)).toEqual({
       code: 'execution_granted',
       message:
-        'This client holds an execution grant on 1 online device(s); dispatch still needs a runtime approval, which is not enabled',
+        'This client holds an execution grant on 1 online device(s) that report this pool; dispatch still needs a runtime approval, which is not enabled',
     });
     expect(answer.value.dispatch).toBe('not_enabled');
     // Another session of the same client sees none of it.
@@ -566,7 +682,9 @@ describe('device execution grants', () => {
       value: { grantId: id, accountId, bindingId: a.bindingId, allowed: false, refusals: ['execution_not_enabled'] },
     });
     // Another client, another session or a missing id: not_found, the same answer.
-    expect(await checkDispatch(env.ctx, person('other', [SCOPES.subscriptionsSchedule]), id)).toMatchObject({
+    expect(
+      await checkDispatch(env.ctx, person('other', [SCOPES.subscriptionsSchedule, SCOPES.subscriptionsRead]), id),
+    ).toMatchObject({
       error: 'not_found',
     });
     expect(await checkDispatch(env.ctx, scheduler({ grantId: 'second' }), id)).toMatchObject({ error: 'not_found' });
@@ -586,7 +704,7 @@ describe('device execution grants', () => {
     await optIn(env);
 
     // The read grant goes: execution never outlives the client's access to the account.
-    await revokeClientGrants(env.db, OWNER, 'runtime-client', T0);
+    await revokeReadGrants(env);
     expect(await refusalsOf(env, id)).toEqual(['read_grant_missing', 'execution_not_enabled']);
     await grantTo(env.db, accountId);
 
@@ -631,6 +749,58 @@ describe('device execution grants', () => {
       ['console-client', 'gateway.subscription.execution.revoke', 'success'],
     ]);
   });
+
+  it("is revoked with the client's access and with the account, in the same batch", async () => {
+    const executionRow = async (env: Env, id: string) =>
+      env.db
+        .prepare('SELECT revoked_at FROM subscription_execution_grants WHERE owner = ? AND id = ?')
+        .bind(OWNER, id)
+        .first<{ revoked_at: number | null }>();
+    const client = await setupWithGrant();
+    client.env.clock.now = T0 + SECOND;
+    expect(await revokeClientGrants(client.env.db, OWNER, 'runtime-client', T0 + SECOND)).toBe(1);
+    expect(await executionRow(client.env, client.id)).toEqual({ revoked_at: T0 + SECOND });
+    expect(await refusalsOf(client.env, client.id)).toEqual(['read_grant_missing', 'execution_not_enabled']);
+
+    const deleted = await setupWithGrant();
+    const accountId = (
+      await deleted.env.db
+        .prepare('SELECT account_id FROM subscription_execution_grants WHERE owner = ? AND id = ?')
+        .bind(OWNER, deleted.id)
+        .first<{ account_id: string }>()
+    )?.account_id;
+    expect(await deleteAccount(deleted.env.db, OWNER, accountId ?? '', T0 + SECOND)).toBe(true);
+    expect(await executionRow(deleted.env, deleted.id)).toEqual({ revoked_at: T0 + SECOND });
+    expect(await refusalsOf(deleted.env, deleted.id)).toEqual([
+      'account_missing',
+      'read_grant_missing',
+      'execution_not_enabled',
+    ]);
+  });
+
+  it('reveals nothing but the lost access once the read grant or the account is gone', async () => {
+    const { env, id } = await setupWithGrant();
+    // The read grant goes while the device is offline and the owner opted out: only the lost access
+    // is named, never the device's presence or the owner's policy.
+    await revokeReadGrants(env);
+    await updateSchedulingPolicy(env.ctx, consoleUser(), { optedIn: false, excludedAccountIds: [] });
+    env.clock.now = T0 + (DEVICE_ONLINE_SECONDS + 1) * SECOND;
+    expect(await refusalsOf(env, id)).toEqual(['read_grant_missing', 'execution_not_enabled']);
+    const recorded = (await auditRows(env.db)).filter((row) => row.action === 'gateway.subscription.dispatch.check');
+    expect(JSON.parse(recorded.at(-1)?.detail ?? '{}')).toEqual({
+      refusals: 'read_grant_missing execution_not_enabled',
+    });
+    // A token without subscriptions:read is refused before anything is read.
+    const scheduleOnly = person('runtime-client', [SCOPES.subscriptionsSchedule]);
+    expect(await checkDispatch(env.ctx, scheduleOnly, id)).toMatchObject({ ok: false, error: 'insufficient_scope' });
+  });
+
+  async function revokeReadGrants(env: Env) {
+    await env.db
+      .prepare("UPDATE subscription_grants SET revoked_at = ? WHERE owner = ? AND client_id = ? AND access = 'read'")
+      .bind(env.clock.now, OWNER, 'runtime-client')
+      .run();
+  }
 
   async function setupWithGrant(ttlSeconds?: number) {
     const { env, a, accountId } = await grantedEnv();
@@ -693,10 +863,15 @@ describe('rankPools', () => {
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
   });
-  const pool = (group: string, windows: Partial<UsagePool['windows'][number]>[], reporters = 1): UsagePool => ({
+  const pool = (
+    group: string,
+    windows: Partial<UsagePool['windows'][number]>[],
+    bindings: string[] = ['sb_1'],
+  ): SchedulingPool => ({
     workspace: null,
     group,
-    reporters,
+    reporters: bindings.length,
+    bindings,
     windows: windows.map((window) => ({
       kind: 'weekly',
       durationSeconds: 604_800,
@@ -715,10 +890,10 @@ describe('rankPools', () => {
       ...window,
     })),
   });
-  const candidate = (id: string, pools: UsagePool[], online = ['sb_1'], linked = 1): SchedulingCandidate => ({
+  const candidate = (id: string, pools: SchedulingPool[], online = ['sb_1']): SchedulingCandidate => ({
     account: account(id),
     pools,
-    devices: { linked, online },
+    devices: { online },
     executionGrants: [],
   });
   const input = (candidates: SchedulingCandidate[], extra: Partial<RankInput> = {}): RankInput => ({
@@ -765,7 +940,8 @@ describe('rankPools', () => {
           candidate('sa_expired', [pool('gpt-5', [{ freshness: 'expired' }])]),
           candidate('sa_zero', [pool('gpt-5', [{ usedPercent: 100, remainingPercent: 0, status: 'exhausted' }])]),
           candidate('sa_offline', [pool('gpt-5', [{}])], []),
-          candidate('sa_unlinked', [pool('gpt-5', [{}])], [], 0),
+          candidate('sa_elsewhere', [pool('gpt-5', [{}], ['sb_1'])], ['sb_2']),
+          { ...candidate('sa_cut', [pool('gpt-5', [{}])]), quotaTruncated: true },
           candidate('sa_empty', []),
         ],
         { excludedAccountIds: new Set(['sa_owner']) },
@@ -779,7 +955,8 @@ describe('rankPools', () => {
       ['sa_expired', 'gpt-5', ['quota_expired']],
       ['sa_zero', 'gpt-5', ['quota_exhausted']],
       ['sa_offline', 'gpt-5', ['devices_offline']],
-      ['sa_unlinked', 'gpt-5', ['no_linked_device']],
+      ['sa_elsewhere', 'gpt-5', ['devices_offline']],
+      ['sa_cut', 'gpt-5', ['quota_unknown']],
       ['sa_empty', null, ['no_quota_data']],
     ]);
     // Every exclusion carries a message as well as its code.
@@ -800,7 +977,7 @@ describe('rankPools', () => {
       input([
         candidate('sa_c', [pool('gpt-5', [{}])]),
         candidate('sa_b', [pool('gpt-5', [newer])]),
-        candidate('sa_a', [pool('gpt-5', [{}])], ['sb_1', 'sb_2'], 2),
+        candidate('sa_a', [pool('gpt-5', [{}], ['sb_1', 'sb_2'])], ['sb_1', 'sb_2']),
         candidate('sa_d', [pool('gpt-5', [{}])]),
       ]),
     );
@@ -812,18 +989,21 @@ describe('rankPools', () => {
     ]);
   });
 
-  it('shows only execution grants on online devices', () => {
+  it('shows only execution grants on online devices that report the pool', () => {
     const result = rankPools(
       input([
         {
-          ...candidate('sa_x', [pool('gpt-5', [{}])], ['sb_1'], 2),
+          // sb_2 reports the pool but is offline; sb_3 is online but reports another pool.
+          ...candidate('sa_x', [pool('gpt-5', [{}], ['sb_1', 'sb_2'])], ['sb_1', 'sb_3']),
           executionGrants: [
             { id: 'sx_1', bindingId: 'sb_1', expiresAt: '2026-12-11T11:00:00.000Z' },
             { id: 'sx_2', bindingId: 'sb_2', expiresAt: '2026-12-11T11:00:00.000Z' },
+            { id: 'sx_3', bindingId: 'sb_3', expiresAt: '2026-12-11T11:00:00.000Z' },
           ],
         },
       ]),
     );
     expect(result.recommendations[0]?.execution.grants.map((grant) => grant.id)).toEqual(['sx_1']);
+    expect(result.recommendations[0]?.devices).toEqual({ linked: 2, online: 1, onlineBindingIds: ['sb_1'] });
   });
 });

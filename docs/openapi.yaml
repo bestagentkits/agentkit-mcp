@@ -23439,6 +23439,9 @@ components:
         truncated:
           type: boolean
           description: "True when more granted accounts of the provider exist than one answer considers"
+        quotaTruncated:
+          type: boolean
+          description: "True when an account held more window samples than one answer reads; its pools are excluded as quota_unknown"
         recommendations:
           type: array
           items:
@@ -23508,9 +23511,10 @@ components:
                 properties:
                   linked:
                     type: integer
+                    description: "Linked devices or sources that reported this pool"
                   online:
                     type: integer
-                    description: "Linked devices whose paired device polled recently"
+                    description: "Of those, the ones whose paired device polled recently"
                   onlineBindingIds:
                     type: array
                     items:
@@ -23616,7 +23620,6 @@ components:
                         - no_quota_data
                         - model_not_reported
                         - model_group_preferred
-                        - no_linked_device
                         - devices_offline
                         - quota_unknown
                         - quota_stale
@@ -23646,6 +23649,7 @@ components:
         - ranking
         - policy
         - truncated
+        - quotaTruncated
         - recommendations
         - excluded
       additionalProperties: false

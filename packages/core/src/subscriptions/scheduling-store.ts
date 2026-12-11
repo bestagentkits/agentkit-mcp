@@ -1,11 +1,10 @@
 import { batchChanges, type ChangeCommit, plainCommit, type SqlDatabase } from '../store/sql.js';
-import type { ExecutionGrantRef } from './scheduling.js';
+import type { ExecutionGrantRef, SchedulingPool } from './scheduling.js';
 import {
   DEFAULT_FRESH_SECONDS,
   mergeObservations,
   OPAQUE_REF,
   type SourceKind,
-  type UsagePool,
   type WindowKind,
   type WindowObservation,
   type WindowStatus,
@@ -26,6 +25,8 @@ export const MAX_EXCLUDED_ACCOUNTS = 100;
 export const MAX_SCHEDULING_ACCOUNTS = 20;
 /** Most window samples one recommendation reads across its accounts. */
 export const MAX_SCHEDULING_ROWS = 4096;
+/** Most window samples one recommendation reads for one account, so every account gets its share. */
+export const MAX_SCHEDULING_ROWS_PER_ACCOUNT = Math.floor(MAX_SCHEDULING_ROWS / MAX_SCHEDULING_ACCOUNTS);
 /** Most linked bindings one recommendation reads across its accounts. */
 export const MAX_SCHEDULING_BINDINGS = 1000;
 /** Longest a device execution grant lasts, and its default, in seconds. */
@@ -159,13 +160,19 @@ interface SampleRow {
   integration: string;
   observed_at: number;
   received_at: number;
+  /** How many samples the account holds in all, of which at most the per-account cap are returned. */
+  account_total: number;
 }
+
+const poolKey = (workspace: string | null, group: string) => `${workspace ?? ''}\u0000${group}`;
 
 /**
  * The merged pools of each of `accountIds`, from the samples of their linked bindings only, as
- * `readUsage` merges them (a pool several bindings report counts once). Newest samples first, at
- * most {@link MAX_SCHEDULING_ROWS} across all of them; `truncated` when the oldest were left out.
- * One query.
+ * `readUsage` merges them (a pool several bindings report counts once), each with the bindings that
+ * reported it. Newest samples first, at most {@link MAX_SCHEDULING_ROWS_PER_ACCOUNT} per account, so
+ * one account's samples never crowd out another's. `truncatedAccountIds` names the accounts that
+ * hold more: a window left out could be stale or exhausted, so the caller must treat their quota as
+ * unknown. One query.
  */
 export async function readAccountPools(
   db: SqlDatabase,
@@ -173,27 +180,42 @@ export async function readAccountPools(
   accountIds: readonly string[],
   now: number,
   maxAgeMs: number = DEFAULT_FRESH_SECONDS * 1000,
-): Promise<{ pools: Map<string, UsagePool[]>; truncated: boolean }> {
-  const pools = new Map<string, UsagePool[]>();
-  if (accountIds.length === 0) return { pools, truncated: false };
+): Promise<{ pools: Map<string, SchedulingPool[]>; truncatedAccountIds: Set<string> }> {
+  const pools = new Map<string, SchedulingPool[]>();
+  const truncatedAccountIds = new Set<string>();
+  if (accountIds.length === 0) return { pools, truncatedAccountIds };
   const { results } = await db
     .prepare(
-      `SELECT p.account_id, p.workspace, p.quota_group, s.binding_id, s.kind, s.duration_seconds, s.used_percent,
-         s.remaining_percent, s.reset_at, s.status, s.source_kind, s.integration, s.observed_at, s.received_at
-       FROM subscription_pools p
-       JOIN subscription_window_samples s ON s.owner = p.owner AND s.pool_id = p.id
-       JOIN subscription_bindings b ON b.owner = s.owner AND b.id = s.binding_id
-       WHERE p.owner = ? AND p.account_id IN (SELECT value FROM json_each(?))
-         AND b.account_id = p.account_id AND b.status = 'linked'
-       ORDER BY s.observed_at DESC, s.binding_id LIMIT ?`,
+      `SELECT account_id, workspace, quota_group, binding_id, kind, duration_seconds, used_percent,
+         remaining_percent, reset_at, status, source_kind, integration, observed_at, received_at, account_total
+       FROM (
+         SELECT p.account_id, p.workspace, p.quota_group, s.binding_id, s.kind, s.duration_seconds, s.used_percent,
+           s.remaining_percent, s.reset_at, s.status, s.source_kind, s.integration, s.observed_at, s.received_at,
+           ROW_NUMBER() OVER (PARTITION BY p.account_id ORDER BY s.observed_at DESC, s.binding_id) AS account_row,
+           COUNT(*) OVER (PARTITION BY p.account_id) AS account_total
+         FROM subscription_pools p
+         JOIN subscription_window_samples s ON s.owner = p.owner AND s.pool_id = p.id
+         JOIN subscription_bindings b ON b.owner = s.owner AND b.id = s.binding_id
+         WHERE p.owner = ? AND p.account_id IN (SELECT value FROM json_each(?))
+           AND b.account_id = p.account_id AND b.status = 'linked'
+       )
+       WHERE account_row <= ?
+       ORDER BY account_id, account_row`,
     )
-    .bind(owner, JSON.stringify(accountIds), MAX_SCHEDULING_ROWS + 1)
+    .bind(owner, JSON.stringify(accountIds), MAX_SCHEDULING_ROWS_PER_ACCOUNT)
     .all<SampleRow>();
   const byAccount = new Map<string, WindowObservation[]>();
-  for (const row of results.slice(0, MAX_SCHEDULING_ROWS)) {
+  const reporters = new Map<string, Map<string, Set<string>>>();
+  for (const row of results) {
+    if (Number(row.account_total) > MAX_SCHEDULING_ROWS_PER_ACCOUNT) truncatedAccountIds.add(row.account_id);
+    const workspace = row.workspace === '' ? null : row.workspace;
+    const accountReporters = reporters.get(row.account_id) ?? new Map<string, Set<string>>();
+    const key = poolKey(workspace, row.quota_group);
+    accountReporters.set(key, (accountReporters.get(key) ?? new Set()).add(row.binding_id));
+    reporters.set(row.account_id, accountReporters);
     const list = byAccount.get(row.account_id) ?? [];
     list.push({
-      workspace: row.workspace === '' ? null : row.workspace,
+      workspace,
       group: row.quota_group,
       window: {
         kind: row.kind,
@@ -213,23 +235,31 @@ export async function readAccountPools(
     });
     byAccount.set(row.account_id, list);
   }
-  for (const id of accountIds) pools.set(id, mergeObservations(byAccount.get(id) ?? [], now, maxAgeMs));
-  return { pools, truncated: results.length > MAX_SCHEDULING_ROWS };
+  for (const id of accountIds) {
+    const accountReporters = reporters.get(id);
+    pools.set(
+      id,
+      mergeObservations(byAccount.get(id) ?? [], now, maxAgeMs).map((pool) => ({
+        ...pool,
+        bindings: [...(accountReporters?.get(poolKey(pool.workspace, pool.group)) ?? [])].sort(),
+      })),
+    );
+  }
+  return { pools, truncatedAccountIds };
 }
 
 /**
- * For each of `accountIds`: how many bindings are linked to it, and which of them have an active
- * device grant whose device polled at or after `onlineSince` (a paired device seen recently). One
- * query.
+ * For each of `accountIds`: which of its linked bindings have an active device grant whose device
+ * polled at or after `onlineSince` (a paired device seen recently). One query.
  */
 export async function readDeviceAvailability(
   db: SqlDatabase,
   owner: string,
   accountIds: readonly string[],
   onlineSince: number,
-): Promise<Map<string, { linked: number; online: string[] }>> {
-  const availability = new Map<string, { linked: number; online: string[] }>();
-  for (const id of accountIds) availability.set(id, { linked: 0, online: [] });
+): Promise<Map<string, { online: string[] }>> {
+  const availability = new Map<string, { online: string[] }>();
+  for (const id of accountIds) availability.set(id, { online: [] });
   if (accountIds.length === 0) return availability;
   const { results } = await db
     .prepare(
@@ -245,7 +275,6 @@ export async function readDeviceAvailability(
   for (const row of results) {
     const entry = availability.get(row.account_id);
     if (!entry) continue;
-    entry.linked += 1;
     if (Number(row.online) === 1) entry.online.push(row.id);
   }
   return availability;
@@ -343,6 +372,9 @@ export async function createExecutionGrant(
 ): Promise<ExecutionGrant | null> {
   if (typeof input.clientId !== 'string' || !CLIENT_ID.test(input.clientId)) {
     throw new SubscriptionStoreInputError('clientId');
+  }
+  if (input.sessionId != null && (typeof input.sessionId !== 'string' || !CLIENT_ID.test(input.sessionId))) {
+    throw new SubscriptionStoreInputError('sessionId');
   }
   const id = newSubscriptionId('sx');
   const [inserted] = await commit(

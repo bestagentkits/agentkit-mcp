@@ -84,8 +84,8 @@ const RecommendationView = z.object({
   observedAt: Timestamp.describe('The oldest observation among the pool windows'),
   reporters: z.number().int().describe('Devices or sources that reported the pool; it counts once'),
   devices: z.object({
-    linked: z.number().int(),
-    online: z.number().int().describe('Linked devices whose paired device polled recently'),
+    linked: z.number().int().describe('Linked devices or sources that reported this pool'),
+    online: z.number().int().describe('Of those, the ones whose paired device polled recently'),
     onlineBindingIds: z.array(z.string()),
   }),
   execution: z.object({
@@ -122,6 +122,11 @@ export const SubscriptionSchedule = z.object({
       .describe('Whether the owner opted in to scheduling; until they do, nothing is read or recommended'),
   }),
   truncated: z.boolean().describe('True when more granted accounts of the provider exist than one answer considers'),
+  quotaTruncated: z
+    .boolean()
+    .describe(
+      'True when an account held more window samples than one answer reads; its pools are excluded as quota_unknown',
+    ),
   recommendations: z.array(RecommendationView),
   excluded: z
     .array(ExclusionView)
