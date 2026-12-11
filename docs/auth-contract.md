@@ -654,7 +654,8 @@ Each tool is registered per request only for a caller holding its scope; the ser
 scope, the principal kind and the grant again on every call. The routes take a bearer token for
 this resource and no `mcp:manage`; holding `mcp:invoke` refuses nothing, because asking the owner
 is how an agent reaches them and the owner decides on a trusted surface. The POST routes count
-against the owner's `api_mutation` limit (`429 rate_limited`). A usage call covers at most 10
+against the owner's `api_mutation` limit (`429 rate_limited`), and every `subscription_*` tool
+call counts against the owner's `tool_call` limit (a `rate_limited` tool error with `retryAfter`). A usage call covers at most 10
 accounts and a refresh call at most 5, so either stays within the 50 D1 queries of one Workers Free
 invocation. A multi-account call answers each account it cannot serve in `errors` (`not_found`,
 `internal_error`, or another refusal of that account alone such as `conflict`) beside the others; a

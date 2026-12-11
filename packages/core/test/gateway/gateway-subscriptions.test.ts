@@ -822,7 +822,22 @@ describe('subscription API limits', () => {
       accountIds: ids.slice(0, MAX_REFRESH_ACCOUNTS_PER_CALL),
     });
     expect(refresh.res.json.results).toHaveLength(MAX_REFRESH_ACCOUNTS_PER_CALL);
-    for (const { queries } of [usage, page, refresh]) expect(queries).toBeLessThan(FREE_D1_QUERIES_PER_INVOCATION);
+    // The MCP tools add the tool_call charge and their own audit on top of the same service calls.
+    const measureTool = async (name: string, args: Record<string, unknown>) => {
+      if (!counter) throw new Error('no counter');
+      const before = counter.executed;
+      const result = await call(h, agent, name, args);
+      expect(result.isError, name).toBe(false);
+      return { queries: counter.executed - before };
+    };
+    clock.now += 10 * MINUTE;
+    const toolUsage = await measureTool('subscription_usage', { accountIds: ids });
+    const toolRefresh = await measureTool('subscription_refresh', {
+      accountIds: ids.slice(0, MAX_REFRESH_ACCOUNTS_PER_CALL),
+    });
+    for (const { queries } of [usage, page, refresh, toolUsage, toolRefresh]) {
+      expect(queries).toBeLessThan(FREE_D1_QUERIES_PER_INVOCATION);
+    }
     const tooMany = await h.api('POST', '/subscriptions/refresh', agent, {
       accountIds: ids.slice(0, MAX_REFRESH_ACCOUNTS_PER_CALL + 1),
     });
