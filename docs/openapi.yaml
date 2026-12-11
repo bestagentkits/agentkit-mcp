@@ -63,6 +63,8 @@ tags:
     description: "Enterprise-Managed Authorization (EMA_ENABLED): organizations, trusted IdP issuers, clients, role policies, links and grants"
   - name: subscription-devices
     description: "Subscription device pairing, write-only device grants, snapshot ingestion and the owner's pairing decisions (subscriptions:manage, only with SUBSCRIPTIONS_ENABLED)"
+  - name: subscription-owner
+    description: "The owner's trusted decision surface for subscriptions (the console): their accounts with stored quota, devices, grants and consent intents; deciding, linking, unlinking, revoking and deleting (subscriptions:manage without quota scopes, through the pinned console client, only with SUBSCRIPTIONS_ENABLED)"
   - name: ema-public
     description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG"
 paths:
@@ -11690,6 +11692,1240 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /subscriptions/owner/usage:
+    get:
+      operationId: listOwnerSubscriptionUsage
+      tags:
+        - subscription-owner
+      summary: "A page of the owner's accounts, each with its stored quota: plan, pools, windows, reset times and freshness"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Reads stored snapshots only, never a refresh. At most 10 accounts per page; `remainingPercent` null means unknown."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: "Accounts per page"
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10
+            default: 10
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: maxAgeSeconds
+          in: query
+          required: false
+          description: "Age after which a window reads as stale"
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 86400
+            default: 600
+        - name: provider
+          in: query
+          required: false
+          description: "Only the owner's accounts of this provider slug"
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9_-]{0,31}$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerSubscriptionUsage"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+  /subscriptions/owner/accounts/{accountId}:
+    get:
+      operationId: getOwnerSubscriptionAccount
+      tags:
+        - subscription-owner
+      summary: "One of the owner's accounts with its quota, its linked devices and the clients granted on it"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: maxAgeSeconds
+          in: query
+          required: false
+          description: "Age after which a window reads as stale"
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 86400
+            default: 600
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerSubscriptionAccount"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+  /subscriptions/owner/bindings:
+    get:
+      operationId: listOwnerSubscriptionBindings
+      tags:
+        - subscription-owner
+      summary: "Every device and source binding of the owner, linked or not, oldest first"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerBindingList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+  /subscriptions/owner/grants:
+    get:
+      operationId: listOwnerSubscriptionGrants
+      tags:
+        - subscription-owner
+      summary: "The owner's active grants on every account, oldest first, for grant review"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerGrantList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+  /subscriptions/owner/intents:
+    get:
+      operationId: listOwnerSubscriptionIntents
+      tags:
+        - subscription-owner
+      summary: "The owner's undecided consent intents (grant, connect and disconnect), newest first"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerIntentList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+  /subscriptions/owner/intents/{intentId}:
+    get:
+      operationId: reviewOwnerSubscriptionIntent
+      tags:
+        - subscription-owner
+      summary: "The owner reviews an intent before deciding it: the client, the access asked for and the accounts it concerns"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. An expired or decided intent is answered with its status; `candidates` lists the owner's accounts of its provider while it is pending and names none."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: intentId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerIntentReview"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `self_approval`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - self_approval
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+  /subscriptions/owner/intents/{intentId}/decision:
+    post:
+      operationId: decideOwnerSubscriptionIntent
+      tags:
+        - subscription-owner
+      summary: "The owner approves or denies an intent, once, before it expires"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Approving a grant or connect intent grants the requesting client and session exactly the access asked for on the named or chosen account (of the intent's provider; a named device must be linked to it). Approving a disconnect deletes the account; when the deletion cannot commit after the approval did, 503 `disconnect_incomplete` says so and approving again finishes it. `continueUrl` is the intent's redirect target only when it passes the redirect check again. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: intentId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OwnerIntentDecisionRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerIntentDecision"
+        "400":
+          description: "Invalid request: `account_required`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - account_required
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `self_approval`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - self_approval
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "409":
+          description: "Conflict: `account_mismatch`, `already_decided`, `conflict`, `device_not_linked`, `expired`, `provider_mismatch`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - account_mismatch
+            - already_decided
+            - conflict
+            - device_not_linked
+            - expired
+            - provider_mismatch
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `disconnect_incomplete`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - disconnect_incomplete
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/accounts/{accountId}/refresh:
+    post:
+      operationId: refreshOwnerSubscriptionAccount
+      tags:
+        - subscription-owner
+      summary: "The owner asks the account's devices for a newer observation"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. The same bounded, coalesced refresh as `POST /subscriptions/refresh`; answers a status at once and never figures. Counts against the `api_mutation` limit."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OwnerEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerRefreshResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `refresh_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - refresh_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/accounts/{accountId}/delete:
+    post:
+      operationId: deleteOwnerSubscriptionAccount
+      tags:
+        - subscription-owner
+      summary: "The owner deletes an account: devices unlinked, figures deleted, grants revoked, pending intents denied"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OwnerEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerAccountDeleteResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/bindings/{bindingId}/link:
+    post:
+      operationId: linkOwnerSubscriptionBinding
+      tags:
+        - subscription-owner
+      summary: "The owner links a device binding to one of their accounts (explicit linking, or reconnecting an unlinked one)"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. The account must be of the binding's provider and identity. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: bindingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OwnerLinkRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerBindingEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "409":
+          description: "Conflict: `conflict`, `identity_mismatch`, `provider_mismatch`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+            - identity_mismatch
+            - provider_mismatch
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/bindings/{bindingId}/unlink:
+    post:
+      operationId: unlinkOwnerSubscriptionBinding
+      tags:
+        - subscription-owner
+      summary: "The owner unlinks a device binding: its samples go and its generation grows, so a late write is refused"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: bindingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OwnerUnlinkRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerBindingEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/grants/{grantId}/revoke:
+    post:
+      operationId: revokeOwnerSubscriptionGrant
+      tags:
+        - subscription-owner
+      summary: "The owner revokes one grant; effective for the next call"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: grantId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OwnerEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerGrantRevokeResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/clients/revoke:
+    post:
+      operationId: revokeOwnerSubscriptionClient
+      tags:
+        - subscription-owner
+      summary: "The owner revokes every grant of one client, in every session; other clients' grants stay"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OwnerClientRevokeRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerClientRevokeResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -11793,6 +13029,7 @@ components:
         - consent_mismatch
         - device_grant_inactive
         - device_not_linked
+        - disconnect_incomplete
         - discovery_failed
         - dns_failed
         - entitlement_required
@@ -20729,6 +21966,1035 @@ components:
         - intent
         - confirmationUrl
       additionalProperties: false
+    OwnerSubscriptionUsage:
+      type: object
+      properties:
+        maxAgeSeconds:
+          type: integer
+        accounts:
+          type: array
+          items:
+            type: object
+            properties:
+              account:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  provider:
+                    type: string
+                  alias:
+                    description: "The owner's label for the account"
+                    type:
+                      - string
+                      - "null"
+                  plan:
+                    type:
+                      - string
+                      - "null"
+                  identity:
+                    type: string
+                    enum:
+                      - provider
+                      - manual
+                    description: "`provider`: matched by a stable provider identity; `manual`: created and linked by the owner"
+                  createdAt:
+                    type: string
+                    description: "RFC 3339 UTC timestamp"
+                  updatedAt:
+                    type: string
+                    description: "RFC 3339 UTC timestamp"
+                required:
+                  - id
+                  - provider
+                  - alias
+                  - plan
+                  - identity
+                  - createdAt
+                  - updatedAt
+                additionalProperties: false
+                description: "A subscription account the owner granted this client access to"
+              pools:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    workspace:
+                      type:
+                        - string
+                        - "null"
+                    group:
+                      type: string
+                    reporters:
+                      type: integer
+                      description: "Distinct devices or sources that reported this pool; the pool counts once"
+                    windows:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          kind:
+                            type: string
+                            enum:
+                              - session
+                              - five_hour
+                              - daily
+                              - weekly
+                              - monthly
+                              - other
+                          durationSeconds:
+                            anyOf:
+                              - type: integer
+                              - type: "null"
+                          usedPercent:
+                            type:
+                              - number
+                              - "null"
+                          remainingPercent:
+                            description: "Null when the provider does not say: unknown quota is never zero or unlimited"
+                            type:
+                              - number
+                              - "null"
+                          resetAt:
+                            anyOf:
+                              - type: string
+                                description: "RFC 3339 UTC timestamp"
+                              - type: "null"
+                          status:
+                            type: string
+                            enum:
+                              - ok
+                              - limited
+                              - exhausted
+                              - unknown
+                          freshness:
+                            type: string
+                            enum:
+                              - fresh
+                              - stale
+                              - expired
+                            description: "`expired` once resetAt passed, `stale` past maxAgeSeconds since observedAt, else `fresh`"
+                          provenance:
+                            type: object
+                            properties:
+                              sourceKind:
+                                type: string
+                                enum:
+                                  - device
+                                  - gateway
+                              integration:
+                                type: string
+                              bindingId:
+                                type: string
+                              observedAt:
+                                type: string
+                                description: "RFC 3339 UTC timestamp"
+                              receivedAt:
+                                type: string
+                                description: "RFC 3339 UTC timestamp"
+                            required:
+                              - sourceKind
+                              - integration
+                              - bindingId
+                              - observedAt
+                              - receivedAt
+                            additionalProperties: false
+                        required:
+                          - kind
+                          - durationSeconds
+                          - usedPercent
+                          - remainingPercent
+                          - resetAt
+                          - status
+                          - freshness
+                          - provenance
+                        additionalProperties: false
+                  required:
+                    - workspace
+                    - group
+                    - reporters
+                    - windows
+                  additionalProperties: false
+              truncated:
+                type: boolean
+                description: "True when the oldest stored samples were left out"
+            required:
+              - account
+              - pools
+              - truncated
+            additionalProperties: false
+          description: "The owner's accounts, oldest first, each with its stored quota"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last one"
+      required:
+        - maxAgeSeconds
+        - accounts
+        - nextOffset
+      additionalProperties: false
+    OwnerSubscriptionAccount:
+      type: object
+      properties:
+        usage:
+          type: object
+          properties:
+            account:
+              type: object
+              properties:
+                id:
+                  type: string
+                provider:
+                  type: string
+                alias:
+                  description: "The owner's label for the account"
+                  type:
+                    - string
+                    - "null"
+                plan:
+                  type:
+                    - string
+                    - "null"
+                identity:
+                  type: string
+                  enum:
+                    - provider
+                    - manual
+                  description: "`provider`: matched by a stable provider identity; `manual`: created and linked by the owner"
+                createdAt:
+                  type: string
+                  description: "RFC 3339 UTC timestamp"
+                updatedAt:
+                  type: string
+                  description: "RFC 3339 UTC timestamp"
+              required:
+                - id
+                - provider
+                - alias
+                - plan
+                - identity
+                - createdAt
+                - updatedAt
+              additionalProperties: false
+              description: "A subscription account the owner granted this client access to"
+            pools:
+              type: array
+              items:
+                type: object
+                properties:
+                  workspace:
+                    type:
+                      - string
+                      - "null"
+                  group:
+                    type: string
+                  reporters:
+                    type: integer
+                    description: "Distinct devices or sources that reported this pool; the pool counts once"
+                  windows:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - session
+                            - five_hour
+                            - daily
+                            - weekly
+                            - monthly
+                            - other
+                        durationSeconds:
+                          anyOf:
+                            - type: integer
+                            - type: "null"
+                        usedPercent:
+                          type:
+                            - number
+                            - "null"
+                        remainingPercent:
+                          description: "Null when the provider does not say: unknown quota is never zero or unlimited"
+                          type:
+                            - number
+                            - "null"
+                        resetAt:
+                          anyOf:
+                            - type: string
+                              description: "RFC 3339 UTC timestamp"
+                            - type: "null"
+                        status:
+                          type: string
+                          enum:
+                            - ok
+                            - limited
+                            - exhausted
+                            - unknown
+                        freshness:
+                          type: string
+                          enum:
+                            - fresh
+                            - stale
+                            - expired
+                          description: "`expired` once resetAt passed, `stale` past maxAgeSeconds since observedAt, else `fresh`"
+                        provenance:
+                          type: object
+                          properties:
+                            sourceKind:
+                              type: string
+                              enum:
+                                - device
+                                - gateway
+                            integration:
+                              type: string
+                            bindingId:
+                              type: string
+                            observedAt:
+                              type: string
+                              description: "RFC 3339 UTC timestamp"
+                            receivedAt:
+                              type: string
+                              description: "RFC 3339 UTC timestamp"
+                          required:
+                            - sourceKind
+                            - integration
+                            - bindingId
+                            - observedAt
+                            - receivedAt
+                          additionalProperties: false
+                      required:
+                        - kind
+                        - durationSeconds
+                        - usedPercent
+                        - remainingPercent
+                        - resetAt
+                        - status
+                        - freshness
+                        - provenance
+                      additionalProperties: false
+                required:
+                  - workspace
+                  - group
+                  - reporters
+                  - windows
+                additionalProperties: false
+            truncated:
+              type: boolean
+              description: "True when the oldest stored samples were left out"
+          required:
+            - account
+            - pools
+            - truncated
+          additionalProperties: false
+        bindings:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              deviceId:
+                type: string
+              provider:
+                type: string
+              integration:
+                type: string
+              sourceKind:
+                type: string
+                enum:
+                  - device
+                  - gateway
+              accountId:
+                type:
+                  - string
+                  - "null"
+              status:
+                type: string
+                enum:
+                  - pending
+                  - linked
+                  - unlinked
+              generation:
+                type: integer
+              lastStatus:
+                anyOf:
+                  - type: string
+                    enum:
+                      - ok
+                      - partial
+                      - unknown
+                      - unsupported
+                      - error
+                  - type: "null"
+              lastObservedAt:
+                anyOf:
+                  - type: string
+                    description: "RFC 3339 UTC timestamp"
+                  - type: "null"
+              lastReceivedAt:
+                anyOf:
+                  - type: string
+                    description: "RFC 3339 UTC timestamp"
+                  - type: "null"
+              createdAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+              updatedAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+            required:
+              - id
+              - deviceId
+              - provider
+              - integration
+              - sourceKind
+              - accountId
+              - status
+              - generation
+              - lastStatus
+              - lastObservedAt
+              - lastReceivedAt
+              - createdAt
+              - updatedAt
+            additionalProperties: false
+          description: "Devices and sources linked to the account, oldest first"
+        grants:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              accountId:
+                type: string
+              clientId:
+                type: string
+                description: "The OAuth client the owner granted access to"
+              access:
+                type: string
+                enum:
+                  - read
+                  - refresh
+                  - diagnose
+              createdAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+            required:
+              - id
+              - accountId
+              - clientId
+              - access
+              - createdAt
+            additionalProperties: false
+            description: "An active grant: one client may use one kind of access on one account, in the session it asked from"
+          description: "Active grants on the account, oldest first"
+        truncated:
+          type: boolean
+          description: "True when the account has more than 100 bindings or grants"
+      required:
+        - usage
+        - bindings
+        - grants
+        - truncated
+      additionalProperties: false
+    OwnerBindingList:
+      type: object
+      properties:
+        bindings:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              deviceId:
+                type: string
+              provider:
+                type: string
+              integration:
+                type: string
+              sourceKind:
+                type: string
+                enum:
+                  - device
+                  - gateway
+              accountId:
+                type:
+                  - string
+                  - "null"
+              status:
+                type: string
+                enum:
+                  - pending
+                  - linked
+                  - unlinked
+              generation:
+                type: integer
+              lastStatus:
+                anyOf:
+                  - type: string
+                    enum:
+                      - ok
+                      - partial
+                      - unknown
+                      - unsupported
+                      - error
+                  - type: "null"
+              lastObservedAt:
+                anyOf:
+                  - type: string
+                    description: "RFC 3339 UTC timestamp"
+                  - type: "null"
+              lastReceivedAt:
+                anyOf:
+                  - type: string
+                    description: "RFC 3339 UTC timestamp"
+                  - type: "null"
+              createdAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+              updatedAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+            required:
+              - id
+              - deviceId
+              - provider
+              - integration
+              - sourceKind
+              - accountId
+              - status
+              - generation
+              - lastStatus
+              - lastObservedAt
+              - lastReceivedAt
+              - createdAt
+              - updatedAt
+            additionalProperties: false
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last one"
+      required:
+        - bindings
+        - nextOffset
+      additionalProperties: false
+    OwnerGrantList:
+      type: object
+      properties:
+        grants:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              accountId:
+                type: string
+              clientId:
+                type: string
+                description: "The OAuth client the owner granted access to"
+              access:
+                type: string
+                enum:
+                  - read
+                  - refresh
+                  - diagnose
+              createdAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+            required:
+              - id
+              - accountId
+              - clientId
+              - access
+              - createdAt
+            additionalProperties: false
+            description: "An active grant: one client may use one kind of access on one account, in the session it asked from"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last one"
+      required:
+        - grants
+        - nextOffset
+      additionalProperties: false
+    OwnerIntentList:
+      type: object
+      properties:
+        intents:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              kind:
+                type: string
+                enum:
+                  - connect
+                  - grant
+                  - disconnect
+              clientId:
+                type: string
+              provider:
+                type: string
+              accountId:
+                type:
+                  - string
+                  - "null"
+              access:
+                type: array
+                items:
+                  type: string
+                  enum:
+                    - read
+                    - refresh
+                    - diagnose
+              deviceId:
+                type:
+                  - string
+                  - "null"
+              redirectUri:
+                type:
+                  - string
+                  - "null"
+              status:
+                type: string
+                enum:
+                  - pending
+                  - approved
+                  - denied
+                  - expired
+              createdAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+              expiresAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+              decidedAt:
+                anyOf:
+                  - type: string
+                    description: "RFC 3339 UTC timestamp"
+                  - type: "null"
+            required:
+              - id
+              - kind
+              - clientId
+              - provider
+              - accountId
+              - access
+              - deviceId
+              - redirectUri
+              - status
+              - createdAt
+              - expiresAt
+              - decidedAt
+            additionalProperties: false
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last one"
+      required:
+        - intents
+        - nextOffset
+      additionalProperties: false
+    OwnerIntentReview:
+      type: object
+      properties:
+        intent:
+          type: object
+          properties:
+            id:
+              type: string
+            kind:
+              type: string
+              enum:
+                - connect
+                - grant
+                - disconnect
+            clientId:
+              type: string
+            provider:
+              type: string
+            accountId:
+              type:
+                - string
+                - "null"
+            access:
+              type: array
+              items:
+                type: string
+                enum:
+                  - read
+                  - refresh
+                  - diagnose
+            deviceId:
+              type:
+                - string
+                - "null"
+            redirectUri:
+              type:
+                - string
+                - "null"
+            status:
+              type: string
+              enum:
+                - pending
+                - approved
+                - denied
+                - expired
+            createdAt:
+              type: string
+              description: "RFC 3339 UTC timestamp"
+            expiresAt:
+              type: string
+              description: "RFC 3339 UTC timestamp"
+            decidedAt:
+              anyOf:
+                - type: string
+                  description: "RFC 3339 UTC timestamp"
+                - type: "null"
+          required:
+            - id
+            - kind
+            - clientId
+            - provider
+            - accountId
+            - access
+            - deviceId
+            - redirectUri
+            - status
+            - createdAt
+            - expiresAt
+            - decidedAt
+          additionalProperties: false
+        account:
+          anyOf:
+            - type: object
+              properties:
+                id:
+                  type: string
+                provider:
+                  type: string
+                alias:
+                  description: "The owner's label for the account"
+                  type:
+                    - string
+                    - "null"
+                plan:
+                  type:
+                    - string
+                    - "null"
+                identity:
+                  type: string
+                  enum:
+                    - provider
+                    - manual
+                  description: "`provider`: matched by a stable provider identity; `manual`: created and linked by the owner"
+                createdAt:
+                  type: string
+                  description: "RFC 3339 UTC timestamp"
+                updatedAt:
+                  type: string
+                  description: "RFC 3339 UTC timestamp"
+              required:
+                - id
+                - provider
+                - alias
+                - plan
+                - identity
+                - createdAt
+                - updatedAt
+              additionalProperties: false
+              description: "A subscription account the owner granted this client access to"
+            - type: "null"
+          description: "The account the intent names, or null"
+        candidates:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              provider:
+                type: string
+              alias:
+                description: "The owner's label for the account"
+                type:
+                  - string
+                  - "null"
+              plan:
+                type:
+                  - string
+                  - "null"
+              identity:
+                type: string
+                enum:
+                  - provider
+                  - manual
+                description: "`provider`: matched by a stable provider identity; `manual`: created and linked by the owner"
+              createdAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+              updatedAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+            required:
+              - id
+              - provider
+              - alias
+              - plan
+              - identity
+              - createdAt
+              - updatedAt
+            additionalProperties: false
+            description: "A subscription account the owner granted this client access to"
+          description: "While pending and naming no account: the owner's accounts of the intent's provider to choose from"
+      required:
+        - intent
+        - account
+        - candidates
+      additionalProperties: false
+    OwnerIntentDecision:
+      type: object
+      properties:
+        intent:
+          type: object
+          properties:
+            id:
+              type: string
+            kind:
+              type: string
+              enum:
+                - connect
+                - grant
+                - disconnect
+            clientId:
+              type: string
+            provider:
+              type: string
+            accountId:
+              type:
+                - string
+                - "null"
+            access:
+              type: array
+              items:
+                type: string
+                enum:
+                  - read
+                  - refresh
+                  - diagnose
+            deviceId:
+              type:
+                - string
+                - "null"
+            redirectUri:
+              type:
+                - string
+                - "null"
+            status:
+              type: string
+              enum:
+                - pending
+                - approved
+                - denied
+                - expired
+            createdAt:
+              type: string
+              description: "RFC 3339 UTC timestamp"
+            expiresAt:
+              type: string
+              description: "RFC 3339 UTC timestamp"
+            decidedAt:
+              anyOf:
+                - type: string
+                  description: "RFC 3339 UTC timestamp"
+                - type: "null"
+          required:
+            - id
+            - kind
+            - clientId
+            - provider
+            - accountId
+            - access
+            - deviceId
+            - redirectUri
+            - status
+            - createdAt
+            - expiresAt
+            - decidedAt
+          additionalProperties: false
+        grants:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              accountId:
+                type: string
+              clientId:
+                type: string
+                description: "The OAuth client the owner granted access to"
+              access:
+                type: string
+                enum:
+                  - read
+                  - refresh
+                  - diagnose
+              createdAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+            required:
+              - id
+              - accountId
+              - clientId
+              - access
+              - createdAt
+            additionalProperties: false
+            description: "An active grant: one client may use one kind of access on one account, in the session it asked from"
+          description: "The grants the approval wrote; empty for a denial or a disconnect"
+        deleted:
+          type: boolean
+          description: "For an approved disconnect: whether the account was deleted now"
+        continueUrl:
+          description: "The intent's redirect target when it still passes the redirect check (a loopback URL or this gateway's own https origin); null otherwise. The page sends the person nowhere else"
+          type:
+            - string
+            - "null"
+      required:
+        - intent
+        - grants
+        - deleted
+        - continueUrl
+      additionalProperties: false
+    OwnerBindingEnvelope:
+      type: object
+      properties:
+        binding:
+          type: object
+          properties:
+            id:
+              type: string
+            deviceId:
+              type: string
+            provider:
+              type: string
+            integration:
+              type: string
+            sourceKind:
+              type: string
+              enum:
+                - device
+                - gateway
+            accountId:
+              type:
+                - string
+                - "null"
+            status:
+              type: string
+              enum:
+                - pending
+                - linked
+                - unlinked
+            generation:
+              type: integer
+            lastStatus:
+              anyOf:
+                - type: string
+                  enum:
+                    - ok
+                    - partial
+                    - unknown
+                    - unsupported
+                    - error
+                - type: "null"
+            lastObservedAt:
+              anyOf:
+                - type: string
+                  description: "RFC 3339 UTC timestamp"
+                - type: "null"
+            lastReceivedAt:
+              anyOf:
+                - type: string
+                  description: "RFC 3339 UTC timestamp"
+                - type: "null"
+            createdAt:
+              type: string
+              description: "RFC 3339 UTC timestamp"
+            updatedAt:
+              type: string
+              description: "RFC 3339 UTC timestamp"
+          required:
+            - id
+            - deviceId
+            - provider
+            - integration
+            - sourceKind
+            - accountId
+            - status
+            - generation
+            - lastStatus
+            - lastObservedAt
+            - lastReceivedAt
+            - createdAt
+            - updatedAt
+          additionalProperties: false
+      required:
+        - binding
+      additionalProperties: false
+    OwnerRefreshResult:
+      type: object
+      properties:
+        accountId:
+          type: string
+        status:
+          type: string
+          enum:
+            - requested
+            - coalesced
+            - rate_limited
+            - offline
+            - unsupported
+        retryAfterSeconds:
+          type: integer
+      required:
+        - accountId
+        - status
+      additionalProperties: false
+    OwnerGrantRevokeResult:
+      type: object
+      properties:
+        revoked:
+          type: boolean
+          const: true
+      required:
+        - revoked
+      additionalProperties: false
+    OwnerClientRevokeResult:
+      type: object
+      properties:
+        revoked:
+          type: integer
+          description: "Grants revoked"
+      required:
+        - revoked
+      additionalProperties: false
+    OwnerAccountDeleteResult:
+      type: object
+      properties:
+        deleted:
+          type: boolean
+          const: true
+      required:
+        - deleted
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object
@@ -22229,4 +24495,55 @@ components:
           type: string
           maxLength: 2048
           description: "Where to continue after the decision: an http(s) loopback URL or an https URL on this gateway; the decision page redirects only there"
+      additionalProperties: false
+    OwnerIntentDecisionRequest:
+      type: object
+      properties:
+        approve:
+          type: boolean
+        accountId:
+          description: "The account to grant when the intent names none; must be of its provider"
+          anyOf:
+            - type: string
+              pattern: "^[A-Za-z0-9_-]{1,128}$"
+              description: "Opaque subscription account id from subscription_list"
+            - type: "null"
+      required:
+        - approve
+      additionalProperties: false
+    OwnerLinkRequest:
+      type: object
+      properties:
+        accountId:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: "The account to link the binding to"
+        expectedGeneration:
+          description: "The generation the page read; a changed binding answers conflict"
+          type: integer
+          minimum: 1
+      required:
+        - accountId
+      additionalProperties: false
+    OwnerUnlinkRequest:
+      type: object
+      properties:
+        expectedGeneration:
+          description: "The generation the page read"
+          type: integer
+          minimum: 1
+      additionalProperties: false
+    OwnerClientRevokeRequest:
+      type: object
+      properties:
+        clientId:
+          type: string
+          pattern: "^[\\x21-\\x7e]{1,255}$"
+          description: "The client whose grants to revoke, in every session"
+      required:
+        - clientId
+      additionalProperties: false
+    OwnerEmptyRequest:
+      type: object
+      properties: {}
       additionalProperties: false

@@ -54,6 +54,23 @@ export interface Endpoints {
   'POST /observability/shares/{id}/revoke': T.ShareEnvelope;
   'GET /jobs/{id}': T.JobEnvelope;
   'POST /artifacts/{id}/download': T.ArtifactDownloadResult;
+  'GET /subscriptions/owner/usage': T.OwnerSubscriptionUsage;
+  'GET /subscriptions/owner/accounts/{accountId}': T.OwnerSubscriptionAccount;
+  'GET /subscriptions/owner/bindings': T.OwnerBindingList;
+  'GET /subscriptions/owner/grants': T.OwnerGrantList;
+  'GET /subscriptions/owner/intents': T.OwnerIntentList;
+  'GET /subscriptions/owner/intents/{intentId}': T.OwnerIntentReview;
+  'POST /subscriptions/owner/intents/{intentId}/decision': T.OwnerIntentDecision;
+  'POST /subscriptions/owner/accounts/{accountId}/refresh': T.OwnerRefreshResult;
+  'POST /subscriptions/owner/accounts/{accountId}/delete': T.OwnerAccountDeleteResult;
+  'POST /subscriptions/owner/bindings/{bindingId}/link': T.OwnerBindingEnvelope;
+  'POST /subscriptions/owner/bindings/{bindingId}/unlink': T.OwnerBindingEnvelope;
+  'POST /subscriptions/owner/grants/{grantId}/revoke': T.OwnerGrantRevokeResult;
+  'POST /subscriptions/owner/clients/revoke': T.OwnerClientRevokeResult;
+  'GET /subscriptions/devices/pairings': T.DeviceGrantList;
+  'GET /subscriptions/devices/pairings/{id}': T.DeviceGrantView;
+  'POST /subscriptions/devices/pairings/{id}/decision': T.DeviceGrantView;
+  'DELETE /subscriptions/devices/pairings/{id}': null;
 }
 
 export type EndpointKey = keyof Endpoints;
@@ -106,6 +123,23 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /observability/shares/{id}/revoke',
   'GET /jobs/{id}',
   'POST /artifacts/{id}/download',
+  'GET /subscriptions/owner/usage',
+  'GET /subscriptions/owner/accounts/{accountId}',
+  'GET /subscriptions/owner/bindings',
+  'GET /subscriptions/owner/grants',
+  'GET /subscriptions/owner/intents',
+  'GET /subscriptions/owner/intents/{intentId}',
+  'POST /subscriptions/owner/intents/{intentId}/decision',
+  'POST /subscriptions/owner/accounts/{accountId}/refresh',
+  'POST /subscriptions/owner/accounts/{accountId}/delete',
+  'POST /subscriptions/owner/bindings/{bindingId}/link',
+  'POST /subscriptions/owner/bindings/{bindingId}/unlink',
+  'POST /subscriptions/owner/grants/{grantId}/revoke',
+  'POST /subscriptions/owner/clients/revoke',
+  'GET /subscriptions/devices/pairings',
+  'GET /subscriptions/devices/pairings/{id}',
+  'POST /subscriptions/devices/pairings/{id}/decision',
+  'DELETE /subscriptions/devices/pairings/{id}',
 ];
 
 export type QueryValue = string | number | boolean | undefined | null;
@@ -363,6 +397,13 @@ export function createClient(options: ClientOptions = {}) {
         headers: changeHeaders(),
         body: JSON.stringify(body),
       });
+    },
+    /** A documented removal; never retried automatically either. */
+    del<K extends EndpointKey & `DELETE ${string}`>(
+      key: K,
+      params: Readonly<Record<string, string>>,
+    ): Promise<ApiResult<Endpoints[K]>> {
+      return request('DELETE', `${API_BASE}${buildPath(key.slice(7), params)}`, { headers: changeHeaders() });
     },
     healthz: () => request<HealthzView>('GET', '/healthz'),
     session: () => request<{ session: SessionView }>('GET', '/console/session'),

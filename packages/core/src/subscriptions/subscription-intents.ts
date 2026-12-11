@@ -283,6 +283,32 @@ export async function getIntent(db: SqlDatabase, owner: string, id: string, now:
   return row ? intentOf(row, now) : null;
 }
 
+/**
+ * A page of the owner's undecided, unexpired intents, newest first, for the trusted decision
+ * surface's list. One query; `limit` is clamped to 1 to 100.
+ */
+export async function listPendingIntents(
+  db: SqlDatabase,
+  owner: string,
+  now: number,
+  options: { limit?: number; offset?: number } = {},
+): Promise<{ items: StoredIntent[]; nextOffset: number | null }> {
+  const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 100);
+  const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
+  const { results } = await db
+    .prepare(
+      `SELECT ${INTENT_COLUMNS} FROM subscription_intents
+       WHERE owner = ? AND status = 'pending' AND expires_at > ?
+       ORDER BY created_at DESC, id LIMIT ? OFFSET ?`,
+    )
+    .bind(owner, now, limit + 1, offset)
+    .all<IntentRow>();
+  return {
+    items: results.slice(0, limit).map((row) => intentOf(row, now)),
+    nextOffset: results.length > limit ? offset + limit : null,
+  };
+}
+
 export type DecideIntentResult =
   | { ok: true; intent: StoredIntent; grants: SubscriptionGrant[] }
   | {

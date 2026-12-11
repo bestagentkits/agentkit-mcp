@@ -1,16 +1,15 @@
 import { OAuthError } from '@modelcontextprotocol/server';
-import { type Context, Hono } from 'hono';
-import type * as z from 'zod/v4';
-import type { Principal } from '../../auth/verifier.js';
+import { Hono } from 'hono';
 import { logFailure } from '../../observability/log-line.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { apiError, auditUnavailable, readBody, refuseIfMutationLimited } from './rest-helpers.js';
+import { registerOwnerSubscriptionRoutes } from './rest-subscription-owner.js';
+import { parseQuery, reply, type SubscriptionEnv } from './rest-subscription-reply.js';
 import {
   AccountId,
   DisconnectBody,
   diagnoseAccount,
-  failureMessage,
   followIntent,
   listSubscriptions,
   NewSubscriptionIntentBody,
@@ -22,53 +21,7 @@ import {
   SubscriptionListInput,
   SubscriptionRefreshInput,
   SubscriptionUsageInput,
-  type SurfaceResult,
 } from './subscription-surface.js';
-
-interface SubscriptionEnv {
-  Variables: { principal: Principal; gateway: GatewayContext };
-}
-
-/** Query parameters that are integers on the wire, and those that are comma-separated lists. */
-const NUMERIC = new Set(['limit', 'offset', 'maxAgeSeconds']);
-const LISTS = new Set(['accountIds', 'groups']);
-
-/**
- * The query string validated against the schema the MCP tool takes. Unknown or repeated parameters
- * are refused; messages name fields only.
- */
-function parseQuery<T extends z.ZodType>(c: Context, schema: T): z.infer<T> | Response {
-  const raw: Record<string, unknown> = {};
-  for (const [key, value] of new URL(c.req.url).searchParams) {
-    if (key in raw) return apiError(c, 400, 'invalid_request', `Invalid or missing fields: ${key}`);
-    if (NUMERIC.has(key) && /^\d{1,10}$/.test(value)) raw[key] = Number(value);
-    else if (LISTS.has(key)) raw[key] = value.split(',');
-    else raw[key] = value;
-  }
-  const parsed = schema.safeParse(raw);
-  if (!parsed.success) {
-    const fields = [
-      ...new Set(
-        parsed.error.issues.map(
-          (issue) =>
-            (issue.path[0] as string | undefined) ??
-            (issue.code === 'unrecognized_keys' ? issue.keys.join(', ') : '(query)'),
-        ),
-      ),
-    ];
-    return apiError(c, 400, 'invalid_request', `Invalid or missing fields: ${fields.join(', ')}`);
-  }
-  return parsed.data;
-}
-
-/** The answer of an operation: its value with `status`, or its refusal with the mapped status. */
-function reply<T extends Record<string, unknown>>(c: Context, result: SurfaceResult<T>, status: 200 | 201 = 200) {
-  if (result.ok) return c.json(result.value, status);
-  if (result.code === 'insufficient_scope' && result.scopes?.length) {
-    c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${result.scopes.join(' ')}"`);
-  }
-  return apiError(c, SUBSCRIPTION_ERRORS[result.code].status, result.code, failureMessage(result));
-}
 
 /**
  * The subscription API under `/api/v1/subscriptions`, the REST twin of the six subscription tools,
@@ -77,8 +30,8 @@ function reply<T extends Record<string, unknown>>(c: Context, result: SurfaceRes
  * the token. Every route needs a bearer token for this resource and calls the subscription access
  * service, which checks the scope, the principal kind and the owner's grant on each call; reads come
  * from stored snapshots only. Asking for access or a disconnect creates an intent the owner decides
- * on the console (`confirmationUrl`); nothing here decides one. The POST routes count against the
- * owner's `api_mutation` limit, as every other change route does.
+ * on the console (`confirmationUrl`); only the owner's routes under `/owner` (the decider gate) decide
+ * one. The POST routes count against the owner's `api_mutation` limit, as every other change route does.
  */
 export function registerSubscriptionRoutes(
   app: Hono,
@@ -119,6 +72,9 @@ export function registerSubscriptionRoutes(
     c.set('principal', auth);
     await next();
   });
+
+  // The owner's trusted decision surface (the console) under `/owner`, ahead of the per-account routes.
+  registerOwnerSubscriptionRoutes(api);
 
   api.get('/', async (c) => {
     const input = parseQuery(c, SubscriptionListInput);

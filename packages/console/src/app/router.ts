@@ -13,6 +13,10 @@ export type Route =
   | { page: 'connection_new' }
   | { page: 'connection'; id: string }
   | { page: 'approvals' }
+  | { page: 'subscriptions' }
+  | { page: 'subscription_account'; id: string }
+  | { page: 'subscription_intent'; id: string }
+  | { page: 'subscription_pairing'; id: string }
   | { page: 'not_found' };
 
 export const BASE = '/console';
@@ -50,6 +54,15 @@ export function parseRoute(pathname: string): Route {
     if (second && parts.length === 2) return { page: 'connection', id: second };
   }
   if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };
+  if (first === 'subscriptions') {
+    if (parts.length === 1) return { page: 'subscriptions' };
+    // `/console/subscriptions/intents/{id}` is the confirmationUrl the gateway hands to clients.
+    if (third && parts.length === 3) {
+      if (second === 'accounts') return { page: 'subscription_account', id: third };
+      if (second === 'intents') return { page: 'subscription_intent', id: third };
+      if (second === 'pairings') return { page: 'subscription_pairing', id: third };
+    }
+  }
   return { page: 'not_found' };
 }
 

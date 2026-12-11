@@ -1,0 +1,435 @@
+import type {
+  DeviceGrantView,
+  SubscriptionAccountUsage,
+  SubscriptionBindingView,
+  SubscriptionGrantView,
+  SubscriptionIntentView,
+} from '@agentkit-mcp/core/console-api';
+import { useState } from 'preact/hooks';
+import {
+  ChangeOutcome,
+  DataTable,
+  type InputEvent,
+  Panel,
+  RefreshButton,
+  Resource,
+  Status,
+  Time,
+  useNow,
+} from '../components.js';
+import { href, segment } from '../router.js';
+import { useChange, useConsole, useResource } from '../state.js';
+import {
+  accountTitle,
+  deciderBlock,
+  groupsOf,
+  intentStatus,
+  intentTone,
+  lowestRemaining,
+  newestObservation,
+} from '../subscriptions.js';
+import { bindingTone, ConfirmDestructive, DeciderNotice, Pager, Remaining } from './subscription-parts.js';
+
+/** Accounts per page of the overview: the gateway's own cap for a usage page. */
+export const ACCOUNTS_PAGE = 10;
+
+const offsetOf = (query: URLSearchParams) => {
+  const text = query.get('offset') ?? '';
+  return /^\d{1,6}$/.test(text) ? Number(text) : 0;
+};
+
+/** The owner's subscriptions: decisions waiting, accounts with quota, devices and client grants. */
+export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
+  const { client, session } = useConsole();
+  const now = useNow();
+  const allowed = deciderBlock(session.scopes) === null;
+  const offset = offsetOf(query);
+  const usage = useResource(
+    allowed ? () => client.get('GET /subscriptions/owner/usage', {}, { limit: ACCOUNTS_PAGE, offset }) : null,
+    [allowed, offset],
+    60_000,
+  );
+  const intents = useResource(
+    allowed ? () => client.get('GET /subscriptions/owner/intents', {}, { limit: 50 }) : null,
+    [allowed],
+    60_000,
+  );
+  const pairings = useResource(
+    allowed ? () => client.get('GET /subscriptions/devices/pairings', {}, { status: 'pending', limit: 50 }) : null,
+    [allowed],
+    60_000,
+  );
+  const bindings = useResource(
+    allowed ? () => client.get('GET /subscriptions/owner/bindings', {}, { limit: 100 }) : null,
+    [allowed],
+  );
+  const grants = useResource(allowed ? () => client.get('GET /subscriptions/owner/grants', {}, { limit: 100 }) : null, [
+    allowed,
+  ]);
+  const reloadAll = () => {
+    for (const resource of [usage, intents, pairings, bindings, grants]) resource.reload();
+  };
+
+  return (
+    <>
+      <div class="panel-head">
+        <h1>Subscriptions</h1>
+        {allowed ? <RefreshButton busy={usage.loading} onClick={reloadAll} /> : null}
+      </div>
+      <p class="meta">
+        Your connected subscriptions and their quota, the devices that report them and the clients you shared them with.
+        Figures are the last readings your devices sent; the console never asks a provider directly. Each section loads
+        on its own, so one that fails leaves the others readable.
+      </p>
+      <DeciderNotice scopes={session.scopes} />
+      {allowed ? (
+        <>
+          <Panel title="Waiting for your decision" id="decisions">
+            <Resource state={intents} now={now} label="access requests">
+              {(data) => <IntentTable intents={data.intents} now={now} />}
+            </Resource>
+            <Resource state={pairings} now={now} label="device pairings">
+              {(data) => <PairingTable pairings={data.items} now={now} />}
+            </Resource>
+          </Panel>
+          <Panel title="Accounts" id="accounts">
+            <Resource state={usage} now={now} label="accounts">
+              {(data) => (
+                <>
+                  <AccountTable accounts={data.accounts} now={now} />
+                  <p class="meta">
+                    A window reads stale after {data.maxAgeSeconds} seconds without a new reading. Unknown is never zero
+                    or unlimited.
+                  </p>
+                  <Pager
+                    offset={offset}
+                    nextOffset={data.nextOffset}
+                    pageSize={ACCOUNTS_PAGE}
+                    link={(next) => href('/subscriptions', { offset: next ? String(next) : undefined })}
+                  />
+                </>
+              )}
+            </Resource>
+          </Panel>
+          <Panel title="Devices" id="devices">
+            <Resource state={bindings} now={now} label="devices">
+              {(data) => (
+                <DeviceTable
+                  bindings={data.bindings}
+                  accounts={usage.last?.data.accounts ?? []}
+                  now={now}
+                  onChanged={() => {
+                    bindings.reload();
+                    usage.reload();
+                  }}
+                />
+              )}
+            </Resource>
+          </Panel>
+          <Panel title="Clients with access" id="grants">
+            <Resource state={grants} now={now} label="grants">
+              {(data) => (
+                <GrantTable
+                  grants={data.grants}
+                  accounts={usage.last?.data.accounts ?? []}
+                  now={now}
+                  onChanged={grants.reload}
+                />
+              )}
+            </Resource>
+          </Panel>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function IntentTable({ intents, now }: { intents: readonly SubscriptionIntentView[]; now: number }) {
+  return (
+    <DataTable
+      caption="Access requests from clients"
+      columns={[
+        {
+          header: 'Request',
+          render: (intent) => (
+            <a href={href(`/subscriptions/intents/${segment(intent.id)}`)}>
+              {intent.kind === 'disconnect' ? 'Disconnect' : intent.kind === 'connect' ? 'Connect' : 'Access'}{' '}
+              {intent.provider}
+            </a>
+          ),
+        },
+        { header: 'Client', render: (intent) => <code>{intent.clientId}</code> },
+        { header: 'Access', render: (intent) => (intent.access.length > 0 ? intent.access.join(', ') : 'none') },
+        {
+          header: 'Status',
+          render: (intent) => {
+            const status = intentStatus(intent, now);
+            return <Status tone={intentTone(status)}>{status}</Status>;
+          },
+        },
+        { header: 'Expires', render: (intent) => <Time value={intent.expiresAt} now={now} /> },
+      ]}
+      rows={intents}
+      rowKey={(intent) => intent.id}
+      empty="No client is waiting for an access decision."
+    />
+  );
+}
+
+function PairingTable({ pairings, now }: { pairings: readonly DeviceGrantView[]; now: number }) {
+  return (
+    <DataTable
+      caption="Devices asking to report"
+      columns={[
+        {
+          header: 'Device',
+          render: (grant) => (
+            <a href={href(`/subscriptions/pairings/${segment(grant.id)}`)}>
+              <code>{grant.deviceId}</code>
+            </a>
+          ),
+        },
+        { header: 'Provider', render: (grant) => `${grant.provider} via ${grant.integration}` },
+        { header: 'Signed in with', render: (grant) => <code>{grant.clientId}</code> },
+        { header: 'Expires', render: (grant) => <Time value={grant.expiresAt} now={now} /> },
+      ]}
+      rows={pairings}
+      rowKey={(grant) => grant.id}
+      empty="No device is waiting to be paired."
+    />
+  );
+}
+
+function AccountTable({ accounts, now }: { accounts: readonly SubscriptionAccountUsage[]; now: number }) {
+  return (
+    <DataTable
+      caption="Your subscription accounts"
+      columns={[
+        {
+          header: 'Account',
+          render: (usage) => (
+            <a href={href(`/subscriptions/accounts/${segment(usage.account.id)}`)}>{accountTitle(usage.account)}</a>
+          ),
+        },
+        { header: 'Plan', render: (usage) => usage.account.plan ?? 'unknown' },
+        { header: 'Groups', render: (usage) => groupsOf(usage).join(', ') || 'none reported' },
+        {
+          header: 'Devices',
+          render: (usage) => Math.max(0, ...usage.pools.map((pool) => pool.reporters)),
+          numeric: true,
+        },
+        {
+          header: 'Lowest remaining',
+          render: (usage) => {
+            const lowest = lowestRemaining(usage);
+            return <Remaining percent={lowest?.percent ?? null} freshness={lowest?.freshness ?? 'expired'} />;
+          },
+        },
+        { header: 'Last reading', render: (usage) => <Time value={newestObservation(usage)} now={now} /> },
+      ]}
+      rows={accounts}
+      rowKey={(usage) => usage.account.id}
+      empty="No subscription is connected yet. Pair a device with the AgentKit CLI on it; its request appears above."
+    />
+  );
+}
+
+/**
+ * Every device binding, with explicit linking: a binding that is not linked (the owner unlinked it,
+ * or its account was deleted) can be linked to one of the owner's accounts of its provider again.
+ */
+function DeviceTable({
+  bindings,
+  accounts,
+  now,
+  onChanged,
+}: {
+  bindings: readonly SubscriptionBindingView[];
+  accounts: readonly SubscriptionAccountUsage[];
+  now: number;
+  onChanged: () => void;
+}) {
+  const names = new Map(accounts.map((usage) => [usage.account.id, accountTitle(usage.account)]));
+  return (
+    <DataTable
+      caption="Devices and sources"
+      columns={[
+        { header: 'Device', render: (binding) => <code>{binding.deviceId}</code> },
+        { header: 'Provider', render: (binding) => `${binding.provider} via ${binding.integration}` },
+        {
+          header: 'Account',
+          render: (binding) =>
+            binding.accountId ? (
+              <a href={href(`/subscriptions/accounts/${segment(binding.accountId)}`)}>
+                {names.get(binding.accountId) ?? binding.accountId}
+              </a>
+            ) : (
+              <span class="meta">not linked</span>
+            ),
+        },
+        { header: 'Status', render: (binding) => <Status tone={bindingTone(binding.status)}>{binding.status}</Status> },
+        { header: 'Last reading', render: (binding) => <Time value={binding.lastObservedAt} now={now} /> },
+        {
+          header: 'Link',
+          render: (binding) =>
+            binding.status === 'linked' ? (
+              <span class="meta">linked</span>
+            ) : (
+              <LinkControl binding={binding} accounts={accounts} onChanged={onChanged} />
+            ),
+        },
+      ]}
+      rows={bindings}
+      rowKey={(binding) => binding.id}
+      empty="No device reports a subscription yet."
+    />
+  );
+}
+
+/** Link (or reconnect) one binding to an account of its provider, chosen explicitly. */
+export function LinkControl({
+  binding,
+  accounts,
+  onChanged,
+}: {
+  binding: SubscriptionBindingView;
+  accounts: readonly SubscriptionAccountUsage[];
+  onChanged: () => void;
+}) {
+  const { client } = useConsole();
+  const change = useChange();
+  const choices = accounts.filter((usage) => usage.account.provider === binding.provider);
+  const [chosen, setChosen] = useState(choices[0]?.account.id ?? '');
+  if (choices.length === 0) {
+    return <span class="meta">No {binding.provider} account on this page to link to.</span>;
+  }
+  const id = `link-${binding.id}`;
+  return (
+    <div class="actions">
+      <label class="visually-hidden" for={id}>
+        Account to link device {binding.deviceId} to
+      </label>
+      <select id={id} value={chosen} onChange={(event: InputEvent) => setChosen(event.currentTarget.value)}>
+        {choices.map((usage) => (
+          <option key={usage.account.id} value={usage.account.id}>
+            {accountTitle(usage.account)}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        disabled={change.busy !== null || !chosen}
+        aria-busy={change.busy !== null}
+        onClick={async () => {
+          const result = await change.run('Link device', () =>
+            client.post(
+              'POST /subscriptions/owner/bindings/{bindingId}/link',
+              { bindingId: binding.id },
+              { accountId: chosen, expectedGeneration: binding.generation },
+            ),
+          );
+          if (result?.ok) onChanged();
+        }}
+      >
+        {binding.status === 'unlinked' ? 'Reconnect' : 'Link'}
+      </button>
+      {change.last ? (
+        <ChangeOutcome label={change.last.label} result={change.last.result} success={() => 'Linked.'} />
+      ) : null}
+    </div>
+  );
+}
+
+/** Grant review: every active grant, with revocation of one grant or of every grant of a client. */
+export function GrantTable({
+  grants,
+  accounts,
+  now,
+  onChanged,
+}: {
+  grants: readonly SubscriptionGrantView[];
+  accounts: readonly SubscriptionAccountUsage[];
+  now: number;
+  onChanged: () => void;
+}) {
+  const { client } = useConsole();
+  const change = useChange<unknown>();
+  const names = new Map(accounts.map((usage) => [usage.account.id, accountTitle(usage.account)]));
+  const clients = [...new Set(grants.map((grant) => grant.clientId))];
+  const revokeGrant = async (grant: SubscriptionGrantView) => {
+    const result = await change.run(`Revoke ${grant.access} of ${grant.clientId}`, () =>
+      client.post('POST /subscriptions/owner/grants/{grantId}/revoke', { grantId: grant.id }, {}),
+    );
+    if (result?.ok) onChanged();
+  };
+  const revokeClient = async (clientId: string) => {
+    const result = await change.run(`Revoke every grant of ${clientId}`, () =>
+      client.post('POST /subscriptions/owner/clients/revoke', {}, { clientId }),
+    );
+    if (result?.ok) onChanged();
+  };
+  return (
+    <>
+      <DataTable
+        caption="Active grants"
+        columns={[
+          { header: 'Client', render: (grant) => <code>{grant.clientId}</code> },
+          {
+            header: 'Account',
+            render: (grant) => (
+              <a href={href(`/subscriptions/accounts/${segment(grant.accountId)}`)}>
+                {names.get(grant.accountId) ?? grant.accountId}
+              </a>
+            ),
+          },
+          { header: 'Access', render: (grant) => grant.access },
+          { header: 'Since', render: (grant) => <Time value={grant.createdAt} now={now} /> },
+          {
+            header: 'Revoke',
+            render: (grant) => (
+              <button
+                type="button"
+                disabled={change.busy !== null}
+                onClick={() => revokeGrant(grant)}
+                aria-label={`Revoke ${grant.access} access of ${grant.clientId}`}
+              >
+                Revoke
+              </button>
+            ),
+          },
+        ]}
+        rows={grants}
+        rowKey={(grant) => grant.id}
+        empty="No client holds access to your subscriptions."
+      />
+      {clients.length > 0 ? (
+        <div class="actions">
+          {clients.map((clientId) => (
+            <ConfirmDestructive
+              key={clientId}
+              label={`Revoke every grant of ${clientId}`}
+              busy={change.busy !== null}
+              consequences={
+                <p>
+                  <code>{clientId}</code> loses every subscription grant on every account, in every session, at its next
+                  call. Other clients keep theirs. It can ask again later.
+                </p>
+              }
+              onConfirm={() => revokeClient(clientId)}
+            />
+          ))}
+        </div>
+      ) : null}
+      {change.last ? (
+        <ChangeOutcome
+          label={change.last.label}
+          result={change.last.result}
+          success={(data) => {
+            const count = (data as { revoked?: unknown }).revoked;
+            return typeof count === 'number' ? `${count} grants revoked.` : 'Grant revoked.';
+          }}
+        />
+      ) : null}
+    </>
+  );
+}

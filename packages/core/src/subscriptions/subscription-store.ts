@@ -230,18 +230,20 @@ export async function getAccount(db: SqlDatabase, owner: string, id: string): Pr
   return row ? accountOf(row) : null;
 }
 
-/** A page of the owner's accounts, oldest first. One query. */
+/** A page of the owner's accounts, all or those of one provider, oldest first. One query. */
 export async function listAccounts(
   db: SqlDatabase,
   owner: string,
-  options: { limit?: number; offset?: number } = {},
+  options: { provider?: string; limit?: number; offset?: number } = {},
 ): Promise<Page<SubscriptionAccount>> {
   const { limit, offset } = bounds(options);
+  const provider = options.provider ?? null;
   const { results } = await db
     .prepare(
-      `SELECT ${ACCOUNT_COLUMNS} FROM subscription_accounts WHERE owner = ? ORDER BY created_at, id LIMIT ? OFFSET ?`,
+      `SELECT ${ACCOUNT_COLUMNS} FROM subscription_accounts WHERE owner = ? AND (? IS NULL OR provider = ?)
+       ORDER BY created_at, id LIMIT ? OFFSET ?`,
     )
-    .bind(owner, limit + 1, offset)
+    .bind(owner, provider, provider, limit + 1, offset)
     .all<AccountRow>();
   return page(results.map(accountOf), limit, offset);
 }
