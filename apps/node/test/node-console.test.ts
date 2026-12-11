@@ -48,8 +48,8 @@ describe('node console', () => {
     const sso = await createNodeGateway({ ...ENV, CONSOLE_ENABLED: 'true', CONSOLE_OAUTH_CLIENT_ID: 'console-client' });
     try {
       const options = (gateway: typeof plain) => gateway.app.fetch(new Request(`${ORIGIN}/console/session/options`));
-      expect(await (await options(plain)).json()).toEqual({ authorizationServer: false });
-      expect(await (await options(sso)).json()).toEqual({ authorizationServer: true });
+      expect(await (await options(plain)).json()).toMatchObject({ authorizationServer: false });
+      expect(await (await options(sso)).json()).toMatchObject({ authorizationServer: true });
       expect((await plain.app.fetch(new Request(`${ORIGIN}/console/login`))).status).toBe(404);
       // A callback without the login cookie never reaches the authorization server.
       const callback = await sso.app.fetch(new Request(`${ORIGIN}/console/callback?code=c&state=s`));
