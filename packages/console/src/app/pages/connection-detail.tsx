@@ -28,11 +28,30 @@ export function pinState(profile: ProfileView | undefined, ref: string): { pinne
   return { pinned, blocked: null };
 }
 
-/** Why a tool is held back, in words: a manager's quarantine of the tool or its connection, or a definition change. */
-export function holdReason(tool: Pick<ToolDetail, 'hold' | 'approvedFingerprint'>): string {
+/**
+ * Why a tool is held back, in words: a manager's quarantine of the tool or its connection, an MCP
+ * Apps view link the catalog now keeps (and nothing else changed), or a definition change.
+ */
+export function holdReason(
+  tool: Pick<ToolDetail, 'hold' | 'approvedFingerprint'> & Partial<Pick<ToolDetail, 'viewLinkChanged'>>,
+): string {
   if (tool.hold === 'tool') return 'quarantined by a manager';
   if (tool.hold === 'connection') return 'quarantined with its connection';
+  if (tool.viewLinkChanged) return 'MCP Apps view link added since approval';
   return tool.approvedFingerprint ? 'changed since approval' : 'definition not approved';
+}
+
+/** Names of the listed tools that wait for approval only because the catalog now keeps their view link. */
+export function viewLinkHolds(tools: ReadonlyArray<Pick<ToolDetail, 'name' | 'state' | 'viewLinkChanged'>>): string[] {
+  return tools.filter((tool) => tool.state === 'quarantined' && tool.viewLinkChanged).map((tool) => tool.name);
+}
+
+/** How a tool's catalogued MCP Apps metadata reads: its upstream view URI, or a model-only visibility alone. */
+export function viewSummary(view: ToolDetail['view']): string | null {
+  if (!view) return null;
+  const visibility = view.visibility ? `visibility ${view.visibility.join(', ')}` : null;
+  if (!view.resourceUri) return visibility ? `no view, ${visibility}` : null;
+  return visibility ? `${view.resourceUri} (${visibility})` : view.resourceUri;
 }
 
 function ToolState({ tool }: { tool: ToolDetail }) {
@@ -68,6 +87,20 @@ function connectionMessage(label: string, data: unknown): ComponentChildren {
       <>
         <Status tone="warn">quarantined</Status> {held.tools ?? 0} tools and {held.items ?? 0} resources or prompts are
         now held; auto-approval of new content is off. Approve each reviewed definition to release it.
+      </>
+    );
+  }
+  if (label === 'Turn MCP Apps views on' || label === 'Turn MCP Apps views off') {
+    const on = label.endsWith('on');
+    const catalog = body.catalog;
+    return (
+      <>
+        <Status tone="ok">{on ? 'views on' : 'views off'}</Status>{' '}
+        {catalog
+          ? `${catalog.quarantined ?? 0} tools now wait for approval because their MCP Apps view link ${on ? 'joined' : 'left'} their fingerprint; review and approve them below.`
+          : body.error
+            ? `The setting is saved, but the refresh failed (${body.error}); refresh the catalog to apply it.`
+            : 'The setting is saved. It takes effect once the operator turns on MCP Apps federation for this instance.'}
       </>
     );
   }
@@ -226,6 +259,36 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
                   ['Protocol', data.connection.negotiatedVersion],
                   ['Trusts annotations', data.connection.trustAnnotations ? 'yes' : 'no'],
                   ['Auto-approves content', data.connection.autoApproveContent ? 'yes' : 'no'],
+                  [
+                    'MCP Apps views',
+                    <>
+                      {data.connection.appsFederation ? 'on' : 'off'}{' '}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runAction(
+                            data.connection.appsFederation ? 'Turn MCP Apps views off' : 'Turn MCP Apps views on',
+                            () =>
+                              client.patch(
+                                'PATCH /connections/{id}',
+                                { id },
+                                { appsFederation: !data.connection.appsFederation },
+                              ),
+                            true,
+                          )
+                        }
+                        disabled={busy}
+                        aria-pressed={data.connection.appsFederation}
+                      >
+                        {data.connection.appsFederation ? 'Turn off' : 'Turn on'}
+                      </button>
+                      <div class="meta">
+                        Lets a qualified host show this server's MCP Apps views, only while the operator turned on
+                        federation for the instance. Turning it on or off changes the fingerprint of each tool that
+                        links a view or is model-only, so those tools wait for your approval once.
+                      </div>
+                    </>,
+                  ],
                   ['Last error', data.connection.lastError],
                   ['Last refreshed', <Time value={data.connection.lastRefreshedAt} now={now} />],
                   ['Created', <Time value={data.connection.createdAt} now={now} />],
@@ -318,6 +381,16 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
         <Resource state={tools} now={now} label="tools">
           {(data) => (
             <>
+              {viewLinkHolds(data.items).length > 0 ? (
+                <section class="notice notice-warn" aria-label="Tools waiting because of their MCP Apps view">
+                  <p>
+                    {viewLinkHolds(data.items).length} of these tools ({viewLinkHolds(data.items).join(', ')}) wait for
+                    approval only because their MCP Apps view link joined their fingerprint when MCP Apps views were
+                    turned on. Nothing else in their definitions changed since you approved them. Review each one and
+                    approve it once to let agents call it again.
+                  </p>
+                </section>
+              ) : null}
               <DataTable
                 caption={`Catalogued tools, from ${toolsOffset + 1}`}
                 rows={data.items}
@@ -430,7 +503,7 @@ function ToolView({
           ['Fingerprint', <code>{tool.fingerprint}</code>],
           // An upstream MCP Apps view the fingerprint covers; served only to qualified hosts (ADR 0026).
           ...(tool.view
-            ? [['MCP Apps view', <code>{tool.view.resourceUri}</code>] as [string, ComponentChildren]]
+            ? [['MCP Apps view', <code>{viewSummary(tool.view)}</code>] as [string, ComponentChildren]]
             : []),
           [
             'Approved fingerprint',
@@ -465,9 +538,11 @@ function ToolView({
               ? 'A manager quarantined this tool, so agents can neither find nor call it until a person approves its current definition. '
               : tool.hold === 'connection'
                 ? 'This tool is quarantined with its connection, so agents can neither find nor call it until a person approves its current definition. '
-                : tool.approvedFingerprint
-                  ? 'The upstream changed this tool since it was approved, so agents cannot call it until a person approves the new definition. '
-                  : 'This definition was never approved. '}
+                : tool.viewLinkChanged
+                  ? 'Only the MCP Apps view link changed: MCP Apps views are on for this connection, so the link joined the fingerprint and agents cannot call the tool until a person approves it once. The rest of the definition is the one you approved. '
+                  : tool.approvedFingerprint
+                    ? 'The upstream changed this tool since it was approved, so agents cannot call it until a person approves the new definition. '
+                    : 'This definition was never approved. '}
             Read the schema below. The gateway keeps only the current definition, so compare it with what you expect
             from this server.
           </p>

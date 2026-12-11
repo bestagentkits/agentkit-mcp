@@ -10,7 +10,7 @@ import { ALIAS_SEPARATOR, type DirectTool, resolveDirectCall, resolveExposure } 
 import { invokeTool } from './invoke-tool.js';
 import { guarded } from './meta-shared.js';
 import { consumeToolCall } from './rate-limit.js';
-import { listedViewMeta, viewCallRefusal } from './upstream-views.js';
+import { checkViewCall, listedViewMeta } from './upstream-views.js';
 
 /** `_meta` keys on a direct tool definition and, optionally, on a `tools/call` request for it. */
 export const META_SERVER = 'best.agentkit/server';
@@ -184,11 +184,14 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
               'Use mcp_search_tools to find it.',
           );
         }
-        // A call a view made carries its handle; with federation on it must stay on the view's connection.
+        // A call a view made carries its handle; with federation on it must stay on the view's
+        // connection, and the invoke audit records the handle's digest so the call is identifiable.
         const marker = viewMarker(request);
+        let view: string | undefined;
         if (marker !== undefined && ctx.config.mcpAppsFederationEnabled) {
-          const refusal = await viewCallRefusal(ctx, principal, marker, entry);
-          if (refusal) return refusal;
+          const checked = await checkViewCall(ctx, principal, marker, entry);
+          if ('refusal' in checked) return checked.refusal;
+          view = checked.digest;
         }
         const meta = request.mcpReq._meta as Record<string, unknown> | undefined;
         return invokeTool(
@@ -202,7 +205,7 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
             approvalId: metaString(meta, META_APPROVAL_ID),
           },
           request,
-          { profile, alias: name, limitConsumed: true, invocationId },
+          { profile, alias: name, limitConsumed: true, invocationId, ...(view ? { view } : {}) },
         );
       });
     },

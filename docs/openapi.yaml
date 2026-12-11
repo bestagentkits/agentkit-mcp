@@ -280,8 +280,8 @@ paths:
       operationId: updateConnection
       tags:
         - connections
-      summary: "Enable or disable a connection, trust its upstream's tool annotations, or replace its credential (which re-tests it)"
-      description: "Without a credential the response is `{connection}`; with one it adds the test and refresh outcome (`catalog` or `error`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request."
+      summary: "Enable or disable a connection, trust its upstream's tool annotations, opt it into MCP Apps view federation, or replace its credential (which re-tests it)"
+      description: "Without a credential the response is `{connection}`; with one, or with a changed `appsFederation` while `MCP_APPS_FEDERATION_ENABLED` is on and the connection is enabled, it adds the test and refresh outcome (`catalog` or `error`). Only a person may turn `appsFederation` on. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -10547,6 +10547,9 @@ components:
         autoApproveContent:
           type: boolean
           description: "Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)"
+        appsFederation:
+          type: boolean
+          description: "The owner opts this upstream into MCP Apps view federation (ADR 0026; default false). It takes effect only while the operator turned on MCP_APPS_FEDERATION_ENABLED: the catalog then keeps each tool's view link, so every tool that links a view or is model-only gets a new fingerprint and waits for approval once. Turning it off withdraws every link at once, and those tools need one more re-approval at the next refresh. Changing it with federation on refreshes the catalog, so the response is shaped like a refresh's"
         negotiatedVersion:
           type:
             - string
@@ -10582,6 +10585,7 @@ components:
         - enabled
         - trustAnnotations
         - autoApproveContent
+        - appsFederation
         - negotiatedVersion
         - serverInfo
         - lastError
@@ -10743,11 +10747,12 @@ components:
                     enum:
                       - model
                       - app
-              required:
-                - resourceUri
               additionalProperties: false
             - type: "null"
-          description: "The upstream's MCP Apps view link, catalogued only while MCP_APPS_FEDERATION_ENABLED is on; the fingerprint covers it"
+          description: "The upstream's MCP Apps view link, catalogued only while MCP_APPS_FEDERATION_ENABLED is on and the connection's appsFederation is true; the fingerprint covers it. A model-only tool that links no view is catalogued with its visibility alone"
+        viewLinkChanged:
+          type: boolean
+          description: "True when the current definition waits for approval only because the catalog now keeps its MCP Apps view link (federation turned on for its connection): the approved fingerprint is the one the tool has without the link"
         fingerprint:
           type: string
         approvedFingerprint:
@@ -10783,6 +10788,7 @@ components:
         - outputSchema
         - annotations
         - view
+        - viewLinkChanged
         - fingerprint
         - approvedFingerprint
         - hold
@@ -18645,6 +18651,8 @@ components:
         trustAnnotations:
           type: boolean
         autoApproveContent:
+          type: boolean
+        appsFederation:
           type: boolean
         credential:
           "$ref": "#/components/schemas/CredentialInput"

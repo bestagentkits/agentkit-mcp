@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { toolFingerprint } from '../../src/catalog/fingerprint.js';
 import {
+  appCallable,
   isValidViewUri,
   MAX_VIEW_META_BYTES,
   MAX_VIEW_URI_CHARS,
@@ -43,6 +44,26 @@ describe('upstream tool view links', () => {
     expect(upstreamToolView({ name: 't' })).toBeNull();
     expect(upstreamToolView(null)).toBeNull();
     expect(isValidViewUri('ui://')).toBe(false);
+  });
+
+  it('keeps the visibility alone of a model-only tool that links no view, and nothing else', () => {
+    expect(upstreamToolView(tool({ visibility: ['model'] }))).toEqual({ visibility: ['model'] });
+    expect(upstreamToolView(tool({ resourceUri: 'https://app.example/view', visibility: ['model'] }))).toEqual({
+      visibility: ['model'],
+    });
+    // The default visibility, or none at all, adds nothing, so those tools keep their fingerprint.
+    for (const ui of [{ visibility: ['model', 'app'] }, { visibility: null }, {}, { csp: {} }]) {
+      expect(upstreamToolView(tool(ui)), JSON.stringify(ui)).toBeNull();
+    }
+    expect(parseStoredView(storedView({ visibility: ['model'] }))).toEqual({ visibility: ['model'] });
+  });
+
+  it('lets a view call a tool only when its visibility includes "app"', () => {
+    expect(appCallable(null)).toBe(true);
+    expect(appCallable({ resourceUri: 'ui://app/main' })).toBe(true);
+    expect(appCallable({ resourceUri: 'ui://app/main', visibility: ['app', 'model'] })).toBe(true);
+    expect(appCallable({ visibility: ['model'] })).toBe(false);
+    expect(appCallable({ resourceUri: 'ui://app/main', visibility: ['model'] })).toBe(false);
   });
 
   it('round-trips through storage and rereads a tampered column as no view', () => {

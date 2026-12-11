@@ -372,17 +372,18 @@ async function build(
     audit,
     connections,
     oauth,
-    catalog: createCatalog(db, now, {
-      views: config.mcpAppsFederationEnabled,
-      ...(outbox
+    catalog: createCatalog(
+      db,
+      now,
+      outbox
         ? {
             onSchemaChanged: async (owner, connectionId, changes, at) => {
               const write = await toolSchemaChangedEvent(db, owner, connectionId, changes, at);
               return write ? outbox(write) : null;
             },
           }
-        : {}),
-    }),
+        : {},
+    ),
     profiles: createProfileStore(db, now),
     approvals: createApprovalService(db, {
       now,

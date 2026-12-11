@@ -114,14 +114,16 @@ and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/cl
   operations, approvals, attention, usage and artifacts. They are linked from existing tools, and
   tool results are unchanged ([ADR 0024](adr/0024-gateway-owned-mcp-apps.md)). The approvals view
   uses `ui/open-link`, and only to hand the person to the existing approval page.
-- **Upstream views (federation).** With `MCP_APPS_FEDERATION_ENABLED` (off by default), a
+- **Upstream views (federation).** With `MCP_APPS_FEDERATION_ENABLED` (off by default), on a
+  connection its owner opted in (`appsFederation`, off by default), a
   model-visible direct tool whose upstream links a view is listed, only to an OAuth client in
   `MCP_APPS_FEDERATION_CLIENTS` whose request declares both `io.modelcontextprotocol/ui` and
   `best.agentkit/apps-federation`, with `_meta.ui.resourceUri` set to an opaque
   `ui://agentkit-mcp-upstream/` handle. Reads repeat every check, serve the upstream document
   unchanged within 512 KiB and metadata within 16 KiB, relay a validated CSP and drop `permissions`
   and `domain`; a call the view marks with `_meta["best.agentkit/view"]` must stay on its own
-  connection ([ADR 0026](adr/0026-upstream-mcp-apps-federation.md),
+  connection and target a tool whose visibility includes `"app"` (a model-only tool's visibility is
+  relayed even without a view), and its audit names the handle's digest ([ADR 0026](adr/0026-upstream-mcp-apps-federation.md),
   [threat model B18](threat-model.md#b18-upstream-mcp-apps-view-in-the-host-to-gateway)). Pins:
   specification 2026-01-26, host SDK `@modelcontextprotocol/ext-apps` 2.1.0. No host is qualified
   yet, so the allowlist ships empty and the extension is `verified: false`.

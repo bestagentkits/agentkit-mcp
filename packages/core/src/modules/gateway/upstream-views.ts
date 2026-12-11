@@ -2,7 +2,7 @@ import type { CallToolResult, ReadResourceResult, ServerContext } from '@modelco
 import { APP_MIME_TYPE } from '../../apps/mcp-apps.js';
 import type { Principal } from '../../auth/verifier.js';
 import { toolNameHash } from '../../catalog/fingerprint.js';
-import { jsonBytes, MAX_VIEW_META_BYTES } from '../../catalog/upstream-view.js';
+import { appCallable, jsonBytes, MAX_VIEW_META_BYTES, type UpstreamToolView } from '../../catalog/upstream-view.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import { toolError } from '../../tools/tool-results.js';
 import { CONNECTION_NAME, type UpstreamConnection } from '../../upstream/connection-model.js';
@@ -65,9 +65,14 @@ export function isUpstreamViewUri(uri: string): boolean {
   return uri.startsWith(UPSTREAM_VIEW_URI_PREFIX);
 }
 
+/** The digest part of a handle, the only part of it the audit records (never the upstream URI). */
+export function handleDigest(handle: string): string {
+  return handle.slice(handle.lastIndexOf('/') + 1);
+}
+
 /** The gateway handle of one tool's view for `owner`. */
 export async function viewHandle(owner: string, connectionName: string, tool: DirectTool['tool']): Promise<string> {
-  if (!tool.view) throw new Error('the tool links no view');
+  if (!tool.view?.resourceUri) throw new Error('the tool links no view');
   const material = canonicalJson({
     purpose: HANDLE_PURPOSE,
     owner,
@@ -80,12 +85,16 @@ export async function viewHandle(owner: string, connectionName: string, tool: Di
   return `${UPSTREAM_VIEW_URI_PREFIX}${connectionName}/${await toolNameHash(tool.name)}.${toBase64Url(digest.subarray(0, 24))}`;
 }
 
-/** The `_meta.ui` a direct tool is listed with on a qualifying request, or null when it links no view. */
+/**
+ * The `_meta.ui` a direct tool is listed with on a qualifying request: the handle of its view and
+ * its visibility, or the visibility alone of a model-only tool without a view (so the host refuses
+ * a view's call to it), or null when the catalog keeps neither.
+ */
 export async function listedViewMeta(owner: string, entry: DirectTool): Promise<Record<string, unknown> | null> {
   const { view } = entry.tool;
   if (!view) return null;
   return {
-    resourceUri: await viewHandle(owner, entry.connectionName, entry.tool),
+    ...(view.resourceUri ? { resourceUri: await viewHandle(owner, entry.connectionName, entry.tool) } : {}),
     ...(view.visibility ? { visibility: view.visibility } : {}),
   };
 }
@@ -93,7 +102,7 @@ export async function listedViewMeta(owner: string, entry: DirectTool): Promise<
 /** A handle resolved for its caller: the connection and the exposable direct tool whose view it names. */
 export interface ResolvedView {
   connection: UpstreamConnection;
-  entry: DirectTool & { tool: DirectTool['tool'] & { view: NonNullable<DirectTool['tool']['view']> } };
+  entry: DirectTool & { tool: DirectTool['tool'] & { view: UpstreamToolView & { resourceUri: string } } };
 }
 
 /**
@@ -115,7 +124,10 @@ export async function resolveViewHandle(
     ctx.profiles.effective(owner),
     ctx.connections.getByName(owner, connectionName),
   ]);
-  if (!connection?.enabled || !profileCoversConnection(profile, connection.id)) return null;
+  // The owner's opt-in is checked on every read and marked call, so opting out revokes every handle at once.
+  if (!connection?.enabled || !connection.appsFederation || !profileCoversConnection(profile, connection.id)) {
+    return null;
+  }
   const { results } = await ctx.db
     .prepare(
       `SELECT name FROM catalog_tools
@@ -126,7 +138,7 @@ export async function resolveViewHandle(
   for (const { name } of results) {
     const entry = await resolveDirectCall(ctx, owner, profile, await toolAlias(connection.name, name));
     if (typeof entry === 'string' || entry.tool.connectionId !== connection.id || entry.tool.name !== name) continue;
-    if (!entry.tool.view || (await viewHandle(owner, connection.name, entry.tool)) !== uri) continue;
+    if (!entry.tool.view?.resourceUri || (await viewHandle(owner, connection.name, entry.tool)) !== uri) continue;
     return { connection, entry: entry as ResolvedView['entry'] };
   }
   return null;
@@ -251,50 +263,70 @@ export async function readUpstreamView(
     rules,
     kind: 'app_view',
     // The handle's digest, never the upstream URI.
-    item: uri.slice(uri.lastIndexOf('/') + 1),
+    item: handleDigest(uri),
     maxResultBytes: MAX_VIEW_RESULT_BYTES,
     run: (upstream, options) => readResource(upstream, entry.tool.view.resourceUri, options),
     present: (result, secrets) => presentView(result, resolved, uri, secrets),
   });
 }
 
+/** What a view-marked call may do: proceed, recording the handle's digest, or the refusal to answer. */
+export type ViewCallCheck = { digest: string } | { refusal: CallToolResult };
+
 /**
- * The refusal of a `tools/call` a view marked with its handle, or null when the call may proceed: the
- * handle must still resolve for the caller and name the same connection as the called direct tool.
+ * Check a `tools/call` a view marked with its handle. The handle must still resolve for the caller,
+ * name the same connection as the called direct tool, and the tool's visibility must include
+ * `"app"` (a model-only tool is not a view's to call). A refusal is audited as a denied invoke; an
+ * allowed call returns the handle's digest, which the invoke audit records so the call is
+ * identifiable as a view's.
  */
-export async function viewCallRefusal(
+export async function checkViewCall(
   ctx: GatewayContext,
   principal: Principal,
   marker: unknown,
   entry: DirectTool,
-): Promise<CallToolResult | null> {
+): Promise<ViewCallCheck> {
   const resolved = typeof marker === 'string' ? await resolveViewHandle(ctx, principal, marker) : null;
-  const sameConnection = resolved?.connection.id === entry.tool.connectionId;
-  if (!sameConnection) {
-    await ctx.audit.record(principal, {
-      action: 'gateway.tool.invoke',
-      outcome: 'denied',
-      target: `${entry.tool.connectionId}/${entry.tool.name}`,
-      detail: {
-        connectionId: entry.tool.connectionId,
-        tool: entry.tool.name,
-        reason: resolved ? 'view_other_connection' : 'view_handle_invalid',
-      },
-    });
-  }
-  if (!resolved) {
-    return toolError(
-      'view_scope_violation',
-      'The view that made this call is no longer valid for you',
-      'Reopen the view from a fresh tool listing; a person can call the tool directly.',
-    );
-  }
-  if (resolved.connection.id !== entry.tool.connectionId) {
-    return toolError(
-      'view_scope_violation',
-      `A view of server "${resolved.connection.name}" may call only that server's tools`,
-      'A call to another server is a separate operation a person starts outside the view.',
-    );
-  }
-  return null;
+  const refusal = !resolved
+    ? {
+        reason: 'view_handle_invalid',
+        result: toolError(
+          'view_scope_violation',
+          'The view that made this call is no longer valid for you',
+          'Reopen the view from a fresh tool listing; a person can call the tool directly.',
+        ),
+      }
+    : resolved.connection.id !== entry.tool.connectionId
+      ? {
+          reason: 'view_other_connection',
+          result: toolError(
+            'view_scope_violation',
+            `A view of server "${resolved.connection.name}" may call only that server's tools`,
+            'A call to another server is a separate operation a person starts outside the view.',
+          ),
+        }
+      : !appCallable(entry.tool.view)
+        ? {
+            reason: 'view_tool_not_app_visible',
+            result: toolError(
+              'view_scope_violation',
+              `The upstream marked tool "${entry.tool.name}" callable only by the model, not by a view`,
+              'A person or the model can call the tool directly, outside the view.',
+            ),
+          }
+        : null;
+  if (!refusal) return { digest: handleDigest(marker as string) };
+  await ctx.audit.record(principal, {
+    action: 'gateway.tool.invoke',
+    outcome: 'denied',
+    target: `${entry.tool.connectionId}/${entry.tool.name}`,
+    detail: {
+      connectionId: entry.tool.connectionId,
+      tool: entry.tool.name,
+      reason: refusal.reason,
+      // The digest of a handle that resolved for the caller; an unresolved marker is never echoed.
+      ...(resolved ? { view: handleDigest(marker as string) } : {}),
+    },
+  });
+  return { refusal: refusal.result };
 }

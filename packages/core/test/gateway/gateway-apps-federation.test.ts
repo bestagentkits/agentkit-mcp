@@ -1,6 +1,7 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { type ReadResourceResult, ResourceNotFoundError } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
+import { APP_URI_PREFIX } from '../../src/apps/app-views.js';
 import { APPS_FEDERATION_EXTENSION_ID, META_VIEW } from '../../src/apps/apps-federation.js';
 import { APP_MIME_TYPE, APPS_EXTENSION_ID } from '../../src/apps/mcp-apps.js';
 import { toolFingerprint } from '../../src/catalog/fingerprint.js';
@@ -43,6 +44,13 @@ const upstreamTools = (): ToolDef[] => [
   },
   { name: 'fails', description: 'A tool with unknown risk', inputSchema: OBJECT, _meta: { 'ui/resourceUri': VIEW } },
   { name: 'plain', description: 'No view', inputSchema: OBJECT, annotations: { readOnlyHint: true } },
+  {
+    name: 'model_only',
+    description: 'Model-only, links no view',
+    inputSchema: OBJECT,
+    annotations: { readOnlyHint: true },
+    _meta: { ui: { visibility: ['model'] } },
+  },
   {
     name: 'chart_refresh',
     description: 'App-only refresh',
@@ -87,7 +95,26 @@ async function connect(h: Harness, token: string, extensions: Record<string, unk
   return client;
 }
 
-async function setup(env: Record<string, string> = ON) {
+/**
+ * Opt a connection into view federation as its owner and approve the tools whose fingerprint now
+ * waits for approval only because of their view link (the one-time re-approval).
+ */
+async function optIn(h: Harness, manager: string, connectionId: string): Promise<Payload> {
+  const patched = await h.api('PATCH', `/connections/${connectionId}`, manager, { appsFederation: true });
+  expect(patched.status).toBe(200);
+  const listed = await h.api('GET', `/connections/${connectionId}/tools`, manager);
+  for (const tool of listed.json.items as Payload[]) {
+    if (!tool.viewLinkChanged) continue;
+    const approved = await h.api('PATCH', `/connections/${connectionId}/tools/${tool.name}`, manager, {
+      approve: true,
+      fingerprint: tool.fingerprint,
+    });
+    expect(approved.status).toBe(200);
+  }
+  return patched.json;
+}
+
+async function setup(env: Record<string, string> = ON, { optedIn = true }: { optedIn?: boolean } = {}) {
   // Upstream A answers with the document `views.a`, upstream B with `views.b`.
   const views: { a: () => ReadResourceResult; b: () => ReadResourceResult } = {
     a: () => viewResult(html('A')),
@@ -126,6 +153,10 @@ async function setup(env: Record<string, string> = ON) {
   const b = await h.api('POST', '/connections', manager, { name: 'beta', url: B_URL, credential: CREDENTIAL });
   expect([a.status, b.status]).toEqual([201, 201]);
   expect((await h.api('POST', '/profiles', manager, { name: 'p', isDefault: true, mode: 'direct' })).status).toBe(201);
+  if (optedIn) {
+    await optIn(h, manager, a.json.connection.id as string);
+    await optIn(h, manager, b.json.connection.id as string);
+  }
   const host = await connect(h, await h.token(AGENT, 'user-1', HOST));
   return {
     ...h,
@@ -239,10 +270,12 @@ describe('upstream MCP Apps federation', () => {
     const h = await setup();
     const linked = await links(h.host);
     const otherManager = await h.token(MANAGE, 'user-2', 'console');
-    expect((await h.addConnection(otherManager, 'alpha')).status).toBe(201);
+    const otherAlpha = await h.addConnection(otherManager, 'alpha');
+    expect(otherAlpha.status).toBe(201);
     expect(
       (await h.api('POST', '/profiles', otherManager, { name: 'p', isDefault: true, mode: 'direct' })).status,
     ).toBe(201);
+    await optIn(h, otherManager, otherAlpha.json.connection.id as string);
     const other = await connect(h, await h.token(AGENT, 'user-2', HOST));
     const own = await links(other);
     expect(own.alpha__echo).toBeDefined();
@@ -384,6 +417,11 @@ describe('upstream MCP Apps federation', () => {
       _meta: { [META_VIEW]: linked.alpha__echo },
     });
     expect(own.content).toEqual([{ type: 'text', text: 'hello' }]);
+    // The allowed call is identifiable as the view's: its invoke audit names the handle's digest.
+    const digest = (linked.alpha__echo as string).slice((linked.alpha__echo as string).lastIndexOf('/') + 1);
+    const allowed = (await auditRows(h, 'gateway.tool.invoke')).filter((row) => row.outcome === 'success');
+    expect(allowed.map((row) => [row.detail.alias, row.detail.view])).toEqual([['alpha__echo', digest]]);
+    expect(JSON.stringify(allowed)).not.toContain('charts');
     const sent = h.upstream.requests.length;
     const cross = payload(
       await h.host.callTool({
@@ -415,10 +453,36 @@ describe('upstream MCP Apps federation', () => {
       'view_handle_invalid',
       'view_handle_invalid',
     ]);
-    // An unmarked call is an ordinary call.
+    // An unmarked call is an ordinary call, audited without a view.
     expect((await h.host.callTool({ name: 'beta__echo', arguments: { text: 'hi' } })).content).toEqual([
       { type: 'text', text: 'hi' },
     ]);
+    const unmarked = (await auditRows(h, 'gateway.tool.invoke')).filter((row) => row.outcome === 'success').at(-1);
+    expect(unmarked?.detail.alias).toBe('beta__echo');
+    expect(unmarked?.detail.view).toBeUndefined();
+  });
+
+  it('relays a model-only visibility without a view, and refuses a view call to that tool', async () => {
+    const h = await setup();
+    const listed = (await h.host.listTools()).tools.find((tool) => tool.name === 'alpha__model_only');
+    expect((listed?._meta as Payload | undefined)?.ui).toEqual({ visibility: ['model'] });
+    expect((await toolDetail(h, h.manager, h.alphaId, 'model_only')).view).toEqual({ visibility: ['model'] });
+    const handle = (await links(h.host)).alpha__echo as string;
+    const sent = h.upstream.requests.length;
+    const refused = payload(
+      await h.host.callTool({ name: 'alpha__model_only', arguments: { text: 'x' }, _meta: { [META_VIEW]: handle } }),
+    );
+    expect(refused.error.code).toBe('view_scope_violation');
+    expect(h.upstream.requests.length).toBe(sent);
+    const denied = (await auditRows(h, 'gateway.tool.invoke')).filter((row) => row.outcome === 'denied');
+    expect(denied.map((row) => [row.detail.reason, row.detail.view])).toEqual([
+      ['view_tool_not_app_visible', handle.slice(handle.lastIndexOf('/') + 1)],
+    ]);
+    // The model, or a person, still calls it directly: the unmarked call reaches the upstream.
+    await h.host.callTool({ name: 'alpha__model_only', arguments: { text: 'ok' } });
+    expect(h.upstream.requests.length).toBeGreaterThan(sent);
+    // A model-only tool that links no view has no handle to read.
+    expect(Object.keys(await links(h.host))).not.toContain('alpha__model_only');
   });
 
   it('never lets a view satisfy an approval, and refuses a replayed approval', async () => {
@@ -512,9 +576,182 @@ describe('upstream MCP Apps federation', () => {
       .bind(h.alphaId)
       .all<{ name: string; fingerprint: string }>();
     const fingerprints = Object.fromEntries(results.map((row) => [row.name, row.fingerprint]));
-    const [echo, fails, plain] = upstreamTools();
+    const [echo, fails, plain, modelOnly] = upstreamTools();
     expect(fingerprints.plain).toBe(await toolFingerprint(plain as ToolDef));
+    // A model-only tool joins the set: the host needs its visibility to refuse a view's call to it.
+    expect(fingerprints.model_only).not.toBe(await toolFingerprint(modelOnly as ToolDef));
     expect(fingerprints.echo).not.toBe(await toolFingerprint(echo as ToolDef));
     expect(fingerprints.fails).not.toBe(await toolFingerprint(fails as ToolDef));
+  });
+});
+
+describe('upstream MCP Apps federation: the owner opt-in per connection', () => {
+  it('captures no view link and changes no fingerprint for a connection its owner did not opt in', async () => {
+    const h = await setup(ON, { optedIn: false });
+    const { results } = await h.db
+      .prepare('SELECT name, ui_view, fingerprint, state FROM catalog_tools WHERE connection_id = ? ORDER BY name')
+      .bind(h.alphaId)
+      .all<{ name: string; ui_view: string | null; fingerprint: string; state: string }>();
+    expect(results.every((row) => row.ui_view === null && row.state === 'active')).toBe(true);
+    for (const tool of upstreamTools().filter((entry) => entry.name !== 'chart_refresh')) {
+      expect(results.find((row) => row.name === tool.name)?.fingerprint).toBe(await toolFingerprint(tool));
+    }
+    expect(await links(h.host)).toEqual({});
+    const connection = await h.api('GET', `/connections/${h.alphaId}`, h.manager);
+    expect(connection.json.connection.appsFederation).toBe(false);
+  });
+
+  it('opting in refreshes, holds only view-linked and model-only tools, and says why', async () => {
+    const h = await setup(ON, { optedIn: false });
+    const patched = await h.api('PATCH', `/connections/${h.alphaId}`, h.manager, { appsFederation: true });
+    expect(patched.status).toBe(200);
+    expect(patched.json.connection.appsFederation).toBe(true);
+    expect(patched.json.catalog).toMatchObject({ changed: 3, quarantined: 3 });
+    const tools = (await h.api('GET', `/connections/${h.alphaId}/tools`, h.manager)).json.items as Payload[];
+    const held = tools.filter((tool) => tool.state === 'quarantined').map((tool) => [tool.name, tool.viewLinkChanged]);
+    expect(held.sort()).toEqual([
+      ['echo', true],
+      ['fails', true],
+      ['model_only', true],
+    ]);
+    expect(tools.find((tool) => tool.name === 'plain')).toMatchObject({ state: 'active', viewLinkChanged: false });
+    // Beta was not opted in: unchanged.
+    const beta = (await h.api('GET', `/connections/${h.betaId}/tools`, h.manager)).json.items as Payload[];
+    expect(beta.every((tool) => tool.state === 'active' && tool.view === null)).toBe(true);
+    const audit = (await auditRows(h, 'gateway.connection.update')).at(-1);
+    expect(audit?.detail).toMatchObject({ appsFederation: true });
+  });
+
+  it('opting out withdraws every link and handle at once, and the refresh holds the tools again', async () => {
+    const h = await setup();
+    const linked = await links(h.host);
+    const patched = await h.api('PATCH', `/connections/${h.alphaId}`, h.manager, { appsFederation: false });
+    expect(patched.status).toBe(200);
+    expect(patched.json.catalog).toMatchObject({ changed: 3, quarantined: 3 });
+    const after = await links(h.host);
+    expect(Object.keys(after).some((alias) => alias.startsWith('alpha__'))).toBe(false);
+    expect(after.beta__echo).toBe(linked.beta__echo);
+    expect(await readError(h.host, linked.alpha__echo as string)).toMatchObject({ code: NOT_FOUND });
+    const { results } = await h.db
+      .prepare('SELECT ui_view FROM catalog_tools WHERE connection_id = ?')
+      .bind(h.alphaId)
+      .all<{ ui_view: string | null }>();
+    expect(results.every((row) => row.ui_view === null)).toBe(true);
+    expect(h.readsA).toEqual([]);
+  });
+
+  it('revokes handles on opt-out even when the refresh cannot reach the upstream', async () => {
+    const h = await setup();
+    const linked = await links(h.host);
+    await h.db.prepare('UPDATE upstream_connections SET apps_federation = 0 WHERE id = ?').bind(h.alphaId).run();
+    // The setting is rechecked on every read and marked call, before any catalogued link.
+    expect(await readError(h.host, linked.alpha__echo as string)).toMatchObject({ code: NOT_FOUND });
+    const refused = payload(
+      await h.host.callTool({
+        name: 'alpha__echo',
+        arguments: { text: 'x' },
+        _meta: { [META_VIEW]: linked.alpha__echo },
+      }),
+    );
+    expect(refused.error.code).toBe('view_scope_violation');
+  });
+
+  it('stores the opt-in but captures nothing while the instance flag is off', async () => {
+    const off = await setup({ MCP_APPS_ENABLED: 'true' }, { optedIn: false });
+    const stored = await off.api('PATCH', `/connections/${off.alphaId}`, off.manager, { appsFederation: true });
+    expect(stored.status).toBe(200);
+    expect(stored.json.catalog).toBeUndefined();
+    expect(stored.json.connection.appsFederation).toBe(true);
+    expect((await off.api('POST', `/connections/${off.alphaId}/refresh`, off.manager)).status).toBe(200);
+    const { results } = await off.db
+      .prepare('SELECT ui_view FROM catalog_tools WHERE connection_id = ?')
+      .bind(off.alphaId)
+      .all<{ ui_view: string | null }>();
+    expect(results.every((row) => row.ui_view === null)).toBe(true);
+  });
+});
+
+describe('upstream MCP Apps federation: revocation and coexistence', () => {
+  it('refuses a handle once the profile drops its connection or a policy denies its tool', async () => {
+    const h = await setup();
+    const linked = await links(h.host);
+    const profiles = await h.api('GET', '/profiles', h.manager);
+    const profile = (profiles.json.items as Payload[])[0] as Payload;
+    const narrowed = await h.api('PATCH', `/profiles/${profile.id}`, h.manager, { connections: [h.betaId] });
+    expect(narrowed.status).toBe(200);
+    expect(await readError(h.host, linked.alpha__echo as string)).toMatchObject({ code: NOT_FOUND });
+    const marked = payload(
+      await h.host.callTool({
+        name: 'beta__echo',
+        arguments: { text: 'x' },
+        _meta: { [META_VIEW]: linked.alpha__echo },
+      }),
+    );
+    expect(marked.error.code).toBe('view_scope_violation');
+    expect((await h.host.readResource({ uri: linked.beta__echo as string })).contents).toHaveLength(1);
+
+    const denied = await h.api('POST', '/policies', h.manager, {
+      level: 'tool',
+      target: `${h.betaId}/echo`,
+      action: 'discover',
+      effect: 'deny',
+    });
+    expect(denied.status).toBe(201);
+    expect(await readError(h.host, linked.beta__echo as string)).toMatchObject({ code: NOT_FOUND });
+    expect(h.readsA).toEqual([]);
+    expect(h.readsB).toEqual([VIEW]);
+  });
+
+  it('refuses the handle of a quarantined tool until its definition is approved again', async () => {
+    const h = await setup();
+    const handle = (await links(h.host)).alpha__echo as string;
+    const held = await h.api('PATCH', `/connections/${h.alphaId}/tools/echo`, h.manager, { quarantine: true });
+    expect(held.status).toBe(200);
+    expect(await readError(h.host, handle)).toMatchObject({ code: NOT_FOUND });
+    const refused = payload(
+      await h.host.callTool({ name: 'alpha__fails', arguments: { text: 'x' }, _meta: { [META_VIEW]: handle } }),
+    );
+    expect(refused.error.code).toBe('view_scope_violation');
+    const tool = await toolDetail(h, h.manager, h.alphaId, 'echo');
+    const approved = await h.api('PATCH', `/connections/${h.alphaId}/tools/echo`, h.manager, {
+      approve: true,
+      fingerprint: tool.fingerprint,
+    });
+    expect(approved.status).toBe(200);
+    // Same definition, same fingerprint: the same handle resolves again.
+    expect((await h.host.readResource({ uri: handle })).contents).toHaveLength(1);
+  });
+
+  it('serves no upstream view to a 2025-11-25 client, even one declaring both extensions', async () => {
+    const h = await setup();
+    const handle = (await links(h.host)).alpha__echo as string;
+    const legacy = new Client({ name: 'apps-federation-legacy', version: '1.0.0' }, {
+      capabilities: { extensions: DECLARED },
+    } as never);
+    await legacy.connect(
+      new StreamableHTTPClientTransport(new URL(RESOURCE), {
+        fetch: h.fetchApp as typeof fetch,
+        requestInit: { headers: { Authorization: `Bearer ${await h.token(AGENT, 'user-1', HOST)}` } },
+      }),
+    );
+    expect(legacy.getServerVersion()).toBeDefined();
+    expect(await links(legacy)).toEqual({});
+    expect(await readError(legacy, handle)).toMatchObject({ code: NOT_FOUND });
+    expect(legacy.getServerCapabilities()?.extensions?.[APPS_FEDERATION_EXTENSION_ID]).toBeUndefined();
+    expect(h.readsA).toEqual([]);
+  });
+
+  it('keeps serving gateway-owned views beside federated ones with the flag on', async () => {
+    const h = await setup();
+    const tools = (await h.host.listTools()).tools;
+    const owned = tools
+      .map((tool) => (tool._meta as { ui?: { resourceUri?: string } } | undefined)?.ui?.resourceUri)
+      .filter((uri): uri is string => typeof uri === 'string' && uri.startsWith(APP_URI_PREFIX));
+    expect(owned.length).toBeGreaterThan(0);
+    const read = await h.host.readResource({ uri: `${APP_URI_PREFIX}connections` });
+    expect(read.contents).toEqual([
+      expect.objectContaining({ uri: `${APP_URI_PREFIX}connections`, mimeType: APP_MIME_TYPE }),
+    ]);
+    expect(Object.keys(await links(h.host)).length).toBeGreaterThan(0);
   });
 });

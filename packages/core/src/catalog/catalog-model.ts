@@ -72,8 +72,16 @@ export interface CatalogTool {
   inputSchema: Record<string, unknown>;
   outputSchema: Record<string, unknown> | null;
   annotations: Record<string, unknown> | null;
-  /** The allowlisted MCP Apps view link, catalogued only while upstream Apps federation is on. */
+  /**
+   * The allowlisted MCP Apps view link, catalogued only while upstream Apps federation is on and the
+   * owner opted the connection in.
+   */
   view: UpstreamToolView | null;
+  /**
+   * Whether the current definition waits for approval only because of its view link: the approved
+   * fingerprint is the one the tool has without the link (federation turned on for its connection).
+   */
+  viewLinkChanged: boolean;
   fingerprint: string;
   /** The fingerprint a manager (or the first discovery) approved; null until approved or while on hold. */
   approvedFingerprint: string | null;
@@ -113,6 +121,8 @@ export interface CatalogRow {
   last_used_at?: number | null;
   /** Absent only on a row read before the view column was migrated. */
   ui_view?: string | null;
+  /** The fingerprint without the view link, set only with `ui_view`; absent before the migration. */
+  ui_base_fingerprint?: string | null;
 }
 
 /** Longest tool title (characters) the catalog stores or shows; longer upstream titles are truncated. */
@@ -159,6 +169,10 @@ export function toCatalogTool(row: CatalogRow): CatalogTool {
     outputSchema: parseObject(row.output_schema),
     annotations: parseObject(row.annotations),
     view: parseStoredView(row.ui_view),
+    viewLinkChanged:
+      typeof row.ui_base_fingerprint === 'string' &&
+      row.approved_fingerprint === row.ui_base_fingerprint &&
+      row.fingerprint !== row.ui_base_fingerprint,
     fingerprint: row.fingerprint,
     approvedFingerprint: holdOf(row.approved_fingerprint) ? null : row.approved_fingerprint,
     hold: holdOf(row.approved_fingerprint),

@@ -25,6 +25,13 @@ export interface UpstreamConnection {
    * either way.
    */
   autoApproveContent: boolean;
+  /**
+   * The owner opts this upstream into MCP Apps view federation (ADR 0026). Off by default. It takes
+   * effect only while the operator turned on `MCP_APPS_FEDERATION_ENABLED`: the catalog then keeps
+   * the tools' view links, which changes the fingerprint (and so needs a re-approval) of each tool
+   * that links a view or is model-only. Turning it off withdraws every link at once.
+   */
+  appsFederation: boolean;
   negotiatedVersion: string | null;
   serverInfo: Record<string, unknown> | null;
   lastError: string | null;
@@ -55,6 +62,7 @@ export interface ConnectionUpdate {
   enabled?: boolean;
   trustAnnotations?: boolean;
   autoApproveContent?: boolean;
+  appsFederation?: boolean;
   lastError?: string | null;
   lastErrorCode?: string;
   negotiatedVersion?: string | null;
@@ -116,6 +124,7 @@ export function toConnection(row: ConnectionRow): UpstreamConnection {
     enabled: row.enabled === 1,
     trustAnnotations: row.trust_annotations === 1,
     autoApproveContent: row.auto_approve_content === 1,
+    appsFederation: row.apps_federation === 1,
     negotiatedVersion: (row.negotiated_version as string | null) ?? null,
     serverInfo,
     lastError: (row.last_error as string | null) ?? null,
@@ -152,6 +161,7 @@ export function updateColumns(patch: ConnectionUpdate, at: number): [string, Sql
   if (patch.autoApproveContent !== undefined) {
     columns.push(['auto_approve_content', patch.autoApproveContent ? 1 : 0]);
   }
+  if (patch.appsFederation !== undefined) columns.push(['apps_federation', patch.appsFederation ? 1 : 0]);
   if (patch.lastError !== undefined) columns.push(['last_error', patch.lastError?.slice(0, MAX_LAST_ERROR) ?? null]);
   if (patch.negotiatedVersion !== undefined) columns.push(['negotiated_version', patch.negotiatedVersion]);
   if (patch.lastRefreshedAt !== undefined) columns.push(['last_refreshed_at', patch.lastRefreshedAt]);
