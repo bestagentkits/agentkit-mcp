@@ -88,7 +88,7 @@ served.
 Checked on 2026-12-06 against the
 [MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
 (SEP-1865, stage Stable in the [extensions overview](https://modelcontextprotocol.io/extensions/overview))
-and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/client` 2.4.0):
+and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/client` 2.5.0, rechecked on 2026-12-11):
 
 - **Specification.** A host declares `io.modelcontextprotocol/ui` with `mimeTypes`
   (`text/html;profile=mcp-app`); a server advertises it with an empty settings object. A tool links
@@ -100,7 +100,7 @@ and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/cl
   meaningful `content` for hosts without the extension. The view talks to the host over
   `postMessage` JSON-RPC (`ui/initialize`, `ui/notifications/tool-result`, `tools/call`,
   `ui/open-link`, `ui/message`).
-- **Pinned SDK.** Version 2.4.0 has no MCP Apps helper the gateway uses. Everything rides on generic
+- **Pinned SDK.** Version 2.5.0, like 2.4.0 before it, has no MCP Apps helper the gateway uses. Everything rides on generic
   surfaces it does carry: `capabilities.extensions`, the per-request client capabilities in the
   2026-07-28 request `_meta`, tool `_meta` and `resources/read` content `_meta`.
   [`mcp-apps.test.ts`](../packages/core/test/apps/mcp-apps.test.ts) proves each of them through the

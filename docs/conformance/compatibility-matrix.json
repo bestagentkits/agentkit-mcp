@@ -432,7 +432,7 @@
   "hosts": [
     {
       "host": "MCP TypeScript SDK client",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "direction": "client",
       "cells": {
         "modern": {
