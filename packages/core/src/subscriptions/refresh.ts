@@ -1,5 +1,6 @@
 import type { Principal } from '../auth/principal.js';
 import { batchChanges, type SqlDatabase } from '../store/sql.js';
+import type { SubscriptionRefreshOutcome, SubscriptionRefreshPort } from './refresh-port.js';
 import { type AccessResult, authorizeAccount, type SubscriptionAccessContext } from './subscription-access.js';
 import { newSubscriptionId } from './subscription-store.js';
 
@@ -251,4 +252,44 @@ export async function refreshDirective(
   if (!row || now >= row.expires_at) return null;
   if (lastReceivedAt !== null && lastReceivedAt >= row.requested_at) return null;
   return { requestId: row.id, requestedAt: iso(row.requested_at), expiresAt: iso(row.expires_at) };
+}
+
+/**
+ * The refresh port of `subscription_refresh` and `POST /api/v1/subscriptions/refresh` over this
+ * outbound transport. The surfaces authorize each account first (`authorizeAccount(..., 'refresh')`),
+ * so the port calls {@link openRefreshRequest}, which authorizes nothing again, and maps its answer:
+ *
+ * - no linked binding (`devices.linked` 0): `unsupported`, and no row is written;
+ * - a new request a paired device is online for (`pending`, or `fulfilled` in the same instant):
+ *   `requested`;
+ * - no paired device polled recently (`offline`, new or coalesced): `offline`, with
+ *   `retryAfterSeconds` when the next request must wait;
+ * - an open (`pending`) or answered (`fulfilled`) request returned instead of a new one: `coalesced`;
+ * - the last request closed unanswered and the backoff has not passed (`expired`): `rate_limited`;
+ * - `conflict` (a concurrent change removed the row it raced): thrown, so the surface answers
+ *   `internal_error` for that account alone.
+ *
+ * At most five queries per account; the per-call account cap keeps a call inside the D1 budget.
+ */
+export function refreshPort(db: SqlDatabase): SubscriptionRefreshPort {
+  return {
+    async refresh({ principal, account, now }) {
+      const opened = await openRefreshRequest(db, principal.subject, account.id, now);
+      if (!opened.ok) throw new Error(`refresh request ${opened.error}`);
+      return refreshOutcome(opened.value);
+    },
+  };
+}
+
+/** The port's answer for one {@link RefreshRequest}. */
+export function refreshOutcome(request: RefreshRequest): SubscriptionRefreshOutcome {
+  const retry = request.retryAfterSeconds !== null ? { retryAfterSeconds: request.retryAfterSeconds } : {};
+  if (request.status === 'unsupported') return { status: 'unsupported' };
+  if (request.status === 'offline') return { status: 'offline', ...retry };
+  if (request.status === 'expired') {
+    // Expired is answered only while the backoff runs, so a wait is always known.
+    return { status: 'rate_limited', retryAfterSeconds: request.retryAfterSeconds ?? REFRESH_MIN_INTERVAL_SECONDS };
+  }
+  if (!request.coalesced) return { status: 'requested' };
+  return { status: 'coalesced', ...retry };
 }

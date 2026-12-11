@@ -76,6 +76,19 @@ import {
 } from '../modules/gateway/rest-subscription-devices.js';
 import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import {
+  CONFIRMATION_PATH,
+  DisconnectBody,
+  MAX_ACCOUNTS_PER_CALL,
+  MAX_GROUP_FILTERS,
+  NewSubscriptionIntentBody,
+  SubscriptionDiagnosis,
+  SubscriptionIntentResult,
+  SubscriptionList,
+  SubscriptionRefreshInput,
+  SubscriptionRefreshResult,
+  SubscriptionUsage,
+} from '../modules/gateway/subscription-surface.js';
+import {
   APPROVAL_CARD_STATUSES,
   ApprovalCard,
   ApprovalCardEnvelope,
@@ -184,7 +197,12 @@ import {
 } from '../subscriptions/device-grants.js';
 import { DEVICE_POLL_SECONDS } from '../subscriptions/refresh.js';
 import { MAX_CLOCK_SKEW_SECONDS, MAX_SNAPSHOT_BYTES } from '../subscriptions/snapshot.js';
-import { DECIDER_FORBIDDEN_SCOPES } from '../subscriptions/subscription-access.js';
+import { DECIDER_FORBIDDEN_SCOPES, MAX_AGE_SECONDS_LIMIT } from '../subscriptions/subscription-access.js';
+import {
+  INTENT_TTL_SECONDS,
+  MAX_PENDING_INTENTS,
+  MAX_PENDING_INTENTS_PER_CLIENT,
+} from '../subscriptions/subscription-intents.js';
 import * as S from './schemas.js';
 
 /**
@@ -196,8 +214,9 @@ import * as S from './schemas.js';
 type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
 /**
  * `manage`: mcp:manage gate; `observability`: observability:read gate; `public`; `intent`: transfer
- * intent; `subscriptions`: a person's own token with `subscriptions:manage`, behind
- * `SUBSCRIPTIONS_ENABLED`. A `manage` operation under `/observability` sits behind the observability
+ * intent; `subscriptions`: a bearer token for the subscription routes (`scopes` names the scopes it
+ * must hold, `forbidden` those it must not); the subscription access service checks the principal
+ * kind and grants per call. A `manage` operation under `/observability` sits behind the observability
  * flag too.
  */
 type Access = 'manage' | 'observability' | 'public' | 'intent' | 'subscriptions';
@@ -285,6 +304,9 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   DecisionConfigUpdateRequest: DecisionConfigUpdateBody,
   DecisionTestRequest: DecisionTestInput,
   DecisionProviderUpdateRequest: DecisionProviderUpdateBody,
+  NewSubscriptionIntentRequest: NewSubscriptionIntentBody,
+  SubscriptionRefreshRequest: SubscriptionRefreshInput,
+  SubscriptionDisconnectRequest: DisconnectBody,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -434,6 +456,11 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   CapabilitySearchResult: SearchResultView,
   DecisionRouteResult: RouteResultView,
   DecisionTestResult: DecisionTestResultView,
+  SubscriptionList,
+  SubscriptionUsage,
+  SubscriptionRefreshResult,
+  SubscriptionDiagnosis,
+  SubscriptionIntentResult,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -2186,6 +2213,110 @@ const VIEW_OPERATIONS: readonly Operation[] = [
 
 const SUBSCRIPTIONS_ONLY =
   'Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token.';
+const SUBSCRIPTION_GATE =
+  "Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`.";
+const SUBSCRIPTION_PARTIAL =
+  'An account this client may not use is listed in `errors` (with `not_found`, `refresh_unavailable` or `internal_error`) beside the others; a refusal of the caller (scope, principal kind, invalid request) answers the whole call.';
+const SUBSCRIPTION_INTENT = `Creates a single-use intent bound to the owner, this client and session that expires after ${INTENT_TTL_SECONDS} seconds (at most ${MAX_PENDING_INTENTS} undecided per owner and ${MAX_PENDING_INTENTS_PER_CLIENT} per client, else 409 \`too_many_intents\`). Nothing changes until the owner decides it on the trusted page \`confirmationUrl\` (\`{origin}${CONFIRMATION_PATH}/{intentId}\`); follow the decision with \`GET /subscriptions/intents/{intentId}\`. The intent commits with its audit record (503 \`audit_unavailable\` when that fails, and nothing is stored).`;
+
+/** The subscription API (`SUBSCRIPTIONS_ENABLED`): the REST twin of the six subscription tools. */
+const SUBSCRIPTION_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/subscriptions',
+    operationId: 'listSubscriptions',
+    tag: 'subscriptions',
+    summary: 'List the subscription accounts the owner granted this client read access to',
+    description: `Page with \`limit\` and \`offset\` (\`nextOffset\`). ${SUBSCRIPTION_GATE} ${SUBSCRIPTIONS_ONLY} MCP twin: \`subscription_list\`.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsRead],
+    query: ['subscriptionLimit', 'offset'],
+    ok: { 200: 'SubscriptionList' },
+  },
+  {
+    method: 'get',
+    path: '/subscriptions/usage',
+    operationId: 'getSubscriptionUsage',
+    tag: 'subscriptions',
+    summary: 'Read the stored quota of granted accounts: pools, windows, reset times, provenance and freshness',
+    description: `Reads stored snapshots only and never asks a device or provider to refresh. A pool several devices report counts once; \`remainingPercent\` null means unknown, never zero or unlimited. Name accounts with \`accountIds\`, or page through every granted account with \`limit\` and \`offset\` (not both). ${SUBSCRIPTION_PARTIAL} ${SUBSCRIPTION_GATE} ${SUBSCRIPTIONS_ONLY} MCP twin: \`subscription_usage\`.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsRead],
+    query: [
+      'subscriptionAccountIds',
+      'usageLimit',
+      'offset',
+      'maxAgeSeconds',
+      'subscriptionGroups',
+      'subscriptionWorkspace',
+    ],
+    ok: { 200: 'SubscriptionUsage' },
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/refresh',
+    operationId: 'refreshSubscriptions',
+    tag: 'subscriptions',
+    summary: 'Ask the sources of granted accounts for a newer observation',
+    description: `Each account needs a \`refresh\` grant (a \`read\` grant does not stand in). Answers at once with a status per account and never returns figures; read them with \`GET /subscriptions/usage\`. 503 \`refresh_unavailable\` when this instance has no refresh service. ${SUBSCRIPTION_PARTIAL} ${SUBSCRIPTION_GATE} ${SUBSCRIPTIONS_ONLY} MCP twin: \`subscription_refresh\`.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsRefresh],
+    body: 'SubscriptionRefreshRequest',
+    ok: { 200: 'SubscriptionRefreshResult' },
+    errors: { 503: ['refresh_unavailable'] },
+  },
+  {
+    method: 'get',
+    path: '/subscriptions/{accountId}/diagnosis',
+    operationId: 'diagnoseSubscription',
+    tag: 'subscriptions',
+    summary: "One granted account's linked devices and sources, with their status and last observation",
+    description: `Needs a \`diagnose\` grant. Never a figure or an identity digest. ${SUBSCRIPTION_GATE} ${SUBSCRIPTIONS_ONLY} MCP twin: \`subscription_diagnose\`.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsDiagnose],
+    ok: { 200: 'SubscriptionDiagnosis' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/intents',
+    operationId: 'requestSubscriptionAccess',
+    tag: 'subscriptions',
+    summary: 'Ask the owner to grant this client access to a subscription account',
+    description: `The token must hold the scope of every access asked for (\`subscriptions:read\`, \`:refresh\`, \`:diagnose\`), and \`subscriptions:manage\` too for \`kind: connect\`. A \`redirectUri\` must be http(s) on a loopback host or https on this gateway. ${SUBSCRIPTION_INTENT} ${SUBSCRIPTION_GATE} ${SUBSCRIPTIONS_ONLY} MCP twin: \`subscription_connect\`.`,
+    access: 'subscriptions',
+    scopes: [],
+    body: 'NewSubscriptionIntentRequest',
+    ok: { 201: 'SubscriptionIntentResult' },
+    errors: { 404: ['not_found'], 409: ['too_many_intents'], 503: ['audit_unavailable'] },
+  },
+  {
+    method: 'get',
+    path: '/subscriptions/intents/{intentId}',
+    operationId: 'getSubscriptionIntent',
+    tag: 'subscriptions',
+    summary: "Follow one of this client's intents: pending, approved (with the account), denied or expired",
+    description: `Only the client and session that asked see it; anyone else gets 404 \`not_found\`. \`confirmationUrl\` is null once the intent is decided or expired. ${SUBSCRIPTIONS_ONLY} MCP twin: \`subscription_connect\` or \`subscription_disconnect\` with \`intentId\`.`,
+    access: 'subscriptions',
+    scopes: [],
+    ok: { 200: 'SubscriptionIntentResult' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/{accountId}/disconnect',
+    operationId: 'requestSubscriptionDisconnect',
+    tag: 'subscriptions',
+    summary: 'Ask the owner to disconnect (delete) one of their subscription accounts',
+    description: `Needs \`subscriptions:manage\` (a person). Approving deletes the account: its devices are unlinked, its figures deleted and every grant on it revoked. ${SUBSCRIPTION_INTENT} ${SUBSCRIPTION_GATE} ${SUBSCRIPTIONS_ONLY} MCP twin: \`subscription_disconnect\`.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    body: 'SubscriptionDisconnectRequest',
+    ok: { 201: 'SubscriptionIntentResult' },
+    errors: { 404: ['not_found'], 409: ['too_many_intents'], 503: ['audit_unavailable'] },
+  },
+];
+
 const DEVICE_CALLER = `${SUBSCRIPTIONS_ONLY} The device's own sign-in: a person (\`user\`) token holding \`${SCOPES.subscriptionsReport}\` (a delegated, service or enterprise token gets \`principal_not_allowed\`), the scope the \`ak\` CLI asks for alone; it never decides a pairing or consent. A device grant serves only the owner, client and session (the token's \`grant_id\`) that asked for it; any other caller gets 404 \`not_found\`, as for a missing id. It writes snapshots for its binding and reads its own status, never quota, accounts or tools.`;
 const DECIDER_CALLER = `${SUBSCRIPTIONS_ONLY} The owner's trusted decision surface: a person holding \`${SCOPES.subscriptionsManage}\` and none of ${DECIDER_FORBIDDEN_SCOPES.map((scope) => `\`${scope}\``).join(', ')} (\`separation_of_duties\`), signed in through the pinned decider client \`CONSOLE_OAUTH_CLIENT_ID\` (which \`SUBSCRIPTIONS_ENABLED\` requires), never the client that asked (\`self_approval\`).`;
 const DEVICE_GATE_403 = { 403: ['principal_not_allowed'] } as const;
@@ -2349,10 +2480,52 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...ATTENTION_OPERATIONS,
   ...SHARING_OPERATIONS,
   ...APPROVAL_CARD_OPERATIONS,
+  ...SUBSCRIPTION_OPERATIONS,
   ...SUBSCRIPTION_DEVICE_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
+  subscriptionLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
+  },
+  usageLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    description: 'Granted accounts per page, without accountIds',
+    schema: { type: 'integer', minimum: 1, maximum: MAX_ACCOUNTS_PER_CALL, default: MAX_ACCOUNTS_PER_CALL },
+  },
+  subscriptionAccountIds: {
+    name: 'accountIds',
+    in: 'query',
+    required: false,
+    description: `Comma-separated account ids, at most ${MAX_ACCOUNTS_PER_CALL}`,
+    schema: { type: 'string' },
+  },
+  maxAgeSeconds: {
+    name: 'maxAgeSeconds',
+    in: 'query',
+    required: false,
+    description: 'Age after which a window reads as stale',
+    schema: { type: 'integer', minimum: 1, maximum: MAX_AGE_SECONDS_LIMIT, default: 600 },
+  },
+  subscriptionGroups: {
+    name: 'groups',
+    in: 'query',
+    required: false,
+    description: `Comma-separated model groups, at most ${MAX_GROUP_FILTERS}: only their pools`,
+    schema: { type: 'string' },
+  },
+  subscriptionWorkspace: {
+    name: 'workspace',
+    in: 'query',
+    required: false,
+    description: 'Only the pools of this workspace',
+    schema: { type: 'string' },
+  },
   searchQuery: {
     name: 'query',
     in: 'query',
@@ -2719,7 +2892,7 @@ function errorTable(op: Operation): Record<number, string[]> {
   if (op.access === 'subscriptions') {
     const shared: Record<number, string[]> = {
       401: ['invalid_token'],
-      403: ['insufficient_scope', 'forbidden_origin', 'forbidden_host'],
+      403: ['insufficient_scope', 'principal_not_allowed', 'forbidden_origin', 'forbidden_host'],
       404: ['subscriptions_disabled'],
       500: ['internal_error'],
       503: ['temporarily_unavailable', 'storage_unavailable', 'gateway_unavailable'],
@@ -2936,7 +3109,8 @@ export function buildOpenApiDocument() {
       description: [
         'The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.',
         `Operations tagged \`observability\` need a bearer access token for this gateway's resource holding \`${SCOPES.observabilityRead}\` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged \`tenant-diagnostics\` and \`operator-diagnostics\` need \`${SCOPES.observabilityTenant}\` and \`${SCOPES.observabilityOperator}\` respectively, are read-only, and answer only to a person the instance names for that view.`,
-        `Every operation tagged other than \`capabilities\`, \`observability\`, \`tenant-diagnostics\`, \`operator-diagnostics\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Every operation tagged other than \`capabilities\`, \`observability\`, \`tenant-diagnostics\`, \`operator-diagnostics\`, \`subscriptions\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Operations tagged \`subscriptions\` need a bearer access token for this gateway's resource holding the scopes in \`x-required-scopes\`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding \`${SCOPES.mcpInvoke}\`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's \`api_mutation\` limit (\`x-rate-limit-buckets\`), except a device's snapshot submission, which is paced per device grant. Operations tagged \`subscription-devices\` follow the same rules; their decision routes also list the scopes they refuse in \`x-forbidden-scopes\`.`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, message}\`; \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -2999,6 +3173,11 @@ export function buildOpenApiDocument() {
         description: 'MCP Events webhook subscriptions and delivery diagnostics (only with MCP_EVENTS_ENABLED)',
       },
       { name: 'artifacts', description: 'Files uploaded or pulled into short-lived artifact storage' },
+      {
+        name: 'subscriptions',
+        description:
+          'Coding subscription quota the owner granted this client, and requests for access or a disconnect the owner confirms (only with SUBSCRIPTIONS_ENABLED)',
+      },
       {
         name: 'artifact-transfers',
         description:

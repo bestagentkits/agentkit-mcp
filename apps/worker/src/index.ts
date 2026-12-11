@@ -118,7 +118,7 @@ export interface Env {
   OBSERVABILITY_OPERATOR_SUBJECTS?: string;
   /** `true` lets owners rerank Decision Layer routes with their own model provider key (needs `MODULES=gateway`); off when unset. */
   DECISION_RERANK_ENABLED?: string;
-  /** `true` turns on the subscription quota feature and serves the device pairing API (needs `MODULES=gateway` and `CONSOLE_OAUTH_CLIENT_ID`); off when unset. */
+  /** `true` turns on the subscription quota feature: the `subscription_*` tools, `/api/v1/subscriptions` and the device pairing API (needs `MODULES=gateway` and `CONSOLE_OAUTH_CLIENT_ID`); off when unset. */
   SUBSCRIPTIONS_ENABLED?: string;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
