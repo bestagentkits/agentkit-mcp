@@ -95,7 +95,10 @@ review) and mission claims (missions have no claim).
 - A cold read costs 3 external subrequests and a cached one 1; each call writes one audit event
   (scopes, request count, status, API code, confirmation phase; never arguments, results,
   idempotency keys, confirmation tokens or access tokens). All fit Workers Free.
-- The account module enforces eight scopes, the capability registry's probe limit; a ninth would
-  need that limit raised.
+- The account module enforces eight scopes, the most the capability registry probes exhaustively.
+  Since #82 a module enforcing more is probed by its subsets of at most two scopes and the whole
+  set (`scopeSubsets` in [`capabilities.ts`](../../packages/core/src/capabilities.ts)), exact for
+  tools that need one or two scopes; the staging gateway, with observability and subscriptions on,
+  enforces nine.
 - A caller holding every scope sees 41 tools; the scope gating above is what keeps most hosts far
   below that.

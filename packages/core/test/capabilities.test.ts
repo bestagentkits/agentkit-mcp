@@ -413,6 +413,37 @@ describe('capability registry', () => {
     expect(() => CapabilitiesDocument.strict().parse(capabilities)).not.toThrow();
   });
 
+  it('probes a module enforcing more than eight scopes by its small subsets and the whole set', () => {
+    const many = Array.from({ length: 10 }, (_, index) => `probe:s${index}`);
+    const wide: GatewayModule = {
+      id: 'wide',
+      description: 'wide module',
+      scopes: many as never,
+      available: () => ({ ok: true }),
+      registerTools(server, _services, principal) {
+        const held = (index: number) => principal?.scopes.includes(many[index] as string) === true;
+        const tool = (name: string) => server.registerTool(name, { description: name }, async () => ({ content: [] }));
+        if (held(0)) tool('wide_one');
+        if (held(1) && held(2)) tool('wide_pair');
+        if (held(3) || held(4) || held(5)) tool('wide_any');
+        // Three scopes at once: beyond the probed subset size, so listed as needing every scope.
+        if (held(6) && held(7) && held(8)) tool('wide_three');
+      },
+    };
+    const config = parseConfig(
+      { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, DEPLOY_ENV: 'test', MODULES: 'wide' },
+      { version: '1.2.3' },
+    );
+    const { capabilities } = resolveRuntime({ config, skills: undefined as never, modules: [wide] });
+    expect(capabilities.modules.find((entry) => entry.id === 'wide')?.status).toBe('wide module');
+    expect(capabilities.tools.filter((tool) => tool.module === 'wide')).toEqual([
+      { name: 'wide_one', module: 'wide', scopes: ['probe:s0'] },
+      { name: 'wide_pair', module: 'wide', scopes: ['probe:s1', 'probe:s2'] },
+      { name: 'wide_any', module: 'wide', scopes: [], scopesAnyOf: [['probe:s3'], ['probe:s4'], ['probe:s5']] },
+      { name: 'wide_three', module: 'wide', scopes: many },
+    ]);
+  });
+
   it('lists a module whose tool registration fails without its tools instead of failing the app', async () => {
     const errors: unknown[][] = [];
     const original = console.error;

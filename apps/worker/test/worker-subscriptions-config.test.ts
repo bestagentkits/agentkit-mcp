@@ -83,4 +83,22 @@ describe('subscription flags in wrangler.jsonc', () => {
     expect(productionRes.status).toBe(404);
     expect(((await productionRes.json()) as { error: string }).error).toBe('subscriptions_disabled');
   });
+
+  it('lists every gateway tool with its scopes in the staging capability document', async () => {
+    const env = { ...(staging as unknown as Env), ...SECRETS, DB: openNodeSqlite() };
+    const res = await worker.fetch(new Request(new URL('/api/v1/capabilities', staging.MCP_RESOURCE_URL)), env);
+    const document = (await res.json()) as {
+      modules: { id: string; status: string }[];
+      tools: { name: string; scopes: string[]; scopesAnyOf?: string[][] }[];
+    };
+    // More than eight gateway scopes are enforced on staging; the probe must still list its tools.
+    expect(document.modules.find((entry) => entry.id === 'gateway')?.status).not.toContain('could not be listed');
+    const tool = (name: string) => document.tools.find((entry) => entry.name === name);
+    expect(tool('subscription_usage')?.scopes).toEqual(['subscriptions:read']);
+    expect(tool('subscription_disconnect')?.scopes).toEqual(['subscriptions:manage']);
+    expect(tool('subscription_connect')?.scopesAnyOf).toHaveLength(4);
+    expect(tool('mcp_call_tool')?.scopes).toEqual(['mcp:invoke']);
+    expect(tool('observability_get_overview')?.scopes).toEqual(['observability:read']);
+    expect(tool('subscription_schedule')).toBeUndefined();
+  });
 });

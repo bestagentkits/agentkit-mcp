@@ -306,10 +306,19 @@ interface ScopeRequirement {
 }
 
 /**
- * Most scopes one module may enforce: the probe tries every subset of them, so this bounds it to
- * 256 registrations per module at app construction.
+ * Up to this many enforced scopes the probe tries every subset of them (at most 256 registrations
+ * per module at app construction), so every tool's requirement is exact.
  */
 const MAX_PROBED_SCOPES = 8;
+/**
+ * Beyond {@link MAX_PROBED_SCOPES} the probe tries every subset of at most this many scopes, plus the
+ * whole set. A requirement is exact when each of its alternatives names at most this many scopes
+ * (every gateway tool needs one or two); an alternative of more scopes is not listed, and a tool
+ * with no smaller one is listed as needing every enforced scope, never fewer than it needs.
+ */
+const MAX_REQUIREMENT_SCOPES = 2;
+/** Most registrations one module's probe may cost at app construction. */
+const MAX_PROBES = 512;
 
 /** A synthetic principal holding exactly `scopes`, used only to ask a module what it would register. */
 const probePrincipal = (scopes: readonly string[], kind: 'user' | 'enterprise' = 'user'): Principal => ({
@@ -323,14 +332,22 @@ const probePrincipal = (scopes: readonly string[], kind: 'user' | 'enterprise' =
     : {}),
 });
 
-/** Every subset of `scopes`, smallest first, each in declaration order. */
+/**
+ * The subsets of `scopes` the probe asks about, smallest first, each in declaration order: every
+ * subset up to {@link MAX_PROBED_SCOPES} scopes, else those of at most
+ * {@link MAX_REQUIREMENT_SCOPES} scopes and the whole set.
+ */
 function scopeSubsets(scopes: readonly string[]): string[][] {
-  if (scopes.length > MAX_PROBED_SCOPES) {
-    throw new RangeError(`a module enforcing more than ${MAX_PROBED_SCOPES} scopes cannot be probed`);
-  }
+  const exhaustive = scopes.length <= MAX_PROBED_SCOPES;
   const subsets: string[][] = [];
   for (let mask = 0; mask < 1 << scopes.length; mask++) {
-    subsets.push(scopes.filter((_, index) => (mask & (1 << index)) !== 0));
+    const subset = scopes.filter((_, index) => (mask & (1 << index)) !== 0);
+    if (exhaustive || subset.length <= MAX_REQUIREMENT_SCOPES || subset.length === scopes.length) {
+      subsets.push(subset);
+    }
+    if (subsets.length > MAX_PROBES) {
+      throw new RangeError(`a module enforcing ${scopes.length} scopes needs more than ${MAX_PROBES} probes`);
+    }
   }
   return subsets.sort((a, b) => a.length - b.length);
 }
