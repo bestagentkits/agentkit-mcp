@@ -614,10 +614,81 @@ exactly.
 - **Not covered yet:** skill search and read, active connections over time, Decision Layer routing
   and model usage, cost per accepted task, per-profile and per-scope breakdowns, a settings UI or
   admin write API, and the CLI.
-- **Open: the 31-day D1 benchmark.** The report queries have not been measured on D1 over a busy
-  owner's 31-day window. That needs staging data; until it is recorded here, the usage routes stay
-  behind `OBSERVABILITY_ENABLED` (off by default), and the charge above bounds how often an owner can
-  run the heaviest report.
+- **31-day D1 benchmark: recorded below.** A report fits the query budget. Its cost is in rows
+  read, which grow with the owner's volume
+  ([#132](https://github.com/bestagentkits/agentkit-mcp/issues/132)). The usage routes stay behind
+  `OBSERVABILITY_ENABLED`, which is off by default, and the charge above bounds how often an owner
+  can run the heaviest report.
+
+### 31-day D1 benchmark
+
+The opt-in benchmark is
+[`usage-d1-benchmark.test.ts`](../../packages/core/test/observability/usage-d1-benchmark.test.ts).
+Run it with `USAGE_D1_BENCH=1` from `packages/core`. It runs the real gateway app, with its
+authentication, rate limit charge, schema check and trace write, on a **local D1 database**. That
+database is Cloudflare's own D1 implementation (workerd, through the worker app's `wrangler`
+`getPlatformProxy`) in a temporary directory that the run deletes. D1 reports `rows_read`,
+`rows_written` and the SQL time on each call, and the benchmark records them.
+
+No staging or production data is read or written. Staging has no busy owner, and seeding one there
+would add synthetic rows to a shared database for figures that the local D1 engine reports in the
+same way.
+
+The benchmark fails when any of these happens:
+
+- a request makes more than 50 D1 calls or statements, which is the Workers Free limit;
+- a request reads more than 20 rows per audit row of the owner in the windows it reads, plus 4 per
+  job, artifact or delivery row. A scan of every owner's rows breaks that limit.
+
+The seeded data covers 62 days, so `compare=previous` also has a full window:
+
+- 883,500 audit rows across 200 owners. The busiest owner writes 2,850 a day, the rate of the
+  node:sqlite benchmark above, which gives 88,456 rows in the 31-day window. The mix is 70% tool
+  calls (skewed over 40 tools, 30% direct, 82% success), approvals, lists and refreshes.
+- 12,400 jobs, 6,200 artifacts and 24,800 event deliveries, half of them the busy owner's.
+- 250 stored traces, the per-owner quota.
+- Every request is trace-sampled, the worst case. MCP Events and local traces are on, so every
+  report statement runs.
+
+Measured on 2026-12-12 over 10 runs per request, on a shared 4 vCPU Intel Xeon @ 2.30GHz host,
+Linux, Node v22.23.5. D1 calls count a batch once; statements count each statement in a batch.
+
+| Request                                   | D1 calls | Statements | Rows read | Rows written | D1 SQL p50 / p95 (ms) | Wall p50 / p95 (ms) |
+| ----------------------------------------- | -------- | ---------- | --------- | ------------ | --------------------- | ------------------- |
+| usage report, 7 days                      | 12       | 14         | 242,641   | 14           | 129 / 134             | 184 / 195           |
+| usage report, 31 days                     | 12       | 14         | 1,065,440 | 14           | 560 / 579             | 617 / 637           |
+| usage report, 31 days, `compare=previous` | 13       | 15         | 1,241,933 | 14           | 761 / 778             | 826 / 904           |
+| tool drilldown, 31 days, 100 tools        | 4        | 6          | 151,466   | 12           | 218 / 229             | 244 / 254           |
+| usage export, 31 days, CSV                | 12       | 14         | 1,065,433 | 14           | 578 / 636             | 640 / 709           |
+
+Rows read by each statement of one 31-day report with `compare=previous`:
+
+| Statement                                                          | Rows read |
+| ------------------------------------------------------------------ | --------- |
+| one-pass figures (materialized CTE: summary, daily, top tools)     | 566,753   |
+| latency percentiles (window function over executed calls)          | 371,924   |
+| comparison summary (previous 31 days)                              | 176,495   |
+| error codes                                                        | 99,035    |
+| event deliveries, jobs, artifacts, stored traces                   | 26,955    |
+| rate limit charge (4 upserts) and trace write (insert, cap, purge) | 766       |
+
+What this shows:
+
+- **Query budget: met.** The heaviest request makes 13 D1 calls with 15 statements, against the
+  limit of 50. The count does not grow with volume.
+- **Index use: met.** Every statement reads only the owner's rows through the owner-first indexes.
+  The audit passes read about 12 rows per audit row in the window, and the other tables about 1 to 3
+  per row. No statement scans other owners' rows.
+- **Rows read: the limit that binds.** A busy owner's 31-day report reads about 1.07 million rows,
+  and 1.24 million with the comparison. Cloudflare's D1 pricing (checked 2026-12-12) counts rows
+  scanned and gives Workers Free accounts 5 million rows read a day. So about four such reports use
+  the whole Free allowance of the deployment. On Workers Paid, the first 25 billion rows a month
+  are included and then cost $0.001 per million, about $0.0012 for one report. The owner charge of
+  20 units for a 31-day report with comparison allows at most 250 a day, which is about 310 million
+  rows. [#132](https://github.com/bestagentkits/agentkit-mcp/issues/132) tracks daily rollups or
+  cheaper passes.
+- **Latency:** about 0.6 s of SQL for a 31-day report on local D1. Hosted D1 adds a network round
+  trip per call (12 to 13 calls), which this run does not measure.
 
 ## Addendum: health snapshot and Attention Inbox
 
@@ -953,11 +1024,12 @@ effect on restart or redeploy; no route or tool changes them, so no audited writ
 - **Per-request totals.** Requests are still not counted per request, so they cannot be priced.
 - **OTLP export and collector cost** are not attributable per owner; the collector bills the
   operator directly.
-- **Provider tokens and Decision Layer measures** wait for an authoritative source.
+- **Provider tokens and Decision Layer measures** wait for an authoritative source
+  ([#131](https://github.com/bestagentkits/agentkit-mcp/issues/131)).
 - **Cost per accepted task** waits for Project Tasks acceptance evidence.
 - **Settings UI, admin write API and CLI** are not part of this increment; the Dashboard and the
   `ak` CLI read the same view.
-- **Open: the 31-day D1 benchmark** from the first increment still applies.
+- **31-day D1 benchmark:** recorded in the [usage analytics addendum](#31-day-d1-benchmark).
 
 ## Addendum: tenant and operator views
 
