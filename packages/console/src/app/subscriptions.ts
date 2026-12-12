@@ -1,4 +1,6 @@
 import type {
+  OwnerAccountHistory,
+  QuotaAlertView,
   SubscriptionAccountUsage,
   SubscriptionAccountView,
   SubscriptionIntentView,
@@ -214,4 +216,80 @@ export function continueTarget(value: string | null | undefined, origin: string)
  */
 export function initialChoice(ids: readonly string[]): string {
   return ids.length === 1 ? (ids[0] ?? '') : '';
+}
+
+/** Tone of an alert: its severity, and resolved ones read as fine. */
+export function alertTone(alert: Pick<QuotaAlertView, 'severity' | 'status'>): Tone {
+  if (alert.status === 'resolved') return 'ok';
+  if (alert.severity === 'error') return 'error';
+  return alert.severity === 'warning' ? 'warn' : 'unknown';
+}
+
+/** One sentence naming what an alert says and what to do about it. */
+export function alertText(alert: Pick<QuotaAlertView, 'rule' | 'detail'>): string {
+  const d = alert.detail;
+  const window = d.kind ? `${windowLabel(d.kind, d.durationSeconds ?? null)} of group ${d.group ?? 'unknown'}` : '';
+  switch (alert.rule) {
+    case 'low_quota':
+      return `${window}: ${percentLabel(d.remainingPercent)} left, at or below your threshold. It resets ${localTime(d.resetAt)}.`;
+    case 'window_reset':
+      return `${window} has reset since its last low reading; ask your devices for a new reading to see the new figures.`;
+    case 'stale_device':
+      return `Device ${d.deviceId ?? 'unknown'} sent no reading for more than a day. Check that it is online and still signed in.`;
+    default:
+      return `Device ${d.deviceId ?? 'unknown'} could not read the quota (${d.lastStatus ?? 'unknown'}). Sign in to the provider again on that device.`;
+  }
+}
+
+/** Words for an alert rule. */
+export const ALERT_RULE_LABELS: Readonly<Record<string, string>> = {
+  low_quota: 'Low quota',
+  window_reset: 'Window reset',
+  stale_device: 'Stale device',
+  reconnect_needed: 'Reconnect needed',
+};
+
+/** The owner-entered cost in words, such as `20 USD per month`, or `not set`. */
+export function costLabel(cost: OwnerAccountHistory['subscriptionCost']): string {
+  if (!cost) return 'not set';
+  const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(cost.amount);
+  return `${amount} ${cost.currency} per ${cost.period === 'yearly' ? 'year' : 'month'}`;
+}
+
+/** The remaining share a history point stands for: as reported, else `100 - used`, else unknown (null). */
+export function pointRemaining(point: { remainingPercent: number | null; usedPercent: number | null }): number | null {
+  if (typeof point.remainingPercent === 'number') return point.remainingPercent;
+  return typeof point.usedPercent === 'number' ? 100 - point.usedPercent : null;
+}
+
+/**
+ * SVG coordinates for a history series in a `width` x `height` box: time on x (from the first
+ * point to `until`), remaining share on y (100% at the top), read as {@link pointRemaining}. Unknown
+ * readings are left out, never drawn as zero; null when no point is known.
+ */
+export function sparklinePoints(
+  points: OwnerAccountHistory['providerReported']['series'][number]['points'],
+  until: number,
+  width = 160,
+  height = 32,
+): { x: number; y: number }[] | null {
+  const known = points.flatMap((point) => {
+    const remaining = pointRemaining(point);
+    return remaining === null ? [] : [{ at: Date.parse(point.at), remaining }];
+  });
+  if (known.length === 0) return null;
+  const start = known[0]?.at ?? until;
+  const span = Math.max(until - start, 1);
+  const round = (value: number) => Math.round(value * 10) / 10;
+  return known.map((point) => ({
+    x: round(Math.min(width, Math.max(0, ((point.at - start) / span) * width))),
+    y: round(height - (Math.min(100, Math.max(0, point.remaining)) / 100) * height),
+  }));
+}
+
+/** The time between two points of a history read, in words, such as `15 minutes` or `3 hours`. */
+export function stepLabel(seconds: number): string {
+  if (seconds < 3600) return `${Math.round(seconds / 60)} minutes`;
+  const hours = Math.round(seconds / 360) / 10;
+  return hours === 1 ? '1 hour' : `${hours} hours`;
 }

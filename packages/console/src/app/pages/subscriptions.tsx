@@ -30,6 +30,7 @@ import {
   newestObservation,
 } from '../subscriptions.js';
 import { allAccounts } from './subscription-decision.js';
+import { AlertsPanel, HistorySettingsPanel } from './subscription-history.js';
 import { bindingTone, ConfirmDestructive, DeciderNotice, Pager, Remaining } from './subscription-parts.js';
 
 /** Accounts per page of the overview: the gateway's own cap for a usage page. */
@@ -80,8 +81,10 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
   const grants = useResource(allowed ? () => client.get('GET /subscriptions/owner/grants', {}, { limit: 100 }) : null, [
     allowed,
   ]);
+  const [alertsKey, setAlertsKey] = useState(0);
   const reloadAll = () => {
     for (const resource of [usage, intents, pairings, paired, bindings, grants]) resource.reload();
+    setAlertsKey((key) => key + 1);
   };
 
   return (
@@ -106,6 +109,7 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
               {(data) => <PairingTable pairings={data.items} now={now} />}
             </Resource>
           </Panel>
+          <AlertsPanel now={now} reloadKey={alertsKey} />
           <Panel title="Accounts" id="accounts">
             <Resource state={usage} now={now} label="accounts">
               {(data) => (
@@ -173,6 +177,7 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
               )}
             </Resource>
           </Panel>
+          <HistorySettingsPanel onChanged={() => setAlertsKey((key) => key + 1)} />
         </>
       ) : null}
     </>

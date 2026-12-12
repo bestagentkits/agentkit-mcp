@@ -13275,6 +13275,534 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /subscriptions/owner/history/settings:
+    get:
+      operationId: getOwnerSubscriptionHistorySettings
+      tags:
+        - subscription-owner
+      summary: "The owner's quota history and alert settings; both are off until the owner turns them on"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerHistorySettings"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
+    post:
+      operationId: updateOwnerSubscriptionHistorySettings
+      tags:
+        - subscription-owner
+      summary: "The owner turns quota history or alerts on or off and sets the retention and low-quota threshold; turning one off deletes what it kept"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes). A body that changes nothing (empty, or the stored values) writes and records nothing and answers the current settings."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OwnerHistorySettingsRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerHistorySettings"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/history/delete:
+    post:
+      operationId: deleteOwnerSubscriptionHistory
+      tags:
+        - subscription-owner
+      summary: "The owner deletes their stored quota history, of one account or of all; the setting stays"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OwnerHistoryDeleteRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerHistoryDeleteResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/accounts/{accountId}/history:
+    get:
+      operationId: getOwnerSubscriptionHistory
+      tags:
+        - subscription-owner
+      summary: "One account's provider-reported quota history in 15-minute buckets (a coarser step over a long period), beside the owner-entered cost and the (unavailable) local estimate"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Samples carry only allowlisted window fields: no device, binding, integration, identity digest or exact observation time. Empty while history is off."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: days
+          in: query
+          required: false
+          description: "Days of history to read, at most the retention (default the retention)"
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 90
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerAccountHistory"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
+  /subscriptions/owner/accounts/{accountId}/cost:
+    post:
+      operationId: setOwnerSubscriptionCost
+      tags:
+        - subscription-owner
+      summary: "The owner states or clears what they pay for one account; kept apart from provider-reported usage"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes). The audit record never carries the amount."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OwnerCostRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerCostResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/alerts:
+    get:
+      operationId: listOwnerSubscriptionAlerts
+      tags:
+        - subscription-owner
+      summary: "The owner's deduplicated quota alerts (low quota, window reset, stale device, reconnect needed), evaluated from stored state on read"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. One alert per condition: it resolves when the condition ends (`reset` when a low window's period ended, `removed` when the binding of a `stale_device` or `reconnect_needed` alert was unlinked or revoked, `recovered` otherwise) and re-opens, counting the return, when it comes back after `recovered` within the same period (a low window low again in a new period starts afresh). Evaluated only here, at most once a minute per owner (a read in between lists what is stored, and a settings change makes the next read evaluate), never on the scheduled path; empty with `enabled: false` while alerts are off."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - open
+              - resolved
+              - all
+            default: open
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OwnerAlertList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
 components:
   securitySchemes:
     bearerAuth:
@@ -23673,6 +24201,348 @@ components:
         - excludedAccountIds
         - updatedAt
       additionalProperties: false
+    OwnerHistorySettings:
+      type: object
+      properties:
+        historyEnabled:
+          type: boolean
+          description: "Whether accepted readings are added to the history (default off)"
+        alertsEnabled:
+          type: boolean
+          description: "Whether quota alerts are evaluated and kept (default off)"
+        retentionDays:
+          type: integer
+          description: "Days of history kept; older samples are deleted"
+        lowQuotaPercent:
+          type: integer
+          description: "Remaining share at or below which a window raises low_quota"
+        updatedAt:
+          anyOf:
+            - type: string
+              description: "RFC 3339 UTC timestamp"
+            - type: "null"
+          description: "When the owner last changed them; null while they are the defaults"
+      required:
+        - historyEnabled
+        - alertsEnabled
+        - retentionDays
+        - lowQuotaPercent
+        - updatedAt
+      additionalProperties: false
+      description: "The owner's quota history and alert settings"
+    OwnerAccountHistory:
+      type: object
+      properties:
+        accountId:
+          type: string
+        settings:
+          "$ref": "#/components/schemas/OwnerHistorySettings"
+        since:
+          type: string
+          description: "Start of the period read"
+        providerReported:
+          type: object
+          properties:
+            series:
+              type: array
+              items:
+                type: object
+                properties:
+                  workspace:
+                    type:
+                      - string
+                      - "null"
+                  group:
+                    type: string
+                  kind:
+                    type: string
+                    enum:
+                      - session
+                      - five_hour
+                      - daily
+                      - weekly
+                      - monthly
+                      - other
+                  durationSeconds:
+                    anyOf:
+                      - type: integer
+                      - type: "null"
+                  points:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        at:
+                          type: string
+                          description: "Start of the 15-minute bucket the reading fell in"
+                        periodResetAt:
+                          anyOf:
+                            - type: string
+                              description: "RFC 3339 UTC timestamp"
+                            - type: "null"
+                          description: "Reset time of the window period the reading belongs to"
+                        usedPercent:
+                          type:
+                            - number
+                            - "null"
+                        remainingPercent:
+                          description: "Null means unknown, never zero or unlimited"
+                          type:
+                            - number
+                            - "null"
+                        status:
+                          type: string
+                          enum:
+                            - ok
+                            - limited
+                            - exhausted
+                            - unknown
+                        sourceKind:
+                          type: string
+                          enum:
+                            - device
+                            - gateway
+                      required:
+                        - at
+                        - periodResetAt
+                        - usedPercent
+                        - remainingPercent
+                        - status
+                        - sourceKind
+                      additionalProperties: false
+                    description: "Oldest first"
+                required:
+                  - workspace
+                  - group
+                  - kind
+                  - durationSeconds
+                  - points
+                additionalProperties: false
+              description: "Empty while history is off"
+            stepSeconds:
+              type: integer
+              description: "Seconds between two points of a series: 900 up to 240 buckets, coarser for a longer period (the latest reading of each step); 0 while history is off"
+            truncated:
+              type: boolean
+              description: "True when the oldest samples of the period were left out"
+          required:
+            - series
+            - stepSeconds
+            - truncated
+          additionalProperties: false
+          description: "Provider-reported windows, as the owner's devices observed them"
+        subscriptionCost:
+          anyOf:
+            - type: object
+              properties:
+                amount:
+                  type: number
+                currency:
+                  type: string
+                  description: "ISO 4217 code"
+                period:
+                  type: string
+                  enum:
+                    - monthly
+                    - yearly
+                updatedAt:
+                  type: string
+                  description: "RFC 3339 UTC timestamp"
+              required:
+                - amount
+                - currency
+                - period
+                - updatedAt
+              additionalProperties: false
+              description: "What the owner said they pay; never derived from usage and never a provider bill"
+            - type: "null"
+        localEstimate:
+          type: object
+          properties:
+            available:
+              type: boolean
+              const: false
+            reason:
+              type: string
+          required:
+            - available
+            - reason
+          additionalProperties: false
+          description: "A local usage estimate; none is reported by subscriptions/v1"
+      required:
+        - accountId
+        - settings
+        - since
+        - providerReported
+        - subscriptionCost
+        - localEstimate
+      additionalProperties: false
+    OwnerHistoryDeleteResult:
+      type: object
+      properties:
+        deleted:
+          type: integer
+          description: "Samples deleted"
+      required:
+        - deleted
+      additionalProperties: false
+    OwnerCostResult:
+      type: object
+      properties:
+        subscriptionCost:
+          anyOf:
+            - type: object
+              properties:
+                amount:
+                  type: number
+                currency:
+                  type: string
+                  description: "ISO 4217 code"
+                period:
+                  type: string
+                  enum:
+                    - monthly
+                    - yearly
+                updatedAt:
+                  type: string
+                  description: "RFC 3339 UTC timestamp"
+              required:
+                - amount
+                - currency
+                - period
+                - updatedAt
+              additionalProperties: false
+              description: "What the owner said they pay; never derived from usage and never a provider bill"
+            - type: "null"
+      required:
+        - subscriptionCost
+      additionalProperties: false
+    OwnerAlertList:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          description: "False while alerts are off: nothing is evaluated or kept"
+        alerts:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              rule:
+                type: string
+                enum:
+                  - low_quota
+                  - window_reset
+                  - stale_device
+                  - reconnect_needed
+              severity:
+                type: string
+                enum:
+                  - info
+                  - warning
+                  - error
+              status:
+                type: string
+                enum:
+                  - open
+                  - resolved
+              accountId:
+                type:
+                  - string
+                  - "null"
+              bindingId:
+                type:
+                  - string
+                  - "null"
+              detail:
+                type: object
+                properties:
+                  workspace:
+                    type:
+                      - string
+                      - "null"
+                  group:
+                    type: string
+                  kind:
+                    type: string
+                    enum:
+                      - session
+                      - five_hour
+                      - daily
+                      - weekly
+                      - monthly
+                      - other
+                  durationSeconds:
+                    anyOf:
+                      - type: integer
+                      - type: "null"
+                  remainingPercent:
+                    type:
+                      - number
+                      - "null"
+                  resetAt:
+                    anyOf:
+                      - type: string
+                        description: "RFC 3339 UTC timestamp"
+                      - type: "null"
+                  deviceId:
+                    type: string
+                  lastStatus:
+                    type:
+                      - string
+                      - "null"
+                additionalProperties: false
+                description: "The facts the condition rests on"
+              firstSeenAt:
+                type: string
+                description: "Cut to the minute"
+              lastSeenAt:
+                type: string
+                description: "Cut to the minute"
+              resolvedAt:
+                anyOf:
+                  - type: string
+                    description: "RFC 3339 UTC timestamp"
+                  - type: "null"
+              resolution:
+                anyOf:
+                  - type: string
+                    enum:
+                      - recovered
+                      - reset
+                      - removed
+                  - type: "null"
+                description: "Why it ended: `reset` when the low window's period ended, `removed` when the binding of a `stale_device` or `reconnect_needed` alert was unlinked or revoked, `recovered` otherwise"
+              reopenCount:
+                type: integer
+                description: "Times the condition came back after `recovered`; a new period or a new link starts afresh"
+            required:
+              - id
+              - rule
+              - severity
+              - status
+              - accountId
+              - bindingId
+              - detail
+              - firstSeenAt
+              - lastSeenAt
+              - resolvedAt
+              - resolution
+              - reopenCount
+            additionalProperties: false
+          description: "Most recently seen first"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last one"
+      required:
+        - enabled
+        - alerts
+        - nextOffset
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object
@@ -25241,4 +26111,59 @@ components:
       required:
         - optedIn
         - excludedAccountIds
+      additionalProperties: false
+    OwnerHistorySettingsRequest:
+      type: object
+      properties:
+        historyEnabled:
+          description: "Turning it off deletes every stored sample"
+          type: boolean
+        alertsEnabled:
+          description: "Turning it off deletes every alert"
+          type: boolean
+        retentionDays:
+          type: integer
+          minimum: 1
+          maximum: 90
+        lowQuotaPercent:
+          type: integer
+          minimum: 1
+          maximum: 50
+      additionalProperties: false
+    OwnerHistoryDeleteRequest:
+      type: object
+      properties:
+        accountId:
+          description: "Only this account's history; all of it otherwise"
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+      additionalProperties: false
+    OwnerCostRequest:
+      type: object
+      properties:
+        cost:
+          anyOf:
+            - type: object
+              properties:
+                amount:
+                  type: number
+                  minimum: 0
+                  maximum: 1000000
+                currency:
+                  type: string
+                  pattern: "^[A-Z]{3}$"
+                period:
+                  type: string
+                  enum:
+                    - monthly
+                    - yearly
+              required:
+                - amount
+                - currency
+                - period
+              additionalProperties: false
+            - type: "null"
+          description: "Null clears it"
+      required:
+        - cost
       additionalProperties: false

@@ -14,6 +14,7 @@ import {
 import { href } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { accountTitle, deciderBlock, groupsOf, newestObservation } from '../subscriptions.js';
+import { AccountHistoryPanel } from './subscription-history.js';
 import { bindingTone, ConfirmDestructive, DeciderNotice, QuotaTables } from './subscription-parts.js';
 import { GrantTable } from './subscriptions.js';
 
@@ -117,7 +118,7 @@ export function SubscriptionAccountPage({ id }: { id: string }) {
                           {data.bindings.length} linked {data.bindings.length === 1 ? 'device is' : 'devices are'}{' '}
                           unlinked; a late reading from them is refused.
                         </li>
-                        <li>Every stored figure of the account is deleted.</li>
+                        <li>Every stored figure of the account is deleted, with its history, alerts and cost.</li>
                         <li>
                           {data.grants.length} {data.grants.length === 1 ? 'grant is' : 'grants are'} revoked, and
                           requests naming the account are denied.
@@ -138,6 +139,7 @@ export function SubscriptionAccountPage({ id }: { id: string }) {
                 <Panel title="Quota" id="quota">
                   <QuotaTables usage={usage} now={now} />
                 </Panel>
+                <AccountHistoryPanel accountId={id} now={now} />
                 <Panel title="Devices" id="devices">
                   <BindingTable bindings={data.bindings} now={now} onChanged={account.reload} />
                 </Panel>

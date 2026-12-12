@@ -62,7 +62,9 @@ function check(value: string, pattern: RegExp, field: string): string {
 }
 
 /** A gateway-assigned id: a short kind prefix and 128 random bits, base64url. Carries nothing else. */
-export function newSubscriptionId(prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si' | 'sd' | 'sr' | 'ss' | 'sx'): string {
+export function newSubscriptionId(
+  prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si' | 'sd' | 'sr' | 'ss' | 'sx' | 'sh' | 'sl',
+): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   const encoded = btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, '-')
@@ -1250,9 +1252,9 @@ export async function revokeClientGrants(
  * Delete one of the owner's accounts in one batch: every binding linked to it is unlinked (its
  * generation grows, so a late write is refused, and it stays unlinked until the owner links it
  * again), its window samples and pools go, every grant on it, device execution grants included, is
- * revoked (the rows stay with their revocation time), and pending consent intents that name it are
- * denied. False when the account is not the owner's. Seven statements, a constant number of bound
- * values.
+ * revoked (the rows stay with their revocation time), pending consent intents that name it are
+ * denied, and its quota history, alerts and owner-entered cost are deleted. False when the account
+ * is not the owner's. Ten statements, a constant number of bound values.
  */
 export async function deleteAccount(
   db: SqlDatabase,
@@ -1298,6 +1300,10 @@ export async function deleteAccount(
       )
       .bind(now, owner, accountId),
     removeAccount,
+    // The account's quota history, alerts and owner-entered cost go with it.
+    db.prepare('DELETE FROM subscription_history_samples WHERE owner = ? AND account_id = ?').bind(owner, accountId),
+    db.prepare('DELETE FROM subscription_alerts WHERE owner = ? AND account_id = ?').bind(owner, accountId),
+    db.prepare('DELETE FROM subscription_costs WHERE owner = ? AND account_id = ?').bind(owner, accountId),
   ];
   // The account's own DELETE says whether anything was deleted, wherever it sits in the batch.
   const accountDeleted = statements.indexOf(removeAccount);

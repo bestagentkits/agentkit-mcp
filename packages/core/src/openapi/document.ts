@@ -75,6 +75,16 @@ import {
   PairDeviceBody,
 } from '../modules/gateway/rest-subscription-devices.js';
 import {
+  OwnerAccountHistoryView,
+  OwnerAlertList,
+  OwnerCostBody,
+  OwnerCostResult,
+  OwnerHistoryDeleteBody,
+  OwnerHistoryDeleteResult,
+  HistorySettingsView as OwnerHistorySettings,
+  OwnerHistorySettingsBody,
+} from '../modules/gateway/rest-subscription-history.js';
+import {
   OwnerAccountDeleteResult,
   OwnerAccountList,
   OwnerBindingEnvelope,
@@ -220,7 +230,9 @@ import {
   MIN_SUBMIT_INTERVAL_SECONDS,
   PAIRING_TTL_SECONDS,
 } from '../subscriptions/device-grants.js';
+import { MAX_RETENTION_DAYS } from '../subscriptions/history-store.js';
 import { MAX_OWNER_USAGE_PAGE } from '../subscriptions/owner-view.js';
+import { ALERT_FILTERS } from '../subscriptions/quota-alerts.js';
 import { DEVICE_POLL_SECONDS } from '../subscriptions/refresh.js';
 import { MAX_SCHEDULING_ACCOUNTS } from '../subscriptions/scheduling-store.js';
 import { MAX_CLOCK_SKEW_SECONDS, MAX_SNAPSHOT_BYTES } from '../subscriptions/snapshot.js';
@@ -340,6 +352,9 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OwnerClientRevokeRequest: OwnerClientRevokeBody,
   OwnerEmptyRequest: OwnerEmptyBody,
   SchedulingPolicyRequest: SchedulingPolicyBody,
+  OwnerHistorySettingsRequest: OwnerHistorySettingsBody,
+  OwnerHistoryDeleteRequest: OwnerHistoryDeleteBody,
+  OwnerCostRequest: OwnerCostBody,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -509,6 +524,11 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   OwnerAccountDeleteResult,
   SubscriptionSchedule,
   SchedulingPolicyView,
+  OwnerHistorySettings,
+  OwnerAccountHistory: OwnerAccountHistoryView,
+  OwnerHistoryDeleteResult,
+  OwnerCostResult,
+  OwnerAlertList,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -2776,6 +2796,92 @@ const SUBSCRIPTION_OWNER_OPERATIONS: readonly Operation[] = [
     ok: { 200: 'OwnerClientRevokeResult' },
     errors: merge(DECIDER_GATE_403, AUDIT_503),
   },
+  {
+    method: 'get',
+    path: '/subscriptions/owner/history/settings',
+    operationId: 'getOwnerSubscriptionHistorySettings',
+    tag: 'subscription-owner',
+    summary: "The owner's quota history and alert settings; both are off until the owner turns them on",
+    description: OWNER_CALLER,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    ok: { 200: 'OwnerHistorySettings' },
+    errors: DECIDER_GATE_403,
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/owner/history/settings',
+    operationId: 'updateOwnerSubscriptionHistorySettings',
+    tag: 'subscription-owner',
+    summary:
+      'The owner turns quota history or alerts on or off and sets the retention and low-quota threshold; turning one off deletes what it kept',
+    description: `${OWNER_CALLER} ${OWNER_CHANGE} A body that changes nothing (empty, or the stored values) writes and records nothing and answers the current settings.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    body: 'OwnerHistorySettingsRequest',
+    ok: { 200: 'OwnerHistorySettings' },
+    errors: merge(DECIDER_GATE_403, AUDIT_503),
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/owner/history/delete',
+    operationId: 'deleteOwnerSubscriptionHistory',
+    tag: 'subscription-owner',
+    summary: 'The owner deletes their stored quota history, of one account or of all; the setting stays',
+    description: `${OWNER_CALLER} ${OWNER_CHANGE}`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    body: 'OwnerHistoryDeleteRequest',
+    ok: { 200: 'OwnerHistoryDeleteResult' },
+    errors: merge(DECIDER_GATE_403, AUDIT_503),
+  },
+  {
+    method: 'get',
+    path: '/subscriptions/owner/accounts/{accountId}/history',
+    operationId: 'getOwnerSubscriptionHistory',
+    tag: 'subscription-owner',
+    summary:
+      "One account's provider-reported quota history in 15-minute buckets (a coarser step over a long period), beside the owner-entered cost and the (unavailable) local estimate",
+    description: `${OWNER_CALLER} Samples carry only allowlisted window fields: no device, binding, integration, identity digest or exact observation time. Empty while history is off.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    query: ['historyDays'],
+    ok: { 200: 'OwnerAccountHistory' },
+    errors: merge(DECIDER_GATE_403, { 404: ['not_found'] }),
+  },
+  {
+    method: 'post',
+    path: '/subscriptions/owner/accounts/{accountId}/cost',
+    operationId: 'setOwnerSubscriptionCost',
+    tag: 'subscription-owner',
+    summary: 'The owner states or clears what they pay for one account; kept apart from provider-reported usage',
+    description: `${OWNER_CALLER} ${OWNER_CHANGE} The audit record never carries the amount.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    body: 'OwnerCostRequest',
+    ok: { 200: 'OwnerCostResult' },
+    errors: merge(DECIDER_GATE_403, { 404: ['not_found'], ...AUDIT_503 }),
+  },
+  {
+    method: 'get',
+    path: '/subscriptions/owner/alerts',
+    operationId: 'listOwnerSubscriptionAlerts',
+    tag: 'subscription-owner',
+    summary:
+      "The owner's deduplicated quota alerts (low quota, window reset, stale device, reconnect needed), evaluated from stored state on read",
+    description: `${OWNER_CALLER} One alert per condition: it resolves when the condition ends (\`reset\` when a low window's period ended, \`removed\` when the binding of a \`stale_device\` or \`reconnect_needed\` alert was unlinked or revoked, \`recovered\` otherwise) and re-opens, counting the return, when it comes back after \`recovered\` within the same period (a low window low again in a new period starts afresh). Evaluated only here, at most once a minute per owner (a read in between lists what is stored, and a settings change makes the next read evaluate), never on the scheduled path; empty with \`enabled: false\` while alerts are off.`,
+    access: 'subscriptions',
+    scopes: [SCOPES.subscriptionsManage],
+    forbidden: DECIDER_FORBIDDEN_SCOPES,
+    query: ['alertStatus', 'subscriptionLimit', 'offset'],
+    ok: { 200: 'OwnerAlertList' },
+    errors: DECIDER_GATE_403,
+  },
 ];
 
 const ALL_OPERATIONS: readonly Operation[] = [
@@ -2805,6 +2911,19 @@ const QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: 'Accounts per page',
     schema: { type: 'integer', minimum: 1, maximum: MAX_OWNER_USAGE_PAGE, default: MAX_OWNER_USAGE_PAGE },
+  },
+  historyDays: {
+    name: 'days',
+    in: 'query',
+    required: false,
+    description: 'Days of history to read, at most the retention (default the retention)',
+    schema: { type: 'integer', minimum: 1, maximum: MAX_RETENTION_DAYS },
+  },
+  alertStatus: {
+    name: 'status',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: [...ALERT_FILTERS], default: 'open' },
   },
   ownerProvider: {
     name: 'provider',
