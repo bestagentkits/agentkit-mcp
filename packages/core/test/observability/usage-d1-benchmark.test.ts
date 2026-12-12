@@ -10,8 +10,9 @@ import { createGatewayHarness } from '../gateway/gateway-harness.js';
 /**
  * The usage routes over a busy owner's 31-day window on a local D1 database: Cloudflare's own D1
  * implementation (workerd through `wrangler`'s `getPlatformProxy`, in a temporary directory removed
- * afterwards, no remote database) behind the real gateway app, so every request runs authentication, the rate limit
- * charge, the schema check and the report exactly as a Worker does. It seeds 62 days of synthetic
+ * afterwards, no remote database) behind the real gateway app, so every request runs
+ * authentication, the rate limit charge, the schema check and the report exactly as a Worker does,
+ * and the trace write it leaves to `waitUntil` counts toward it. It seeds 62 days of synthetic
  * operational records (the window and the `compare=previous` window before it) and reports, per
  * request, the D1 calls and statements, the rows D1 reports read (what D1 bills), the SQL time D1
  * reports and the wall time. It fails when a request exceeds the Workers Free budget of 50 D1
