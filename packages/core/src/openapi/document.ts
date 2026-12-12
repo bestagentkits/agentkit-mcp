@@ -2822,7 +2822,7 @@ const SUBSCRIPTION_OWNER_OPERATIONS: readonly Operation[] = [
     tag: 'subscription-owner',
     summary:
       "The owner's deduplicated quota alerts (low quota, window reset, stale device, reconnect needed), evaluated from stored state on read",
-    description: `${OWNER_CALLER} One alert per condition: it resolves when the condition ends (\`reset\` when a low window's period ended, \`removed\` when its binding was unlinked or revoked, \`recovered\` otherwise) and re-opens, counting the return, when it comes back after \`recovered\`. Evaluated only here, at most once a minute per owner (a read in between lists what is stored, and a settings change makes the next read evaluate), never on the scheduled path; empty with \`enabled: false\` while alerts are off.`,
+    description: `${OWNER_CALLER} One alert per condition: it resolves when the condition ends (\`reset\` when a low window's period ended, \`removed\` when the binding of a \`stale_device\` or \`reconnect_needed\` alert was unlinked or revoked, \`recovered\` otherwise) and re-opens, counting the return, when it comes back after \`recovered\` within the same period (a low window low again in a new period starts afresh). Evaluated only here, at most once a minute per owner (a read in between lists what is stored, and a settings change makes the next read evaluate), never on the scheduled path; empty with \`enabled: false\` while alerts are off.`,
     access: 'subscriptions',
     scopes: [SCOPES.subscriptionsManage],
     forbidden: DECIDER_FORBIDDEN_SCOPES,

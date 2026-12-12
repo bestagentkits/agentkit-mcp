@@ -175,7 +175,7 @@ export const QuotaAlertView = z.object({
     .enum(ALERT_RESOLUTIONS)
     .nullable()
     .describe(
-      "Why it ended: `reset` when the low window's period ended, `removed` when its binding was unlinked or revoked, `recovered` otherwise",
+      "Why it ended: `reset` when the low window's period ended, `removed` when the binding of a `stale_device` or `reconnect_needed` alert was unlinked or revoked, `recovered` otherwise",
     ),
   reopenCount: z
     .number()

@@ -13451,7 +13451,7 @@ paths:
       tags:
         - subscription-owner
       summary: "The owner's deduplicated quota alerts (low quota, window reset, stale device, reconnect needed), evaluated from stored state on read"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. One alert per condition: it resolves when the condition ends (`reset` when a low window's period ended, `removed` when its binding was unlinked or revoked, `recovered` otherwise) and re-opens, counting the return, when it comes back after `recovered`. Evaluated only here, at most once a minute per owner (a read in between lists what is stored, and a settings change makes the next read evaluate), never on the scheduled path; empty with `enabled: false` while alerts are off."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. One alert per condition: it resolves when the condition ends (`reset` when a low window's period ended, `removed` when the binding of a `stale_device` or `reconnect_needed` alert was unlinked or revoked, `recovered` otherwise) and re-opens, counting the return, when it comes back after `recovered` within the same period (a low window low again in a new period starts afresh). Evaluated only here, at most once a minute per owner (a read in between lists what is stored, and a settings change makes the next read evaluate), never on the scheduled path; empty with `enabled: false` while alerts are off."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -23976,7 +23976,7 @@ components:
                       - reset
                       - removed
                   - type: "null"
-                description: "Why it ended: `reset` when the low window's period ended, `removed` when its binding was unlinked or revoked, `recovered` otherwise"
+                description: "Why it ended: `reset` when the low window's period ended, `removed` when the binding of a `stale_device` or `reconnect_needed` alert was unlinked or revoked, `recovered` otherwise"
               reopenCount:
                 type: integer
                 description: "Times the condition came back after `recovered`; a new period or a new link starts afresh"

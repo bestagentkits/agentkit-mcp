@@ -384,6 +384,31 @@ describe('quota history: recording', () => {
     ]);
   });
 
+  it('keeps one period when the reset time jitters across the half minute', async () => {
+    const env = await setup();
+    await enable(env);
+    const who = device();
+    const grant = await pair(env, who, 'dev-a');
+    // A reset at :30 seen a second apart rounds to two different minutes; each bucket must still
+    // land in the period stored first.
+    const reset = RESET + 30 * SECOND;
+    const readings = [reset + 400, reset - 400, reset + SECOND, reset - SECOND];
+    for (const [index, resetAt] of readings.entries()) {
+      env.clock.now = T0 + index * HISTORY_BUCKET_SECONDS * SECOND;
+      expect(
+        await submit(env, who, grant, { observedAt: env.clock.now, remaining: 70 - index, resetAt }),
+      ).toMatchObject({ ok: true });
+    }
+    const stored = await rows(env.db, 'subscription_history_samples');
+    expect(stored).toHaveLength(readings.length);
+    expect(new Set(stored.map((row) => row.period_reset_at))).toEqual(new Set([RESET + MINUTE]));
+    // A reset far from the stored one still starts a new period.
+    env.clock.now = T0 + readings.length * HISTORY_BUCKET_SECONDS * SECOND;
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 100, resetAt: RESET + 7 * DAY });
+    const periods = (await rows(env.db, 'subscription_history_samples')).map((row) => row.period_reset_at);
+    expect(new Set(periods)).toEqual(new Set([RESET + MINUTE, RESET + 7 * DAY]));
+  });
+
   it('never refuses a submission because its history write failed, and logs no value', async () => {
     const env = await setup();
     await enable(env);
@@ -757,6 +782,28 @@ describe('quota alerts', () => {
     expect(await alerts(env, 'open')).toMatchObject([{ rule: 'window_reset' }]);
     await submit(env, who, grant, { observedAt: env.clock.now, remaining: 3, resetAt: next + 7 * DAY });
     expect(await alerts(env, 'open')).toMatchObject([{ id: first?.id, rule: 'low_quota', reopenCount: 0 }]);
+  });
+
+  it('starts a recovered low-quota alert afresh when it comes back in a new period', async () => {
+    const env = await setup();
+    await enable(env);
+    const who = device();
+    const grant = await pair(env, who, 'dev-a');
+    const reset = T0 + HOUR;
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 5, resetAt: reset });
+    const [first] = await alerts(env, 'open');
+    // Recovered within its period, for example after a top-up.
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 60, resetAt: reset });
+    expect(await alerts(env, 'resolved')).toMatchObject([{ id: first?.id, resolution: 'recovered' }]);
+    // Low again only in the next period: a new alert, not a return.
+    env.clock.now = reset + MINUTE;
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 4, resetAt: reset + 7 * DAY });
+    expect(await alerts(env, 'open')).toMatchObject([{ id: first?.id, rule: 'low_quota', reopenCount: 0 }]);
+    // Low again within that same period after a recovery: a return.
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 60, resetAt: reset + 7 * DAY });
+    expect(await alerts(env, 'open')).toEqual([]);
+    await submit(env, who, grant, { observedAt: env.clock.now, remaining: 3, resetAt: reset + 7 * DAY });
+    expect(await alerts(env, 'open')).toMatchObject([{ id: first?.id, rule: 'low_quota', reopenCount: 1 }]);
   });
 
   it('resolves a device alert as removed when its binding is unlinked', async () => {

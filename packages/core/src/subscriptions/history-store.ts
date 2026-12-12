@@ -189,9 +189,16 @@ export const bucketOf = (ms: number) => Math.floor(ms / BUCKET_MS) * BUCKET_MS;
 
 const MINUTE_MS = 60_000;
 /**
+ * How far apart, in milliseconds, two reset times of one window may be and still name the same
+ * period: a write snaps to the window's latest stored period when it is this close.
+ */
+export const PERIOD_SNAP_MS = 90_000;
+/**
  * The period a reset time names, rounded to the minute: integrations that derive the reset time
  * from a relative "resets in N seconds" report it a second or so apart from one reading to the next,
- * and that jitter must not start a new period.
+ * and that jitter must not start a new period. Rounding alone still splits a reset near `:30` s, so
+ * {@link historyStatement} also snaps to the window's latest stored period within
+ * {@link PERIOD_SNAP_MS}.
  */
 export const periodOf = (resetAt: string | null) =>
   resetAt === null ? 0 : Math.round(Date.parse(resetAt) / MINUTE_MS) * MINUTE_MS;
@@ -235,16 +242,26 @@ export function historyStatement(
     .slice(0, MAX_HISTORY_WINDOWS);
   if (windows.length === 0) return null;
   const enabled = 'EXISTS (SELECT 1 FROM subscription_history_settings WHERE owner = ? AND history_enabled = 1)';
+  // The window's latest stored period, kept when the new reset time is within PERIOD_SNAP_MS of it
+  // (one primary-key lookup per window).
+  const snapped = `COALESCE((SELECT CASE WHEN ABS(s.period_reset_at - w.period) <= ${PERIOD_SNAP_MS}
+         THEN s.period_reset_at END
+       FROM subscription_history_samples s WHERE s.owner = ? AND s.account_id = ? AND s.workspace = w.workspace
+         AND s.quota_group = w.quota_group AND s.kind = w.kind AND s.duration_seconds = w.duration
+       ORDER BY s.bucket_at DESC LIMIT 1), w.period)`;
   return db
     .prepare(
       `INSERT OR IGNORE INTO subscription_history_samples (owner, account_id, workspace, quota_group, kind,
          duration_seconds, period_reset_at, bucket_at, used_percent, remaining_percent, status, source_kind)
-       SELECT ?, ?, json_extract(value, '$.workspace'), json_extract(value, '$.group'), json_extract(value, '$.kind'),
-         json_extract(value, '$.duration'), json_extract(value, '$.period'), ?, json_extract(value, '$.used'),
-         json_extract(value, '$.remaining'), json_extract(value, '$.status'), ?
-       FROM json_each(?) WHERE ${enabled}`,
+       SELECT ?, ?, w.workspace, w.quota_group, w.kind, w.duration, ${snapped}, ?, w.used, w.remaining, w.status, ?
+       FROM (SELECT json_extract(value, '$.workspace') AS workspace, json_extract(value, '$.group') AS quota_group,
+           json_extract(value, '$.kind') AS kind, json_extract(value, '$.duration') AS duration,
+           json_extract(value, '$.period') AS period, json_extract(value, '$.used') AS used,
+           json_extract(value, '$.remaining') AS remaining, json_extract(value, '$.status') AS status
+         FROM json_each(?)) w
+       WHERE ${enabled}`,
     )
-    .bind(owner, accountId, bucket, snapshot.source.kind, JSON.stringify(windows), owner);
+    .bind(owner, accountId, owner, accountId, bucket, snapshot.source.kind, JSON.stringify(windows), owner);
 }
 
 /**

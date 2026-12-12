@@ -280,6 +280,11 @@ function periodEnded(row: AlertRow, now: number): boolean {
   return row.rule === 'low_quota' && resetAt !== null && resetAt <= now;
 }
 
+/** Whether a `low_quota` row's period has ended and the condition names another period. */
+function inNewPeriod(row: AlertRow, condition: AlertCondition, now: number): boolean {
+  return periodEnded(row, now) && storedResetAt(row) !== Date.parse(condition.detail.resetAt ?? '');
+}
+
 /** Why an open row whose condition no longer holds ends. */
 function resolutionOf(row: AlertRow, now: number, linked: ReadonlySet<string> | undefined): AlertResolution {
   if (periodEnded(row, now)) return 'reset';
@@ -318,12 +323,13 @@ export function planAlertChanges(
       if (open >= MAX_OPEN_ALERTS) continue;
       open += 1;
       if (!row) arrivals.push({ op: 'open', condition });
-      else if (row.resolution === 'recovered') arrivals.push({ op: 'reopen', id: row.id, condition });
+      else if (row.resolution === 'recovered' && !inNewPeriod(row, condition, now))
+        arrivals.push({ op: 'reopen', id: row.id, condition });
       else arrivals.push({ op: 'renew', id: row.id, condition });
       continue;
     }
     // A low window still low in a new period is a new alert, not the same one going on.
-    if (periodEnded(row, now) && storedResetAt(row) !== Date.parse(condition.detail.resetAt ?? '')) {
+    if (inNewPeriod(row, condition, now)) {
       arrivals.push({ op: 'renew', id: row.id, condition });
       continue;
     }
