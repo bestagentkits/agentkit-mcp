@@ -164,6 +164,13 @@ export interface GatewayConfig {
    */
   subscriptionsOpenCodeGoGatewayEnabled: boolean;
   /**
+   * `SUBSCRIPTION_SCHEDULING_ENABLED`: advisory quota context for Hybrid Runtime and Mesh scheduling
+   * (ADR 0028). Off by default; needs `SUBSCRIPTIONS_ENABLED`. While it is off the
+   * `subscriptions:schedule` scope, the `subscription_schedule` tool, its REST twin and the owner's
+   * scheduling policy routes are neither served nor advertised. It never enables execution.
+   */
+  subscriptionSchedulingEnabled: boolean;
+  /**
    * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
    */
@@ -429,6 +436,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     decisionRerankEnabled: parseBoolean(env, 'DECISION_RERANK_ENABLED'),
     subscriptionsEnabled: parseBoolean(env, 'SUBSCRIPTIONS_ENABLED'),
     subscriptionsOpenCodeGoGatewayEnabled: parseBoolean(env, 'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED'),
+    subscriptionSchedulingEnabled: parseBoolean(env, 'SUBSCRIPTION_SCHEDULING_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
@@ -487,6 +495,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (config.subscriptionsOpenCodeGoGatewayEnabled && !config.subscriptionsEnabled) {
     throw new Error(
       'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED needs SUBSCRIPTIONS_ENABLED=true: set it or unset SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED',
+    );
+  }
+  if (config.subscriptionSchedulingEnabled && !config.subscriptionsEnabled) {
+    throw new Error(
+      'SUBSCRIPTION_SCHEDULING_ENABLED needs SUBSCRIPTIONS_ENABLED=true: set both or unset SUBSCRIPTION_SCHEDULING_ENABLED',
     );
   }
   if (config.consoleEnabled && !config.enabledModules.includes('gateway')) {

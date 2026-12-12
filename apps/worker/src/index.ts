@@ -122,6 +122,8 @@ export interface Env {
   SUBSCRIPTIONS_ENABLED?: string;
   /** `true` lets owners store an OpenCode Go API key on the console so the gateway reads its quota on request (needs `SUBSCRIPTIONS_ENABLED`; only on a gateway the subscriber runs for themselves, see ADR 0029); off when unset. */
   SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED?: string;
+  /** `true` serves advisory scheduling recommendations over granted subscription quota (`subscription_schedule`, needs `SUBSCRIPTIONS_ENABLED`); never enables execution; off when unset. */
+  SUBSCRIPTION_SCHEDULING_ENABLED?: string;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
   /** The console's public client at the authorization server; set, the console offers "Sign in with AgentKit" (needs `CONSOLE_ENABLED`). */
@@ -232,6 +234,7 @@ function appFor(env: Env): Promise<App> {
     env.DECISION_RERANK_ENABLED,
     env.SUBSCRIPTIONS_ENABLED,
     env.SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED,
+    env.SUBSCRIPTION_SCHEDULING_ENABLED,
     env.AUDIT_RETENTION_DAYS,
     env.DIAGNOSTIC_RETENTION_DAYS,
     env.LOCAL_TRACE_RETENTION_DAYS,

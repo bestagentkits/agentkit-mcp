@@ -1,7 +1,9 @@
 import { durableCommit } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { SCOPES } from '../auth/scopes.js';
+import { logFailure } from '../observability/log-line.js';
 import { batchChanges, type SqlDatabase, type SqlStatement } from '../store/sql.js';
+import { historyPruneStatement, historyStatement } from './history-store.js';
 import { DEVICE_POLL_SECONDS, type RefreshDirective, refreshDirective } from './refresh.js';
 import {
   ACCOUNT_KEY,
@@ -485,6 +487,31 @@ async function activeGrant(
 }
 
 /**
+ * Adds an accepted snapshot to its owner's quota history (#80), when the owner turned history on:
+ * one statement that inserts the allowlisted window fields and, only when it added a sample (at most
+ * once per bucket and window), a second that prunes what the retention leaves out. The figures are
+ * already stored, so a failure here never refuses the submission; it is logged without a value and
+ * the next reading fills the bucket.
+ */
+async function recordHistory(
+  ctx: SubscriptionAccessContext,
+  owner: string,
+  accountId: string | null,
+  snapshot: ReturnType<typeof parseSnapshot>,
+  now: number,
+): Promise<void> {
+  if (!accountId) return;
+  const insert = historyStatement(ctx.db, owner, accountId, snapshot);
+  if (!insert) return;
+  try {
+    const [inserted] = await ctx.db.batch([insert]);
+    if (batchChanges(inserted) > 0) await ctx.db.batch([historyPruneStatement(ctx.db, owner, now)]);
+  } catch (error) {
+    logFailure('gateway.subscriptions', 'history_write_failed', error);
+  }
+}
+
+/**
  * A device submits one serialized `subscriptions/v1` snapshot for its grant's binding at
  * `generation`. The body is parsed first (16 KiB at most, the validator refuses more); a retry of the
  * exact observation the binding stored answers `duplicate` at once, even within the pacing interval,
@@ -581,7 +608,10 @@ export async function submitDeviceSnapshot(
     return refuseDevice(ctx, caller, action, fail('snapshot_too_old', { serverTime }), row.binding_id);
   }
   const recorded = await recordSnapshot(ctx.db, owner, row.binding_id, generation, snapshot, now);
-  if (recorded.ok) return accepted(false, snapshot);
+  if (recorded.ok) {
+    await recordHistory(ctx, owner, recorded.binding.accountId, snapshot, now);
+    return accepted(false, snapshot);
+  }
   const denial: DeviceDenial =
     recorded.error === 'stale'
       ? fail('stale_snapshot')

@@ -73,6 +73,12 @@ export interface Endpoints {
   'POST /subscriptions/owner/gateway-sources/{sourceId}/rotate': T.GatewaySourceReadResult;
   'POST /subscriptions/owner/gateway-sources/{sourceId}/refresh': T.GatewaySourceReadResult;
   'POST /subscriptions/owner/gateway-sources/{sourceId}/delete': T.GatewaySourceDeleteResult;
+  'GET /subscriptions/owner/history/settings': T.OwnerHistorySettings;
+  'POST /subscriptions/owner/history/settings': T.OwnerHistorySettings;
+  'POST /subscriptions/owner/history/delete': T.OwnerHistoryDeleteResult;
+  'GET /subscriptions/owner/accounts/{accountId}/history': T.OwnerAccountHistory;
+  'POST /subscriptions/owner/accounts/{accountId}/cost': T.OwnerCostResult;
+  'GET /subscriptions/owner/alerts': T.OwnerAlertList;
   'GET /subscriptions/devices/pairings': T.DeviceGrantList;
   'GET /subscriptions/devices/pairings/{id}': T.DeviceGrantView;
   'POST /subscriptions/devices/pairings/{id}/decision': T.DeviceGrantView;
@@ -148,6 +154,12 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /subscriptions/owner/gateway-sources/{sourceId}/rotate',
   'POST /subscriptions/owner/gateway-sources/{sourceId}/refresh',
   'POST /subscriptions/owner/gateway-sources/{sourceId}/delete',
+  'GET /subscriptions/owner/history/settings',
+  'POST /subscriptions/owner/history/settings',
+  'POST /subscriptions/owner/history/delete',
+  'GET /subscriptions/owner/accounts/{accountId}/history',
+  'POST /subscriptions/owner/accounts/{accountId}/cost',
+  'GET /subscriptions/owner/alerts',
   'GET /subscriptions/devices/pairings',
   'GET /subscriptions/devices/pairings/{id}',
   'POST /subscriptions/devices/pairings/{id}/decision',

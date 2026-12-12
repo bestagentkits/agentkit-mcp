@@ -7,6 +7,7 @@ import { apiError, auditUnavailable, readBody, refuseIfMutationLimited } from '.
 import { registerGatewaySourceRoutes } from './rest-subscription-gateway-source.js';
 import { registerOwnerSubscriptionRoutes } from './rest-subscription-owner.js';
 import { parseQuery, reply, type SubscriptionEnv } from './rest-subscription-reply.js';
+import { SubscriptionScheduleInput, scheduleSubscriptions } from './subscription-schedule.js';
 import {
   AccountId,
   DisconnectBody,
@@ -88,6 +89,13 @@ export function registerSubscriptionRoutes(
     const input = parseQuery(c, SubscriptionUsageInput);
     if (input instanceof Response) return input;
     return reply(c, await readSubscriptionUsage(c.var.gateway, c.var.principal, input));
+  });
+
+  // Advisory scheduling (ADR 0028): `404 scheduling_disabled` from the service while its flag is off.
+  api.get('/schedule', async (c) => {
+    const input = parseQuery(c, SubscriptionScheduleInput);
+    if (input instanceof Response) return input;
+    return reply(c, await scheduleSubscriptions(c.var.gateway, c.var.principal, input));
   });
 
   api.post('/refresh', async (c) => {

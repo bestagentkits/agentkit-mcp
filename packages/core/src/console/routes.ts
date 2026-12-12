@@ -201,6 +201,14 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/gateway-sources\/[^/]+\/rotate$/, fields: ['apiKey'] },
   { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/gateway-sources\/[^/]+\/(?:refresh|delete)$/, fields: [] },
+  // Quota history, alerts and cost (#80): settings, deletion and the owner-entered cost.
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/subscriptions\/owner\/history\/settings$/,
+    fields: ['historyEnabled', 'alertsEnabled', 'retentionDays', 'lowQuotaPercent'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/history\/delete$/, fields: ['accountId'] },
+  { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/accounts\/[^/]+\/cost$/, fields: ['cost'] },
   {
     method: 'POST',
     path: /^\/api\/v1\/subscriptions\/devices\/pairings\/[^/]+\/decision$/,

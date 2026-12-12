@@ -10,12 +10,17 @@ import {
   readResultMessage,
   readResultTone,
 } from '../src/app/pages/subscription-gateway-source.js';
+import { RETENTION_CHOICES } from '../src/app/pages/subscription-history.js';
 import { parseRoute } from '../src/app/router.js';
 import { loginHref } from '../src/app/sign-in.js';
 import {
+  ALERT_RULE_LABELS,
   accountTitle,
+  alertText,
+  alertTone,
   confirmationMatches,
   continueTarget,
+  costLabel,
   deciderBlock,
   freshnessTone,
   groupsOf,
@@ -29,7 +34,10 @@ import {
   meterValue,
   newestObservation,
   percentLabel,
+  pointRemaining,
   remainingTone,
+  sparklinePoints,
+  stepLabel,
   windowLabel,
 } from '../src/app/subscriptions.js';
 
@@ -284,5 +292,72 @@ describe('gateway-managed OpenCode Go panel helpers', () => {
     for (const status of ['unlinked', 'pending', null] as const) {
       expect(bindingMessage(status), String(status)).toMatch(/not stored.*delete the stored key/);
     }
+  });
+});
+
+describe('quota history and alerts', () => {
+  const point = (at: string, remainingPercent: number | null) => ({
+    at,
+    periodResetAt: null,
+    usedPercent: remainingPercent === null ? null : 100 - remainingPercent,
+    remainingPercent,
+    status: remainingPercent === null ? ('unknown' as const) : ('ok' as const),
+    sourceKind: 'device' as const,
+  });
+
+  it('draws known readings only, never an unknown one as zero', () => {
+    const end = Date.parse('2026-12-11T11:00:00Z');
+    expect(sparklinePoints([], end)).toBeNull();
+    expect(sparklinePoints([point('2026-12-11T10:00:00Z', null)], end)).toBeNull();
+    expect(
+      sparklinePoints(
+        [point('2026-12-11T10:00:00Z', 100), point('2026-12-11T10:30:00Z', null), point('2026-12-11T11:00:00Z', 50)],
+        end,
+      ),
+    ).toEqual([
+      { x: 0, y: 0 },
+      { x: 160, y: 16 },
+    ]);
+  });
+
+  it('reads a point that reports only the used share as 100 minus it, and keeps a single point', () => {
+    const end = Date.parse('2026-12-11T11:00:00Z');
+    const usedOnly = { ...point('2026-12-11T10:00:00Z', null), usedPercent: 25 };
+    expect(pointRemaining(usedOnly)).toBe(75);
+    expect(sparklinePoints([usedOnly], end)).toEqual([{ x: 0, y: 8 }]);
+    expect(stepLabel(900)).toBe('15 minutes');
+    expect(stepLabel(3600)).toBe('1 hour');
+    expect(stepLabel(11_700)).toBe('3.3 hours');
+    expect(stepLabel(10_800)).toBe('3 hours');
+  });
+
+  it('words every alert rule with what to do, and tones by severity and status', () => {
+    for (const rule of ['low_quota', 'window_reset', 'stale_device', 'reconnect_needed'] as const) {
+      expect(ALERT_RULE_LABELS[rule]).toBeTruthy();
+      const text = alertText({
+        rule,
+        detail: { group: 'default', kind: 'weekly', durationSeconds: 604_800, remainingPercent: 5, deviceId: 'dev-a' },
+      });
+      expect(text.length).toBeGreaterThan(20);
+    }
+    expect(alertText({ rule: 'low_quota', detail: { kind: 'weekly', group: 'g', remainingPercent: null } })).toContain(
+      'unknown',
+    );
+    expect(alertTone({ severity: 'error', status: 'open' })).toBe('error');
+    expect(alertTone({ severity: 'warning', status: 'open' })).toBe('warn');
+    expect(alertTone({ severity: 'info', status: 'open' })).toBe('unknown');
+    expect(alertTone({ severity: 'error', status: 'resolved' })).toBe('ok');
+  });
+
+  it('labels the owner-entered cost apart from any usage figure', () => {
+    expect(costLabel(null)).toBe('not set');
+    expect(costLabel({ amount: 20, currency: 'USD', period: 'monthly', updatedAt: '2026-12-11T10:00:00Z' })).toMatch(
+      /^20 USD per month$/,
+    );
+    expect(costLabel({ amount: 200, currency: 'EUR', period: 'yearly', updatedAt: '2026-12-11T10:00:00Z' })).toMatch(
+      /per year$/,
+    );
+    expect(RETENTION_CHOICES).toContain(30);
+    expect(Math.max(...RETENTION_CHOICES)).toBe(90);
   });
 });

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
+import {
+  type ChangeCommit,
+  ensureSchema,
+  MIGRATIONS,
+  plainCommit,
+  type SqlDatabase,
+  type SqlStatement,
+} from '../../src/store/sql.js';
 import {
   ACCOUNT_KEY_PREFIX,
   MAX_CLOCK_SKEW_SECONDS,
@@ -9,6 +16,7 @@ import {
 } from '../../src/subscriptions/snapshot.js';
 import {
   createAccount,
+  deleteAccount,
   getAccount,
   getBinding,
   grantAccess,
@@ -106,14 +114,20 @@ describe('migration 0029_subscriptions', () => {
       .all<{ name: string }>();
     expect(results.map((row) => row.name)).toEqual([
       'subscription_accounts',
+      'subscription_alerts',
       'subscription_bindings',
+      'subscription_costs',
       'subscription_device_grants',
+      'subscription_execution_grants',
       'subscription_gateway_credentials',
       'subscription_grants',
+      'subscription_history_samples',
+      'subscription_history_settings',
       'subscription_identity_salts',
       'subscription_intents',
       'subscription_pools',
       'subscription_refresh_requests',
+      'subscription_scheduling_policies',
       'subscription_window_samples',
     ]);
   });
@@ -150,6 +164,22 @@ describe('subscription store', () => {
     expect(linked).toMatchObject({ ok: true, binding: { status: 'linked', accountId: account.id, generation: 2 } });
     // Linking again to the same account is a no-op.
     expect(await linkBinding(db, OWNER, pending.id, account.id, T0 + 2 * MINUTE)).toEqual(linked);
+  });
+
+  it('reports a deletion by the account row itself, with nothing else of the account stored', async () => {
+    const db = await freshDb();
+    const account = await createAccount(db, OWNER, { provider: 'codex' }, T0);
+    const applied: boolean[] = [];
+    const commit: ChangeCommit = async (statements, facts) => {
+      const results = await plainCommit(db)(statements, facts);
+      applied.push(facts?.applied?.(results) ?? false);
+      return results;
+    };
+    // No samples, grants, intents, history or cost: only the account DELETE changes a row.
+    expect(await deleteAccount(db, OWNER, account.id, T0, commit)).toBe(true);
+    expect(await getAccount(db, OWNER, account.id)).toBeNull();
+    expect(await deleteAccount(db, OWNER, account.id, T0, commit)).toBe(false);
+    expect(applied).toEqual([true, false]);
   });
 
   it('refuses links across providers, identities or stale generations', async () => {

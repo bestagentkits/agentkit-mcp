@@ -13,6 +13,7 @@ import {
   reviewOwnerIntent,
 } from '../../subscriptions/owner-view.js';
 import { REFRESH_STATUSES } from '../../subscriptions/refresh-port.js';
+import { readSchedulingPolicy, updateSchedulingPolicy } from '../../subscriptions/scheduling-access.js';
 import { OPAQUE_REF } from '../../subscriptions/snapshot.js';
 import {
   type AccessResult,
@@ -29,7 +30,9 @@ import {
 import { validRedirectUri } from '../../subscriptions/subscription-intents.js';
 import { GRANT_ACCESS, MAX_PAGE } from '../../subscriptions/subscription-store.js';
 import { apiError, readBody, refuseIfMutationLimited } from './rest-helpers.js';
+import { registerOwnerHistoryRoutes } from './rest-subscription-history.js';
 import { parseQuery, reply, type SubscriptionEnv } from './rest-subscription-reply.js';
+import { SchedulingPolicyBody } from './subscription-schedule.js';
 import {
   AccountId,
   AccountUsageView,
@@ -364,6 +367,19 @@ export function registerOwnerSubscriptionRoutes(api: Hono<SubscriptionEnv>): voi
     return answer(c, await revokeSubscriptionGrant(access(c), c.var.principal, id), (value) => ({ ...value }));
   });
 
+  // The owner's scheduling policy (ADR 0028): `404 scheduling_disabled` while its flag is off.
+  api.get('/owner/scheduling-policy', async (c) => {
+    const input = parseQuery(c, OwnerEmptyBody);
+    if (input instanceof Response) return input;
+    return answer(c, await readSchedulingPolicy(access(c), c.var.principal), (value) => ({ ...value }));
+  });
+
+  api.post('/owner/scheduling-policy', async (c) => {
+    const body = await changeBody(c, SchedulingPolicyBody);
+    if (body instanceof Response) return body;
+    return answer(c, await updateSchedulingPolicy(access(c), c.var.principal, body), (value) => ({ ...value }));
+  });
+
   api.post('/owner/clients/revoke', async (c) => {
     const body = await changeBody(c, OwnerClientRevokeBody);
     if (body instanceof Response) return body;
@@ -371,4 +387,6 @@ export function registerOwnerSubscriptionRoutes(api: Hono<SubscriptionEnv>): voi
       ...value,
     }));
   });
+
+  registerOwnerHistoryRoutes(api);
 }
