@@ -21,6 +21,8 @@
     "deploy:production": "node scripts/deploy.mjs --env production",
     "smoke:staging": "node scripts/smoke.mjs https://staging.mcp.agentkit.best/mcp",
     "smoke:production": "node scripts/smoke.mjs https://mcp.agentkit.best/mcp",
+    "test:subscriptions": "pnpm --filter @agentkit-mcp/core exec vitest run test/e2e && pnpm --filter @agentkit-mcp/conformance exec vitest run subscriptions-adapters",
+    "subscriptions:live-check:staging": "node scripts/subscriptions-live-check.mjs https://staging.mcp.agentkit.best/mcp",
     "apps:reference-host": "node scripts/apps-reference-host.mjs"
   },
   "devDependencies": {

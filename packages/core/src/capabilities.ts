@@ -306,10 +306,18 @@ interface ScopeRequirement {
 }
 
 /**
- * Most scopes one module may enforce: the probe tries every subset of them, so this bounds it to
- * 256 registrations per module at app construction.
+ * Up to this many enforced scopes the probe tries every subset of them (at most 256 registrations
+ * per module at app construction), so every tool's requirement is exact.
  */
 const MAX_PROBED_SCOPES = 8;
+/**
+ * Most registrations one module's probe may cost at app construction. Beyond
+ * {@link MAX_PROBED_SCOPES} the probe tries the empty set, each scope, each pair and the whole set
+ * (`n(n+1)/2 + 2` probes), so up to 31 enforced scopes fit; more are refused before any probe runs.
+ */
+const MAX_PROBES = 512;
+/** Most enforced scopes an exhaustive probe (every subset) may walk. */
+const MAX_EXHAUSTIVE_SCOPES = 16;
 
 /** A synthetic principal holding exactly `scopes`, used only to ask a module what it would register. */
 const probePrincipal = (scopes: readonly string[], kind: 'user' | 'enterprise' = 'user'): Principal => ({
@@ -323,16 +331,38 @@ const probePrincipal = (scopes: readonly string[], kind: 'user' | 'enterprise' =
     : {}),
 });
 
-/** Every subset of `scopes`, smallest first, each in declaration order. */
-function scopeSubsets(scopes: readonly string[]): string[][] {
-  if (scopes.length > MAX_PROBED_SCOPES) {
-    throw new RangeError(`a module enforcing more than ${MAX_PROBED_SCOPES} scopes cannot be probed`);
+/**
+ * The subsets of `scopes` the probe asks about, smallest first, each in declaration order: every
+ * subset when `exhaustive` (by default up to {@link MAX_PROBED_SCOPES} scopes), else the empty set,
+ * each scope, each pair and the whole set. A requirement read from the reduced subsets is exact when
+ * each of its alternatives names at most two scopes; an alternative of more scopes is not listed, and
+ * a tool with no smaller one is listed as needing every enforced scope, never fewer than it needs.
+ * The capability tests compare both probes over the gateway with every scope enabled.
+ */
+function scopeSubsets(scopes: readonly string[], exhaustive = scopes.length <= MAX_PROBED_SCOPES): string[][] {
+  const n = scopes.length;
+  if (exhaustive) {
+    if (n > MAX_EXHAUSTIVE_SCOPES) {
+      throw new RangeError(`an exhaustive probe of ${n} scopes exceeds ${MAX_EXHAUSTIVE_SCOPES} scopes`);
+    }
+    const subsets: string[][] = [];
+    for (let mask = 0; mask < 1 << n; mask++) {
+      subsets.push(scopes.filter((_, index) => (mask & (1 << index)) !== 0));
+    }
+    return subsets.sort((a, b) => a.length - b.length);
   }
-  const subsets: string[][] = [];
-  for (let mask = 0; mask < 1 << scopes.length; mask++) {
-    subsets.push(scopes.filter((_, index) => (mask & (1 << index)) !== 0));
+  const probes = (n * (n + 1)) / 2 + 2;
+  if (probes > MAX_PROBES) {
+    throw new RangeError(`a module enforcing ${n} scopes needs ${probes} probes, more than ${MAX_PROBES}`);
   }
-  return subsets.sort((a, b) => a.length - b.length);
+  const subsets: string[][] = [[], ...scopes.map((scope) => [scope])];
+  // Pairs in the order the exhaustive walk visits them (by the later scope, then the earlier one).
+  for (let later = 1; later < n; later++) {
+    for (let earlier = 0; earlier < later; earlier++)
+      subsets.push([scopes[earlier] as string, scopes[later] as string]);
+  }
+  subsets.push([...scopes]);
+  return subsets;
 }
 
 /**
@@ -384,11 +414,17 @@ function registeredTools(
  * what it registers for a caller holding each subset of the scopes it enforces, and a tool needs the
  * smallest subsets that list it. For a module that serves enterprise principals, it is also asked as
  * an enterprise principal holding every scope one may hold, and a tool missing then is marked
- * `enterprisePrincipals: false`. Throws when the module's registration fails.
+ * `enterprisePrincipals: false`. Throws when the module's registration fails, or when it enforces too
+ * many scopes to probe. `exhaustive` probes every subset whatever the scope count (tests use it to
+ * check the reduced probe).
  */
-export function moduleTools(module: GatewayModule, services: ModuleServices): ToolRecord[] {
+export function moduleTools(
+  module: GatewayModule,
+  services: ModuleServices,
+  options: { exhaustive?: boolean } = {},
+): ToolRecord[] {
   const scopes = enforcedScopes(module, services.config);
-  const subsets = scopeSubsets(scopes);
+  const subsets = scopeSubsets(scopes, options.exhaustive);
   const listed = new Map(subsets.map((subset) => [subset.join(' '), registeredTools(module, services, subset)]));
   const toolsFor = (held: readonly string[]) => listed.get(held.join(' ')) ?? new Set<string>();
   const enterprise =

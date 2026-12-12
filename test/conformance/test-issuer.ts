@@ -6,7 +6,10 @@ export interface TestIssuer {
   issuer: string;
   /** Loopback JWKS endpoint; the adapters fetch it like a real authorization server's key set. */
   jwksUrl: string;
-  sign(claims: { scope: string; sub?: string; client_id?: string }, audience: string): Promise<string>;
+  sign(
+    claims: { scope: string; sub?: string; client_id?: string; grant_id?: string },
+    audience: string,
+  ): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -32,8 +35,8 @@ export async function startTestIssuer(issuer = 'https://as.test'): Promise<TestI
   return {
     issuer,
     jwksUrl: `http://127.0.0.1:${port}/jwks.json`,
-    sign: ({ scope, sub = 'user-1', client_id = 'client-1' }, audience) =>
-      new SignJWT({ scope, client_id })
+    sign: ({ scope, sub = 'user-1', client_id = 'client-1', grant_id }, audience) =>
+      new SignJWT({ scope, client_id, ...(grant_id ? { grant_id } : {}) })
         .setProtectedHeader({ alg: 'ES256', typ: 'at+jwt', kid: 'conformance' })
         .setIssuer(issuer)
         .setAudience(audience)

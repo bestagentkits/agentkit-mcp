@@ -67,6 +67,11 @@
         // (authorization code with PKCE); the sealed session renews its access token with the
         // refresh token. Pasting a token keeps working.
         "CONSOLE_OAUTH_CLIENT_ID": "bwak_3MuM7mgEu1_jMgZ0VA9ZF8tsBpwNsgN8pdJLQ9ig_CM", // gitleaks:allow (a public OAuth client id, not a secret)
+        // Device-managed subscription quota (ADR 0027, docs/subscriptions.md): the subscription_*
+        // tools, /api/v1/subscriptions and the device pairing API, with every decision pinned to
+        // CONSOLE_OAUTH_CLIENT_ID above (startup refuses the flag without it). Staging only;
+        // SUBSCRIPTION_SCHEDULING_ENABLED and SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED stay unset (off).
+        "SUBSCRIPTIONS_ENABLED": "true",
         // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
         // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
         "ARTIFACTS_ENABLED": "true",
