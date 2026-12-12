@@ -1265,6 +1265,8 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
       `CREATE INDEX IF NOT EXISTS subscription_execution_grants_client
         ON subscription_execution_grants (owner, client_id, session_id) WHERE revoked_at IS NULL`,
+      `CREATE INDEX IF NOT EXISTS subscription_execution_grants_account
+        ON subscription_execution_grants (owner, account_id) WHERE revoked_at IS NULL`,
     ],
   },
 ];
