@@ -734,10 +734,10 @@ the owner's `opencode_go` accounts after checking it at OpenCode's fixed usage e
 `POST /{sourceId}/rotate` replaces it (the binding starts a new generation), `POST /{sourceId}/refresh`
 reads the provider now (at most once per 60 s per source) and `POST /{sourceId}/delete` wipes the key
 and then removes the binding and its readings (`503 cleanup_incomplete` leaves a key-less `deleting`
-row that deleting again finishes). One source per account (`409 source_exists`, also for two
+row that deleting again finishes, as does a new `POST` for the account). One source per account (`409 source_exists`, also for two
 creates that race); a source stays listed for its account after its `gw-` binding is unlinked, and
-its refresh then answers `409 device_not_linked`. Device pairings may not use the `gw-` device-id
-prefix. `GET` lists sources and says whether the flag is on; listing and
+its refresh then answers `409 device_not_linked`. Device pairings and access requests may not use
+the `gw-` device-id prefix. `GET` lists sources and says whether the flag is on; listing and
 deleting work with the flag off, the others answer `404 gateway_source_disabled`. The key is
 write-only: sealed with the data keyring, bound to the owner and the source, never returned, logged
 or audited, and sent nowhere but the fixed URL, never following a redirect (`502 redirect_refused`).

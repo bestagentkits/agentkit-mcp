@@ -70,8 +70,9 @@ integration `opencode_go_usage`), without an account identity (OpenCode answers 
    provider `opencode_go` (`account_id`, unique per owner: at most one source per account, two racing
    creates store one key and the other removes its own binding again) and references its own
    binding (source kind `gateway`, device id `gw-<source id>`), linked to that account; at most 10
-   sources per owner. The `gw-` device-id prefix is reserved: a device pairing, registration or
-   link plan that names it is refused, so no device can take over a gateway binding.
+   sources per owner. The `gw-` device-id prefix is reserved: a device pairing, registration,
+   link plan or access request that names it is refused, so no device can take over a gateway
+   binding.
 6. **Check before storing.** Create and rotate read the usage endpoint with the new key first; a
    key OpenCode refuses (401 `credential_rejected`, 403 `no_subscription`), a redirect or an
    unavailable provider stores nothing and, for a rotation, leaves the old key in place.
@@ -107,7 +108,9 @@ integration `opencode_go_usage`), without an account identity (OpenCode answers 
     an update that sets the row to `deleting` and clears the sealed key in the same statement. A
     second batch deletes the binding's samples, the binding and the row. If that batch fails the
     answer is `503 cleanup_incomplete`, the row lists as `deleting` without key material, it is
-    never read again, and deleting again finishes the cleanup. Deleting the account deletes the
+    never read again, and deleting again finishes the cleanup. Storing a new key for the account
+    finishes it too, before anything else, so a half-finished deletion never blocks a new key with
+    `source_exists`; if the cleanup fails again the create answers `cleanup_incomplete`. Deleting the account deletes the
     sources stored for it, linked or not, with their `gw-` bindings and those bindings' samples, in
     the account's own batch (ADR 0027's open item on the last managed credential).
     OpenCode documents no revocation API, so the answer carries `providerRevoked: false` and the

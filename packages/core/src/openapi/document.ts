@@ -2768,7 +2768,7 @@ const GATEWAY_SOURCE_OPERATIONS: readonly Operation[] = [
     operationId: 'createOwnerGatewaySource',
     tag: 'subscription-owner',
     summary: 'The owner stores an OpenCode Go API key for one of their accounts and takes a first reading',
-    description: `${OWNER_CALLER} ${GATEWAY_SOURCE_ONLY} ${GATEWAY_SOURCE_KEY} ${GATEWAY_SOURCE_READ} One source per account and at most ${MAX_GATEWAY_SOURCES_PER_OWNER} per owner. ${OWNER_CHANGE}`,
+    description: `${OWNER_CALLER} ${GATEWAY_SOURCE_ONLY} ${GATEWAY_SOURCE_KEY} ${GATEWAY_SOURCE_READ} One source per account and at most ${MAX_GATEWAY_SOURCES_PER_OWNER} per owner. A half-finished deletion of the account's source is finished first (503 \`cleanup_incomplete\` when it fails again). ${OWNER_CHANGE}`,
     access: 'subscriptions',
     scopes: [SCOPES.subscriptionsManage],
     forbidden: DECIDER_FORBIDDEN_SCOPES,
@@ -2779,7 +2779,7 @@ const GATEWAY_SOURCE_OPERATIONS: readonly Operation[] = [
       409: ['provider_mismatch', 'source_exists', 'limit_reached', 'conflict'],
       422: ['credential_rejected', 'no_subscription'],
       502: ['redirect_refused', 'provider_rate_limited', 'provider_unavailable'],
-      ...AUDIT_503,
+      503: ['audit_unavailable', 'cleanup_incomplete'],
     }),
   },
   {

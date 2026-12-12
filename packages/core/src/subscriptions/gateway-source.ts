@@ -264,7 +264,9 @@ export interface NewGatewaySource {
 
 /**
  * The owner stores a provider key for one of their accounts: the key is checked against the fixed
- * usage endpoint first (a refused key is never stored), sealed, and its first reading recorded.
+ * usage endpoint first (a refused key is never stored), sealed, and its first reading recorded. A
+ * half-finished deletion of the account's source (`deleting`) is finished first; when that cleanup
+ * fails again the answer is `cleanup_incomplete` and nothing else happens.
  */
 export async function createGatewaySource(
   ctx: GatewaySourceContext,
@@ -288,6 +290,22 @@ export async function createGatewaySource(
   if (!account) return refuse(ctx.access, principal, action(name), deny('not_found'), input.accountId);
   if (account.provider !== input.provider) {
     return refuse(ctx.access, principal, action(name), deny('provider_mismatch'), input.accountId);
+  }
+  // A deletion of this account's source that did not finish is finished first: the owner already
+  // asked for it, and its key-less row would otherwise hold the account (`source_exists`).
+  const pending = await db
+    .prepare(
+      `SELECT id, binding_id FROM subscription_gateway_credentials
+       WHERE owner = ? AND account_id = ? AND state = 'deleting'`,
+    )
+    .bind(owner, input.accountId)
+    .first<{ id: string; binding_id: string }>();
+  if (pending) {
+    try {
+      await finishDeletion(db, owner, pending.id, pending.binding_id);
+    } catch {
+      return failed(ctx, principal, name, 'cleanup_incomplete', input.accountId);
+    }
   }
   // Counted on the credential rows themselves, so a source whose binding was unlinked still counts.
   const held = await db

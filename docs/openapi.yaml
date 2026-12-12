@@ -13102,7 +13102,7 @@ paths:
       tags:
         - subscription-owner
       summary: "The owner stores an OpenCode Go API key for one of their accounts and takes a first reading"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Needs `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED=true` (off by default; 404 `gateway_source_disabled` otherwise). OpenCode's terms forbid making a key available to a third party without its written approval, so an operator turns it on only for a gateway run by the subscriber or with that approval (ADR 0029). The key is write-only: sealed at rest with the data keyring, bound to the owner and the source, and never returned, logged or audited. It is sent only to the fixed `https://opencode.ai/inference/go/v1/usage`, no redirect is followed (502 `redirect_refused`), and a key OpenCode refuses is never stored (422 `credential_rejected` or `no_subscription`). Reads the provider on this request only (never on the scheduled path) and records the reading as a `subscriptions/v1` snapshot of source kind `gateway`, merged with device readings like any other binding. One source per account and at most 10 per owner. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Needs `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED=true` (off by default; 404 `gateway_source_disabled` otherwise). OpenCode's terms forbid making a key available to a third party without its written approval, so an operator turns it on only for a gateway run by the subscriber or with that approval (ADR 0029). The key is write-only: sealed at rest with the data keyring, bound to the owner and the source, and never returned, logged or audited. It is sent only to the fixed `https://opencode.ai/inference/go/v1/usage`, no redirect is followed (502 `redirect_refused`), and a key OpenCode refuses is never stored (422 `credential_rejected` or `no_subscription`). Reads the provider on this request only (never on the scheduled path) and records the reading as a `subscriptions/v1` snapshot of source kind `gateway`, merged with device readings like any other binding. One source per account and at most 10 per owner. A half-finished deletion of the account's source is finished first (503 `cleanup_incomplete` when it fails again). Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -13195,7 +13195,7 @@ paths:
             - provider_unavailable
             - redirect_refused
         "503":
-          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          description: "Temporarily unavailable: `audit_unavailable`, `cleanup_incomplete`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
           headers:
             Retry-After:
               description: "Seconds to wait before retrying"
@@ -13210,6 +13210,7 @@ paths:
                   - "$ref": "#/components/schemas/GatewayErrorBody"
           x-error-codes:
             - audit_unavailable
+            - cleanup_incomplete
             - gateway_unavailable
             - storage_unavailable
             - temporarily_unavailable

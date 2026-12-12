@@ -398,6 +398,34 @@ describe('gateway-managed OpenCode Go: cleanup retry', () => {
       ['denied', 'cleanup_incomplete'],
     ]);
   });
+
+  it('finishes a half-finished deletion before storing a new key for the account', async () => {
+    const failing: { state?: { armed: boolean } } = {};
+    const h = await setup(GATEWAY_ON, (db) => {
+      const wrapped = failingCleanup(db);
+      failing.state = wrapped.state;
+      return wrapped.db;
+    });
+    const created = (await create(h)).json.source;
+    (failing.state as { armed: boolean }).armed = true;
+    const first = await h.api('POST', `/subscriptions/owner/gateway-sources/${created.id}/delete`, h.decider, {});
+    expect(first.json.error).toBe('cleanup_incomplete');
+    // A create while the cleanup still fails answers that, and stores nothing.
+    (failing.state as { armed: boolean }).armed = true;
+    const blocked = await create(h);
+    expect(blocked.status).toBe(503);
+    expect(blocked.json.error).toBe('cleanup_incomplete');
+    expect(await storedRow(h, created.id)).toMatchObject({ state: 'deleting', key_id: null });
+    // Once the cleanup can run, create finishes it and stores the new key.
+    const again = await create(h);
+    expect(again.status).toBe(201);
+    expect(again.json.source.id).not.toBe(created.id);
+    expect(await storedRow(h, created.id)).toBeNull();
+    const listed = await h.api('GET', '/subscriptions/owner/gateway-sources', h.decider);
+    expect(listed.json.sources.map((source: { id: string; state: string }) => [source.id, source.state])).toEqual([
+      [again.json.source.id, 'active'],
+    ]);
+  });
 });
 
 describe('gateway-managed OpenCode Go: redaction', () => {
