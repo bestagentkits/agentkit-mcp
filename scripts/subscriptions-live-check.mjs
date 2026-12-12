@@ -3,8 +3,8 @@
 // Usage: node scripts/subscriptions-live-check.mjs [mcp-url]   (default: staging)
 //
 // Unauthenticated checks always run: the flag-gated routes answer as documented, the protected
-// resource metadata and the capability document list the subscription scopes and tools, and the
-// scheduling and OpenCode Go options stay off. With EXPECT_SUBSCRIPTIONS=off they check the reverse
+// resource metadata and the capability document list the subscription scopes and tools, the
+// console serves its intent page, and scheduling stays off. With EXPECT_SUBSCRIPTIONS=off they check the reverse
 // (every route answers 404 subscriptions_disabled), read-only either way.
 //
 // Authenticated checks run only for the tokens supplied (never printed, never logged):
@@ -21,7 +21,7 @@
 // expires undecided after 10 minutes unless the owner decides it on the console).
 //
 // Every line is LIVE PASS, LIVE FAIL or SKIP with the reason, so a report tells what was verified
-// live and what still needs a token. Exit status 1 when any live check failed.
+// live and what still needs a token; a check that ran but had nothing to verify reports SKIP. Exit status 1 when any live check failed.
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
 const url = new URL(process.argv[2] ?? 'https://staging.mcp.agentkit.best/mcp');
@@ -56,20 +56,30 @@ function redact(text) {
   return out;
 }
 
+function skip(name, reason) {
+  counts.skip += 1;
+  console.log(`SKIP      ${name} - ${redact(reason)}`);
+}
+
+/** Nothing was verified: `fn` returns this to report the check as SKIP with the reason. */
+const nothingToVerify = (reason) => ({ skip: reason });
+
+/** Runs one check; returns whether it ran without failing (a SKIP counts as not failed). */
 async function check(name, fn) {
   try {
     const detail = await fn();
+    if (detail && typeof detail === 'object' && 'skip' in detail) {
+      skip(name, detail.skip);
+      return true;
+    }
     counts.pass += 1;
     console.log(`LIVE PASS ${name}${detail ? ` - ${redact(detail)}` : ''}`);
+    return true;
   } catch (error) {
     counts.fail += 1;
     console.log(`LIVE FAIL ${name} - ${redact(error instanceof Error ? error.message : String(error))}`);
+    return false;
   }
-}
-
-function skip(name, reason) {
-  counts.skip += 1;
-  console.log(`SKIP      ${name} - ${reason}`);
 }
 
 function assert(condition, message) {
@@ -110,7 +120,6 @@ await check(`protected resource metadata ${expectOff ? 'omits' : 'lists'} the su
   for (const scope of SUBSCRIPTION_SCOPES) {
     assert(scopes.includes(scope) !== expectOff, `${scope} ${expectOff ? 'advertised' : 'missing'}`);
   }
-  assert(!scopes.includes('subscriptions:schedule'), 'subscriptions:schedule advertised (scheduling must stay off)');
   return expectOff ? 'none advertised' : SUBSCRIPTION_SCOPES.join(' ');
 });
 
@@ -119,7 +128,10 @@ if (!expectOff) {
     const prm = await call('GET', new URL(`/.well-known/oauth-protected-resource${url.pathname}`, url));
     const issuer = prm.json?.authorization_servers?.[0];
     assert(issuer, 'no authorization server in the protected resource metadata');
-    const res = await call('GET', new URL('/.well-known/oauth-authorization-server', issuer));
+    // RFC 8414 section 3.1: the well-known segment goes between the host and the issuer's path.
+    const issuerUrl = new URL(issuer);
+    const issuerPath = issuerUrl.pathname === '/' ? '' : issuerUrl.pathname.replace(/\/$/, '');
+    const res = await call('GET', new URL(`/.well-known/oauth-authorization-server${issuerPath}`, issuerUrl));
     assert(res.status === 200, `authorization server metadata status ${res.status}`);
     const scopes = res.json?.scopes_supported ?? [];
     const missing = SUBSCRIPTION_SCOPES.filter((scope) => !scopes.includes(scope));
@@ -174,12 +186,34 @@ if (!expectOff) {
     const res = await call('GET', api('/subscriptions'), 'invalid');
     assert(res.status === 401, describeRefusal(res));
   });
-  await check('scheduling stays off: GET /api/v1/subscriptions/schedule is not served anonymously', async () => {
-    const res = await call('GET', api('/subscriptions/schedule'));
-    assert(res.status === 401, describeRefusal(res));
-    return 'flag checked with a token only (subscriptions:schedule is not advertised)';
+  await check('the console serves its intent page (the subscription_connect confirmationUrl)', async () => {
+    const res = await call('GET', new URL('/console/subscriptions/intents/live-check-probe', url));
+    assert(res.status === 200, `status ${res.status} (404 means the console is off)`);
+    assert(
+      (res.headers.get('content-type') ?? '').startsWith('text/html'),
+      `content-type ${res.headers.get('content-type')}`,
+    );
+    assert(
+      (res.headers.get('cache-control') ?? '').startsWith('no-store'),
+      `cache-control ${res.headers.get('cache-control')}`,
+    );
+    return 'console shell, no-store';
   });
 }
+
+await check(
+  'scheduling stays off: neither the protected resource metadata nor the capability document lists it',
+  async () => {
+    const prm = await call('GET', new URL(`/.well-known/oauth-protected-resource${url.pathname}`, url));
+    assert(prm.status === 200, `protected resource metadata status ${prm.status}`);
+    assert(!(prm.json?.scopes_supported ?? []).includes('subscriptions:schedule'), 'subscriptions:schedule advertised');
+    const capabilities = await call('GET', api('/capabilities'));
+    assert(capabilities.status === 200, `capability document status ${capabilities.status}`);
+    const tools = (capabilities.json?.tools ?? []).map((tool) => tool.name);
+    assert(!tools.includes('subscription_schedule'), 'subscription_schedule listed');
+    return 'subscriptions:schedule not advertised, subscription_schedule not listed';
+  },
+);
 
 // ----------------------------------------------------------------------------------------------
 // Authenticated
@@ -214,17 +248,27 @@ if (expectOff) {
 } else {
   let accounts = [];
   let toolNames = [];
-  await check('tools/list registers subscription tools by the token scopes', async () => {
+  let listedAccounts = false;
+  const listedTools = await check('tools/list registers subscription tools by the token scopes', async () => {
     toolNames = await withClient(agentToken, async (client) =>
       (await client.listTools()).tools.map((tool) => tool.name).filter((name) => name.startsWith('subscription_')),
     );
     assert(toolNames.includes('subscription_connect'), 'no subscription tool: the token holds no subscription scope');
     return toolNames.sort().join(', ');
   });
+  await check(
+    'scheduling stays off: GET /api/v1/subscriptions/schedule with the token answers 404 scheduling_disabled',
+    async () => {
+      const res = await call('GET', api('/subscriptions/schedule?provider=codex'), agentToken);
+      assert(res.status === 404 && res.json?.error === 'scheduling_disabled', describeRefusal(res));
+      return undefined;
+    },
+  );
+  const toolsMissing = (scope) => (listedTools ? `the token lacks ${scope}` : 'tools/list failed (see above)');
   if (!toolNames.includes('subscription_list')) {
-    skip('subscription_list and subscription_usage', 'the token lacks subscriptions:read');
+    skip('subscription_list and subscription_usage', toolsMissing('subscriptions:read'));
   } else {
-    await check('subscription_list and GET /api/v1/subscriptions agree', async () => {
+    listedAccounts = await check('subscription_list and GET /api/v1/subscriptions agree', async () => {
       const listed = await withClient(agentToken, async (client) =>
         body(await client.callTool({ name: 'subscription_list', arguments: {} })),
       );
@@ -245,14 +289,19 @@ if (expectOff) {
         assert(['fresh', 'stale', 'expired'].includes(window.freshness), 'window without freshness');
         assert(window.provenance?.observedAt && window.provenance?.receivedAt, 'window without provenance');
       }
-      if (accounts.length === 0) return 'no granted account yet: approve a subscription_connect intent on the console';
+      if (accounts.length === 0) {
+        return nothingToVerify('no granted account yet: approve a subscription_connect intent on the console');
+      }
       return `${usage.accounts.length} account(s), ${windows.length} window(s)`;
     });
   }
   if (!toolNames.includes('subscription_diagnose')) {
-    skip('subscription_diagnose', 'the token lacks subscriptions:diagnose');
+    skip('subscription_diagnose', toolsMissing('subscriptions:diagnose'));
   } else if (accounts.length === 0) {
-    skip('subscription_diagnose', 'no granted account to diagnose');
+    skip(
+      'subscription_diagnose',
+      listedAccounts ? 'no granted account to diagnose' : 'subscription_list failed (see above)',
+    );
   } else {
     await check('subscription_diagnose and its REST twin answer the first account', async () => {
       const id = accounts[0].id;
@@ -260,15 +309,22 @@ if (expectOff) {
         body(await client.callTool({ name: 'subscription_diagnose', arguments: { accountId: id } })),
       );
       const rest = await call('GET', api(`/subscriptions/${encodeURIComponent(id)}/diagnosis`), agentToken);
-      if (diagnosis.error?.code === 'not_found') return 'not_found: the client holds no diagnose grant on it';
+      if (diagnosis.error?.code === 'not_found') {
+        return nothingToVerify('not_found: the client holds no diagnose grant on the first account');
+      }
       assert(Array.isArray(diagnosis.bindings) && rest.status === 200, describeRefusal(rest));
       return `${diagnosis.bindings.length} binding(s)`;
     });
   }
   if (process.env.SUBSCRIPTIONS_LIVE_REFRESH !== '1') {
     skip('subscription_refresh', 'opt in with SUBSCRIPTIONS_LIVE_REFRESH=1 (opens a refresh request)');
-  } else if (!toolNames.includes('subscription_refresh') || accounts.length === 0) {
-    skip('subscription_refresh', 'the token lacks subscriptions:refresh or holds no granted account');
+  } else if (!toolNames.includes('subscription_refresh')) {
+    skip('subscription_refresh', toolsMissing('subscriptions:refresh'));
+  } else if (accounts.length === 0) {
+    skip(
+      'subscription_refresh',
+      listedAccounts ? 'no granted account to refresh' : 'subscription_list failed (see above)',
+    );
   } else {
     await check('subscription_refresh answers a documented status', async () => {
       const result = await withClient(agentToken, async (client) =>
@@ -291,7 +347,7 @@ if (expectOff) {
       );
       assert(result.intent?.status === 'pending', `answer ${result.error?.code ?? 'no intent'}`);
       const expected = `${url.origin}/console/subscriptions/intents/${result.intent.id}`;
-      assert(result.confirmationUrl === expected || result.confirmationUrl === undefined, 'unexpected confirmationUrl');
+      assert(result.confirmationUrl === expected, `confirmationUrl is not ${expected}`);
       return `intent pending; decide it at ${expected}`;
     });
   }
