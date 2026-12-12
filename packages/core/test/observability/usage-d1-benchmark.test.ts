@@ -36,7 +36,7 @@ const DAY_MS = 86_400_000;
 /** The Workers Free limit of D1 queries per invocation. */
 const QUERY_BUDGET = 50;
 /** Most rows a request may read per audit row of the owner in the windows it reads. */
-const ROWS_PER_AUDIT_ROW = 20;
+const ROWS_PER_AUDIT_ROW = 8;
 /** Most rows a request may read per job, artifact or event delivery row of the owner in its window. */
 const ROWS_PER_OTHER_ROW = 4;
 

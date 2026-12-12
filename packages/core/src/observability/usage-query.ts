@@ -173,17 +173,7 @@ function safeName(value: unknown): string | null {
   return neutralizeText(scrubAuditText(text.slice(0, MAX_NAME_LENGTH * 4)).slice(0, MAX_NAME_LENGTH));
 }
 
-interface SummaryRow {
-  action: string;
-  outcome: string;
-  direct: number;
-  upstream_error: number;
-  unknown: number;
-  decision: string | null;
-  n: number;
-}
-
-/** Headline counts of one window, from one grouped audit read. */
+/** Headline counts of one window, from one aggregate audit read. */
 interface Summary {
   attempted: number;
   direct: number;
@@ -203,48 +193,46 @@ interface Summary {
   records: number;
 }
 
-function summarize(rows: readonly SummaryRow[]): Summary {
-  const s: Summary = {
-    attempted: 0,
-    direct: 0,
-    succeeded: 0,
-    toolError: 0,
-    failed: 0,
-    unknown: 0,
-    denied: 0,
-    approvalRequired: 0,
-    approved: 0,
-    approvalsDenied: 0,
-    approvalsExecuted: 0,
-    skillChanges: 0,
-    errors: 0,
-    denials: 0,
-    records: 0,
-  };
-  for (const row of rows) {
-    s.records += row.n;
-    if (row.outcome === 'error') s.errors += row.n;
-    if (row.outcome === 'denied') s.denials += row.n;
-    if (row.action === INVOKE) {
-      s.attempted += row.n;
-      if (row.direct === 1) s.direct += row.n;
-      if (row.outcome === 'success') s.succeeded += row.n;
-      else if (row.outcome === 'error' && row.upstream_error === 1) s.toolError += row.n;
-      else if (row.outcome === 'error') {
-        s.failed += row.n;
-        if (row.unknown === 1) s.unknown += row.n;
-      } else if (row.outcome === 'denied') s.denied += row.n;
-      else if (row.outcome === 'approval_required') s.approvalRequired += row.n;
-    } else if (row.action === 'gateway.approval.decide' && row.outcome === 'success') {
-      if (row.decision === 'approved') s.approved += row.n;
-      else if (row.decision === 'denied') s.approvalsDenied += row.n;
-    } else if (row.action === 'gateway.approval.consume' && row.outcome === 'success') {
-      s.approvalsExecuted += row.n;
-    } else if (row.action.startsWith('gateway.skill.') && row.outcome === 'success') {
-      s.skillChanges += row.n;
-    }
-  }
-  return s;
+/**
+ * The columns of one audit record that the summary counts read, each computed from `detail` only for
+ * the actions it applies to. {@link SUMMARY_COUNTS} is written over these names.
+ */
+const SUMMARY_COLUMNS_SQL = `action, outcome,
+  CASE WHEN action = '${INVOKE}' THEN ${DIRECT_SQL} ELSE 0 END AS direct,
+  CASE WHEN action = '${INVOKE}' THEN ${flagSql('$.upstreamError')} ELSE 0 END AS upstream_error,
+  CASE WHEN action = '${INVOKE}' THEN ${flagSql('$.outcomeUnknown')} ELSE 0 END AS unknown,
+  CASE WHEN action = 'gateway.approval.decide' THEN ${detailFieldSql('$.decision')} END AS decision`;
+
+/** Each headline count and the condition, over {@link SUMMARY_COLUMNS_SQL}, of the records it counts. */
+const SUMMARY_COUNTS: readonly [keyof Summary, string][] = [
+  ['attempted', `action = '${INVOKE}'`],
+  ['direct', `action = '${INVOKE}' AND direct = 1`],
+  ['succeeded', `action = '${INVOKE}' AND outcome = 'success'`],
+  ['toolError', `action = '${INVOKE}' AND outcome = 'error' AND upstream_error = 1`],
+  ['failed', `action = '${INVOKE}' AND outcome = 'error' AND upstream_error = 0`],
+  ['unknown', `action = '${INVOKE}' AND outcome = 'error' AND upstream_error = 0 AND unknown = 1`],
+  ['denied', `action = '${INVOKE}' AND outcome = 'denied'`],
+  ['approvalRequired', `action = '${INVOKE}' AND outcome = 'approval_required'`],
+  ['approved', `action = 'gateway.approval.decide' AND outcome = 'success' AND decision = 'approved'`],
+  ['approvalsDenied', `action = 'gateway.approval.decide' AND outcome = 'success' AND decision = 'denied'`],
+  ['approvalsExecuted', `action = 'gateway.approval.consume' AND outcome = 'success'`],
+  ['skillChanges', `substr(action, 1, 14) = 'gateway.skill.' AND outcome = 'success'`],
+  ['errors', `outcome = 'error'`],
+  ['denials', `outcome = 'denied'`],
+  ['records', '1'],
+];
+
+/**
+ * The summary as one JSON object, aggregated over rows of {@link SUMMARY_COLUMNS_SQL}: each row
+ * counts `weight` times (1 for an audit record, `n` for a pre-grouped row). Never null, so an empty
+ * window counts 0.
+ */
+const summaryJsonSql = (weight: string) =>
+  `json_object(${SUMMARY_COUNTS.map(([key, when]) => `'${key}', COALESCE(SUM(CASE WHEN ${when} THEN ${weight} ELSE 0 END), 0)`).join(', ')})`;
+
+function parseSummary(json: unknown): Summary {
+  const parsed = JSON.parse(String(json)) as Record<string, unknown>;
+  return Object.fromEntries(SUMMARY_COUNTS.map(([key]) => [key, Number(parsed[key] ?? 0)])) as unknown as Summary;
 }
 
 interface ToolGroupRow {
@@ -270,27 +258,35 @@ interface DayRow {
   denied: number;
 }
 
-/** One row of the combined figures pass: `s` summary, `d` daily or `t` top-tool row. */
+/**
+ * One row of the figures pass: `s` the summary (as JSON), `d` a day, `t` a top tool, `c` a top error
+ * code, or `p` a latency value at one or more percentile ranks (bit i of `ranks` set for the i-th of
+ * {@link USAGE_PERCENTILES}).
+ */
 interface PassRow {
-  kind: 's' | 'd' | 't';
-  action: string | null;
-  outcome: string | null;
-  decision: string | null;
+  kind: 's' | 'd' | 't' | 'c' | 'p';
+  summary: string | null;
   conn: unknown;
   tool: unknown;
+  code: string | null;
   d: number | null;
-  direct: number | null;
-  upstream_error: number | null;
-  unknown: number | null;
+  v: number | null;
   n: number;
+  direct: number | null;
   succeeded: number | null;
   tool_error: number | null;
   failed: number | null;
   denied: number | null;
   approval_required: number | null;
+  errors: number | null;
+  denials: number | null;
   groups: number | null;
   rk: number | null;
+  ranks: number | null;
 }
+
+/** A sum of `n` over the pre-grouped rows that match `when`. */
+const sumN = (when: string) => `SUM(CASE WHEN ${when} THEN n ELSE 0 END)`;
 
 const toolRow = (row: ToolGroupRow): UsageToolRow => ({
   connectionId: safeName(row.conn),
@@ -413,22 +409,16 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
     };
   }
 
+  /** The headline summary of one window: one pass over the owner's audit records, without a sort. */
   async function summary(owner: string, window: Window): Promise<Summary> {
-    const { results } = await db
+    const row = await db
       .prepare(
-        `SELECT action, outcome,
-                CASE WHEN action = '${INVOKE}' THEN ${DIRECT_SQL} ELSE 0 END AS direct,
-                CASE WHEN action = '${INVOKE}' THEN ${flagSql('$.upstreamError')} ELSE 0 END AS upstream_error,
-                CASE WHEN action = '${INVOKE}' THEN ${flagSql('$.outcomeUnknown')} ELSE 0 END AS unknown,
-                CASE WHEN action = 'gateway.approval.decide' THEN ${detailFieldSql('$.decision')} END AS decision,
-                COUNT(*) AS n
-           FROM audit_events
-          WHERE subject = ? AND at >= ? AND at < ?
-          GROUP BY action, outcome, direct, upstream_error, unknown, decision`,
+        `SELECT ${summaryJsonSql('1')} AS summary
+           FROM (SELECT ${SUMMARY_COLUMNS_SQL} FROM audit_events WHERE subject = ? AND at >= ? AND at < ?)`,
       )
       .bind(owner, window.since, window.until)
-      .all<SummaryRow>();
-    return summarize(results);
+      .first<{ summary: string }>();
+    return parseSummary(row?.summary ?? '{}');
   }
 
   /**
@@ -474,65 +464,107 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
   }
 
   /**
-   * The headline summary, the top tools and the daily counts of one window from one pass over the
-   * owner's audit records: each row's detail is parsed once, in a materialized CTE, and the three
-   * groupings read it. Each answers exactly what {@link summary}, {@link toolGroups} (unfiltered, first
-   * page of {@link USAGE_TOP_TOOLS}) and a daily grouping of the tool calls would.
+   * The headline summary, the daily counts, the top tools, the top error codes and the latency
+   * percentiles of one window, in one statement that reads the owner's audit records twice. The first
+   * read parses each record once and groups the records, in one sort, by every column a count needs
+   * (summary columns, connection, tool, error code and day); the groups are materialized and each
+   * count is a rollup of them, so the rows read grow with the records once plus the groups, not with
+   * the records once per answer. The second read groups the executed calls by duration, and the
+   * percentiles walk those duration counts in ascending order instead of numbering every call. Each
+   * answers exactly what {@link summary}, {@link toolGroups} (unfiltered, first page of
+   * {@link USAGE_TOP_TOOLS}), a daily grouping of the tool calls, a grouping of the failures by error
+   * code and a nearest-rank percentile over the ordered durations would.
    */
   async function figuresPass(
     owner: string,
     window: Window,
-  ): Promise<{ summary: Summary; top: { rows: UsageToolRow[]; groups: number }; days: DayRow[] }> {
+  ): Promise<{
+    summary: Summary;
+    top: { rows: UsageToolRow[]; groups: number };
+    days: DayRow[];
+    codes: { code: string; errors: number; denials: number }[];
+    latency: { n: number; values: Map<number, number> };
+  }> {
+    // Nearest rank, ceil(q * n), in integer arithmetic over the duration counts in ascending order.
+    const rankHits = USAGE_PERCENTILES.map((q, i) => {
+      const rank = `(total * ${Math.round(q * 100)} + 99) / 100`;
+      return `(CASE WHEN cum >= ${rank} AND cum - c < ${rank} THEN ${2 ** i} ELSE 0 END)`;
+    }).join(' + ');
+    const nulls = (count: number) => Array.from({ length: count }, () => 'NULL').join(', ');
     const { results } = await db
       .prepare(
-        `WITH e AS MATERIALIZED (
-           SELECT action, outcome, at,
-                  CASE WHEN action = '${INVOKE}' THEN ${DIRECT_SQL} ELSE 0 END AS direct,
-                  CASE WHEN action = '${INVOKE}' THEN ${flagSql('$.upstreamError')} ELSE 0 END AS upstream_error,
-                  CASE WHEN action = '${INVOKE}' THEN ${flagSql('$.outcomeUnknown')} ELSE 0 END AS unknown,
-                  CASE WHEN action = 'gateway.approval.decide' THEN ${detailFieldSql('$.decision')} END AS decision,
-                  CASE WHEN action = '${INVOKE}' THEN ${detailFieldSql('$.connectionId')} END AS conn,
-                  CASE WHEN action = '${INVOKE}' THEN ${detailFieldSql('$.tool')} END AS tool
-             FROM audit_events
-            WHERE subject = ? AND at >= ? AND at < ?)
-         SELECT 's' AS kind, action, outcome, decision, NULL AS conn, NULL AS tool, NULL AS d, direct,
-                upstream_error, unknown, COUNT(*) AS n, NULL AS succeeded, NULL AS tool_error, NULL AS failed,
-                NULL AS denied, NULL AS approval_required, NULL AS groups, NULL AS rk
-           FROM e GROUP BY action, outcome, direct, upstream_error, unknown, decision
+        `WITH g AS MATERIALIZED (
+           SELECT action, outcome, direct, upstream_error, unknown, decision, conn, tool, code, d, COUNT(*) AS n
+             FROM (SELECT ${SUMMARY_COLUMNS_SQL},
+                          CASE WHEN action = '${INVOKE}' THEN ${detailFieldSql('$.connectionId')} END AS conn,
+                          CASE WHEN action = '${INVOKE}' THEN ${detailFieldSql('$.tool')} END AS tool,
+                          CASE WHEN outcome IN ('error', 'denied') THEN ${ERROR_CODE_SQL} END AS code,
+                          CASE WHEN action = '${INVOKE}' THEN at / ${DAY_MS} END AS d
+                     FROM audit_events
+                    WHERE subject = ? AND at >= ? AND at < ?)
+            GROUP BY action, outcome, direct, upstream_error, unknown, decision, conn, tool, code, d),
+         a AS MATERIALIZED (
+           SELECT action, outcome, direct, upstream_error, unknown, decision, conn, tool, code, SUM(n) AS n FROM g
+            GROUP BY action, outcome, direct, upstream_error, unknown, decision, conn, tool, code),
+         h AS (
+           SELECT CAST(json_extract(detail, '$.durationMs') AS REAL) AS v, COUNT(*) AS c FROM audit_events
+            WHERE subject = ? AND at >= ? AND at < ? AND action = '${INVOKE}' AND outcome IN ('success', 'error')
+              AND CASE WHEN json_valid(detail) THEN json_type(detail, '$.durationMs') IN ('integer', 'real') ELSE 0 END
+            GROUP BY v)
+         SELECT 's' AS kind, ${summaryJsonSql('n')} AS summary, NULL AS conn, NULL AS tool, NULL AS code, NULL AS d,
+                NULL AS v, NULL AS n, NULL AS direct, NULL AS succeeded, NULL AS tool_error, NULL AS failed,
+                NULL AS denied, NULL AS approval_required, NULL AS errors, NULL AS denials, NULL AS groups,
+                NULL AS rk, NULL AS ranks
+           FROM a
          UNION ALL
-         SELECT 'd', NULL, NULL, NULL, NULL, NULL, at / ${DAY_MS}, NULL, NULL, NULL, COUNT(*),
-                SUM(outcome = 'success'), SUM(outcome = 'error' AND upstream_error = 1),
-                SUM(outcome = 'error' AND upstream_error = 0), SUM(outcome = 'denied'), NULL, NULL, NULL
-           FROM e WHERE action = '${INVOKE}' GROUP BY at / ${DAY_MS}
+         SELECT 'd', NULL, NULL, NULL, NULL, d, NULL, SUM(n), NULL, ${sumN("outcome = 'success'")},
+                ${sumN("outcome = 'error' AND upstream_error = 1")}, ${sumN("outcome = 'error' AND upstream_error = 0")},
+                ${sumN("outcome = 'denied'")}, ${nulls(6)}
+           FROM g WHERE action = '${INVOKE}' GROUP BY d
          UNION ALL
          SELECT * FROM (
-           SELECT 't', NULL, NULL, NULL, conn, tool, NULL, SUM(direct), NULL, NULL, COUNT(*),
-                  SUM(outcome = 'success'), SUM(outcome = 'error' AND upstream_error = 1),
-                  SUM(outcome = 'error' AND upstream_error = 0), SUM(outcome = 'denied'),
-                  SUM(outcome = 'approval_required'), COUNT(*) OVER (),
-                  ROW_NUMBER() OVER (ORDER BY COUNT(*) DESC, conn, tool)
-             FROM e WHERE action = '${INVOKE}'
+           SELECT 't', NULL, conn, tool, NULL, NULL, NULL, SUM(n), SUM(n * direct), ${sumN("outcome = 'success'")},
+                  ${sumN("outcome = 'error' AND upstream_error = 1")}, ${sumN("outcome = 'error' AND upstream_error = 0")},
+                  ${sumN("outcome = 'denied'")}, ${sumN("outcome = 'approval_required'")}, NULL, NULL,
+                  COUNT(*) OVER (), ROW_NUMBER() OVER (ORDER BY SUM(n) DESC, conn, tool), NULL
+             FROM a WHERE action = '${INVOKE}'
             GROUP BY conn, tool
-            ORDER BY COUNT(*) DESC, conn, tool
-            LIMIT ?)`,
+            ORDER BY SUM(n) DESC, conn, tool
+            LIMIT ?)
+         UNION ALL
+         SELECT * FROM (
+           SELECT 'c', NULL, NULL, NULL, code, NULL, NULL, SUM(n), ${nulls(6)}, ${sumN("outcome = 'error'")},
+                  ${sumN("outcome = 'denied'")}, NULL, ROW_NUMBER() OVER (ORDER BY SUM(n) DESC, code), NULL
+             FROM a WHERE code IS NOT NULL
+            GROUP BY code
+            ORDER BY SUM(n) DESC, code
+            LIMIT ?)
+         UNION ALL
+         SELECT 'p', NULL, NULL, NULL, NULL, NULL, v, total, ${nulls(10)}, ${rankHits}
+           FROM (SELECT v, c, SUM(c) OVER (ORDER BY v ROWS UNBOUNDED PRECEDING) AS cum, SUM(c) OVER () AS total
+                   FROM h)
+          WHERE ${rankHits} > 0`,
       )
-      .bind(owner, window.since, window.until, USAGE_TOP_TOOLS)
+      .bind(
+        owner,
+        window.since,
+        window.until,
+        owner,
+        window.since,
+        window.until,
+        USAGE_TOP_TOOLS,
+        USAGE_TOP_ERROR_CODES,
+      )
       .all<PassRow>();
-    const summaryRows: SummaryRow[] = [];
+    let parsedSummary: Summary = parseSummary('{}');
     const tools: PassRow[] = [];
+    const codeRows: PassRow[] = [];
     const days: DayRow[] = [];
+    const values = new Map<number, number>();
+    let executed = 0;
     for (const row of results) {
-      if (row.kind === 's') {
-        summaryRows.push({
-          action: String(row.action),
-          outcome: String(row.outcome),
-          direct: Number(row.direct),
-          upstream_error: Number(row.upstream_error),
-          unknown: Number(row.unknown),
-          decision: row.decision === null ? null : String(row.decision),
-          n: row.n,
-        });
-      } else if (row.kind === 'd') {
+      if (row.kind === 's') parsedSummary = parseSummary(row.summary ?? '{}');
+      else if (row.kind === 'd') {
         days.push({
           d: Number(row.d),
           attempted: row.n,
@@ -541,12 +573,20 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
           failed: row.failed ?? 0,
           denied: row.denied ?? 0,
         });
-      } else tools.push(row);
+      } else if (row.kind === 't') tools.push(row);
+      else if (row.kind === 'c') codeRows.push(row);
+      else {
+        executed = row.n;
+        USAGE_PERCENTILES.forEach((q, i) => {
+          if (((row.ranks ?? 0) & (2 ** i)) !== 0 && typeof row.v === 'number') values.set(q, row.v);
+        });
+      }
     }
     tools.sort((a, b) => (a.rk ?? 0) - (b.rk ?? 0));
+    codeRows.sort((a, b) => (a.rk ?? 0) - (b.rk ?? 0));
     days.sort((a, b) => a.d - b.d);
     return {
-      summary: summarize(summaryRows),
+      summary: parsedSummary,
       top: {
         rows: tools.map((row) =>
           toolRow({
@@ -565,36 +605,9 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
         groups: tools[0]?.groups ?? 0,
       },
       days,
+      codes: codeRows.map((row) => ({ code: String(row.code), errors: row.errors ?? 0, denials: row.denials ?? 0 })),
+      latency: { n: executed, values },
     };
-  }
-
-  async function percentiles(owner: string, window: Window): Promise<{ n: number; values: Map<number, number> }> {
-    const ranks = USAGE_PERCENTILES.map((q) => {
-      const per100 = Math.round(q * 100);
-      return { q, sql: `(n * ${per100} + 99) / 100` };
-    });
-    // Nearest rank, ceil(q * n), in integer arithmetic; one ordered pass over the executed calls.
-    const { results } = await db
-      .prepare(
-        `WITH d AS (
-           SELECT CAST(json_extract(detail, '$.durationMs') AS REAL) AS v FROM audit_events
-            WHERE subject = ? AND at >= ? AND at < ? AND action = '${INVOKE}' AND outcome IN ('success', 'error')
-              AND CASE WHEN json_valid(detail) THEN json_type(detail, '$.durationMs') IN ('integer', 'real') ELSE 0 END),
-         r AS (SELECT v, ROW_NUMBER() OVER (ORDER BY v) AS rn, COUNT(*) OVER () AS n FROM d)
-         SELECT v, rn, n, ${ranks.map((rank, i) => `rn = ${rank.sql} AS r${i}`).join(', ')}
-           FROM r WHERE ${ranks.map((rank) => `rn = ${rank.sql}`).join(' OR ')}`,
-      )
-      .bind(owner, window.since, window.until)
-      .all<Record<string, number>>();
-    const values = new Map<number, number>();
-    let n = 0;
-    for (const row of results) {
-      n = row.n ?? 0;
-      ranks.forEach((rank, i) => {
-        if (row[`r${i}`] === 1 && typeof row.v === 'number') values.set(rank.q, row.v);
-      });
-    }
-    return { n, values };
   }
 
   async function report(owner: string, input: UsageQuery): Promise<UsageReport> {
@@ -603,18 +616,8 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
     const auditReasons: UsageCoverageReason[] = pastRetention(window, retentionDays) ? ['retention'] : [];
     const errorReasons: UsageCoverageReason[] = pastRetention(window, diagnosticRetentionDays) ? ['retention'] : [];
 
-    const { summary: s, top, days: dayRows } = await figuresPass(owner, window);
+    const { summary: s, top, days: dayRows, codes: codeRows, latency } = await figuresPass(owner, window);
 
-    const { results: codeRows } = await db
-      .prepare(
-        `SELECT ${ERROR_CODE_SQL} AS code, SUM(outcome = 'error') AS errors, SUM(outcome = 'denied') AS denials,
-                COUNT(*) AS n
-           FROM audit_events
-          WHERE subject = ? AND at >= ? AND at < ? AND outcome IN ('error', 'denied')
-          GROUP BY code ORDER BY n DESC, code LIMIT ?`,
-      )
-      .bind(owner, window.since, window.until, USAGE_TOP_ERROR_CODES)
-      .all<{ code: string; errors: number; denials: number }>();
     const codes = codeRows.map((row) => ({
       errorCode: neutralizeText(scrubAuditText(row.code)),
       errors: row.errors,
@@ -641,8 +644,6 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
             approvalRequired: s.approvalRequired - listed('approvalRequired'),
           }
         : null;
-
-    const latency = await percentiles(owner, window);
 
     let traces: { total: number; search: number; inspect: number; bytes: number } | null = null;
     if (options.localTraces) {
