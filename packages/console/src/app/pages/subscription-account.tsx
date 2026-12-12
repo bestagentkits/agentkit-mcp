@@ -14,6 +14,7 @@ import {
 import { href } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { accountTitle, deciderBlock, groupsOf, newestObservation } from '../subscriptions.js';
+import { GATEWAY_SOURCE_PROVIDER, GatewaySourcePanel } from './subscription-gateway-source.js';
 import { AccountHistoryPanel } from './subscription-history.js';
 import { bindingTone, ConfirmDestructive, DeciderNotice, QuotaTables } from './subscription-parts.js';
 import { GrantTable } from './subscriptions.js';
@@ -139,6 +140,9 @@ export function SubscriptionAccountPage({ id }: { id: string }) {
                 <Panel title="Quota" id="quota">
                   <QuotaTables usage={usage} now={now} />
                 </Panel>
+                {usage.account.provider === GATEWAY_SOURCE_PROVIDER ? (
+                  <GatewaySourcePanel accountId={usage.account.id} now={now} onChanged={account.reload} />
+                ) : null}
                 <AccountHistoryPanel accountId={id} now={now} />
                 <Panel title="Devices" id="devices">
                   <BindingTable bindings={data.bindings} now={now} onChanged={account.reload} />

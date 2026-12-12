@@ -29,6 +29,7 @@ import {
 import {
   type BindingStatus,
   type ChangeCondition,
+  isReservedDeviceId,
   newSubscriptionId,
   type Page,
   planDeviceLink,
@@ -317,15 +318,16 @@ export async function requestDevicePairing(
   const action = 'device.pair';
   const denied = deviceGate(ctx, principal);
   if (denied || !principal) return refuseGate(ctx, principal, action, denied);
-  const field = !OPAQUE_REF.test(input.deviceId)
-    ? 'deviceId'
-    : !SLUG.test(input.provider)
-      ? 'provider'
-      : !SLUG.test(input.integration)
-        ? 'integration'
-        : input.accountKey !== null && !ACCOUNT_KEY.test(input.accountKey)
-          ? 'accountKey'
-          : null;
+  const field =
+    !OPAQUE_REF.test(input.deviceId) || isReservedDeviceId(input.deviceId)
+      ? 'deviceId'
+      : !SLUG.test(input.provider)
+        ? 'provider'
+        : !SLUG.test(input.integration)
+          ? 'integration'
+          : input.accountKey !== null && !ACCOUNT_KEY.test(input.accountKey)
+            ? 'accountKey'
+            : null;
   if (field) return fail('invalid_request', { field });
   const owner = principal.subject;
   const session = sessionOf(principal) ?? '';

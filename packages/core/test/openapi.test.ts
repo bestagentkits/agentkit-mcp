@@ -184,8 +184,9 @@ describe('OpenAPI contract', () => {
       (op) => / \/subscriptions(\/|$)/.test(op) && !op.includes(' /subscriptions/devices/'),
     );
     // The six tools' REST twins and the follow route, the scheduling twin, plus the owner's
-    // twenty-two decision routes (two of them the scheduling policy, six the quota history).
-    expect(subscriptions.length).toBe(30);
+    // twenty-two decision routes (two of them the scheduling policy, six the quota history) and
+    // the five gateway-source routes.
+    expect(subscriptions.length).toBe(35);
     expect(subscriptions.filter((op) => mounted.has(op))).toEqual([]);
   });
 

@@ -510,6 +510,15 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     expect(() => parseConfig({ ...on, CONSOLE_OAUTH_CLIENT_ID: '' }, { version: '1' })).toThrow(
       'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID',
     );
+    // Gateway-managed OpenCode Go is its own opt-in on top of subscriptions (ADR 0029).
+    expect(parseConfig(on, { version: '1' }).subscriptionsOpenCodeGoGatewayEnabled).toBe(false);
+    expect(
+      parseConfig({ ...on, SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED: 'true' }, { version: '1' })
+        .subscriptionsOpenCodeGoGatewayEnabled,
+    ).toBe(true);
+    expect(() =>
+      parseConfig({ ...base, MODULES: 'gateway', SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED: 'true' }, { version: '1' }),
+    ).toThrow('SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED needs SUBSCRIPTIONS_ENABLED');
   });
 
   it('never accepts subscriptions without the pinned decider client that deciderGate relies on', () => {

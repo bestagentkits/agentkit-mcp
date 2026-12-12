@@ -24,6 +24,7 @@ import {
   listAccounts,
   listBindings,
   listGrants,
+  planDeviceLink,
   readUsage,
   recordSnapshot,
   registerBinding,
@@ -118,6 +119,7 @@ describe('migration 0029_subscriptions', () => {
       'subscription_costs',
       'subscription_device_grants',
       'subscription_execution_grants',
+      'subscription_gateway_credentials',
       'subscription_grants',
       'subscription_history_samples',
       'subscription_history_settings',
@@ -467,6 +469,20 @@ describe('subscription store', () => {
     await expect(createAccount(db, OWNER, { provider: 'codex', alias: 'line\nbreak' }, T0)).rejects.toBeInstanceOf(
       SubscriptionStoreInputError,
     );
+  });
+
+  it('keeps the gw- device id prefix for gateway-managed bindings only', async () => {
+    const db = await freshDb();
+    await expect(registerBinding(db, OWNER, device('gw-sc_source'), T0)).rejects.toBeInstanceOf(
+      SubscriptionStoreInputError,
+    );
+    await expect(planDeviceLink(db, OWNER, device('gw-sc_source'), null, T0)).rejects.toBeInstanceOf(
+      SubscriptionStoreInputError,
+    );
+    expect(await registerBinding(db, OWNER, { ...device('gw-sc_source'), sourceKind: 'gateway' }, T0)).toMatchObject({
+      deviceId: 'gw-sc_source',
+      sourceKind: 'gateway',
+    });
   });
 
   it('generates opaque ids that carry nothing of their inputs', async () => {

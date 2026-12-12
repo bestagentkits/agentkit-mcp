@@ -192,6 +192,15 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/grants\/[^/]+\/revoke$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/clients\/revoke$/, fields: ['clientId'] },
+  // Gateway-managed OpenCode Go (ADR 0029): the key travels once, in the body of create or rotate,
+  // to the route that seals it; it is never returned.
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/subscriptions\/owner\/gateway-sources$/,
+    fields: ['provider', 'accountId', 'apiKey'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/gateway-sources\/[^/]+\/rotate$/, fields: ['apiKey'] },
+  { method: 'POST', path: /^\/api\/v1\/subscriptions\/owner\/gateway-sources\/[^/]+\/(?:refresh|delete)$/, fields: [] },
   // Quota history, alerts and cost (#80): settings, deletion and the owner-entered cost.
   {
     method: 'POST',

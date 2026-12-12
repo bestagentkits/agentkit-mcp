@@ -1304,6 +1304,43 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
+    id: '0035_subscription_gateway_credentials',
+    // Gateway-managed provider credentials for subscription quota (ADR 0029, #79): the owner's
+    // OpenCode Go API key, sealed with the data keyring (`key_id`, `iv`, `ciphertext`, AES-256-GCM
+    // bound to the owner and the row id) and never stored in the clear. `account_id` is the account
+    // the key was stored for, unique per owner, so the source stays listed (and counted) for that
+    // account even after its binding is unlinked. Each row owns one binding
+    // (`binding_id`, source kind `gateway`) that its readings are recorded under. `state` is
+    // `active`, or `deleting` once the owner deleted it: the sealed key is wiped in the same
+    // statement, and a retry finishes the binding cleanup and removes the row. `last_refresh_at`
+    // paces owner-triggered reads. Keyed by owner, written only behind `SUBSCRIPTIONS_ENABLED` (and
+    // created only with `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED`) and never on the scheduled path.
+    // Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_gateway_credentials (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        binding_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        key_id TEXT,
+        iv TEXT,
+        ciphertext TEXT,
+        last_refresh_at INTEGER,
+        last_result TEXT,
+        created_at INTEGER NOT NULL,
+        rotated_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_gateway_credentials_binding
+        ON subscription_gateway_credentials (owner, binding_id)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_gateway_credentials_account
+        ON subscription_gateway_credentials (owner, account_id)`,
+    ],
+  },
+  {
     id: '0036_subscription_scheduling',
     // Advisory scheduling over subscription quota (ADR 0028). A scheduling policy is one row per
     // owner: whether the owner opted in to scheduling recommendations at all and the accounts they

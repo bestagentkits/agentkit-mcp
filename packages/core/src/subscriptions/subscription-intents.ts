@@ -3,6 +3,7 @@ import { OPAQUE_REF, SLUG } from './snapshot.js';
 import {
   GRANT_ACCESS,
   type GrantAccess,
+  isReservedDeviceId,
   listClientGrants,
   newSubscriptionId,
   type SubscriptionGrant,
@@ -202,7 +203,9 @@ export async function createIntent(
   if (input.sessionId !== null && !SESSION_ID.test(input.sessionId)) throw new SubscriptionStoreInputError('sessionId');
   if (!SLUG.test(input.provider)) throw new SubscriptionStoreInputError('provider');
   if (input.accountId !== null && !OPAQUE_REF.test(input.accountId)) throw new SubscriptionStoreInputError('accountId');
-  if (input.deviceId !== null && !OPAQUE_REF.test(input.deviceId)) throw new SubscriptionStoreInputError('deviceId');
+  if (input.deviceId !== null && (!OPAQUE_REF.test(input.deviceId) || isReservedDeviceId(input.deviceId))) {
+    throw new SubscriptionStoreInputError('deviceId');
+  }
   if (input.redirectUri !== null && !validRedirectUri(input.redirectUri, gatewayOrigins)) {
     throw new SubscriptionStoreInputError('redirectUri');
   }

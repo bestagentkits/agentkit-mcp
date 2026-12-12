@@ -759,6 +759,26 @@ history, alerts and cost (#80) are reachable only here, through the same decider
 read scope (`subscriptions:read` or `observability:read`) or MCP tool reads them
 ([ADR 0027 #80 addendum](adr/0027-subscriptions-v1-and-quota-storage.md#addendum-quota-history-alerts-and-privacy-controls-80)).
 
+**Gateway-managed OpenCode Go (#79, off by default).** With
+`SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED` as well, the same decider gate serves
+`/owner/gateway-sources` ([`rest-subscription-gateway-source.ts`](../packages/core/src/modules/gateway/rest-subscription-gateway-source.ts),
+[`gateway-source.ts`](../packages/core/src/subscriptions/gateway-source.ts),
+[ADR 0029](adr/0029-gateway-managed-opencode-go.md)): `POST` stores an OpenCode Go API key for one of
+the owner's `opencode_go` accounts after checking it at OpenCode's fixed usage endpoint,
+`POST /{sourceId}/rotate` replaces it (the binding starts a new generation), `POST /{sourceId}/refresh`
+reads the provider now (at most once per 60 s per source) and `POST /{sourceId}/delete` wipes the key
+and then removes the binding and its readings (`503 cleanup_incomplete` leaves a key-less `deleting`
+row that deleting again finishes, as does a new `POST` for the account). One source per account (`409 source_exists`, also for two
+creates that race); a source stays listed for its account after its `gw-` binding is unlinked, and
+its refresh then answers `409 device_not_linked`. Device pairings and access requests may not use
+the `gw-` device-id prefix. `GET` lists sources and says whether the flag is on; listing and
+deleting work with the flag off, the others answer `404 gateway_source_disabled`. The key is
+write-only: sealed with the data keyring, bound to the owner and the source, never returned, logged
+or audited, and sent nowhere but the fixed URL, never following a redirect (`502 redirect_refused`).
+The provider is read only on these owner requests, never on the scheduled path and never through a
+granted client's `subscription_refresh`. OpenCode's terms forbid making a key available to a third
+party without its written approval, so the flag is for a gateway the subscriber runs for themselves.
+
 ### Approval continuation
 
 A held call reaches the person who decides it through the approval page, `APPROVAL_PAGE_URL`

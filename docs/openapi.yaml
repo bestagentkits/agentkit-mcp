@@ -13803,6 +13803,566 @@ paths:
         - "subscriptions:report"
         - "subscriptions:schedule"
         - "mcp:invoke"
+  /subscriptions/owner/gateway-sources:
+    get:
+      operationId: listOwnerGatewaySources
+      tags:
+        - subscription-owner
+      summary: "The owner's gateway-managed sources, oldest first, never a key"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Answered whenever subscriptions are on, so a stored key can always be found and deleted."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GatewaySourceList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - subscriptions_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
+    post:
+      operationId: createOwnerGatewaySource
+      tags:
+        - subscription-owner
+      summary: "The owner stores an OpenCode Go API key for one of their accounts and takes a first reading"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Needs `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED=true` (off by default; 404 `gateway_source_disabled` otherwise). OpenCode's terms forbid making a key available to a third party without its written approval, so an operator turns it on only for a gateway run by the subscriber or with that approval (ADR 0029). The key is write-only: sealed at rest with the data keyring, bound to the owner and the source, and never returned, logged or audited. It is sent only to the fixed `https://opencode.ai/inference/go/v1/usage`, no redirect is followed (502 `redirect_refused`), and a key OpenCode refuses is never stored (422 `credential_rejected` or `no_subscription`). Reads the provider on this request only (never on the scheduled path) and records the reading as a `subscriptions/v1` snapshot of source kind `gateway`, merged with device readings like any other binding. One source per account and at most 10 per owner. A half-finished deletion of the account's source is finished first (503 `cleanup_incomplete` when it fails again). Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/GatewaySourceCreateRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GatewaySourceReadResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `gateway_source_disabled`, `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - gateway_source_disabled
+            - not_found
+            - subscriptions_disabled
+        "409":
+          description: "Conflict: `conflict`, `limit_reached`, `provider_mismatch`, `source_exists`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+            - limit_reached
+            - provider_mismatch
+            - source_exists
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "422":
+          description: "Unprocessable: `credential_rejected`, `no_subscription`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - credential_rejected
+            - no_subscription
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "502":
+          description: "Upstream or authorization server failure: `provider_rate_limited`, `provider_unavailable`, `redirect_refused`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - provider_rate_limited
+            - provider_unavailable
+            - redirect_refused
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `cleanup_incomplete`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - cleanup_incomplete
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/gateway-sources/{sourceId}/rotate:
+    post:
+      operationId: rotateOwnerGatewaySource
+      tags:
+        - subscription-owner
+      summary: "The owner replaces a source's key; the old key's readings go and a late one is refused"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Needs `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED=true` (off by default; 404 `gateway_source_disabled` otherwise). OpenCode's terms forbid making a key available to a third party without its written approval, so an operator turns it on only for a gateway run by the subscriber or with that approval (ADR 0029). The key is write-only: sealed at rest with the data keyring, bound to the owner and the source, and never returned, logged or audited. It is sent only to the fixed `https://opencode.ai/inference/go/v1/usage`, no redirect is followed (502 `redirect_refused`), and a key OpenCode refuses is never stored (422 `credential_rejected` or `no_subscription`). The binding starts a new generation, so a reading still in flight with the old key is refused. Counts against the `api_mutation` limit and commits with its audit record (503 `audit_unavailable` otherwise, and nothing changes)."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: sourceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/GatewaySourceRotateRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GatewaySourceReadResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `gateway_source_disabled`, `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - gateway_source_disabled
+            - not_found
+            - subscriptions_disabled
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "422":
+          description: "Unprocessable: `credential_rejected`, `no_subscription`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - credential_rejected
+            - no_subscription
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "502":
+          description: "Upstream or authorization server failure: `provider_rate_limited`, `provider_unavailable`, `redirect_refused`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - provider_rate_limited
+            - provider_unavailable
+            - redirect_refused
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/gateway-sources/{sourceId}/refresh:
+    post:
+      operationId: refreshOwnerGatewaySource
+      tags:
+        - subscription-owner
+      summary: "The owner asks the gateway to read the provider now with the stored key"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Needs `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED=true` (off by default; 404 `gateway_source_disabled` otherwise). OpenCode's terms forbid making a key available to a third party without its written approval, so an operator turns it on only for a gateway run by the subscriber or with that approval (ADR 0029). Reads the provider on this request only (never on the scheduled path) and records the reading as a `subscriptions/v1` snapshot of source kind `gateway`, merged with device readings like any other binding. At most once per 60 seconds per source (429 `rate_limited` with `Retry-After`). A provider failure is stored as an `error` report, which keeps the last good figures, and answered as that failure. Counts against the `api_mutation` limit; recorded best effort."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: sourceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/GatewaySourceEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GatewaySourceReadResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `gateway_source_disabled`, `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - gateway_source_disabled
+            - not_found
+            - subscriptions_disabled
+        "409":
+          description: "Conflict: `device_not_linked`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_not_linked
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "422":
+          description: "Unprocessable: `credential_rejected`, `no_subscription`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - credential_rejected
+            - no_subscription
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "502":
+          description: "Upstream or authorization server failure: `provider_rate_limited`, `provider_unavailable`, `redirect_refused`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - provider_rate_limited
+            - provider_unavailable
+            - redirect_refused
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /subscriptions/owner/gateway-sources/{sourceId}/delete:
+    post:
+      operationId: deleteOwnerGatewaySource
+      tags:
+        - subscription-owner
+      summary: "The owner deletes a source: the sealed key is wiped, then its binding and readings go"
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). The owner's own data: no grant is needed or consulted, and a client's grant never widens it. Answered whenever subscriptions are on, whatever the feature flag says. Wiping the key commits with its audit record; when the cleanup after it fails, 503 `cleanup_incomplete` says so, the source lists as `deleting` (holding no key) and deleting again finishes it. OpenCode documents no key revocation API (`providerRevoked` is false): revoke the key in the OpenCode console. Counts against the `api_mutation` limit."
+      security:
+        - bearerAuth:
+            - "subscriptions:manage"
+      parameters:
+        - name: sourceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/GatewaySourceEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GatewaySourceDeleteResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `subscriptions_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - subscriptions_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `cleanup_incomplete`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - cleanup_incomplete
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "subscriptions:manage"
+      x-forbidden-scopes:
+        - "subscriptions:read"
+        - "subscriptions:refresh"
+        - "subscriptions:diagnose"
+        - "subscriptions:report"
+        - "subscriptions:schedule"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -13898,12 +14458,14 @@ components:
         - blocked_destination
         - cancelled
         - challenge_failed
+        - cleanup_incomplete
         - client_registration_failed
         - client_required
         - clock_skew
         - conflict
         - connection_disabled
         - consent_mismatch
+        - credential_rejected
         - device_grant_inactive
         - device_not_linked
         - disconnect_incomplete
@@ -13915,6 +14477,7 @@ components:
         - fingerprint_required
         - forbidden_host
         - forbidden_origin
+        - gateway_source_disabled
         - gateway_unavailable
         - generation_mismatch
         - idempotency_conflict
@@ -13947,6 +14510,7 @@ components:
         - limit_reached
         - mismatch
         - name_taken
+        - no_subscription
         - not_approved
         - not_found
         - not_oauth
@@ -13956,7 +14520,10 @@ components:
         - principal_not_allowed
         - protocol_error
         - provider_mismatch
+        - provider_rate_limited
+        - provider_unavailable
         - rate_limited
+        - redirect_refused
         - refresh_unavailable
         - registry_unavailable
         - release_unusable
@@ -13969,6 +14536,7 @@ components:
         - share_unavailable
         - skill_library_unavailable
         - snapshot_too_old
+        - source_exists
         - source_mismatch
         - stale_snapshot
         - storage_unavailable
@@ -23930,6 +24498,205 @@ components:
       required:
         - deleted
       additionalProperties: false
+    GatewaySourceList:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          description: "Whether this instance may create, rotate and refresh sources (SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED)"
+        sources:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              provider:
+                type: string
+                enum:
+                  - opencode_go
+              bindingId:
+                type: string
+                description: "The binding its readings are recorded under (source kind `gateway`)"
+              accountId:
+                type: string
+                description: "The account the key was stored for; it stays the same when the binding is unlinked, so the source stays listed and deletable"
+              bindingStatus:
+                anyOf:
+                  - type: string
+                    enum:
+                      - pending
+                      - linked
+                      - unlinked
+                  - type: "null"
+                description: "`linked` while readings are recorded for `accountId`; otherwise a refresh answers `device_not_linked`"
+              state:
+                type: string
+                enum:
+                  - active
+                  - deleting
+                description: "`deleting`: the key is already wiped but its cleanup did not finish; delete again to finish it"
+              lastRefreshAt:
+                anyOf:
+                  - type: string
+                    description: "RFC 3339 UTC timestamp"
+                  - type: "null"
+              lastResult:
+                anyOf:
+                  - type: string
+                    enum:
+                      - ok
+                      - credential_rejected
+                      - no_subscription
+                      - redirect_refused
+                      - provider_rate_limited
+                      - provider_unavailable
+                      - not_linked
+                      - conflict
+                  - type: "null"
+                description: "The outcome of the last provider read"
+              createdAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+              rotatedAt:
+                anyOf:
+                  - type: string
+                    description: "RFC 3339 UTC timestamp"
+                  - type: "null"
+              updatedAt:
+                type: string
+                description: "RFC 3339 UTC timestamp"
+            required:
+              - id
+              - provider
+              - bindingId
+              - accountId
+              - bindingStatus
+              - state
+              - lastRefreshAt
+              - lastResult
+              - createdAt
+              - rotatedAt
+              - updatedAt
+            additionalProperties: false
+            description: "A gateway-managed source: never its key"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last one"
+      required:
+        - enabled
+        - sources
+        - nextOffset
+      additionalProperties: false
+    GatewaySourceReadResult:
+      type: object
+      properties:
+        source:
+          type: object
+          properties:
+            id:
+              type: string
+            provider:
+              type: string
+              enum:
+                - opencode_go
+            bindingId:
+              type: string
+              description: "The binding its readings are recorded under (source kind `gateway`)"
+            accountId:
+              type: string
+              description: "The account the key was stored for; it stays the same when the binding is unlinked, so the source stays listed and deletable"
+            bindingStatus:
+              anyOf:
+                - type: string
+                  enum:
+                    - pending
+                    - linked
+                    - unlinked
+                - type: "null"
+              description: "`linked` while readings are recorded for `accountId`; otherwise a refresh answers `device_not_linked`"
+            state:
+              type: string
+              enum:
+                - active
+                - deleting
+              description: "`deleting`: the key is already wiped but its cleanup did not finish; delete again to finish it"
+            lastRefreshAt:
+              anyOf:
+                - type: string
+                  description: "RFC 3339 UTC timestamp"
+                - type: "null"
+            lastResult:
+              anyOf:
+                - type: string
+                  enum:
+                    - ok
+                    - credential_rejected
+                    - no_subscription
+                    - redirect_refused
+                    - provider_rate_limited
+                    - provider_unavailable
+                    - not_linked
+                    - conflict
+                - type: "null"
+              description: "The outcome of the last provider read"
+            createdAt:
+              type: string
+              description: "RFC 3339 UTC timestamp"
+            rotatedAt:
+              anyOf:
+                - type: string
+                  description: "RFC 3339 UTC timestamp"
+                - type: "null"
+            updatedAt:
+              type: string
+              description: "RFC 3339 UTC timestamp"
+          required:
+            - id
+            - provider
+            - bindingId
+            - accountId
+            - bindingStatus
+            - state
+            - lastRefreshAt
+            - lastResult
+            - createdAt
+            - rotatedAt
+            - updatedAt
+          additionalProperties: false
+          description: "A gateway-managed source: never its key"
+        result:
+          type: string
+          enum:
+            - ok
+            - credential_rejected
+            - no_subscription
+            - redirect_refused
+            - provider_rate_limited
+            - provider_unavailable
+            - not_linked
+            - conflict
+          description: "`ok` when the reading was stored, else why it was not"
+      required:
+        - source
+        - result
+      additionalProperties: false
+    GatewaySourceDeleteResult:
+      type: object
+      properties:
+        deleted:
+          type: boolean
+          const: true
+        providerRevoked:
+          type: boolean
+          const: false
+          description: "OpenCode documents no key revocation API: revoke the key in the OpenCode console yourself"
+      required:
+        - deleted
+        - providerRevoked
+      additionalProperties: false
     SubscriptionSchedule:
       type: object
       properties:
@@ -26092,6 +26859,46 @@ components:
         - clientId
       additionalProperties: false
     OwnerEmptyRequest:
+      type: object
+      properties: {}
+      additionalProperties: false
+    GatewaySourceCreateRequest:
+      type: object
+      properties:
+        provider:
+          type: string
+          enum:
+            - opencode_go
+        accountId:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: "One of the owner's accounts of this provider; readings are recorded for it"
+        apiKey:
+          type: string
+          minLength: 16
+          maxLength: 512
+          pattern: "^[\\x21-\\x7e]+$"
+          description: "The OpenCode Go API key (from the OpenCode console). Write-only: sealed at rest and never returned, logged or audited"
+          writeOnly: true
+      required:
+        - provider
+        - accountId
+        - apiKey
+      additionalProperties: false
+    GatewaySourceRotateRequest:
+      type: object
+      properties:
+        apiKey:
+          type: string
+          minLength: 16
+          maxLength: 512
+          pattern: "^[\\x21-\\x7e]+$"
+          description: "The OpenCode Go API key (from the OpenCode console). Write-only: sealed at rest and never returned, logged or audited"
+          writeOnly: true
+      required:
+        - apiKey
+      additionalProperties: false
+    GatewaySourceEmptyRequest:
       type: object
       properties: {}
       additionalProperties: false

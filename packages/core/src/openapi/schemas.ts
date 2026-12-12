@@ -199,6 +199,15 @@ export const API_ERROR_CODES = [
     'stale_snapshot',
     'generation_mismatch',
     'conflict',
+    // Gateway-managed subscription sources (SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED).
+    'gateway_source_disabled',
+    'source_exists',
+    'cleanup_incomplete',
+    'credential_rejected',
+    'no_subscription',
+    'redirect_refused',
+    'provider_rate_limited',
+    'provider_unavailable',
   ]),
 ].sort();
 
