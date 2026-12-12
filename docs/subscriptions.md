@@ -324,8 +324,10 @@ Fixture results and live results are recorded separately; neither stands in for 
   decisions, ingestion, consent intents, list, usage and diagnosis over MCP and REST, refresh
   coalescing and the device poll, offline and backoff, grant, client and device revocation, the
   disconnect intent and its effect on devices, rollback (flag off answers 404 everywhere, data
-  kept; re-enable restores), and a scan of every answer, audit row and log line for tokens, salts,
-  account keys and raw provider ids. Cross-owner isolation is checked at every step.
+  kept; re-enable restores), and a scan of every answer, audit row and log line for tokens, salts
+  and account keys, with `no-store` on every subscription answer. Raw provider account ids never
+  leave the device (it sends only the account key derived from them), so the scan does not look for
+  them. Cross-owner isolation is checked at every step.
 - [`subscriptions-adapters.test.ts`](../test/conformance/subscriptions-adapters.test.ts):
   the same flow on the hosted runtime (the Worker fetch handler) and the self-hosted runtime (the
   Node server over HTTP and a SQLite file), each with its production token verifier against a

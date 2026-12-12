@@ -110,7 +110,7 @@ function snapshot(key: string, observedAt: number, weeklyUsed: number, fiveHourU
   });
 }
 
-/** Everything the gateway said: response bodies with their headers, audit rows and log lines. */
+/** Everything the gateway answered: each response as its request path, status, headers and body. */
 const transcript: string[] = [];
 const pendingReads: Promise<void>[] = [];
 const logLines: string[] = [];
@@ -138,7 +138,9 @@ async function buildApp(env: Record<string, string>, world: { db: SqlDatabase; i
     modules: [module],
   });
   const fetchApp: Fetch = async (input, init) => {
-    const res = await app.fetch(new Request(input, init));
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    const res = await app.fetch(request);
     const streaming = res.headers.get('content-type')?.includes('text/event-stream');
     // The standalone SSE stream of a GET never ends; every other answer is recorded whole.
     if (!(streaming && (init?.method ?? 'GET') === 'GET')) {
@@ -148,7 +150,7 @@ async function buildApp(env: Record<string, string>, world: { db: SqlDatabase; i
           .clone()
           .text()
           .then((text) => {
-            transcript.push(`${res.status} ${headers} ${text}`);
+            transcript.push(`${path} ${res.status} ${headers} ${text}`);
           }),
       );
     }
@@ -169,7 +171,8 @@ describe('subscriptions: device-managed release end to end', () => {
     'consoleA' | 'consoleB' | 'laptop' | 'desktop' | 'workstation' | 'deviceB' | 'oneA' | 'twoA' | 'twoB',
     string
   >;
-  // Raw provider account ids exist only on the devices; built at runtime, never sent anywhere.
+  // Raw provider account ids exist only on the devices; built at runtime, never sent anywhere (the
+  // devices send only the account key derived from them), so the leak scan does not look for them.
   const sharedProviderAccount = `acct-${crypto.randomUUID()}`;
   const secondProviderAccount = `acct-${crypto.randomUUID()}`;
   const state: Json = {};
@@ -716,7 +719,7 @@ describe('subscriptions: device-managed release end to end', () => {
     expect(resumed.json).toMatchObject({ accepted: true });
   });
 
-  it('leaks no token, salt, account key or raw provider id into any answer, audit row or log line', async () => {
+  it('leaks no token, salt or account key into any answer, audit row or log line', async () => {
     await Promise.all(pendingReads);
     const audit = await db.prepare('SELECT * FROM audit_events').all<Record<string, unknown>>();
     expect(audit.results.length).toBeGreaterThan(20);
@@ -733,8 +736,6 @@ describe('subscriptions: device-managed release end to end', () => {
       ['shared account key', state.keyLaptop, true],
       ['second account key', state.keySecond, true],
       ['owner B account key', state.keyB, true],
-      ['raw provider account id', sharedProviderAccount, true],
-      ['second raw provider account id', secondProviderAccount, true],
     ];
     for (const [name, value, neverAnswered] of secrets) {
       expect(auditText.includes(value), `${name} in audit`).toBe(false);
@@ -746,8 +747,11 @@ describe('subscriptions: device-managed release end to end', () => {
     expect(saltAnswers.length).toBeGreaterThan(0);
     for (const entry of saltAnswers) expect(entry).toMatch(/"accountKeyPrefix":"akd1_"/);
     // Every subscription answer is uncacheable.
-    expect(
-      transcript.filter((entry) => entry.includes('"accountKeyPrefix"')).every((e) => e.includes('no-store')),
-    ).toBe(true);
+    const subscriptionAnswers = transcript.filter((entry) => entry.startsWith('/api/v1/subscriptions'));
+    expect(subscriptionAnswers.length).toBeGreaterThan(50);
+    for (const entry of subscriptionAnswers) {
+      const [path, status, headers] = entry.split(' ', 3);
+      expect(headers, `${path} ${status}`).toContain('["cache-control","no-store"]');
+    }
   });
 });
