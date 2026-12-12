@@ -6,6 +6,7 @@
 import type * as z from 'zod/v4';
 import type { CapabilitiesDocument } from '../capabilities.js';
 import type * as DS from '../modules/gateway/rest-subscription-devices.js';
+import type * as H from '../modules/gateway/rest-subscription-history.js';
 import type * as O from '../modules/gateway/rest-subscription-owner.js';
 import type * as SS from '../modules/gateway/subscription-surface.js';
 import type {
@@ -114,6 +115,14 @@ export type OwnerRefreshResult = z.infer<typeof O.OwnerRefreshResult>;
 export type OwnerGrantRevokeResult = z.infer<typeof O.OwnerGrantRevokeResult>;
 export type OwnerClientRevokeResult = z.infer<typeof O.OwnerClientRevokeResult>;
 export type OwnerAccountDeleteResult = z.infer<typeof O.OwnerAccountDeleteResult>;
+export type OwnerHistorySettings = z.infer<typeof H.HistorySettingsView>;
+export type OwnerHistorySettingsChange = z.input<typeof H.OwnerHistorySettingsBody>;
+export type OwnerAccountHistory = z.infer<typeof H.OwnerAccountHistoryView>;
+export type OwnerHistoryDeleteResult = z.infer<typeof H.OwnerHistoryDeleteResult>;
+export type OwnerCostChange = z.input<typeof H.OwnerCostBody>;
+export type OwnerCostResult = z.infer<typeof H.OwnerCostResult>;
+export type OwnerAlertList = z.infer<typeof H.OwnerAlertList>;
+export type QuotaAlertView = z.infer<typeof H.QuotaAlertView>;
 export type DeviceGrantView = z.infer<typeof S.DeviceGrantView>;
 export type DeviceGrantList = z.infer<typeof S.DeviceGrantList>;
 export type DevicePairingDecision = z.input<typeof DS.DevicePairingDecisionBody>;

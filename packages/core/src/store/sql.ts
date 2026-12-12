@@ -1231,6 +1231,78 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0034_subscription_history',
+    // Opt-in quota history, quota alerts and owner-entered subscription cost (ADR 0027, #80). One
+    // settings row per owner (absent means history and alerts off); history samples keep only the
+    // allowlisted window fields of a stored snapshot, per pool window, in 15-minute buckets and per
+    // reset period, never a binding, device, integration, identity digest or exact observation time;
+    // alerts are one row per condition fingerprint (open or resolved, with recovery); costs are what
+    // the owner says they pay, kept apart from provider-reported figures. Keyed by owner, written only
+    // behind `SUBSCRIPTIONS_ENABLED`, on snapshot submission and owner calls, never on the scheduled
+    // path; retention is pruned on those writes, and alert reads evaluate at most once a minute per
+    // owner (`alerts_evaluated_at`). Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_history_settings (
+        owner TEXT NOT NULL PRIMARY KEY,
+        id TEXT NOT NULL,
+        history_enabled INTEGER NOT NULL DEFAULT 0,
+        alerts_enabled INTEGER NOT NULL DEFAULT 0,
+        retention_days INTEGER NOT NULL,
+        low_quota_percent INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        alerts_evaluated_at INTEGER
+      )`,
+      `CREATE TABLE IF NOT EXISTS subscription_history_samples (
+        owner TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        quota_group TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        duration_seconds INTEGER NOT NULL,
+        period_reset_at INTEGER NOT NULL,
+        bucket_at INTEGER NOT NULL,
+        used_percent REAL,
+        remaining_percent REAL,
+        status TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        PRIMARY KEY (owner, account_id, workspace, quota_group, kind, duration_seconds, bucket_at, period_reset_at)
+      )`,
+      `CREATE INDEX IF NOT EXISTS subscription_history_samples_bucket
+        ON subscription_history_samples (owner, bucket_at)`,
+      `CREATE INDEX IF NOT EXISTS subscription_history_samples_account
+        ON subscription_history_samples (owner, account_id, bucket_at)`,
+      `CREATE TABLE IF NOT EXISTS subscription_alerts (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        account_id TEXT,
+        binding_id TEXT,
+        detail TEXT NOT NULL,
+        status TEXT NOT NULL,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        resolved_at INTEGER,
+        resolution TEXT,
+        reopen_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (owner, id),
+        UNIQUE (owner, fingerprint)
+      )`,
+      'CREATE INDEX IF NOT EXISTS subscription_alerts_status ON subscription_alerts (owner, status, last_seen_at)',
+      `CREATE TABLE IF NOT EXISTS subscription_costs (
+        owner TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        amount REAL NOT NULL,
+        currency TEXT NOT NULL,
+        period TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, account_id)
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

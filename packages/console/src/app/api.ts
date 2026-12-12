@@ -68,6 +68,12 @@ export interface Endpoints {
   'POST /subscriptions/owner/bindings/{bindingId}/unlink': T.OwnerBindingEnvelope;
   'POST /subscriptions/owner/grants/{grantId}/revoke': T.OwnerGrantRevokeResult;
   'POST /subscriptions/owner/clients/revoke': T.OwnerClientRevokeResult;
+  'GET /subscriptions/owner/history/settings': T.OwnerHistorySettings;
+  'POST /subscriptions/owner/history/settings': T.OwnerHistorySettings;
+  'POST /subscriptions/owner/history/delete': T.OwnerHistoryDeleteResult;
+  'GET /subscriptions/owner/accounts/{accountId}/history': T.OwnerAccountHistory;
+  'POST /subscriptions/owner/accounts/{accountId}/cost': T.OwnerCostResult;
+  'GET /subscriptions/owner/alerts': T.OwnerAlertList;
   'GET /subscriptions/devices/pairings': T.DeviceGrantList;
   'GET /subscriptions/devices/pairings/{id}': T.DeviceGrantView;
   'POST /subscriptions/devices/pairings/{id}/decision': T.DeviceGrantView;
@@ -138,6 +144,12 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /subscriptions/owner/bindings/{bindingId}/unlink',
   'POST /subscriptions/owner/grants/{grantId}/revoke',
   'POST /subscriptions/owner/clients/revoke',
+  'GET /subscriptions/owner/history/settings',
+  'POST /subscriptions/owner/history/settings',
+  'POST /subscriptions/owner/history/delete',
+  'GET /subscriptions/owner/accounts/{accountId}/history',
+  'POST /subscriptions/owner/accounts/{accountId}/cost',
+  'GET /subscriptions/owner/alerts',
   'GET /subscriptions/devices/pairings',
   'GET /subscriptions/devices/pairings/{id}',
   'POST /subscriptions/devices/pairings/{id}/decision',

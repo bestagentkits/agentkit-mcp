@@ -1286,3 +1286,17 @@ button.danger:hover:not(:disabled) {
     animation: none !important;
   }
 }
+
+/* Quota history: one small line per window, the figures beside it in text. */
+.history-series {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: var(--ak-space-3);
+}
+
+.sparkline {
+  vertical-align: middle;
+  color: var(--ak-color-accent);
+}
