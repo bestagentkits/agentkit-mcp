@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { hasScope, SCOPES } from '../src/auth/scopes.js';
-import { CapabilitiesDocument, describeCapabilities, SKILLS_EXTENSION_ID } from '../src/capabilities.js';
+import { CapabilitiesDocument, describeCapabilities, moduleTools, SKILLS_EXTENSION_ID } from '../src/capabilities.js';
 import { parseConfig } from '../src/config.js';
 import { resolveRuntime } from '../src/http-app.js';
 import { ACCOUNT_TOOL_NAMES, ACCOUNT_TOOL_SCOPES, createAccountModule } from '../src/modules/account/index.js';
@@ -15,11 +15,12 @@ import {
   createContributorModule,
 } from '../src/modules/contributor/index.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
-import type { GatewayModule } from '../src/modules/module.js';
+import { enforcedScopes, type GatewayModule } from '../src/modules/module.js';
 import { EXTENSION_REGISTRY } from '../src/protocol/extensions.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '../src/tools/diagnostics-tools.js';
-import { KEYRING } from './gateway/gateway-harness.js';
+import { r2Fixture } from './artifacts/artifact-fixtures.js';
+import { KEYRING, SUBSCRIPTIONS_ON } from './gateway/gateway-harness.js';
 import { connectClient, createTestApp, ISSUER, RESOURCE } from './helpers.js';
 
 const URL_CAPABILITIES = 'https://gw.test/api/v1/capabilities';
@@ -442,6 +443,83 @@ describe('capability registry', () => {
       { name: 'wide_any', module: 'wide', scopes: [], scopesAnyOf: [['probe:s3'], ['probe:s4'], ['probe:s5']] },
       { name: 'wide_three', module: 'wide', scopes: many },
     ]);
+  });
+
+  it('refuses a module enforcing too many scopes to probe before probing it', () => {
+    const many = Array.from({ length: 32 }, (_, index) => `probe:s${index}`);
+    let probes = 0;
+    const huge: GatewayModule = {
+      id: 'huge',
+      description: 'huge module',
+      scopes: many as never,
+      available: () => ({ ok: true }),
+      registerTools() {
+        probes += 1;
+      },
+    };
+    const config = parseConfig(
+      { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, DEPLOY_ENV: 'test', MODULES: 'huge' },
+      { version: '1.2.3' },
+    );
+    const original = console.error;
+    console.error = () => undefined;
+    try {
+      const { services, capabilities } = resolveRuntime({ config, skills: undefined as never, modules: [huge] });
+      expect(() => moduleTools(huge, services)).toThrow(/32 scopes needs 530 probes, more than 512/);
+      expect(capabilities.modules.find((entry) => entry.id === 'huge')?.status).toContain('could not be listed');
+    } finally {
+      console.error = original;
+    }
+    expect(probes).toBe(0);
+  });
+
+  it('lists the same gateway tools with the reduced probe as with every subset, with every gateway scope on', () => {
+    const gateway = createGatewayModule();
+    const config = parseConfig(
+      {
+        MCP_RESOURCE_URL: RESOURCE,
+        OAUTH_ISSUER: ISSUER,
+        DEPLOY_ENV: 'test',
+        MODULES: 'gateway',
+        ...SUBSCRIPTIONS_ON,
+        SUBSCRIPTION_SCHEDULING_ENABLED: 'true',
+        OBSERVABILITY_ENABLED: 'true',
+        OBSERVABILITY_OPERATOR_SUBJECTS: 'operator-1',
+        EMA_ENABLED: 'true',
+        EMA_ADMIN_SUBJECTS: 'admin-1',
+        MCP_TASKS_ENABLED: 'true',
+        ARTIFACTS_ENABLED: 'true',
+        MCP_FILE_TRANSFER_ENABLED: 'true',
+        MCP_APPS_ENABLED: 'true',
+      },
+      { version: '1.2.3' },
+    );
+    const { services } = resolveRuntime({
+      config,
+      skills: undefined as never,
+      db: openNodeSqlite(),
+      artifactStorage: r2Fixture().storage,
+      modules: [gateway],
+    });
+    const scopes = enforcedScopes(gateway, config);
+    // Every scope the gateway can enforce, so the reduced probe (more than eight) is the one in use.
+    expect(scopes).toEqual(gateway.scopes);
+    expect(scopes).toHaveLength(12);
+    const reduced = moduleTools(gateway, services);
+    const names = reduced.map((tool) => tool.name);
+    // Each flag's tools are listed, so the comparison covers them all.
+    for (const name of [
+      'observability_tenant_get_overview',
+      'observability_operator_get_overview',
+      'subscription_schedule',
+      'mcp_refresh_catalog',
+      'artifact_upload',
+    ]) {
+      expect(names).toContain(name);
+    }
+    expect(reduced).toEqual(moduleTools(gateway, services, { exhaustive: true }));
+    // No tool falls back to needing every enforced scope (a requirement the reduced probe cannot see).
+    expect(reduced.filter((tool) => tool.scopes.length === scopes.length)).toEqual([]);
   });
 
   it('lists a module whose tool registration fails without its tools instead of failing the app', async () => {
