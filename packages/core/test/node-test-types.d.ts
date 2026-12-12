@@ -14,6 +14,11 @@ declare module 'node:fs' {
 
 declare module 'node:url' {
   export function fileURLToPath(url: URL | string): string;
+  export function pathToFileURL(path: string): URL;
+}
+
+declare module 'node:module' {
+  export function createRequire(path: string): { resolve(id: string): string };
 }
 
 declare const process: {

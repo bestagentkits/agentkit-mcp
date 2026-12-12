@@ -169,6 +169,7 @@ export async function createGatewayHarness(
       | 'consoleAssets'
       | 'consoleNow'
       | 'consoleFetch'
+      | 'trackWork'
     > & {
       wrapDb?: (db: SqlDatabase) => SqlDatabase;
       intercept?: (request: Request) => Response | undefined | Promise<Response | undefined>;
@@ -191,6 +192,7 @@ export async function createGatewayHarness(
     consoleAssets,
     consoleNow,
     consoleFetch,
+    trackWork,
     wrapVerifier,
     extraModules = [],
     ...upstreamOptions
@@ -205,7 +207,9 @@ export async function createGatewayHarness(
     | 'consoleAssets'
     | 'consoleNow'
     | 'consoleFetch'
+    | 'trackWork'
   > = {
+    ...(trackWork ? { trackWork } : {}),
     ...(consoleAssets ? { consoleAssets } : {}),
     ...(consoleNow ? { consoleNow } : {}),
     ...(consoleFetch ? { consoleFetch } : {}),
