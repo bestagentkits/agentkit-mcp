@@ -62,7 +62,9 @@ function check(value: string, pattern: RegExp, field: string): string {
 }
 
 /** A gateway-assigned id: a short kind prefix and 128 random bits, base64url. Carries nothing else. */
-export function newSubscriptionId(prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si' | 'sd' | 'sr' | 'ss' | 'sh' | 'sl'): string {
+export function newSubscriptionId(
+  prefix: 'sa' | 'sb' | 'sp' | 'sg' | 'si' | 'sd' | 'sr' | 'ss' | 'sx' | 'sh' | 'sl',
+): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   const encoded = btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, '-')
@@ -1206,8 +1208,9 @@ export async function listGrantedAccounts(
 }
 
 /**
- * Revoke every active grant the owner gave `clientId`, on every account and in every session: the
- * client loses all subscription access at once. Other clients' grants stay. Returns how many were revoked.
+ * Revoke every active grant the owner gave `clientId`, on every account and in every session, and
+ * its device execution grants in the same batch: the client loses all subscription access at once.
+ * Other clients' grants stay. Returns how many access grants were revoked.
  */
 export async function revokeClientGrants(
   db: SqlDatabase,
@@ -1224,15 +1227,22 @@ export async function revokeClientGrants(
           'UPDATE subscription_grants SET revoked_at = ? WHERE owner = ? AND client_id = ? AND revoked_at IS NULL',
         )
         .bind(now, owner, client),
+      db
+        .prepare(
+          `UPDATE subscription_execution_grants SET revoked_at = ?
+           WHERE owner = ? AND client_id = ? AND revoked_at IS NULL`,
+        )
+        .bind(now, owner, client),
     ],
     {
       detail: { clientId: client },
       guard: {
-        sql: 'EXISTS (SELECT 1 FROM subscription_grants WHERE owner = ? AND client_id = ? AND revoked_at IS NULL)',
-        params: [owner, client],
+        sql: `EXISTS (SELECT 1 FROM subscription_grants WHERE owner = ? AND client_id = ? AND revoked_at IS NULL)
+          OR EXISTS (SELECT 1 FROM subscription_execution_grants WHERE owner = ? AND client_id = ? AND revoked_at IS NULL)`,
+        params: [owner, client, owner, client],
       },
       before: true,
-      applied: (batch) => batchChanges(batch[0]) > 0,
+      applied: (batch) => batchChanges(batch[0]) > 0 || batchChanges(batch[1]) > 0,
     },
   );
   return batchChanges(result);
@@ -1241,10 +1251,10 @@ export async function revokeClientGrants(
 /**
  * Delete one of the owner's accounts in one batch: every binding linked to it is unlinked (its
  * generation grows, so a late write is refused, and it stays unlinked until the owner links it
- * again), its window samples and pools go, every grant on it is revoked (the rows stay with their
- * revocation time), pending consent intents that name it are denied, and its quota history, alerts
- * and owner-entered cost are deleted. False when the account is not the owner's. Nine statements,
- * a constant number of bound values.
+ * again), its window samples and pools go, every grant on it, device execution grants included, is
+ * revoked (the rows stay with their revocation time), pending consent intents that name it are
+ * denied, and its quota history, alerts and owner-entered cost are deleted. False when the account
+ * is not the owner's. Ten statements, a constant number of bound values.
  */
 export async function deleteAccount(
   db: SqlDatabase,
@@ -1253,53 +1263,62 @@ export async function deleteAccount(
   now: number,
   commit: ChangeCommit = plainCommit(db),
 ): Promise<boolean> {
-  const results = await commit(
-    [
-      db
-        .prepare(
-          `DELETE FROM subscription_window_samples WHERE owner = ? AND pool_id IN (
-             SELECT p.id FROM subscription_pools p WHERE p.owner = ? AND p.account_id = ?)`,
-        )
-        .bind(owner, owner, accountId),
-      db.prepare('DELETE FROM subscription_pools WHERE owner = ? AND account_id = ?').bind(owner, accountId),
-      db
-        .prepare(
-          `UPDATE subscription_bindings SET account_id = NULL, status = 'unlinked', generation = generation + 1,
-             last_status = NULL, last_observed_at = NULL, last_received_at = NULL, plan_observed_at = NULL,
-             last_write = NULL, updated_at = ?
-           WHERE owner = ? AND account_id = ?`,
-        )
-        .bind(now, owner, accountId),
-      db
-        .prepare(
-          'UPDATE subscription_grants SET revoked_at = ? WHERE owner = ? AND account_id = ? AND revoked_at IS NULL',
-        )
-        .bind(now, owner, accountId),
-      db
-        .prepare(
-          `UPDATE subscription_intents SET status = 'denied', decided_at = ?
-           WHERE owner = ? AND account_id = ? AND status = 'pending'`,
-        )
-        .bind(now, owner, accountId),
-      db.prepare('DELETE FROM subscription_accounts WHERE owner = ? AND id = ?').bind(owner, accountId),
-      // The account's quota history, alerts and owner-entered cost go with it (#80).
-      db.prepare('DELETE FROM subscription_history_samples WHERE owner = ? AND account_id = ?').bind(owner, accountId),
-      db.prepare('DELETE FROM subscription_alerts WHERE owner = ? AND account_id = ?').bind(owner, accountId),
-      db.prepare('DELETE FROM subscription_costs WHERE owner = ? AND account_id = ?').bind(owner, accountId),
-    ],
-    {
-      detail: { accountId },
-      // Evidence first, written only while the account exists: the deletion that follows in the same
-      // batch is then exactly the change it records.
-      guard: {
-        sql: 'EXISTS (SELECT 1 FROM subscription_accounts WHERE owner = ? AND id = ?)',
-        params: [owner, accountId],
-      },
-      before: true,
-      applied: (batch) => batchChanges(batch[5]) > 0,
+  const removeAccount = db
+    .prepare('DELETE FROM subscription_accounts WHERE owner = ? AND id = ?')
+    .bind(owner, accountId);
+  const statements = [
+    db
+      .prepare(
+        `DELETE FROM subscription_window_samples WHERE owner = ? AND pool_id IN (
+           SELECT p.id FROM subscription_pools p WHERE p.owner = ? AND p.account_id = ?)`,
+      )
+      .bind(owner, owner, accountId),
+    db.prepare('DELETE FROM subscription_pools WHERE owner = ? AND account_id = ?').bind(owner, accountId),
+    db
+      .prepare(
+        `UPDATE subscription_bindings SET account_id = NULL, status = 'unlinked', generation = generation + 1,
+           last_status = NULL, last_observed_at = NULL, last_received_at = NULL, plan_observed_at = NULL,
+           last_write = NULL, updated_at = ?
+         WHERE owner = ? AND account_id = ?`,
+      )
+      .bind(now, owner, accountId),
+    db
+      .prepare(
+        'UPDATE subscription_grants SET revoked_at = ? WHERE owner = ? AND account_id = ? AND revoked_at IS NULL',
+      )
+      .bind(now, owner, accountId),
+    db
+      .prepare(
+        `UPDATE subscription_execution_grants SET revoked_at = ?
+         WHERE owner = ? AND account_id = ? AND revoked_at IS NULL`,
+      )
+      .bind(now, owner, accountId),
+    db
+      .prepare(
+        `UPDATE subscription_intents SET status = 'denied', decided_at = ?
+         WHERE owner = ? AND account_id = ? AND status = 'pending'`,
+      )
+      .bind(now, owner, accountId),
+    removeAccount,
+    // The account's quota history, alerts and owner-entered cost go with it.
+    db.prepare('DELETE FROM subscription_history_samples WHERE owner = ? AND account_id = ?').bind(owner, accountId),
+    db.prepare('DELETE FROM subscription_alerts WHERE owner = ? AND account_id = ?').bind(owner, accountId),
+    db.prepare('DELETE FROM subscription_costs WHERE owner = ? AND account_id = ?').bind(owner, accountId),
+  ];
+  // The account's own DELETE says whether anything was deleted, wherever it sits in the batch.
+  const accountDeleted = statements.indexOf(removeAccount);
+  const results = await commit(statements, {
+    detail: { accountId },
+    // Evidence first, written only while the account exists: the deletion that follows in the same
+    // batch is then exactly the change it records.
+    guard: {
+      sql: 'EXISTS (SELECT 1 FROM subscription_accounts WHERE owner = ? AND id = ?)',
+      params: [owner, accountId],
     },
-  );
-  return batchChanges(results[5]) > 0;
+    before: true,
+    applied: (batch) => batchChanges(batch[accountDeleted]) > 0,
+  });
+  return batchChanges(results[accountDeleted]) > 0;
 }
 
 /**

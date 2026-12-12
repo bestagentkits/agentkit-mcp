@@ -120,6 +120,8 @@ export interface Env {
   DECISION_RERANK_ENABLED?: string;
   /** `true` turns on the subscription quota feature: the `subscription_*` tools, `/api/v1/subscriptions` and the device pairing API (needs `MODULES=gateway` and `CONSOLE_OAUTH_CLIENT_ID`); off when unset. */
   SUBSCRIPTIONS_ENABLED?: string;
+  /** `true` serves advisory scheduling recommendations over granted subscription quota (`subscription_schedule`, needs `SUBSCRIPTIONS_ENABLED`); never enables execution; off when unset. */
+  SUBSCRIPTION_SCHEDULING_ENABLED?: string;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
   /** The console's public client at the authorization server; set, the console offers "Sign in with AgentKit" (needs `CONSOLE_ENABLED`). */
@@ -229,6 +231,7 @@ function appFor(env: Env): Promise<App> {
     env.CONSOLE_OAUTH_CLIENT_ID,
     env.DECISION_RERANK_ENABLED,
     env.SUBSCRIPTIONS_ENABLED,
+    env.SUBSCRIPTION_SCHEDULING_ENABLED,
     env.AUDIT_RETENTION_DAYS,
     env.DIAGNOSTIC_RETENTION_DAYS,
     env.LOCAL_TRACE_RETENTION_DAYS,

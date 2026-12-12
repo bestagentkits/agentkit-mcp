@@ -85,6 +85,8 @@ interface DevicesEnv {
 /** The HTTP status and code of each refusal. */
 const REFUSALS: Record<DeviceAccessError, readonly [ContentfulStatusCode, string, string]> = {
   disabled: [404, 'subscriptions_disabled', 'Subscriptions are not enabled on this instance'],
+  // The device routes never call a scheduling operation; listed so the table stays total.
+  scheduling_disabled: [404, 'scheduling_disabled', 'Subscription scheduling is not enabled on this instance'],
   principal_not_allowed: [
     403,
     'principal_not_allowed',

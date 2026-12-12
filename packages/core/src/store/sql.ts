@@ -1303,6 +1303,44 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0036_subscription_scheduling',
+    // Advisory scheduling over subscription quota (ADR 0028). A scheduling policy is one row per
+    // owner: whether the owner opted in to scheduling recommendations at all and the accounts they
+    // keep out of them (a JSON array of opaque account ids, at most 100), written only from the
+    // trusted decision surface. A device execution grant is the owner's separate permission for one
+    // client and session (the token's grant id, `''` for none) to dispatch work to one binding of
+    // one account, valid only while that binding stays linked to the account at the generation it
+    // had when granted, until `expires_at`, and never inferred from a read, refresh or diagnose
+    // grant. Execution itself is not enabled: these rows feed the dry-run answer and the dispatch
+    // recheck. Keyed by owner, written only behind `SUBSCRIPTION_SCHEDULING_ENABLED` and never on the
+    // scheduled path. Additive and idempotent: an older build ignores both tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_scheduling_policies (
+        owner TEXT NOT NULL PRIMARY KEY,
+        opted_in INTEGER NOT NULL,
+        excluded_accounts TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS subscription_execution_grants (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        binding_id TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL,
+        client_id TEXT NOT NULL,
+        session_id TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS subscription_execution_grants_client
+        ON subscription_execution_grants (owner, client_id, session_id) WHERE revoked_at IS NULL`,
+      `CREATE INDEX IF NOT EXISTS subscription_execution_grants_account
+        ON subscription_execution_grants (owner, account_id) WHERE revoked_at IS NULL`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
