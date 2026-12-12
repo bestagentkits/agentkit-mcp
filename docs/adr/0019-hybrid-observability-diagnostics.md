@@ -663,14 +663,14 @@ Linux, Node v22.23.5. D1 calls count a batch once; statements count each stateme
 
 Rows read by each statement of one 31-day report with `compare=previous`:
 
-| Statement                                                           | Rows read |
-| ------------------------------------------------------------------- | --------- |
-| one-pass figures (materialized CTE: summary, daily, top tools)      | 566,753   |
-| latency percentiles (window function over executed calls)           | 371,924   |
-| comparison summary (previous 31 days)                               | 176,495   |
-| error codes                                                         | 99,035    |
-| event deliveries, jobs, artifacts, stored traces                    | 26,955    |
-| rate limit charge (4 upserts) and trace write (insert, cap, purge)  | 766       |
+| Statement                                                          | Rows read |
+| ------------------------------------------------------------------ | --------- |
+| one-pass figures (materialized CTE: summary, daily, top tools)     | 566,753   |
+| latency percentiles (window function over executed calls)          | 371,924   |
+| comparison summary (previous 31 days)                              | 176,495   |
+| error codes                                                        | 99,035    |
+| event deliveries, jobs, artifacts, stored traces                   | 26,955    |
+| rate limit charge (4 upserts) and trace write (insert, cap, purge) | 766       |
 
 What this shows:
 
