@@ -49,6 +49,7 @@ import {
   listGrants,
   recordSnapshot,
   registerBinding,
+  SubscriptionStoreInputError,
   unlinkBinding,
 } from '../../src/subscriptions/subscription-store.js';
 import { KEYRING, SUBSCRIPTIONS_ON } from '../gateway/gateway-harness.js';
@@ -1061,6 +1062,13 @@ describe('consent decision races', () => {
     if (!created.ok) throw new Error(created.error);
     return created.intent.id;
   }
+
+  it('refuses an access request that names a reserved gateway device id', async () => {
+    const { db } = await setup();
+    const accountId = (await reportedAccount(db, OWNER)).accountId;
+    await expect(pendingIntent(db, accountId, 'gw-sc_reserved')).rejects.toThrow(SubscriptionStoreInputError);
+    expect(await pendingIntent(db, accountId, 'dev-a')).toMatch(/\S/);
+  });
 
   it('grants nothing when the account is deleted between the checks and the batch', async () => {
     const { db } = await setup();
