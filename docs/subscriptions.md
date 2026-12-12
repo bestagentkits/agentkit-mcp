@@ -336,15 +336,19 @@ Fixture results and live results are recorded separately; neither stands in for 
 
 ### Live on staging
 
-Recorded in the pull request that turned the flag on for staging, with the deploy's version id and
-the live check's output. What a live check without tokens covers, and what still needs a signed-in
-person, is listed there and summarized here:
+Last recorded run: 2026-12-12, staging Worker version `8ec76c18-98dc-47b3-8dae-4844c6638f24` (commit
+`d27c7bd`, this guide's pull request on `dev`), `scripts/smoke.mjs` and the live check without
+tokens: 12 live checks passed, 0 failed, 3 skipped. Re-run the live check before relying on it; a
+later deploy supersedes this record.
 
-- Verified without a token: the flag is on (routes answer `401` with a challenge and `no-store`),
-  the protected resource metadata and the staging authorization server advertise the five
-  subscription scopes, the capability document lists the six tools, scheduling is off.
-- Needs a signed-in person: pairing a real device with `ak subscriptions connect codex --gateway`
-  and approving it on the console, a client's consent and its reads (`AGENTKIT_MCP_TOKEN`), the
-  device's salt read (`AGENTKIT_MCP_DEVICE_TOKEN`) and the owner's console reads
-  (`AGENTKIT_MCP_CONSOLE_TOKEN`). Run the live check with those tokens after the person has paired
-  a device.
+- Verified live without a token: the flag is on (every subscription route answers `401` with a
+  `resource_metadata` challenge and `no-store`, an invalid token `401`), the protected resource
+  metadata and the staging authorization server advertise the five subscription scopes, the
+  capability document lists the six tools with their scopes, the console's intent page is served,
+  and scheduling is off (`subscriptions:schedule` is not advertised).
+- Not yet verified live, needs a signed-in person: pairing a real device with `ak subscriptions
+  connect codex --gateway` against staging (`--url https://staging.mcp.agentkit.best/mcp`) and
+  approving it on the console, a client's consent and its reads (`AGENTKIT_MCP_TOKEN`), the device's
+  salt read and grant status (`AGENTKIT_MCP_DEVICE_TOKEN`, `AGENTKIT_MCP_DEVICE_GRANT_ID`), the
+  owner's console reads (`AGENTKIT_MCP_CONSOLE_TOKEN`), refresh and connect (opt-in flags). Run the
+  live check with those tokens once the person has paired a device, and record the result here.
