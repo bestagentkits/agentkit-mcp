@@ -610,20 +610,26 @@ migration `0034_subscription_history`.
    duration, used and remaining percentages, window status, source kind, the window's reset time
    (its period) and the 15-minute bucket the observation fell in. Never a binding or device id, an
    integration, an identity digest or the exact observation time. At most 16 windows of a snapshot
-   are kept. The period is the reset time rounded to the minute, so a reset time an integration
-   derives from "resets in N seconds" and reports a second apart names one period. The key is the
+   are kept. The period is the reset time rounded to the minute, and a write snaps it to the
+   window's latest stored period when the two are within 90 seconds, so a reset time an integration
+   derives from "resets in N seconds" and reports a second apart names one period, even near `:30`
+   s, where rounding alone would split it. The key is the
    window, bucket and period with `INSERT OR IGNORE`, so a pool several devices report counts once, a retry adds
    nothing, and a reset inside a bucket keeps both the last reading before it and the first after
    it. `unknown` and `error` reports add nothing (they observed nothing); unknown figures stay null.
    A failed history write is logged and never refuses the submission: the figures are stored.
 4. **Retention on the write path and on reads, never scheduled.** Retention is 1 to 90 days
-   (default 30), and storage is bounded by age alone, so the stated retention is always reached:
-   a write that added a sample (at most once per bucket and window) is followed by a prune of up
-   to 500 of the owner's samples older than the retention through the `(owner, bucket_at)` index;
-   a write that added nothing prunes nothing. Reads ignore anything older than the retention;
-   shortening it deletes what falls outside at once. A read answers the whole period asked for:
-   up to 240 buckets (two and a half days) every bucket, a longer period at a coarser
-   `stepSeconds` keeping the latest reading of each step and period. Rejected: a per-account row
+   (default 30), and no row cap cuts it short. The prune runs only on writes: a write that added
+   a sample (at most once per bucket and window) is followed by a prune of up to 500 of the owner's
+   samples older than the retention through the `(owner, bucket_at)` index; a write that added
+   nothing prunes nothing. Reads ignore rows older than the retention, so an owner whose devices
+   stop reporting keeps expired samples at rest, unread, until the next write, a settings change or
+   a deletion removes them. Shortening the retention deletes what falls outside at once. A read
+   answers the whole period asked for: up to 240 buckets (two and a half days) every bucket, a
+   longer period at a coarser `stepSeconds`, grouped in SQL so it returns the latest reading of
+   each step and period, at most 7680 rows. The rows it scans are not capped: a 90-day read scans
+   every sample in range, about 8.6k per window (about 26k for a three-window account), which D1
+   bills as rows read; acceptable for an on-demand owner read. Rejected: a per-account row
    cap, which a device polling every minute fills in weeks, cutting the retention short, and whose
    offset prune scans the cap on every submission. Deletion: the owner deletes
    one account's history or all of it (`/owner/history/delete`, durable record
@@ -642,9 +648,10 @@ migration `0034_subscription_history`.
    `stale_device` (a linked binding with no reading for 24 hours) and `reconnect_needed` (a linked
    binding whose last report was `error` or `unknown`). Windows are merged across devices first,
    so one window raises one alert. One row per fingerprint: it opens and resolves when the
-   condition ends, as `reset` when a low window's period ended, `removed` when its binding is no
-   longer linked, `recovered` otherwise. A return after `recovered` re-opens the row and counts
-   `reopenCount`; after `reset` or `removed`, and for a window still low in a new period, the row
+   condition ends, as `reset` when a low window's period ended, `removed` when the binding of a
+   `stale_device` or `reconnect_needed` row is no longer linked, `recovered` otherwise. A return
+   after `recovered` within the same period re-opens the row and counts `reopenCount`; after
+   `reset` or `removed`, and for a window low again in a new period (also after `recovered`), the row
    starts afresh (new first-seen time, no return counted), since a new period or a new link is not
    a return. Opening, re-opening and refreshing a row set its account to the binding's current
    one. An evaluation reads at most 100 bindings and 1024 samples and never resolves a rule whose
