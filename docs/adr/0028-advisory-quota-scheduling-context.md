@@ -95,10 +95,11 @@ dispatching to a device needs authority that a read grant must never imply.
    batch, so the stored state never shows an active grant without the access behind it.
 5. **Recheck at dispatch, and execution off.** `checkDispatch` is the call a runtime makes right
    before dispatching. It needs `subscriptions:schedule` **and** `subscriptions:read`, as a
-   recommendation does. It re-reads the account (`account_missing`) and the caller's `read` grant
-   (`read_grant_missing`: execution never outlives the client's access). When either is gone it
-   answers only that, with `execution_not_enabled`, and evaluates nothing else, so a client that
-   lost access cannot poll the account's device presence or the owner's policy. Otherwise it
+   recommendation does. It re-reads the account and the caller's `read` grant (execution never
+   outlives the client's access). When either is gone it answers only `read_grant_missing`, with
+   `execution_not_enabled`, the same for a deleted account as for a revoked grant, and evaluates
+   nothing else, so a client that lost access cannot tell whether the account was deleted or poll
+   its device presence or the owner's policy. Otherwise it
    re-reads the grant (`execution_revoked`, `execution_expired`), the binding at the granted
    generation (`binding_changed`), the device's presence (`device_offline`) and the owner's policy
    (`not_opted_in`, `excluded_by_owner`), and answers every refusal that applies. At most three

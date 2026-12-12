@@ -711,7 +711,7 @@ at `GET` and `POST /owner/scheduling-policy`, behind the decider gate, which now
 most a day) and the dispatch recheck exist in the service only: no route writes or uses one, and the
 recheck refuses with `execution_not_enabled` until a runtime approval enables execution. The recheck
 needs `subscriptions:schedule` and `subscriptions:read`; once the account or the caller's `read`
-grant is gone it names only that, never the device's presence or the owner's policy. Revoking a
+grant is gone it answers `read_grant_missing` either way, never whether the account was deleted, the device's presence or the owner's policy. Revoking a
 client's grants and deleting an account revoke its execution grants in the same batch. With
 `SUBSCRIPTION_SCHEDULING_ENABLED` off the tool is not registered, the scope not advertised and those
 routes answer `404 scheduling_disabled`.

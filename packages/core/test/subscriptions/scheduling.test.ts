@@ -771,11 +771,8 @@ describe('device execution grants', () => {
     )?.account_id;
     expect(await deleteAccount(deleted.env.db, OWNER, accountId ?? '', T0 + SECOND)).toBe(true);
     expect(await executionRow(deleted.env, deleted.id)).toEqual({ revoked_at: T0 + SECOND });
-    expect(await refusalsOf(deleted.env, deleted.id)).toEqual([
-      'account_missing',
-      'read_grant_missing',
-      'execution_not_enabled',
-    ]);
+    // The same answer as a revoked read grant: a former grantee cannot tell the account was deleted.
+    expect(await refusalsOf(deleted.env, deleted.id)).toEqual(['read_grant_missing', 'execution_not_enabled']);
   });
 
   it('reveals nothing but the lost access once the read grant or the account is gone', async () => {

@@ -340,7 +340,6 @@ export async function revokeDeviceExecution(
 export const DISPATCH_REFUSALS = [
   'execution_revoked',
   'execution_expired',
-  'account_missing',
   'binding_changed',
   'read_grant_missing',
   'device_offline',
@@ -366,8 +365,9 @@ export interface DispatchCheck {
  * expired), its account, the binding (still linked to the account at the granted generation), the
  * caller's `read` grant on the account, whether the binding's paired device polled recently, and
  * the owner's policy (opted in, account not excluded). Once the account is gone or the caller's
- * `read` grant on it is, the answer names only that (and `execution_not_enabled`): nothing about
- * the grant, binding, device or policy of an account the caller may no longer read. A grant of
+ * `read` grant on it is, the answer is `read_grant_missing` either way (and
+ * `execution_not_enabled`): not whether the account was deleted, nor anything about the grant,
+ * binding, device or policy of an account the caller may no longer read. A grant of
  * another client, session or owner, or a missing one, is `not_found`. At most three reads plus the
  * best-effort audit write (`dispatch.check`).
  */
@@ -388,9 +388,9 @@ export async function checkDispatch(
   const facts = await readDispatchFacts(ctx.db, owner, row, now - DEVICE_ONLINE_SECONDS * 1000);
   const refusals: DispatchRefusal[] = [];
   if (!facts.accountExists || !facts.readGranted) {
-    // Access to the account is gone: reveal nothing else about it.
-    if (!facts.accountExists) refusals.push('account_missing');
-    if (!facts.readGranted) refusals.push('read_grant_missing');
+    // Access to the account is gone: one answer whether the account was deleted or the read grant
+    // revoked, and nothing else about it.
+    refusals.push('read_grant_missing');
   } else {
     const policy = await getSchedulingPolicy(ctx.db, owner);
     if (row.revoked_at !== null) refusals.push('execution_revoked');
