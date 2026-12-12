@@ -1261,55 +1261,58 @@ export async function deleteAccount(
   now: number,
   commit: ChangeCommit = plainCommit(db),
 ): Promise<boolean> {
-  const results = await commit(
-    [
-      db
-        .prepare(
-          `DELETE FROM subscription_window_samples WHERE owner = ? AND pool_id IN (
-             SELECT p.id FROM subscription_pools p WHERE p.owner = ? AND p.account_id = ?)`,
-        )
-        .bind(owner, owner, accountId),
-      db.prepare('DELETE FROM subscription_pools WHERE owner = ? AND account_id = ?').bind(owner, accountId),
-      db
-        .prepare(
-          `UPDATE subscription_bindings SET account_id = NULL, status = 'unlinked', generation = generation + 1,
-             last_status = NULL, last_observed_at = NULL, last_received_at = NULL, plan_observed_at = NULL,
-             last_write = NULL, updated_at = ?
-           WHERE owner = ? AND account_id = ?`,
-        )
-        .bind(now, owner, accountId),
-      db
-        .prepare(
-          'UPDATE subscription_grants SET revoked_at = ? WHERE owner = ? AND account_id = ? AND revoked_at IS NULL',
-        )
-        .bind(now, owner, accountId),
-      db
-        .prepare(
-          `UPDATE subscription_execution_grants SET revoked_at = ?
-           WHERE owner = ? AND account_id = ? AND revoked_at IS NULL`,
-        )
-        .bind(now, owner, accountId),
-      db
-        .prepare(
-          `UPDATE subscription_intents SET status = 'denied', decided_at = ?
-           WHERE owner = ? AND account_id = ? AND status = 'pending'`,
-        )
-        .bind(now, owner, accountId),
-      db.prepare('DELETE FROM subscription_accounts WHERE owner = ? AND id = ?').bind(owner, accountId),
-    ],
-    {
-      detail: { accountId },
-      // Evidence first, written only while the account exists: the deletion that follows in the same
-      // batch is then exactly the change it records.
-      guard: {
-        sql: 'EXISTS (SELECT 1 FROM subscription_accounts WHERE owner = ? AND id = ?)',
-        params: [owner, accountId],
-      },
-      before: true,
-      applied: (batch) => batchChanges(batch[6]) > 0,
+  const removeAccount = db
+    .prepare('DELETE FROM subscription_accounts WHERE owner = ? AND id = ?')
+    .bind(owner, accountId);
+  const statements = [
+    db
+      .prepare(
+        `DELETE FROM subscription_window_samples WHERE owner = ? AND pool_id IN (
+           SELECT p.id FROM subscription_pools p WHERE p.owner = ? AND p.account_id = ?)`,
+      )
+      .bind(owner, owner, accountId),
+    db.prepare('DELETE FROM subscription_pools WHERE owner = ? AND account_id = ?').bind(owner, accountId),
+    db
+      .prepare(
+        `UPDATE subscription_bindings SET account_id = NULL, status = 'unlinked', generation = generation + 1,
+           last_status = NULL, last_observed_at = NULL, last_received_at = NULL, plan_observed_at = NULL,
+           last_write = NULL, updated_at = ?
+         WHERE owner = ? AND account_id = ?`,
+      )
+      .bind(now, owner, accountId),
+    db
+      .prepare(
+        'UPDATE subscription_grants SET revoked_at = ? WHERE owner = ? AND account_id = ? AND revoked_at IS NULL',
+      )
+      .bind(now, owner, accountId),
+    db
+      .prepare(
+        `UPDATE subscription_execution_grants SET revoked_at = ?
+         WHERE owner = ? AND account_id = ? AND revoked_at IS NULL`,
+      )
+      .bind(now, owner, accountId),
+    db
+      .prepare(
+        `UPDATE subscription_intents SET status = 'denied', decided_at = ?
+         WHERE owner = ? AND account_id = ? AND status = 'pending'`,
+      )
+      .bind(now, owner, accountId),
+    removeAccount,
+  ];
+  // The account's own DELETE says whether anything was deleted, wherever it sits in the batch.
+  const accountDeleted = statements.indexOf(removeAccount);
+  const results = await commit(statements, {
+    detail: { accountId },
+    // Evidence first, written only while the account exists: the deletion that follows in the same
+    // batch is then exactly the change it records.
+    guard: {
+      sql: 'EXISTS (SELECT 1 FROM subscription_accounts WHERE owner = ? AND id = ?)',
+      params: [owner, accountId],
     },
-  );
-  return batchChanges(results[6]) > 0;
+    before: true,
+    applied: (batch) => batchChanges(batch[accountDeleted]) > 0,
+  });
+  return batchChanges(results[accountDeleted]) > 0;
 }
 
 /**
